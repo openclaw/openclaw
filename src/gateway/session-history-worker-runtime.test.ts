@@ -32,6 +32,7 @@ import {
   createDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { DEFAULT_WORKER_PENDING_TASKS } from "../infra/worker-task-capacity.js";
 import * as stateContext from "../state/openclaw-state-worker-context.js";
 import * as storeSources from "./session-utils-store-sources.js";
@@ -775,9 +776,16 @@ it.each([
 
 it("gives joined readers their own waits and marks a read the worker never answered", async () => {
   const phases: Array<[string, unknown, number]> = [];
+  const statements: string[] = [];
+  const unregister = registerDiagnosticTracePropagationBridge({
+    resolveTraceContext: (trace) => trace,
+  });
   const stop = onTrustedInternalDiagnosticEvent(
-    markTrustedOtelDiagnosticListener((event: DiagnosticEventPayload) => {
+    markTrustedOtelDiagnosticListener((event: DiagnosticEventPayload, _metadata, data) => {
       if (event.type === "diagnostic.phase.completed") {
+        if (data.postgres) {
+          statements.push(data.postgres.traceparent);
+        }
         phases.push([event.name, event.details?.outcome, event.durationMs ?? -1]);
       }
     }),
@@ -791,12 +799,32 @@ it("gives joined readers their own waits and marks a read the worker never answe
     const joined = [read(), read()];
     await waitForReaderAdmission(2);
     expect(queued).toHaveLength(1);
-    expect(queued[0]!.prepare()).toMatchObject({ timed: true });
+    const dispatched = queued[0]!.prepare();
+    expect(dispatched).toMatchObject({
+      timed: true,
+      postgresTrace: { traceparent: expect.any(String) },
+    });
     const startedAt = readSharedClockMs();
-    runWorker.mock.calls[0]![2]({ startedAt, endedAt: readSharedClockMs() });
+    runWorker.mock.calls[0]![2]({
+      startedAt,
+      endedAt: readSharedClockMs(),
+      postgres: {
+        statements: [
+          {
+            operation: "SELECT",
+            store: "agent",
+            startedAt: Date.now(),
+            durationMs: 1,
+            outcome: "ok",
+          },
+        ],
+        dropped: 0,
+      },
+    });
     queued[0]!.result.resolve(page("joined"));
     await Promise.all(joined);
     await waitForDiagnosticEventsDrained();
+    expect(statements).toEqual([dispatched.postgresTrace?.traceparent]);
     expect(phases.map(([name]) => name).toSorted()).toEqual([
       "session.history.read",
       "session.history.read",
@@ -834,6 +862,7 @@ it("gives joined readers their own waits and marks a read the worker never answe
     await waitForDiagnosticEventsDrained();
     expect(phases).toEqual([["session.history.wait_before", "unanswered", expect.any(Number)]]);
   } finally {
+    unregister();
     stop();
   }
 });

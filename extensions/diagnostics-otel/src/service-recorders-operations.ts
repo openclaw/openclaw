@@ -1,4 +1,4 @@
-import { ROOT_CONTEXT, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
+import { ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, type Context } from "@opentelemetry/api";
 import {
   normalizeDiagnosticValue,
   normalizeDiagnosticLane,
@@ -7,6 +7,7 @@ import {
 import type {
   DiagnosticEventMetadata,
   DiagnosticEventPayload,
+  DiagnosticEventPrivateData,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { assignOptionalNumberAttrs } from "./service-attributes.js";
@@ -50,6 +51,57 @@ export function prepareRpcDispatch(
       evt.ts,
     );
   }
+}
+
+export function recordDatabaseRequest(
+  runtime: DiagnosticsRecorderRuntime,
+  attrs: Record<string, string | number>,
+  durationMs: number,
+  endTimeMs: number,
+  postgres: DiagnosticEventPrivateData["postgres"],
+  sqliteParent?: Context,
+) {
+  const parentContext = postgres
+    ? contextForTraceContext(parseDiagnosticTraceparent(postgres.traceparent), "local")
+    : sqliteParent;
+  if (!parentContext) {
+    return;
+  }
+  attrs["db.system.name"] = postgres ? "postgresql" : "sqlite";
+  if (postgres?.dropped) {
+    attrs["openclaw.postgresql.statements_dropped"] = postgres.dropped;
+  }
+  const request = runtime.spanWithDuration(
+    postgres ? "openclaw.postgresql.request" : "openclaw.sqlite.request",
+    attrs,
+    durationMs,
+    {
+      endTimeMs,
+      parentContext,
+      kind: SpanKind.CLIENT,
+    },
+  );
+  if (postgres && request.isRecording()) {
+    const parent = trace.setSpan(parentContext, request);
+    for (const statement of postgres.statements) {
+      const summary = `${statement.operation} ${statement.store}`;
+      const span = runtime.spanWithDuration(
+        summary,
+        {
+          "db.system.name": "postgresql",
+          "db.operation.name": statement.operation,
+          "db.query.summary": summary,
+        },
+        undefined,
+        { parentContext: parent, startTimeMs: statement.startedAt, kind: SpanKind.CLIENT },
+      );
+      if (statement.outcome === "error") {
+        span.setStatus({ code: SpanStatusCode.ERROR });
+      }
+      span.end(statement.startedAt + statement.durationMs);
+    }
+  }
+  request.end(endTimeMs);
 }
 
 export function createOperationsRecorders(
@@ -160,23 +212,16 @@ export function createOperationsRecorders(
         return;
       }
       const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
-      const parentContext =
-        (postgres && contextForTraceContext(parseDiagnosticTraceparent(postgres.traceparent))) ??
-        dispatchSpans.liveContext(traceContext) ??
-        runtime.exportedInternalOrTrustedContext(evt, metadata) ??
-        dispatchSpans.parentContext(traceContext) ??
-        runtime.internalOrTrustedExplicitParentContext(evt, metadata);
-      if (!parentContext) {
-        return;
-      }
+      const sqliteParent = postgres
+        ? undefined
+        : (dispatchSpans.liveContext(traceContext) ??
+          runtime.exportedInternalOrTrustedContext(evt, metadata) ??
+          dispatchSpans.parentContext(traceContext) ??
+          runtime.internalOrTrustedExplicitParentContext(evt, metadata));
       const attrs: Record<string, string | number> = {
-        "db.system.name": postgres ? "postgresql" : "sqlite",
         "openclaw.sqlite.kind": evt.kind === "sqlite_writer" ? "writer" : "read",
         "openclaw.sqlite.request_class": evt.requestClass,
       };
-      if (postgres?.dropped) {
-        attrs["openclaw.postgresql.statements_dropped"] = postgres.dropped;
-      }
       const timing = evt.timing;
       if (timing) {
         const between = (start?: number, end?: number) =>
@@ -200,37 +245,7 @@ export function createOperationsRecorders(
           evt.lockHolderOperation,
         );
       }
-      const request = runtime.spanWithDuration(
-        postgres ? "openclaw.postgresql.request" : "openclaw.sqlite.request",
-        attrs,
-        evt.durationMs,
-        {
-          endTimeMs: evt.ts,
-          parentContext,
-          kind: SpanKind.CLIENT,
-        },
-      );
-      if (postgres && request.isRecording()) {
-        const parent = trace.setSpan(parentContext, request);
-        for (const statement of postgres.statements) {
-          const summary = `${statement.operation} ${statement.store}`;
-          const span = runtime.spanWithDuration(
-            summary,
-            {
-              "db.system.name": "postgresql",
-              "db.operation.name": statement.operation,
-              "db.query.summary": summary,
-            },
-            undefined,
-            { parentContext: parent, startTimeMs: statement.startedAt, kind: SpanKind.CLIENT },
-          );
-          if (statement.outcome === "error") {
-            span.setStatus({ code: SpanStatusCode.ERROR });
-          }
-          span.end(statement.startedAt + statement.durationMs);
-        }
-      }
-      request.end(evt.ts);
+      recordDatabaseRequest(runtime, attrs, evt.durationMs, evt.ts, postgres, sqliteParent);
     },
     "gateway.rpc"(evt, metadata) {
       if (!metadata.trusted || (evt.phase === "response" && evt.firstResponse === false)) {

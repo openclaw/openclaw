@@ -1,5 +1,9 @@
-import { createQueuedDiagnosticPhaseEmitter } from "../../infra/diagnostic-events.js";
+import {
+  createQueuedDiagnosticPhaseEmitter,
+  type DiagnosticEventPrivateData,
+} from "../../infra/diagnostic-events.js";
 import { getActiveDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
+import { capturePostgresTrace } from "../../infra/diagnostic-trace-propagation.js";
 import { readProcessClockNs } from "../../infra/process-clock.js";
 import type { SessionHistoryWorkerRequest } from "./session-history-types.js";
 import type { SessionHistoryReadTiming } from "./session-transcript-worker.types.js";
@@ -11,13 +15,15 @@ export function readSharedClockMs(): number {
 
 /** Observes one history read for the active request trace; undefined when nothing traces it. */
 export function observeSessionHistoryRead(read: SessionHistoryWorkerRequest["kind"]) {
-  if (!getActiveDiagnosticTraceContext()) {
+  const trace = getActiveDiagnosticTraceContext();
+  if (!trace) {
     return undefined;
   }
   const emitPhase = createQueuedDiagnosticPhaseEmitter();
   if (!emitPhase) {
     return undefined;
   }
+  const postgresTrace = capturePostgresTrace(trace);
   const queuedAt = readSharedClockMs();
   let epochOffset = 0;
   const emit = (
@@ -25,17 +31,26 @@ export function observeSessionHistoryRead(read: SessionHistoryWorkerRequest["kin
     startedAt: number,
     endedAt: number,
     outcome: "ok" | "error" | "unanswered",
+    postgres?: DiagnosticEventPrivateData["postgres"],
   ) => {
-    emitPhase({
-      name: `session.history.${phase}`,
-      startedAt: epochOffset + startedAt,
-      endedAt: epochOffset + endedAt,
-      durationMs: endedAt - startedAt,
-      details: { read, outcome, interval: true },
-    });
+    emitPhase(
+      {
+        name: `session.history.${phase}`,
+        startedAt: epochOffset + startedAt,
+        endedAt: epochOffset + endedAt,
+        durationMs: endedAt - startedAt,
+        details: { read, outcome, interval: true },
+      },
+      postgres,
+    );
   };
   return {
-    finish(outcome: "ok" | "error", timing: SessionHistoryReadTiming | undefined) {
+    postgresTrace,
+    finish(
+      outcome: "ok" | "error",
+      timing: SessionHistoryReadTiming | undefined,
+      ownsRead: boolean,
+    ) {
       const receivedAt = readSharedClockMs();
       // One offset for the whole read, so that each span starts where the previous one ends.
       epochOffset = Date.now() - receivedAt;
@@ -45,7 +60,15 @@ export function observeSessionHistoryRead(read: SessionHistoryWorkerRequest["kin
         return;
       }
       emit("wait_before", queuedAt, timing.startedAt, outcome);
-      emit("read", timing.startedAt, timing.endedAt, outcome);
+      emit(
+        "read",
+        timing.startedAt,
+        timing.endedAt,
+        outcome,
+        ownsRead && postgresTrace && timing.postgres
+          ? { ...timing.postgres, traceparent: postgresTrace.traceparent }
+          : undefined,
+      );
       emit("wait_after", timing.endedAt, receivedAt, outcome);
     },
   };

@@ -4,6 +4,8 @@ import type { BoardReadOperations } from "../../boards/sqlite-board-operations.j
 import type { PreparedSessionHistoryReadTarget } from "../../gateway/session-history-read.types.js";
 import type { SessionPreviewItem, SessionTitleFields } from "../../gateway/session-utils.types.js";
 import type { SessionMemoryTranscript } from "../../hooks/bundled/session-memory/capture.types.js";
+import type { PostgresStatementBatch } from "../../infra/diagnostic-process-types.js";
+import type { PostgresTrace } from "../../infra/diagnostic-trace-propagation.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import type { SkillCommandSpec } from "../../skills/types.js";
 import type { AgentCreationClaimWitness } from "../../state/agent-creation-claim.js";
@@ -209,6 +211,7 @@ export type SessionTranscriptHistoryWorkerInput = {
   admission?: UserTurnTranscriptAdmissionReceipt;
   /** Set only while the request is traced; the reply then carries `readAt`. */
   timed?: true;
+  postgresTrace?: PostgresTrace;
 };
 
 export type SessionPreviewWorkerInput = {
@@ -614,7 +617,11 @@ export type SessionTranscriptWorkerError =
   | { kind: "delta-visibility"; partial: SessionHistoryDelta };
 
 /** When the worker started and finished a read, on the clock shared by all threads. */
-export type SessionHistoryReadTiming = { startedAt: number; endedAt: number };
+export type SessionHistoryReadTiming = {
+  startedAt: number;
+  endedAt: number;
+  postgres?: PostgresStatementBatch;
+};
 
 export type SessionTranscriptWorkerSuccess<Value> = {
   ok: true;

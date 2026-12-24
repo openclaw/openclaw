@@ -1014,6 +1014,7 @@ test("links fast PostgreSQL statements to the RPC without exporting SQL or error
   const database = spanNamed(spans, "openclaw.postgresql.request")!;
   expect(spans).toHaveLength(4);
   expect(database.parentSpanContext?.spanId).toBe(dispatch.spanContext().spanId);
+  expect(database.parentSpanContext?.isRemote).toBe(false);
   expect(database.attributes["db.system.name"]).toBe("postgresql");
   expect(database.attributes["openclaw.postgresql.statements_dropped"]).toBe(2);
   for (const { operation, outcome } of postgres.statements) {
@@ -1044,13 +1045,12 @@ test("keeps a queued PostgreSQL request on its completed run, not the live harne
   const { traceId, spanId } = span.spanContext();
   emitTrustedDiagnosticEventWithPrivateData(
     {
-      type: "worker.request",
-      phase: "completed",
-      kind: "sqlite_writer",
-      requestClass: "interactive",
+      type: "diagnostic.phase.completed",
+      name: "session.history.read",
       trace: run.trace,
-      queueDepth: 0,
+      startedAt: Date.now() - 1,
       durationMs: 1,
+      details: { interval: true, read: "rpc" },
     },
     {
       postgres: {
@@ -1069,10 +1069,13 @@ test("keeps a queued PostgreSQL request on its completed run, not the live harne
     },
   );
   await waitForDiagnosticEventsDrained();
-  expect(
-    spanNamed(sdk.exporter.getFinishedSpans(), "openclaw.postgresql.request")?.parentSpanContext
-      ?.spanId,
-  ).toBe(spanId);
+  const spans = sdk.exporter.getFinishedSpans();
+  const database = spanNamed(spans, "openclaw.postgresql.request")!;
+  expect(database.parentSpanContext).toMatchObject({ spanId, isRemote: false });
+  expect(database.attributes["openclaw.sqlite.request_class"]).toBe("history-page");
+  expect(spanNamed(spans, "SELECT state")?.parentSpanContext?.spanId).toBe(
+    database.spanContext().spanId,
+  );
 });
 
 test("keeps dispatch and handler span durations equal to the measured RPC timings", async () => {

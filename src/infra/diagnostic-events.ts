@@ -1293,7 +1293,7 @@ export function createQueuedDiagnosticPhaseEmitter() {
     return undefined;
   }
   const trace = getActiveDiagnosticTraceContext();
-  return (phase: DiagnosticPhaseSnapshot) => {
+  return (phase: DiagnosticPhaseSnapshot, postgres?: DiagnosticEventPrivateData["postgres"]) => {
     const traceInterval = phase.details?.interval === true;
     if (!interested(traceInterval)) {
       return;
@@ -1306,7 +1306,12 @@ export function createQueuedDiagnosticPhaseEmitter() {
         details: phase.details,
       },
       true,
-      { queuedPhase: true, ...(traceInterval ? { otelListenersOnly: true } : {}) },
+      {
+        queuedPhase: true,
+        ...(traceInterval
+          ? { otelListenersOnly: true, ...(postgres ? { privateData: { postgres } } : {}) }
+          : {}),
+      },
     );
   };
 }

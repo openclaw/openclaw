@@ -65,9 +65,11 @@ export type SqliteReaderDiagnostics = {
   activeReaders: SqliteReaderDiagnostic[];
 };
 
+export type PostgresOperationTrace = { trace: PostgresTrace; batch: PostgresStatementBatch };
+
 type SqliteOperationTransactions = {
   count: number;
-  postgres?: { trace: PostgresTrace; batch: PostgresStatementBatch };
+  postgres?: PostgresOperationTrace;
   admissionWaitMs?: number;
   lockWaitMs?: number;
   commitMs?: number;

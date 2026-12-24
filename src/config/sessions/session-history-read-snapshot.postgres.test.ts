@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { readChatHistoryPage } from "../../gateway/server-methods/chat-history-pages.js";
 import { historyParams, messageEvent } from "../../gateway/session-history-events.test-support.js";
 import { readSessionHistoryRequest } from "../../gateway/session-history-worker-reader.js";
 import {
@@ -12,6 +13,18 @@ import {
   mixedAgentConnection,
   useMixedAgentPair,
 } from "../../infra/database-engine/mixed-agent.conformance.test-support.js";
+import {
+  onTrustedInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+  type DiagnosticEventPrivateData,
+} from "../../infra/diagnostic-events.js";
+import { markTrustedOtelDiagnosticListener } from "../../infra/diagnostic-otel-listener-provenance.js";
+import {
+  createDiagnosticTraceContext,
+  formatDiagnosticTraceparent,
+  runWithDiagnosticTraceContext,
+} from "../../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../../infra/diagnostic-trace-propagation.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   OpenClawAgentDatabaseReadOnlyScope,
@@ -22,6 +35,7 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
 import {
   resolveSqliteTranscriptScope,
@@ -227,6 +241,66 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
     expect(page?.pagination).toMatchObject({ totalMessages: 252, rawPageMessages: 252 });
     expect(begins()).toEqual(["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"]);
     expect(rollbacks()).toHaveLength(1);
+  });
+
+  it("returns sampled statement metadata for a saved chat.history page through the transcript worker", async () => {
+    const database = openOpenClawAgentDatabase({ agentId: "main" });
+    const sessionId = randomUUID();
+    const scope = {
+      agentId: "main",
+      storePath: database.path,
+      sessionKey: `agent:main:history-${sessionId}`,
+      sessionId,
+    };
+    const entry = { sessionId, updatedAt: 1 };
+    replaceSessionEntrySync(scope, entry);
+    const resolved = resolveSqliteTranscriptScope(scope);
+    runOpenClawAgentWriteTransaction(
+      (writable) =>
+        replaceSqliteTranscriptEventsInTransaction(writable, resolved, [
+          { type: "session", version: 3, id: sessionId },
+          messageEvent("saved", { role: "user", content: "private saved page" }),
+        ]),
+      toDatabaseOptions(resolved),
+    );
+    const trace = createDiagnosticTraceContext();
+    const exported = createDiagnosticTraceContext();
+    const batches: NonNullable<DiagnosticEventPrivateData["postgres"]>[] = [];
+    const stop = onTrustedInternalDiagnosticEvent(
+      markTrustedOtelDiagnosticListener((event, _metadata, privateData) => {
+        if (
+          event.type === "diagnostic.phase.completed" &&
+          event.name === "session.history.read" &&
+          privateData.postgres
+        ) {
+          batches.push(privateData.postgres);
+        }
+      }),
+      { include: ["diagnostic.phase.completed"] },
+    );
+    const unregister = registerDiagnosticTracePropagationBridge({
+      postgresTraceComment: true,
+      resolveTraceContext: () => exported,
+    });
+    setRuntimeConfigSnapshot({});
+    try {
+      const read = () => readChatHistoryPage(historyParams(scope, entry));
+      const page = await runWithDiagnosticTraceContext(trace, read);
+      expect(page.pagination?.totalMessages).toBe(1);
+      await read();
+      await waitForDiagnosticEventsDrained();
+      expect(batches).toHaveLength(1);
+      expect(batches[0]?.traceparent).toBe(formatDiagnosticTraceparent(exported));
+      expect(batches[0]?.statements).toContainEqual(
+        expect.objectContaining({ operation: "SELECT", store: "agent", outcome: "ok" }),
+      );
+      expect(JSON.stringify(batches)).not.toContain("private saved page");
+      expect(JSON.stringify(page)).not.toContain(exported.traceId);
+    } finally {
+      clearRuntimeConfigSnapshot();
+      unregister();
+      stop();
+    }
   });
 
   it("rolls back a held snapshot after a failed read and opens a fresh one", async () => {

@@ -10,6 +10,7 @@ import type {
   UsageCostWorkerInput,
   UsageCostWorkerReply,
 } from "../../infra/session-cost-usage-worker.types.js";
+import type { PostgresOperationTrace } from "../../infra/sqlite-reader-lifecycle.js";
 import { serveOwnedWorkerTasks } from "../../infra/worker-task-server.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import type { SessionIdentityEvidenceResult } from "./session-accessor.sqlite-entry-availability.js";
@@ -57,10 +58,21 @@ export const startHostedWorker = serveOwnedWorkerTasks(
     const request = input as SessionTranscriptWorkerRequest | UsageCostWorkerInput;
     const readStartedAt =
       request.kind === "history-page" && request.timed ? readSharedClockMs() : undefined;
+    const postgres: PostgresOperationTrace | undefined =
+      request.kind === "history-page" && request.postgresTrace
+        ? { trace: request.postgresTrace, batch: { statements: [], dropped: 0 } }
+        : undefined;
     const stampReply = (reply: TranscriptReply): TranscriptReply =>
       readStartedAt === undefined
         ? reply
-        : { ...reply, readAt: { startedAt: readStartedAt, endedAt: readSharedClockMs() } };
+        : {
+            ...reply,
+            readAt: {
+              startedAt: readStartedAt,
+              endedAt: readSharedClockMs(),
+              ...(postgres?.batch.statements.length ? { postgres: postgres.batch } : {}),
+            },
+          };
     const heap = process.versions.bun ? undefined : getHeapStatistics();
     if (heap && heap.used_heap_size >= heap.heap_size_limit * 0.8) {
       memoryPressure.publish(undefined);
@@ -725,6 +737,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
                     assertCurrent: () => control.throwIfCancelled(),
                   }
                 : undefined,
+              postgres,
             )
           : { ok: true, value: await readRequest() },
       );

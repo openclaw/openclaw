@@ -17,6 +17,7 @@ import {
   assignOtelToolIdentityAttributes,
 } from "./service-genai-content.js";
 import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
+import { recordDatabaseRequest } from "./service-recorders-operations.js";
 import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 
 export function createToolAndSystemRecorders(
@@ -286,7 +287,7 @@ export function createToolAndSystemRecorders(
       });
       span.end(evt.ts);
     },
-    "diagnostic.phase.completed"(evt, metadata) {
+    "diagnostic.phase.completed"(evt, metadata, { postgres }) {
       if (
         !runtime.tracesEnabled ||
         (typeof evt.details?.intervals === "number" && evt.details.intervalsTruncated !== true)
@@ -311,6 +312,20 @@ export function createToolAndSystemRecorders(
           typeof value === "boolean" ? String(value) : value;
       }
       const endTimeMs = evt.endedAt ?? evt.ts;
+      if (
+        metadata.trusted &&
+        postgres &&
+        evt.name === "session.history.read" &&
+        evt.durationMs !== undefined
+      ) {
+        recordDatabaseRequest(
+          runtime,
+          { "openclaw.sqlite.kind": "read", "openclaw.sqlite.request_class": "history-page" },
+          evt.durationMs,
+          endTimeMs,
+          postgres,
+        );
+      }
       const traceContext = metadata.trusted
         ? runtime.internalOrTrustedTraceContext(evt, metadata)
         : undefined;
