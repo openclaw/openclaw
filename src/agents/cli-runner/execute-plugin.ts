@@ -49,6 +49,7 @@ import { createCliFailoverError as failover } from "./exit-error.js";
 import { recordCliSubmittedInput } from "./input-attribution.js";
 import * as noOutputPolicy from "./no-output-timeout-policy.js";
 import { isCliNativeToolCallable, normalizeCliToolName } from "./tool-policy.js";
+import { startCliPromptHook } from "./turn-admission.js";
 import type { PreparedCliRunContext } from "./types.js";
 import { prepareCliWorktreeCapability } from "./worktree-capability.js";
 
@@ -303,7 +304,7 @@ export async function executePluginOwnedProcess(params: {
   sessionId?: string;
   noOutputTimeoutMs: number;
   consumeStdout: (chunk: string) => void;
-  parsedTerminalCount?: () => number;
+  parsedTerminalCount?: () => number | undefined;
   onOutstandingWorkChange?: (active: boolean) => void;
   activeToolCount?: () => number;
   compactionActive?: () => boolean;
@@ -325,6 +326,7 @@ export async function executePluginOwnedProcess(params: {
     requiredGeneration?: string;
     onProcessReused?: () => void;
     onActivated?: () => void;
+    encodeArgs?: () => readonly string[];
   };
 }): Promise<RunExit> {
   const run = params.context.params;
@@ -335,6 +337,7 @@ export async function executePluginOwnedProcess(params: {
     env: params.env,
   });
   const executionArgs = [...leadingArgv, ...params.executionArgs];
+  const encodeLiveArgs = params.liveSession?.encodeArgs;
 
   const startedAt = Date.now();
   const controller = new AbortController();
@@ -491,6 +494,11 @@ export async function executePluginOwnedProcess(params: {
         await prepareCliLiveSessionStart(params.context, signal, onSlotWait, forceNewSession);
       }
       signal.throwIfAborted();
+      if (encodeLiveArgs) {
+        await startCliPromptHook(run);
+        signal.throwIfAborted();
+        executionArgs.push(...encodeLiveArgs());
+      }
       liveSession = createCliLiveSessionCapability({
         context: params.context,
         argv: [command, ...executionArgs],
@@ -523,7 +531,7 @@ export async function executePluginOwnedProcess(params: {
     if (prepare) {
       await prepare("transport");
     }
-    if (liveSession && run.onCommandStart) {
+    if (liveSession && run.onCommandStart && !encodeLiveArgs) {
       await run.onCommandStart();
       signal.throwIfAborted();
     }

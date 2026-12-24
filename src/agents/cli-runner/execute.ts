@@ -322,18 +322,19 @@ export async function executePreparedCliRun(
   const inputImages = promptContext?.forkInputImages ?? imagePayload.images ?? [];
   const useManagedClaudeLiveSession =
     acceptsCliLiveSession(context) && !params.onSuccessfulAuthBinding;
-  let encodedInput: ReturnType<NonNullable<typeof backendResolved.encodeInput>>;
-  if (
-    !useManagedClaudeLiveSession &&
-    !nodePlacement &&
-    !manualCompaction &&
-    backendResolved.encodeInput
-  ) {
-    if (params.beforePrompt) {
-      await params.beforePrompt();
-    }
-    encodedInput = backendResolved.encodeInput({ prompt, images: inputImages });
+  const encodeInput = !nodePlacement && !manualCompaction ? backendResolved.encodeInput : undefined;
+  const encodeLiveInput =
+    useManagedClaudeLiveSession &&
+    encodeInput &&
+    !(isClaudeCli && backendResolved.pluginId === "anthropic")
+      ? () => encodeInput({ prompt, images: inputImages })
+      : undefined;
+  if (!useManagedClaudeLiveSession && encodeInput && params.beforePrompt) {
+    await params.beforePrompt();
   }
+  const encodedInput = !useManagedClaudeLiveSession
+    ? encodeInput?.({ prompt, images: inputImages })
+    : undefined;
   // The node accepts only flags in argv. Even native commands like /compact
   // travel through its stdin field, regardless of the local backend's input mode.
   const { argsPrompt, stdin } = nodePlacement
@@ -601,7 +602,7 @@ export async function executePreparedCliRun(
           });
         }
       }
-      const resolveExecutionArgs = () => {
+      const resolveExecutionArgs = (inputArgs: readonly string[] = encodedInput?.args ?? []) => {
         const resolvedExecutionArgs = backendResolved.resolveExecutionArgs?.({
           config: params.config,
           agentId: params.agentId,
@@ -643,10 +644,7 @@ export async function executePreparedCliRun(
         const args = resolvedExecutionArgs ?? baseArgsWithSkills;
         return buildCliArgs({
           backend: invocationBackend,
-          baseArgs: [
-            ...(nodePlacement ? stripGatewayLocalClaudeArgs(args) : args),
-            ...(encodedInput?.args ?? []),
-          ],
+          baseArgs: [...(nodePlacement ? stripGatewayLocalClaudeArgs(args) : args), ...inputArgs],
           modelId: context.normalizedModel,
           sessionId: resolvedSessionId,
           systemPrompt: localProcess ? systemPromptArg : undefined,
@@ -708,6 +706,7 @@ export async function executePreparedCliRun(
         executionArgv0,
         executionLeadingArgv,
         resolveExecutionArgs,
+        encodeLiveInput,
         env,
         prompt,
         images: inputImages,

@@ -91,7 +91,10 @@ export async function executeCliProcess(params: {
   executionCommand: string;
   executionArgv0?: string;
   executionLeadingArgv: readonly string[];
-  resolveExecutionArgs: () => string[];
+  resolveExecutionArgs: (inputArgs?: readonly string[]) => string[];
+  encodeLiveInput?: () =>
+    | { args: readonly string[]; output?: CliBackendConfig["output"] }
+    | undefined;
   env: Record<string, string>;
   prompt: string;
   images: readonly CliBackendInputImage[];
@@ -167,7 +170,8 @@ export async function executeCliProcess(params: {
       rawError: output.errorText,
     });
   };
-  const hasJsonlOutput = params.outputMode === "jsonl";
+  let outputMode = params.outputMode;
+  const hasJsonlOutput = outputMode === "jsonl" || Boolean(params.encodeLiveInput);
   const webSearch = runParams.onWebSearchResults;
   let searchCalls = 0;
   let searchReceipts = 0;
@@ -256,7 +260,7 @@ export async function executeCliProcess(params: {
   const compactionValidator = hasJsonlOutput
     ? manualCompaction?.createJsonlValidator?.()
     : undefined;
-  const streamingParser = hasJsonlOutput
+  let streamingParser = hasJsonlOutput
     ? createCliJsonlStreamingParser({
         backend: params.backend,
         providerId: context.backendResolved.id,
@@ -474,7 +478,7 @@ export async function executeCliProcess(params: {
         backend: params.backend,
         providerId: context.backendResolved.id,
       })
-        ? streamingParser?.getTerminalResultCount
+        ? () => streamingParser?.getTerminalResultCount()
         : undefined;
       result = await executePluginOwnedProcess({
         context,
@@ -488,7 +492,9 @@ export async function executeCliProcess(params: {
         },
         executionCommand: params.executionCommand,
         executionArgv0: params.executionArgv0,
-        executionArgs: [...params.executionLeadingArgv, ...params.resolveExecutionArgs()],
+        executionArgs: params.encodeLiveInput
+          ? params.executionLeadingArgv
+          : [...params.executionLeadingArgv, ...params.resolveExecutionArgs()],
         env: params.env,
         prompt: params.prompt,
         images: params.images,
@@ -543,6 +549,16 @@ export async function executeCliProcess(params: {
         ...(params.useManagedClaudeLiveSession
           ? {
               liveSession: {
+                encodeArgs: params.encodeLiveInput
+                  ? () => {
+                      const encoded = params.encodeLiveInput?.();
+                      outputMode = encoded?.output ?? outputMode;
+                      if (outputMode !== "jsonl") {
+                        streamingParser = undefined;
+                      }
+                      return params.resolveExecutionArgs(encoded?.args);
+                    }
+                  : undefined,
                 requiredGeneration: requiredLiveGeneration,
                 onActivated: signalSpawn,
                 onProcessReused: () => {
@@ -711,12 +727,12 @@ export async function executeCliProcess(params: {
       raw: readStdout(),
       backend: params.backend,
       providerId: context.backendResolved.id,
-      outputMode: params.outputMode,
+      outputMode,
       fallbackSessionId: params.resolvedSessionId,
     });
   const parsedStructuredOutput =
     streamedJsonlOutput ??
-    (params.outputMode === "json" && stdoutCapture.truncatedBytes === 0 ? parseOutput() : null);
+    (outputMode === "json" && stdoutCapture.truncatedBytes === 0 ? parseOutput() : null);
   const withRejectedUsage = (error: FailoverError) =>
     result.reason === "exit" &&
     result.exitCode !== 0 &&

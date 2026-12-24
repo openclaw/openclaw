@@ -1188,6 +1188,53 @@ describe("runCliAgent spawn path", () => {
     },
   );
 
+  it("preserves SDK live encoder arguments and output after slot admission", async ({
+    onTestFinished,
+  }) => {
+    const { waiting, handles } = await occupyLiveSlots(onTestFinished);
+    const prompt = "Inspect the image";
+    const images = [{ type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" }];
+    const context = buildPreparedCliRunContext({ prompt, timeoutMs: 10_000 });
+    context.preparedBackend.backend.command = resolveTestNodeExecPath();
+    context.preparedBackend.backend.liveSession = "claude-stdio";
+    context.backendResolved.pluginId = "fixture-sdk";
+    const exposed = vi.fn(async () => {});
+    const started = vi.fn(async () => {});
+    context.params.beforePrompt = exposed;
+    context.params.onCommandStart = started;
+    const encode = vi.fn(() => ({
+      stdin: "encoded",
+      args: ["--image-input"],
+      output: "text" as const,
+    }));
+    context.backendResolved.encodeInput = encode;
+    const submitted = vi.fn();
+    const record = { type: "result", subtype: "success", result: "ok", is_error: false };
+    context.executionTarget = {
+      kind: "plugin",
+      async *execute(request) {
+        submitted(request.args, request.images);
+        yield record;
+      },
+    };
+    const pending = executePreparedCliRun(context, undefined, { promptImages: images });
+    await awaitGateBeforeSettlement(waiting.promise, pending, "encoder did not wait for a slot");
+    expect(encode).not.toHaveBeenCalled();
+    expect(exposed).not.toHaveBeenCalled();
+    expect(started).not.toHaveBeenCalled();
+    expectDefined(handles.shift(), "occupied handle").close("abort");
+    const result = await pending;
+    expect(encode).toHaveBeenCalledExactlyOnceWith({ prompt, images });
+    expect(exposed).toHaveBeenCalledBefore(encode);
+    expect(started).toHaveBeenCalledOnce();
+    expect(started).toHaveBeenCalledBefore(encode);
+    expect(submitted).toHaveBeenCalledExactlyOnceWith(
+      expect.arrayContaining(["--image-input"]),
+      images,
+    );
+    expect(result.text).toBe(JSON.stringify(record));
+  });
+
   it("keeps a queued turn's skill values out of another CLI child", async ({ onTestFinished }) => {
     const key = "CLI_FIXTURE_DISPLAY_MODE";
     vi.stubEnv(key, undefined);
