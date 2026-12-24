@@ -22,6 +22,7 @@ import {
   appendTranscriptMessage as appendMessage,
   appendTranscriptMessageSync as appendMessageSync,
   deleteSessionEntryLifecycle,
+  loadExactSessionEntry,
   loadTranscriptEvents,
   readActiveTranscriptEntryAnchor as readActiveAnchor,
   readSessionSubmittedInput,
@@ -49,6 +50,7 @@ import {
   replaceTranscriptEvents,
 } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
+import { captureSessionQueuedInputsForRestart } from "./session-pending-input-history.js";
 import { readSessionPendingInputReceiptsInWorker as listSessionPendingInputReceipts } from "./session-pending-input-receipts.js";
 import { dismissRetiredSessionPendingInputs } from "./session-pending-input-withdrawal.js";
 import {
@@ -156,7 +158,6 @@ const createRelocation = (receipt: SessionPendingInputReceipt) => {
 
 beforeEach(async () => {
   setRuntimeConfigSnapshot({ session: { store: fixture.storePath() } });
-  // Raw custody/savepoint fixtures need their native handle before worker writes start.
   database();
   await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1 });
 });
@@ -302,7 +303,6 @@ it.each([
     const transcript = await readTranscript();
     const prepare = vi.fn((input: PersistedUserTurnMessage) => input);
     const execute = vi.fn();
-    // v2026.9.2 compares the unprefixed hash before consumed-receipt handling.
     await expect(stage(runId, { prepareMessageAfterIdempotencyCheck: prepare })).rejects.toThrow(
       "idempotency key conflicts",
     );
@@ -350,6 +350,41 @@ it("rolls transcript promotion and custody consumption back together", async () 
   custodyFault.disable();
   expect(await promote(receipt)).toMatchObject(appendResult(receipt.inputId));
   expect(await readPending(receipt.inputId)).toBeUndefined();
+});
+
+it("commits helper recovery with the transcript before the caller publishes lifecycle", async () => {
+  const runId = "announce:requester-settle:child-result";
+  const recoverySource = {
+    kind: "channel-owner",
+    sender: { channelId: "telegram", accountId: "test", senderId: "1001" },
+  } as const;
+  await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1, activeWriterRunId: runId });
+  const receipt = await stage(runId, {
+    message: {
+      ...message(runId, "Helper result"),
+      provenance: { kind: "inter_session", sourceTool: "subagent_settle" },
+    },
+    recoverySource,
+    trackCompletion: true,
+  });
+  const readEntry = () => loadExactSessionEntry(scope())?.entry;
+  const before = readEntry();
+  expect(before?.lifecycleRunId).toBeUndefined();
+  expect(before?.resumeAfterRestart).toBeUndefined();
+
+  custodyFault.enable();
+  await expect(promote(receipt)).rejects.toThrow("consume failed");
+  expect(readEntry()).toEqual(before);
+  expect((await readPending(receipt.inputId))?.state).toBe("queued");
+
+  custodyFault.disable();
+  expect(await promote(receipt)).toMatchObject(appendResult(receipt.inputId));
+  await closeOpenClawAgentDatabasesAsync();
+  expect(readEntry()).toMatchObject({
+    lifecycleRunId: runId,
+    resumeAfterRestart: { sourceRunId: runId, admittedSource: recoverySource },
+  });
+  expect(await submitted(`${runId}:user`)).toEqual(receipt.message);
 });
 
 it("lets a channel redelivery reopen its own cancelled attempt under a fresh run", async () => {
@@ -728,6 +763,23 @@ it("binds lazy recorder collection to approved sources and reports consumed sour
   }
 });
 
+it.each(["reset", "failed"] as const)(
+  "settles a preserved shutdown input after %s",
+  async (cause) => {
+    const receipt = await stage("preserved-input");
+    const captured = await captureSessionQueuedInputsForRestart(scope(), [scope()]);
+    expect(captured.queuedInputIds).toEqual([receipt.inputId]);
+    captured.preserve();
+    receipt.finish(cause === "reset" ? "cancelled" : "interrupted", cause);
+    await receipt.settled?.();
+    await closeOpenClawAgentDatabasesAsync();
+    closeOpenClawAgentDatabasesForTest();
+    expect(await readPending(receipt.inputId)).toMatchObject(
+      cause === "reset" ? { state: "cancelled", endCause: "reset" } : { state: "queued" },
+    );
+  },
+);
+
 it.each(["cancelled", "interrupted"] as const)(
   "preserves %s input without permitting the old run to execute",
   async (disposition) => {
@@ -813,6 +865,19 @@ it("fences authority loss after an await without overriding the owner's terminal
   expect(database().db.prepare("SELECT state FROM session_pending_inputs").get()).toEqual({
     state: "cancelled",
   });
+});
+
+it("keeps a restart-preserved input queued when its live owner retires", async () => {
+  const receipt = await stage("restart-preserved");
+  const captured = await captureSessionQueuedInputsForRestart(scope(), [scope()]);
+  expect(captured.queuedInputIds).toEqual([receipt.inputId]);
+  captured.preserve();
+  rotateAgentEventLifecycleGeneration();
+  await receipt.settled?.();
+  await closeOpenClawAgentDatabasesAsync();
+  closeOpenClawAgentDatabasesForTest();
+  expect(() => receipt.run(() => {})).toThrow(SessionPendingInputCustodyError);
+  expect(await readPending(receipt.inputId)).toMatchObject({ state: "queued" });
 });
 
 it.each(["receipt-entry", "persistence-only"] as const)(

@@ -1,0 +1,22 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: openai-azure-realtime-conversation
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/2e7b00f97adbd61f58c456e5411cc8e0c6872725/extensions/openai/realtime-voice-session-policy.ts#L436
+      revision: 2e7b00f97adbd61f58c456e5411cc8e0c6872725
+    - uri: https://github.com/openclaw/openclaw/blob/2e7b00f97adbd61f58c456e5411cc8e0c6872725/extensions/openai/realtime-voice-protocol.ts#L168
+      revision: 2e7b00f97adbd61f58c456e5411cc8e0c6872725
+extends: openclaw/base
+appliesTo:
+  providers: [openai]
+  runtimes: [embedded]
+  tasks: [realtime]
+  classes: ["openclaw:openai-azure-realtime-conversation"]
+spec:
+  common:
+    behavior:
+      realtime:
+        mode: conversation
+        inputTranscriptionModel: whisper-1

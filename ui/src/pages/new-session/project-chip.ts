@@ -9,13 +9,19 @@ import { pathDisplayName } from "../../lib/path-display.ts";
 
 registerNewSessionSetupEnglish();
 
-/** Detects pasted clone URLs; the Gateway remains authoritative for host validation. */
 export function projectCloneInput(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed || trimmed.startsWith("-") || /\s/u.test(trimmed)) {
     return null;
   }
   return /^(?:https:\/\/|ssh:\/\/git@|git@[^:]+:)/iu.test(trimmed) ? trimmed : null;
+}
+
+export function remoteFolderPath(
+  place: { deviceFolder?: { path: string }; folder: string; terminalOnNode: boolean },
+  nativeTerminal: boolean,
+): string | undefined {
+  return nativeTerminal && place.terminalOnNode ? place.folder : place.deviceFolder?.path;
 }
 
 export type DraftRemoteProject = Readonly<{
@@ -41,7 +47,6 @@ export function resolveProjectChip(params: {
   const folder = params.folder.trim();
   const selectedProject = params.selectedProject;
   const normalizedQuery = foldSearchCase(params.projectQuery.trim()).normalize("NFC");
-  // Recent holds five rows; the workspace row takes one when present.
   const recentLimit = params.workspace ? 4 : 5;
   return {
     label: params.freshWorkspace

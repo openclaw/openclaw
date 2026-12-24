@@ -20,7 +20,10 @@ import type {
 import { resolveCommandConfigWithSecrets } from "../../cli/command-config-resolution.js";
 import { formatCliCommand } from "../../cli/command-format.js";
 import { getChannelsCommandSecretTargetIds } from "../../cli/command-secret-targets.js";
-import { formatUnknownChannelMessage } from "../../cli/error-format.js";
+import {
+  formatChannelPluginNotInstalledMessage,
+  formatUnknownChannelMessage,
+} from "../../cli/error-format.js";
 import { ExpectedCliError } from "../../cli/expected-cli-error.js";
 import { parseTimeoutMsWithFallback } from "../../cli/parse-timeout.js";
 import { getCliPluginInvocationResources } from "../../cli/runtime-cleanup-scope.js";
@@ -41,7 +44,6 @@ import { formatChannelAccountLabel } from "./shared.js";
 
 const CHANNEL_CAPABILITIES_TIMEOUT_MAX_MS = 30_000;
 
-// These CLI waits need a referenced deadline so stalled plugins still produce a report.
 async function runChannelCapabilitiesCheck<T>(params: {
   timeoutMs: number;
   callback: object;
@@ -50,8 +52,6 @@ async function runChannelCapabilitiesCheck<T>(params: {
 }): Promise<T> {
   try {
     const deadline = performance.now() + params.timeoutMs;
-    // Only the terminal CLI applies inspection custody. Gateway/programmatic
-    // callers keep their original policy for joining live plugin calls.
     const instance = getCliPluginInvocationResources() && getPluginValueInstance(params.callback);
     const run = async (expire?: () => void) => {
       const result = await awaitWithinDeadline(
@@ -140,7 +140,6 @@ async function resolveCapabilitiesRuntimeConfig(config: OpenClawConfig, runtime:
   ).effectiveConfig;
 }
 
-/** Print or serialize configured channel capabilities, actions, and optional health probe details. */
 export async function channelsCapabilitiesCommand(
   opts: {
     agent?: string;
@@ -185,7 +184,12 @@ export async function channelsCapabilitiesCommand(
       agentId: opts.agent,
       rawChannel,
       allowInstall: true,
+      json: opts.json === true,
     });
+    if (resolved.catalogEntry && !resolved.plugin) {
+      const message = formatChannelPluginNotInstalledMessage({ id: resolved.catalogEntry.id });
+      throw new ExpectedCliError({ message, humanOutput: danger(message), machineOutput: message });
+    }
     if (resolved.configChanged) {
       await persistChannelPluginConfig({
         cfg: resolved.cfg,
@@ -194,7 +198,6 @@ export async function channelsCapabilitiesCommand(
         writeOptions: writeSnapshot?.writeOptions,
         runtime,
       });
-      // The writer refreshes the prepared view used by probes after installation.
       cfg = await resolveCapabilitiesRuntimeConfig(
         await captureRuntimeConfigAsyncReader()(),
         runtime,

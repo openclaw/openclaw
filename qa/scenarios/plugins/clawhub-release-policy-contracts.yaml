@@ -20,7 +20,7 @@ scenario:
   docsRefs:
     - docs/plugins/building-plugins.md
     - docs/plugins/community.md
-    - docs/help/testing-updates-plugins.md
+    - contributing/help/testing-updates-plugins.md
   codeRefs:
     - scripts/plugin-clawhub-release-check.ts
     - scripts/plugin-npm-release-check.ts

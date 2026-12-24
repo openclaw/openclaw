@@ -4,14 +4,13 @@ import { registerChatWelcomeEnglish } from "./en-chat-welcome.ts";
 import { registerSessionOrganizationSharedEnglish } from "./en-session-organization-shared.ts";
 import { en } from "./en.ts";
 
-// Discovery copy loads with the palette, not the shell or Sessions page.
 const enCommandPalette = {
   commandPalette: {
     newSessionSettings: "New session settings",
     rememberSettings: "Remember settings for {shortcut}",
     rememberSettingsNoShortcut: "Remember these settings",
-    rememberUnavailable: "Reconnect to remember settings.",
-    settingsSaveFailed: "Couldn’t save settings. Try again.",
+    rememberUnavailable: "Remembering these settings is unavailable right now.",
+    settingsSaveFailed: "OpenClaw couldn’t confirm your new session settings were saved.",
   },
   palette: {
     placeholder: en.palette.placeholder,
@@ -25,23 +24,24 @@ const enCommandPalette = {
     startSessionBackground: "Start new session in background",
     sessionStarted: "Session started",
     sessionCreated: "Session created",
-    sessionCreatedWithError: "Session created, but couldn't start: {error}",
+    sessionCreatedWithError: "OpenClaw created the session but couldn’t finish starting it.",
     startFailed: "Couldn’t start the session. Try again. {error}",
     tryAgain: "Try again",
     promptRequired: "Write a prompt to start a session.",
     attachmentPrompt: en.palette.attachmentPrompt,
-    searchingSessions: "Searching sessions…",
-    searchingCommands: "Searching commands…",
     archived: "Archived",
     filterLabel: "Filter search results",
     filters: { all: "All", sessions: "Sessions", messages: "Messages" },
-    searchFailed: "Couldn’t search sessions. Try again.",
-    searchOffline: "Reconnect to search sessions.",
-    modelSearchFailed: "Couldn’t search models. Change your search to try again.",
+    searchFailed: "OpenClaw couldn’t finish the search. Edit your search to try again.",
+    searchOffline: "Session search is unavailable without a Gateway connection.",
+    modelSearchFailed: "OpenClaw couldn’t load the model list. Edit your search to try again.",
     skillSearchFailed: "Couldn’t search skills. Change your search to try again.",
     pluginSearchFailed: "Couldn’t search plugins. Change your search to try again.",
-    searchPartial: "Couldn’t search messages. Showing session titles and details.",
-    searchIndexing: "Results may be incomplete. Search again shortly.",
+    searchPartial:
+      "OpenClaw couldn’t search messages. You can still search session titles and details.",
+    searchMore: "More matches may exist. Refine your search.",
+    searchNoneRecent:
+      "No matching messages in recent history. Add a distinctive word to search older messages.",
     categories: {
       search: "Search",
       navigation: en.palette.categories.navigation,
@@ -92,7 +92,7 @@ const enCommandPalette = {
       keyboardShortcuts: "Show keyboard shortcuts",
       toggleSidebar: "Toggle sidebar",
       debugOverlay: "Toggle debug overlay",
-      appearanceSettings: "Open appearance settings",
+      appearanceSettings: "Open settings",
       startNewSession: "Start new session (from the new-session page)",
       startNewSessionBackground: "Start new session in background (from the new-session page)",
       closeDialog: "Close dialog or exit settings",

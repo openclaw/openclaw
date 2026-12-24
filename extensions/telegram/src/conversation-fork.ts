@@ -4,12 +4,12 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { getSessionBindingService } from "openclaw/plugin-sdk/session-binding-runtime";
 import { listTelegramAccountIds, mergeTelegramAccountConfig } from "./accounts.js";
+import { markdownCodeFence } from "./markdown-fence.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
 import { parseTelegramTopicConversation } from "./topic-conversation.js";
 
 type PrepareFork = NonNullable<NonNullable<ChannelPlugin["conversationBindings"]>["prepareFork"]>;
 
-/** Topic links do not grant membership in the source supergroup. */
 function topicUrl(chatId: string, topicId: number): string | undefined {
   const internalId = /^-100([1-9]\d*)$/.exec(chatId)?.[1];
   return internalId ? "https://t.me/c/" + internalId + "/" + topicId : undefined;
@@ -66,9 +66,7 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
     ok: true,
     assertCurrent,
     formatRecap: (text) => {
-      // A longer fence keeps copied Markdown, mentions, links, and image syntax inside native code.
-      const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
-      const fence = "`".repeat(Math.max(3, longest + 1));
+      const fence = markdownCodeFence(text);
       return {
         text: [fence, text, fence].join("\n"),
         channelData: { telegram: { linkPreview: false } },
@@ -103,7 +101,6 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
         });
         return { binding, url };
       } catch (error) {
-        // Retain the observed native identity when persistence fails; never create another topic here.
         throw new Error(
           "Telegram topic " +
             (url ?? conversationId) +

@@ -1,9 +1,5 @@
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.types.js";
-import type {
-  SessionTranscriptTurnMutation,
-  SessionTranscriptTurnMutationResult,
-} from "../config/sessions/goals-operations.types.js";
 import type { SessionInputLifecycleAdmission } from "../config/sessions/session-input-lifecycle.js";
 import type { SessionMessageRewriteResult } from "../config/sessions/session-message-rewrite.types.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
@@ -21,7 +17,6 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PersistedUserTurnMessage, UserTurnInput } from "./user-turn-input.types.js";
 
-/** Native transcript identity of one accepted input, not an authority or replacement message. */
 export type NativeSteerInputIdentity = Readonly<{
   importedFrom: string;
   externalId: string;
@@ -66,12 +61,10 @@ export type UserTurnTranscriptTarget = {
 export type UserTurnTranscriptAdmissionReceipt = TranscriptTurnAdmission;
 
 export type UserTurnOriginalInputCommit = Readonly<{
-  /** Committed source bytes; collected inputs retain each original source message. */
   message: PersistedUserTurnMessage;
   anchor: TranscriptEntryAnchor;
 }>;
 
-/** Native producer facts for the current host-admitted prompt; never a message replacement. */
 export type UserTurnTranscriptAnnotation = Readonly<{
   mirrorIdentity: string;
   upstreamUserText: string;
@@ -80,8 +73,6 @@ export type UserTurnTranscriptAnnotation = Readonly<{
 }>;
 
 export type UserTurnTranscriptPersistResult = {
-  sessionTurnMutationResult?: SessionTranscriptTurnMutationResult;
-  /** True only when this call inserted the transcript message. */
   appended?: boolean;
   sessionFile: string;
   sessionEntry: SessionEntry | undefined;
@@ -94,12 +85,16 @@ export type UserTurnTranscriptTargetResolver =
   | UserTurnTranscriptTarget
   | (() => UserTurnTranscriptTarget | undefined | Promise<UserTurnTranscriptTarget | undefined>);
 
+export type UserTurnCommittedEntry = {
+  entryId: string;
+  target: Pick<TranscriptEntryAnchor, "agentId" | "sessionId" | "sessionKey" | "storePath">;
+};
+
 export type PersistUserTurnTranscriptParams = UserTurnTranscriptTarget & {
   prepareMentionInvitation?: (
     message: PersistedUserTurnMessage,
   ) => PreparedSessionMentionInvitation | undefined;
   beforeFreshMessageCommit?: SessionSourceAssertion;
-  sessionTurnMutation?: SessionTranscriptTurnMutation;
   input?: UserTurnInput;
   message?: PersistedUserTurnMessage;
   logicalTurnId?: string;
@@ -112,21 +107,15 @@ export type PersistUserTurnTranscriptParams = UserTurnTranscriptTarget & {
 type UserTurnInputResolver = () => UserTurnInput | undefined | Promise<UserTurnInput | undefined>;
 
 export type CreateUserTurnTranscriptRecorderParams = {
-  /** The channel dispatch accepted this input before constructing its recorder. */
   inputAlreadyAccepted?: boolean;
   prepareMentionInvitation?: (
     message: PersistedUserTurnMessage,
   ) => PreparedSessionMentionInvitation | undefined;
-  /** Authenticated input identity independent of prepared media paths. */
   pendingInputRequestFingerprint?: string;
-  /** Durable channel source turns may reopen their own cancelled, unconsumed attempt. */
   reclaimCancelledSourceTurn?: boolean;
   trackInputCompletion?: boolean;
-  /** Trusted settle replay candidates; storage must match the complete original request hash. */
   pendingInputReplaySourceSessionKeys?: readonly string[];
-  /** Exact admitted source recorders consumed by this collected transcript message. */
   pendingInputSources?: readonly UserTurnTranscriptRecorder[];
-  sessionTurnMutation?: SessionTranscriptTurnMutation;
   input?: UserTurnInput;
   message?: PersistedUserTurnMessage;
   resolveInput?: UserTurnInputResolver;
@@ -134,13 +123,10 @@ export type CreateUserTurnTranscriptRecorderParams = {
   updateMode?: UserTurnTranscriptUpdateMode;
   beforeMessageWrite?: UserTurnBeforeMessageWrite;
   errorContext?: string;
-  /** Revalidate the original input at fresh commit, not at ACK or preparation. */
   assertOriginalInputCommit?: SessionSourceAssertion;
   onPersistenceError?: (error: unknown) => void;
   onMessagePersisted?: (message: PersistedUserTurnMessage) => void | Promise<void>;
-  /** First foreground submission, after the input and runtime-context persistence settle. */
   onInputSubmitted?: () => void | Promise<void>;
-  /** Fresh original input only, after durable append and before transcript publication. */
   onOriginalInputCommitted?: (commit: UserTurnOriginalInputCommit) => void;
   expectedSessionState?: SessionTranscriptTurnExpectedState;
   sessionLifecyclePatch?: SessionTranscriptTurnLifecyclePatch;
@@ -149,7 +135,6 @@ export type CreateUserTurnTranscriptRecorderParams = {
 type UserTurnPersistenceOptions = {
   target?: UserTurnTranscriptTargetResolver;
   sessionLifecyclePatch?: SessionTranscriptTurnLifecyclePatch;
-  /** Pin admitted storage without replacing the recorder's target resolver or metadata. */
   storageTarget?: Readonly<
     Pick<UserTurnTranscriptTarget, "agentId" | "sessionKey" | "sessionId"> & { storePath: string }
   >;
@@ -162,19 +147,37 @@ export type PreparedModelPromptProjection = {
   onCommitted: (result: SessionMessageRewriteResult | null) => Promise<PersistedUserTurnMessage>;
 };
 
+export type VoiceTranscriptRedelivery = {
+  transcript: string;
+  restore: (original: string) => void;
+};
+
 export type UserTurnTranscriptRecorder = {
   readonly message: PersistedUserTurnMessage | undefined;
-  /** Records observed audio authorization failures against their original attachment references. */
   recordAudioApiKeyFailures?: (
     failures: readonly { reference: string; provider: string }[],
   ) => Promise<void>;
   resolveMessage: () => Promise<PersistedUserTurnMessage | undefined>;
-  /** Committed or delivered input, accepted pending custody, and blocked notices are exempt. */
   assertOriginalInputCommit?: SessionSourceAssertion;
-  /** Durable input custody leaves the active transcript unchanged until execution owns it. */
+  prepareQueuedMessage?: (
+    signal: AbortSignal,
+    batchStartedAt?: number,
+  ) => Promise<
+    | {
+        edited?: { prompt: string; transcriptPrompt?: string; summaryLine: string };
+        finish: (accepted: boolean) => void;
+      }
+    | undefined
+  >;
   stageApproved?: (options: {
     runId: string;
+    voiceRedelivery?: VoiceTranscriptRedelivery;
     recoverySource?: import("../gateway/operator-run-recovery-source.codec.js").QueuedOperatorRecoverySource;
+    scriptWakeOrigin?: import("../auto-reply/reply/session-event-contract.js").ScriptWakeOrigin;
+    recoverQueuedInput?: Pick<
+      import("../config/sessions/session-pending-input.types.js").SessionPendingInputRow,
+      "input_id" | "request_hash" | "message_json"
+    >;
     retryCancelled?: boolean;
     storageTarget?: UserTurnPersistenceOptions["storageTarget"];
     lifecycleAdmission?: SessionInputLifecycleAdmission;
@@ -199,41 +202,33 @@ export type UserTurnTranscriptRecorder = {
     disposition: "cancelled" | "interrupted",
     endCause: SessionPendingInputEndCause,
   ) => void;
-  /** Drop process custody after consumption without inventing a terminal cause. */
   releasePendingInput?: () => void;
-  /** Drop live custody on a transient outage while retaining the queued durable input. */
   relinquishPendingInput?: () => void;
-  /** Join accepted completion and disposition writes before releasing the turn's admission. */
   waitForPendingInputSettlement?: () => Promise<void>;
-  /** Replaces generated current-turn text before runtime persistence/provider submission. */
   replaceTextBeforePersistence?: (text: string) => void;
-  /** Confirms exact-run steering provenance after transcript commitment is proven. */
   confirmSteerTargetRunIdForPersistence?: (
     targetRunId: string,
     nativeInputIdentity?: NativeSteerInputIdentity,
   ) => Promise<void>;
   getPersistedMessage?: () => PersistedUserTurnMessage | undefined;
-  /** Freeze model-facing text on the canonical user record before its first provider dispatch. */
   captureModelPromptProjection?: (
     text: string,
     assertCurrent: () => void,
   ) => Promise<PersistedUserTurnMessage>;
-  /** Prepare a projection for the carrier's actor commit without publishing it early. */
   prepareModelPromptProjection?: (
     text: string,
     assertCurrent: () => void,
   ) => Promise<PreparedModelPromptProjection | undefined>;
   getAdmissionReceipt: () => UserTurnTranscriptAdmissionReceipt | undefined;
-  /** Persistence and `waitForRuntimePersistence` settle the handler's write and reject on its failure. */
   setAdmissionHandler?: (
     handler: (admission: UserTurnTranscriptAdmissionReceipt) => void | Promise<void>,
   ) => void;
-  markSentToProvider?: () => void;
+  markSentToProvider?: (assertCurrent?: () => void) => void;
   markRuntimePersistencePending: (pending: Promise<void>) => void;
   markRuntimePersisted: (
     message?: PersistedUserTurnMessage,
     anchor?: TranscriptEntryAnchor | UserTurnTranscriptAdmissionReceipt,
-    persistence?: { appended: boolean },
+    persistence?: { appended: boolean; committed?: UserTurnCommittedEntry },
   ) => void;
   markBlocked: () => void;
   hasPersisted: () => boolean;
@@ -245,11 +240,9 @@ export type UserTurnTranscriptRecorder = {
       expectedSessionId?: string;
       expectedSessionState?: SessionTranscriptTurnExpectedState;
       beforeFreshMessageCommit?: SessionSourceAssertion;
-      /** Allow a later explicit persistence attempt when this attempt appends nothing. */
       retryIfUnpersisted?: boolean;
     },
   ) => Promise<UserTurnTranscriptPersistResult | undefined>;
-  /** Save input deferred to a model gate when a plugin answers without running the model. */
   persistHandledReply?: () => Promise<UserTurnTranscriptPersistResult | undefined>;
   persistBlocked: (
     message: PersistedUserTurnMessage,

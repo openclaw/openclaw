@@ -136,9 +136,7 @@ export function runServiceChildWindowsJobAnchor(): void {
     } catch (error) {
       try {
         closeNativeHandles();
-      } catch {
-        // Preserve the original delivery/close failure while KILL_ON_JOB_CLOSE still owns cleanup.
-      }
+      } catch {}
       cleanupFinished.reject(error);
       finishAnchor(1);
     }
@@ -156,7 +154,6 @@ export function runServiceChildWindowsJobAnchor(): void {
       }
       closeNativeHandles();
     } catch {
-      // An owner failure never receives a closing receipt or claims unobserved extinction.
     } finally {
       cleanupFinished.reject(error);
       finishAnchor(1);
@@ -236,7 +233,6 @@ export function runServiceChildWindowsJobAnchor(): void {
     let advanced = false;
     try {
       advanced = (await observeRoot()) || advanced;
-      // The admitted root itself proves the Job is nonempty until its exact HANDLE signals.
       advanced = (rootObserved && observeJob()) || advanced;
       for (let round = 0; round < OUTPUT_ROUNDS_PER_TURN; round += 1) {
         let outputAdvanced = false;
@@ -289,7 +285,6 @@ export function runServiceChildWindowsJobAnchor(): void {
       lifecycleTimer = undefined;
       void runLifecycle();
     }, IDLE_OBSERVATION_MS);
-    // A disconnected IPC channel cannot retain Node; cleanup must retain its exact Job owner.
     if (state === "active" && process.connected) {
       lifecycleTimer.unref();
     }
@@ -347,12 +342,10 @@ export function runServiceChildWindowsJobAnchor(): void {
       }
       const shell =
         resolveEnvironmentValue(next.env, "COMSPEC", "win32") || getWindowsCmdExePath(next.env);
-      // Admission and the inherited-handle allowlist are atomic inside the native owner.
       child = job.spawn({
         executable: shell,
         commandLine: `"${shell}" /d /s /c "${next.windowsShellCommand}"`,
         cwd: next.cwd,
-        // ARM64 cmd.exe needs SystemRoot even when the command replaces its environment.
         env:
           next.env === undefined
             ? undefined
@@ -372,7 +365,6 @@ export function runServiceChildWindowsJobAnchor(): void {
 
       state = "active";
       const readyDelivery = send({ type: "ready", commandPid, anchorPid: process.pid });
-      // Queue ready before polling so an instantly exiting command cannot overtake admission.
       scheduleLifecycle(true);
       await readyDelivery;
     } catch (error) {
@@ -404,7 +396,6 @@ export function runServiceChildWindowsJobAnchor(): void {
   });
   process.once("SIGTERM", () => void requestCleanup("parent-lost"));
   process.once("SIGINT", () => void requestCleanup("parent-lost"));
-  // The version-matched spawning host is the only writer on this private IPC channel.
   process.on("message", (message: ServiceChildStart | ServiceChildControlMessage) => {
     if (
       (message.type === "start" || message.type === "prepare") &&

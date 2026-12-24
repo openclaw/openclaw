@@ -66,8 +66,10 @@ struct ChatPickerAttachmentFocus: ViewModifier {
 struct ChatComposerAddSheet: View {
     @Bindable var viewModel: OpenClawChatViewModel
     let isAttachmentInputEnabled: Bool
+    let onCloseButton: () -> Void
     let onAttachPhotos: ([PHAsset]) -> Void
     let onClose: (ChatComposerAddFollowUp?) -> Void
+    let onBranchSwitch: () -> Void
 
     enum Route: Hashable {
         case skills
@@ -238,7 +240,7 @@ struct ChatComposerAddSheet: View {
                     }
                 }
                 if Self.showsCloseButton(for: self.path) {
-                    OpenClawSheetCloseItem(identifier: "chat-composer-add-close") { self.onClose(nil) }
+                    OpenClawSheetCloseItem(identifier: "chat-composer-add-close", action: self.onCloseButton)
                 }
             }
             .navigationDestination(for: Route.self) { route in
@@ -263,7 +265,10 @@ struct ChatComposerAddSheet: View {
                         caps: caps,
                         name: name)
                 case .branches:
-                    ChatComposerBranchesPage(viewModel: self.viewModel, onClose: { self.onClose(nil) })
+                    ChatComposerBranchesPage(
+                        viewModel: self.viewModel,
+                        onClose: { self.onClose(nil) },
+                        onBranchSwitch: self.onBranchSwitch)
                 }
             }
         }
@@ -608,7 +613,7 @@ private struct ChatComposerPhotoRow: View {
         }
     }
 
-    private static let tileShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    private static let tileShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
 
     private static func photoLabel(_ asset: PHAsset) -> Text {
         if asset.mediaType == .video {
@@ -717,7 +722,6 @@ private struct ChatComposerSkillsPage: View {
 
     @State private var query = ""
     @State private var isSearching = false
-    @State private var expandedOffSkill: String?
     /// The off skill being turned on; its button shows a spinner in the same box until the change settles.
     @State private var turningOn: String?
     @ScaledMetric(relativeTo: .body) private var searchClearance: CGFloat = 64
@@ -765,70 +769,95 @@ private struct ChatComposerSkillsPage: View {
         }
     }
 
-    @ViewBuilder
     private func skillRow(_ skill: OpenClawChatComposerSkill, blocked: Bool) -> some View {
-        let isOn = self.caps.isOn(ChatComposerCapabilityFacts.skill(skill.key))
-        let invocation = self.viewModel.composerSkillInvocation(skill)
-        let expanded = !isOn && self.expandedOffSkill == skill.key
-        VStack(alignment: .leading, spacing: 10) {
-            Button {
-                if isOn {
+        Group {
+            if self.caps.isOn(ChatComposerCapabilityFacts.skill(skill.key)) {
+                Button {
                     self.viewModel.insertComposerSkill(skill)
                     self.onUsed()
-                } else {
-                    self.expandedOffSkill = expanded ? nil : skill.key
+                } label: {
+                    self.skillText(skill, detail: skill.description, isOn: true)
+                        .contentShape(Rectangle())
                 }
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: invocation)
-                        .font(OpenClawChatTypography.settingsBody)
-                        .foregroundStyle(isOn ? Color.primary : Color.secondary)
-                    let detail = expanded ? String(localized: "Off for this chat") : skill.description
-                    if !detail.isEmpty {
-                        Text(verbatim: detail)
-                            .font(OpenClawChatTypography.settingsFootnote)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(expanded ? nil : 2)
+                .buttonStyle(.plain)
+                .disabled(blocked)
+                .accessibilityHint(blocked ? Text("Remove attachments to use a skill.") : Text(verbatim: ""))
+                .accessibilityIdentifier("chat-composer-skill-\(skill.key)")
+            } else if self.turnOnUnavailableReason != nil {
+                self.offSkillText(skill)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        self.offSkillText(skill)
+                        self.turnOnButton(skill, blocked: blocked).fixedSize()
                     }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(blocked)
-            .accessibilityValue(isOn || expanded ? Text(verbatim: "") : Text("Off for this chat"))
-            .accessibilityHint(blocked ? Text("Remove attachments to use a skill.") : Text(verbatim: ""))
-            .accessibilityIdentifier("chat-composer-skill-\(skill.key)")
-            if expanded {
-                let reason = self.caps.facts.catalog.toolOverrideMutationAvailable
-                    ? nil : self.viewModel.composerToolOverrideMutationDisabledReason
-                if let reason {
-                    Text(verbatim: reason).font(OpenClawChatTypography.settingsFootnote).foregroundStyle(.secondary)
-                } else {
-                    let busy = self.turningOn == skill.key
-                    Button {
-                        self.turningOn = skill.key
-                        Task {
-                            let used = await self.viewModel.turnOnComposerSkillAndInsert(skill)
-                            self.turningOn = nil
-                            // A failure keeps the page open, with the error in its footer.
-                            if used { self.onUsed() }
-                        }
-                    } label: {
-                        Text("Turn on and use")
-                            .font(OpenClawChatTypography.settingsBody)
-                            .fontWeight(.semibold)
-                            .opacity(busy ? 0 : 1)
-                            .overlay { if busy { ProgressView() } }
+                    VStack(alignment: .leading, spacing: 10) {
+                        self.offSkillText(skill)
+                        self.turnOnButton(skill, blocked: blocked)
                     }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .disabled(busy || self.turningOn != nil || self.viewModel.composerCapabilityMutationDisabled)
-                    .accessibilityIdentifier("chat-composer-skill-turn-on")
                 }
             }
         }
         .padding(.vertical, 2)
+    }
+
+    private func skillText(_ skill: OpenClawChatComposerSkill, detail: String, isOn: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: self.viewModel.composerSkillInvocation(skill))
+                .font(OpenClawChatTypography.mono(size: 15, weight: .regular, relativeTo: .body))
+                .foregroundStyle(isOn ? Color.primary : Color.secondary)
+            if !detail.isEmpty {
+                Text(verbatim: detail)
+                    .font(OpenClawChatTypography.settingsFootnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(isOn ? 2 : nil)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func offSkillText(_ skill: OpenClawChatComposerSkill) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            self.skillText(skill, detail: String(localized: "Off for this chat"), isOn: false)
+            if let reason = self.turnOnUnavailableReason {
+                Text(verbatim: reason).font(OpenClawChatTypography.settingsFootnote).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chat-composer-skill-\(skill.key)")
+    }
+
+    private func turnOnButton(_ skill: OpenClawChatComposerSkill, blocked: Bool) -> some View {
+        let busy = self.turningOn == skill.key
+        let action = String(localized: "Turn on and use")
+        return Button {
+            self.turningOn = skill.key
+            Task {
+                let used = await self.viewModel.turnOnComposerSkillAndInsert(skill)
+                self.turningOn = nil
+                if used { self.onUsed() }
+            }
+        } label: {
+            Text(verbatim: String(
+                localized: "Enable",
+                comment: "Button on a skill that is off for this chat. Turns the skill on and uses it."))
+                .font(OpenClawChatTypography.settingsSubhead)
+                .fontWeight(.medium)
+                .opacity(busy ? 0 : 1)
+                .overlay { if busy { ProgressView() } }
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .controlSize(.small)
+        .disabled(blocked || busy || self.turningOn != nil || self.viewModel.composerCapabilityMutationDisabled)
+        .accessibilityLabel(Text(verbatim: "\(action), \(self.viewModel.composerSkillInvocation(skill))"))
+        .accessibilityHint(blocked ? Text("Remove attachments to use a skill.") : Text(verbatim: ""))
+        .accessibilityIdentifier("chat-composer-skill-turn-on")
+    }
+
+    private var turnOnUnavailableReason: String? {
+        self.caps.facts.catalog.toolOverrideMutationAvailable
+            ? nil : self.viewModel.composerToolOverrideMutationDisabledReason
     }
 }
 
@@ -1055,16 +1084,19 @@ private struct ChatComposerConnectorPage: View {
 private struct ChatComposerBranchesPage: View {
     @Bindable var viewModel: OpenClawChatViewModel
     let onClose: () -> Void
+    let onBranchSwitch: () -> Void
 
     var body: some View {
         List {
             Section {
                 ForEach(self.viewModel.sessionBranches) { branch in
                     Button {
-                        if !branch.active {
+                        if branch.active {
+                            self.onClose()
+                        } else {
                             Task { await self.viewModel.switchToBranch(branch.leafEntryId) }
+                            self.onBranchSwitch()
                         }
-                        self.onClose()
                     } label: {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {

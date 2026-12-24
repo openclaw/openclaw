@@ -1,26 +1,31 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentWorkspaceDir, resolveSessionAgentId } from "../../agents/agent-scope.js";
-import { resolveGroupToolPolicy } from "../../agents/agent-tools.policy.js";
 import { resolveReplyCompletion } from "../../agents/reply-completion.js";
-import { throwAgentRunRestartAbortReason } from "../../agents/run-termination.js";
+import {
+  isAgentRunResetAbortReason,
+  throwAgentRunRestartAbortReason,
+} from "../../agents/run-termination.js";
 import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import {
   combineAgentRunTerminalOutcomes,
   recordAgentRunTerminalOutcome,
 } from "../../channels/turn/agent-run-terminal-outcome.js";
-import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { prepareSessionPendingInputDedupeRecovery } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { logVerbose } from "../../globals.js";
 import { toPluginConversationBinding } from "../../plugins/conversation-binding.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
+import { createExactToolMatcher } from "../../shared/tool-grant.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
-import { resolveCommandTurnContext } from "../command-turn-context.js";
-import { isExplicitCommandTurnContext } from "../command-turn-detection.js";
+import {
+  isExplicitCommandTurnContext,
+  resolveDetectedCommandTurnContext,
+} from "../command-turn-detection.js";
 import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
 import { waitForReplyDispatcherSettlement } from "../dispatch-dispatcher.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import { capturePendingConversationTurnReply } from "./conversation-turn-capture.js";
+import { throwIfDispatchInterrupted } from "./dispatch-from-config.abort.js";
 import { resolveSessionStoreLookup } from "./dispatch-from-config.context.js";
 import type { PluginBindingTranscriptOwner } from "./dispatch-from-config.events.js";
 import { resolveVisibleRepliesPolicy } from "./dispatch-from-config.harness-defaults.js";
@@ -31,6 +36,8 @@ import { claimInboundDedupe } from "./inbound-dedupe.js";
 import { emitMessageReceivedHooks as emitSharedMessageReceivedHooks } from "./message-received-hooks.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { recordReplyOperationAgentTurn } from "./reply-operation-run-state.js";
+import { readReplyInputLane } from "./reply-source-binding.types.js";
+import { resolveInboundConversationToolPolicy } from "./reply-tool-authority-inbound.js";
 import { resolveDispatchConversationBinding } from "./session-conversation-binding.js";
 import {
   resolveReplyMessageToolAvailability,
@@ -159,10 +166,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     return blockedOwner(lastOwner?.expectedSessionId);
   };
 
-  // Resolve automatic source-delivery suppression early so every outbound path
-  // below (plugin-binding notices, fast-abort, normal dispatch) honors it. The
-  // agent still processes inbound, but automatic replies/notices/indicators are
-  // blocked; explicit message tool sends remain available.
   const sendPolicy = resolveSendPolicy({
     cfg,
     entry: sessionStoreEntry.entry,
@@ -204,38 +207,23 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
       !isExplicitCommandTurnContext(ctx, cfg) &&
       (configuredVisibleReplies === "message_tool" ||
         (!isInternalWebchatTurn && effectiveVisibleReplies === "message_tool")));
-  const groupResolution = resolveGroupSessionKey(ctx);
-  const messageProvider = resolveOriginMessageProvider({
-    originatingChannel: ctx.OriginatingChannel,
-    provider: ctx.Provider ?? ctx.Surface,
-  });
-  const groupPolicy = resolveGroupToolPolicy({
+  const groupPolicy = resolveInboundConversationToolPolicy({
+    ctx,
     config: cfg,
     sessionKey: acpDispatchSessionKey,
-    messageProvider,
-    groupId: groupResolution?.id,
-    groupChannel:
-      normalizeOptionalString(ctx.GroupChannel) ?? normalizeOptionalString(ctx.GroupSubject),
-    groupSpace: normalizeOptionalString(ctx.GroupSpace),
-    accountId: ctx.AccountId,
-    senderId: normalizeOptionalString(ctx.SenderId),
-    senderName: normalizeOptionalString(ctx.SenderName),
-    senderUsername: normalizeOptionalString(ctx.SenderUsername),
-    senderE164: normalizeOptionalString(ctx.SenderE164),
   });
-  const messageToolAvailable = await withPreparedSessionCapabilityRead(() =>
-    resolveReplyMessageToolAvailability({
-      cfg,
-      sessionAgentId,
-      sessionKey: acpDispatchSessionKey,
-      groupPolicy,
-      prefersMessageToolDelivery,
-    }),
-  );
-  // The stable mode's tool-only downgrade must be sender-independent, or a
-  // sender-scoped message denial hashes a different binding policy than the
-  // sender-less synthetic turns on the same session. Only tool-only candidates
-  // can downgrade, so skip the second policy pass otherwise.
+  const grant = params.replyOptions?.exactToolGrant;
+  const messageToolAvailable =
+    (!grant || createExactToolMatcher(grant)("message")) &&
+    (await withPreparedSessionCapabilityRead(() =>
+      resolveReplyMessageToolAvailability({
+        cfg,
+        sessionAgentId,
+        sessionKey: acpDispatchSessionKey,
+        groupPolicy,
+        prefersMessageToolDelivery,
+      }),
+    ));
   const sessionStableMessageToolAvailable =
     effectiveVisibleReplies === "message_tool"
       ? await withPreparedSessionCapabilityRead(() =>
@@ -283,7 +271,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
         ...sourceReplyPolicyParams,
         requested: mode,
       });
-      // A candidate can change live ownership, but not the reusable CLI session prompt.
       sourceReplyPolicy.sessionStableSourceReplyDeliveryMode = stableMode;
       Object.assign(state, sourceReplyPolicy, { sourceReplyPolicy });
     },
@@ -312,7 +299,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
   const activeRunSafeCommandTurn =
     explicitCommandTurnCtx &&
     isActiveRunSafeCommandTurn({
-      commandTurn: resolveCommandTurnContext(ctx),
+      commandTurn: resolveDetectedCommandTurnContext(ctx, cfg),
       cfg,
       provider: ctx.Provider ?? ctx.Surface,
     });
@@ -344,7 +331,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
             normalizeOptionalString(ctx.MessageSidFull) ?? normalizeOptionalString(ctx.MessageSid),
         })
       : undefined);
-  // Compute once before hooks. The prepared agent turn reuses this exact route-scoped id.
   setChannelSourceTurnId(ctx, durableSourceTurnId);
   const sourceRunId = normalizeOptionalString(ctx.MessageSid);
   const recorder = params.replyOptions?.userTurnTranscriptRecorder;
@@ -378,7 +364,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
       ? await recorder.withPendingInputCurrent(claimInput)
       : claimInput();
   const lifecycle = params.replyOptions?.turnAdoptionLifecycle;
-  // Recovery can arrive before the retired source finishes cleanup.
   if (inboundDedupeClaim.status === "inflight" && lifecycle?.admission === "exclusive") {
     throw new InboundDedupePendingError();
   }
@@ -387,7 +372,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
   }
   const commitInboundDedupeIfClaimed = () => {
     const admission = state.replyOperationRunState.admission;
-    // Queued admission is pending; its source still owns the input receipt.
     if (
       lifecycle?.admission === "exclusive" &&
       admission?.status === "accepted" &&
@@ -401,6 +385,10 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
   };
   const releaseInboundDedupeIfClaimed = () => inboundDedupeClaim.release?.();
   if (lifecycle && inboundDedupeClaim.status === "claimed") {
+    const lane = readReplyInputLane(lifecycle);
+    if (lane) {
+      lane.releaseDedupe = inboundDedupeClaim.release;
+    }
     const onAdopted = lifecycle.onAdopted;
     lifecycle.onAdopted = async () => {
       await onAdopted();
@@ -408,13 +396,11 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     };
     const onSettled = lifecycle.onSettled;
     lifecycle.onSettled = () => {
-      // Abandonment released its exact owner; only consumption can still commit.
       inboundDedupeClaim.commit();
       return onSettled?.();
     };
     const onAbandoned = lifecycle.onAbandoned;
     lifecycle.onAbandoned = () => {
-      // Release before ingress retries, including abandonment before commit.
       if (!state.inboundDedupeReplayUnsafe && !state.turnAdoptionState?.adopted) {
         inboundDedupeClaim.release();
       }
@@ -449,9 +435,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
   const finishReplyOperationAbortedDispatch = (): DispatchFromConfigResult => {
     const operation = state.getDispatchReplyOperation();
     recordReplyOperationAgentTurn([state.replyOperationRunState], operation);
-    // Feedback only for pre-run drops: the user never saw output. Finalization or
-    // terminal-settle stalls already produced/settled output, so a notice is noise.
-    // Last resort: an armed run owner first hands the request to the follow-up lane.
     const queuedFinal =
       isReplyOperationStalledBeforeOutput(operation) &&
       state.replyOperationRunState.continueStalledTurn?.() !== true
@@ -472,15 +455,22 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     recordProcessed("skipped", { reason: "reply_operation_aborted" });
     markIdle("message_completed");
     state.completeDispatchReplyOperation();
-    throwAgentRunRestartAbortReason(operation?.abortSignal.reason);
+    const reason = state.getDispatchAbortSignal()?.reason;
+    if (operation) {
+      throwAgentRunRestartAbortReason(reason);
+    } else {
+      throwIfDispatchInterrupted(reason);
+    }
     const result = attachSourceReplyDeliveryMode({
       ...baseDispatchResult(queuedFinal),
       ...(state.turnLedger.hasObservedDelivery() ? { observedReplyDelivery: true } : {}),
     });
-    // A run that started before this abort was stopped, unless the operation
-    // recorded a failure first (a watchdog stall) or the run already failed.
     const agentRunOutcome = state.getAgentRunTerminalOutcome();
-    if (agentRunOutcome) {
+    if (
+      agentRunOutcome ||
+      (isAgentRunResetAbortReason(reason) &&
+        state.turnLedger.resolveTerminalDelivery() === "missing")
+    ) {
       recordAgentRunTerminalOutcome(
         result,
         combineAgentRunTerminalOutcomes(

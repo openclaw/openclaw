@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { PresenceEntry } from "../../api/types.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context-types.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import {
   createInitialDevicesState,
   type DevicesPageDataState,
@@ -145,6 +146,9 @@ export function mountPage(
     basePath: "",
     router,
     runtimeConfig: runtimeConfig ?? {
+      get canPatch() {
+        return canCallGatewayMethod(fixture.source.snapshot, "config.patch", "operator.admin");
+      },
       state: { configSnapshot: {}, configForm: {}, configLoading: false, configFormMode: "form" },
       ensureLoaded: async () => undefined,
       refresh: refreshConfig,
@@ -249,7 +253,6 @@ export async function selectEntryAction(
   action: string,
   name = "MacBook Pro",
 ) {
-  // Let initial native readiness settle before keeping an interactive row reference.
   await waitForSolid(() => expect(container.textContent).toContain(name));
   openDeviceDisclosures(container);
   const selector = `[data-device-action="${action}"]`;

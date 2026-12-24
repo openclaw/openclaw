@@ -16,7 +16,7 @@ export const SessionsSendToolSchema = Type.Object({
       maxLength: SESSIONS_SEND_DESCRIPTION_MAX_LENGTH,
       pattern: "\\S",
       description:
-        "Optional sender-written preview, up to 280 characters. Write one short paragraph without line breaks. The full message remains expandable.",
+        "Optional sender-written preview: one short paragraph of at most 280 characters. Without it, the preview shows the start of the message. The full message remains expandable.",
     }),
   ),
   timeoutSeconds: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -28,6 +28,12 @@ export const SessionsSendToolSchema = Type.Object({
       Type.Literal("resume"),
     ]),
   ),
+});
+
+export const WorkerSendSchema = Type.Object({
+  ...Type.Omit(SessionsSendToolSchema, ["user", "mode", "timeoutSeconds", "label", "agentId"])
+    .properties,
+  mode: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("followup")])),
 });
 
 const SessionsSendDeliverySchema = Type.Object(
@@ -108,6 +114,7 @@ export const SessionsSendOutputSchema = Type.Union([
       sessionKey: Type.String(),
       targetDisposition: Type.Union([Type.Literal("queued"), Type.Literal("steered")]),
       delivery: SessionsSendDeliverySchema,
+      note: Type.Optional(Type.String()),
       replyWait: Type.Optional(
         Type.Object(
           { status: Type.Literal("unavailable"), reason: Type.String() },

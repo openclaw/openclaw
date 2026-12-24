@@ -53,10 +53,6 @@ export function logAnthropicThinkingDrops(transformations: unknown[] | undefined
   );
 }
 
-/**
- * Anthropic tool results continue the preceding assistant turn. Preserve that
- * turn's signed thinking even when the next request disables new thinking.
- */
 export function findActiveAnthropicToolTurnAssistantIndex(messages: readonly unknown[]): number {
   const toolResultIds = new Set<string>();
   let index = messages.length - 1;

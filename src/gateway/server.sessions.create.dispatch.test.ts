@@ -8,6 +8,9 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
+import { resolveReplySessionInitializationOptions } from "../auto-reply/reply/session-initialization-admission.js";
+import { initSessionState } from "../auto-reply/reply/session.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionEntry } from "../config/sessions.js";
 import {
@@ -26,6 +29,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createMentionInbox } from "./mention-inbox.js";
+import * as chatInputAdmission from "./server-methods/chat-send-local-input.js";
 import * as chatSession from "./server-methods/chat-send-session.js";
 import { identifiedClient } from "./server-methods/sessions-sharing.test-support.js";
 import type { GatewayClient } from "./server-methods/types.js";
@@ -156,7 +160,6 @@ test("chat.send deletes a session before its pending dashboard title finishes", 
   let dispatchAdmissionsReleased: Promise<void> | undefined;
   const scheduleTitle = await actualDashboardTitleScheduler();
   dashboardTitleScheduleMocks.schedule.mockImplementationOnce((params, turn) => {
-    // Wait for the real reply custody, independently of the pending metadata title.
     dispatchAdmissionsReleased = captureSessionControllerSettlement({
       scope: params.storePath,
       identities: [params.sessionKey, params.admittedSessionId],
@@ -190,7 +193,6 @@ test("chat.send deletes a session before its pending dashboard title finishes", 
     await dispatchAdmissionsReleased;
     expect(isSessionControllerWorkActive(storePath, [sessionKey])).toBe(false);
 
-    // Use the dispatching Gateway's terminal drain while its metadata-only title is blocked.
     const deletion = rpcReq<{ deleted: boolean }>(ws, "sessions.delete", {
       key: sessionKey,
     });
@@ -200,7 +202,6 @@ test("chat.send deletes a session before its pending dashboard title finishes", 
     expect(deleted.payload?.deleted).toBe(true);
     expect(loadSessionEntry({ agentId: "main", sessionKey, storePath })).toBeUndefined();
 
-    // Join the title writer itself before proving that its late result cannot recreate the row.
     finishTitle?.();
     await expect(titleCompletion).resolves.toBe(false);
     expect(loadSessionEntry({ agentId: "main", sessionKey, storePath })).toBeUndefined();
@@ -257,6 +258,59 @@ test("chat.send names its session before startup or progress", async ({ signal }
   }
 });
 
+test.for([false, true])(
+  "chat.send saves a title on the first iOS turn (runtime approval: %s)",
+  async (gated, { signal }) => {
+    using approval = vi.spyOn(chatInputAdmission, "requiresRuntimeApprovedChatInput");
+    approval.mockReturnValue(gated);
+    const { storePath } = await createSessionStoreDir();
+    const sessionKey = "agent:main:ios-first-chat";
+    const scope = { storePath, agentId: "main", sessionKey };
+    await upsertSessionEntryCore(
+      { ...scope, sessionKey: "agent:main:main" },
+      sessionStoreEntry("main-session"),
+    );
+    const { ws } = await openClient();
+    onTestFinished(() => closeGatewayTestWebSocket(ws));
+    const saved = createDeferredCore();
+    onTestFinished(observeTitle(storePath, sessionKey, saved));
+    const approved = createDeferredCore();
+    dispatchInboundMessageMock.mockImplementationOnce(async ({ cfg, ctx, replyOptions }) => {
+      try {
+        const binding = await initSessionState({
+          ...resolveReplySessionInitializationOptions(replyOptions),
+          cfg,
+          ctx: finalizeInboundContext(ctx),
+          commandAuthorized: true,
+        });
+        replyOptions?.onSessionPrepared?.(binding);
+        expect(dashboardTitleScheduleMocks.schedule).not.toHaveBeenCalled();
+        const input = await replyOptions?.userTurnTranscriptRecorder?.persistApproved();
+        expect(input?.admission.sessionId).toBe(binding.sessionId);
+        approved.resolve();
+      } catch (error) {
+        approved.reject(error);
+        throw error;
+      }
+      return { queuedFinal: false, counts: { block: 0, final: 0, tool: 0 } };
+    });
+    const text = "Plan the release agenda";
+    const attachment = { mimeType: "text/plain", content: Buffer.from(text).toString("base64") };
+    const sent = await rpcReq(ws, "chat.send", {
+      sessionKey,
+      idempotencyKey: `ios-first-send-${gated}`,
+      message: gated ? "" : text,
+      attachments: gated ? [attachment] : [],
+    });
+    expect(sent.ok, JSON.stringify(sent.error)).toBe(true);
+    await withinTest(Promise.all([approved.promise, saved.promise]), signal);
+    expect(dashboardTitleGenerationMocks.generate).toHaveBeenCalledWith(
+      expect.objectContaining({ userMessage: text }),
+    );
+    expect(loadSessionEntry(scope)?.displayName).toBe("Generated Dashboard Title");
+  },
+);
+
 test("chat.send retries a title that failed during its turn once that turn settles", async () => {
   const { storePath } = await createSessionStoreDir();
   const { ws } = await openClient();
@@ -268,7 +322,6 @@ test("chat.send retries a title that failed during its turn once that turn settl
   const retriedAfterTurn: boolean[] = [];
   dashboardTitleGenerationMocks.generate
     .mockImplementationOnce(async () => {
-      // A one-request-at-a-time model holds the label behind the running reply until it times out.
       firstLabelFailed.resolve();
       throw new Error("conversation label generation failed (primary fallback)");
     })
@@ -409,7 +462,6 @@ test.each(["generated key", "junction"])(
         testState.sessionStorePath = path.join(alias, path.basename(storePath));
         const config = await getGatewayConfigModule();
         config.clearRuntimeConfigSnapshot();
-        config.clearConfigCache();
       }
       const requestedKey =
         mode === "generated key" ? undefined : "agent:ops:dashboard:publication-owner";
@@ -458,7 +510,6 @@ test.each(["generated key", "junction"])(
               }
             : {}),
         };
-        // The first socket read after ACK must see the worker's committed repository projection.
         const listed = await rpcReq<SessionsListResult>(ws, "sessions.list", {
           agentId: "ops",
           limit: 100,
@@ -486,9 +537,8 @@ test("sessions.create applies configured fixed-store ownership to bare keys", as
     entries: { ops: {}, research: {} },
   };
   testState.agentConfig = { sessionStore: { agentId: "ops" } };
-  const { clearConfigCache, clearRuntimeConfigSnapshot } = await getGatewayConfigModule();
+  const { clearRuntimeConfigSnapshot } = await getGatewayConfigModule();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   try {
     const created = await directSessionReq<{ key?: string; sessionId?: string }>(
       "sessions.create",
@@ -906,7 +956,6 @@ test.each([
           } else {
             delete entries.unrelated;
           }
-          // Publish after chat has captured its routing facts, before initial input admission.
           config.setRuntimeConfigSnapshot({ ...current, agents: { ...current.agents, entries } });
           resume.resolve();
           const created = await request;

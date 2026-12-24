@@ -1,39 +1,5 @@
 /// <reference lib="es2024.object" />
-/**
- * Real resident session-selection/search owner workload; no Gateway transport claim.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-list-search-measure.ts \
- *   --state-dir "$PWD/.local/search-base-1" --sessions 2000 --iterations 350 --mode timing
- * Repeat in a fresh directory with --mode allocation. Use --iterations 3 --warmup 1
- * for setup smoke. Iterations are PER QUERY (seven queries, including no search).
- * --reuse-fixture reopens a successfully completed fixture without reseeding or augmentation;
- * runs sharing a directory must be serial. --base-filter <adjacent baseline .ts copy>
- * compares both filter owners in one process, with --pairs 5 alternating AB/BA.
- * --base-model-facts <adjacent baseline .ts copy> compares the model vocabulary owner
- * over identical resident rows and catalog/context inputs; --candidate-model-facts
- * optionally pins its candidate copy. Other selection and model-facts reads stay current.
- * For CPU/allocation comparisons, run one revision per fresh process: pass the SAME
- * owner paths to both internal roles, then counterbalance revision processes AB/BA.
- * Inspect their same-function controls. Duplicate owner instances in one process showed
- * large identical-source CPU arm bias, even with shared dispatch; use that mode for
- * equivalence/work counts, not causal timings. Keep scripts identical across revisions.
- * --query '<no-search>' measures only that exact workload name; other names are the
- * search text, or selection-workload names such as 'roster:viewer-0'. Repeat to select several.
- * --goal-workload adds goals to one third of rows and includes goal/Unicode queries.
- * --scan-workload adds metadata search parity cases and an eight-prefix typing sequence.
- * Use --sessions 10800 --iterations 2000 for repeated entry-revision search work.
- * Acceptance: identical response digests and fewer target reads, lower CPU or allocation
- * without a reproducible adverse sibling-query result. Record host load for each arm.
- * The canonical Team fixture supplies owners, ancestry, archived rows and real worktrees;
- * this script adds long/group titles and model overrides before projection admission.
- * Unlike row-only test fixtures, cold archived rows reconstruct actual model/thinking
- * facts. Timing is untraced; allocation sampling separately includes collected objects.
- * --selection-workload measures no-search roster, exclusion, archive and relationship
- * queries for three viewers through prepareProjectedSessionList's real sharing filter.
- * Use --iterations 2000 --pairs 5; compare filter calls and owner projections as well
- * as CPU/allocation. --base-list and --candidate-list compare the preparation owner
- * instead of the filter owner; serialized responses are compared after timing, excluding
- * the per-array random rowsRevision token. Facets and selected entry bytes must match for every query/viewer.
- */
+
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -49,6 +15,7 @@ import type { SessionsListParams } from "../../packages/gateway-protocol/src/ind
 import type { ModelCatalogEntry } from "../../src/agents/model-catalog.types.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { GatewayClient } from "../../src/gateway/server-methods/types.js";
+import type { SessionListFilterParams } from "../../src/gateway/session-list-filters.js";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { generateTeamShapeStressFixture } from "./team-shape-stress-fixture.ts";
@@ -71,7 +38,9 @@ const { values } = parseArgs({
     pairs: { type: "string", default: "5" },
     "selection-workload": { type: "boolean", default: false },
     "goal-workload": { type: "boolean", default: false },
+    "runtime-workload": { type: "boolean", default: false },
     "scan-workload": { type: "boolean", default: false },
+    "tool-workload": { type: "boolean", default: false },
     query: { type: "string", multiple: true },
   },
 });
@@ -155,6 +124,9 @@ assert(cfg.agents?.entries?.main);
 if (!values["reuse-fixture"]) {
   cfg.agents.entries.main.identity = { name: "Synthetic Explorer" };
   cfg.agents.entries.main.model = "openai/gpt-4.1";
+  if (values["runtime-workload"]) {
+    cfg.agents.defaults = { ...cfg.agents.defaults, model: "openai/gpt-4.1" };
+  }
   writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, JSON.stringify(cfg));
 }
 const [
@@ -213,7 +185,7 @@ const catalog: ModelCatalogEntry[] = [
     reasoning: true,
   },
 ];
-// Synthetic vocabulary classes, not captured user search strings.
+const thinkingLevels = [undefined, "off", "low", "high"];
 const queries = [
   undefined,
   "investigation 123",
@@ -222,6 +194,7 @@ const queries = [
   "running",
   "idle",
   "zz-no-match",
+  ...(values["runtime-workload"] ? ["openclaw", "codex"] : []),
   ...(values["goal-workload"] ? ["goal paused", "日本語 🦞 mixed"] : []),
 ];
 const profileId = "team-shape-profile-0";
@@ -230,6 +203,16 @@ const typingPrefixes = Array.from({ length: typingQuery.length }, (_, index) =>
   typingQuery.slice(0, index + 1),
 ).filter((prefix) => !prefix.endsWith(" "));
 const scanQueries: Array<{ name: string; opts: SessionsListParams }> = [
+  {
+    name: "small-page-key-miss",
+    opts: {
+      search: "agent:main:dashboard:synthetic-key-miss",
+      rowMode: undefined,
+      archived: "all",
+      excludeSubagents: true,
+      limit: 3,
+    },
+  },
   { name: "typing", opts: { search: typingQuery } },
   { name: "title-words", opts: { search: "review multi stage" } },
   {
@@ -305,7 +288,6 @@ const allocationBytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
   node.selfSize + node.children.reduce((sum, child) => sum + allocationBytes(child), 0);
 
 try {
-  // Offline fixture augmentation precedes any resident projection or timed work.
   if (!values["reuse-fixture"]) {
     const database = agentDb.openOpenClawAgentDatabase({ agentId: "main" });
     const entries = Object.entries(entryStore.readSessionEntryStore(database));
@@ -329,6 +311,9 @@ try {
                 : {}),
               providerOverride: model.provider,
               modelOverride: model.id,
+              ...(values["runtime-workload"]
+                ? { thinkingLevel: thinkingLevels[ordinal % thinkingLevels.length] }
+                : {}),
               ...(values["goal-workload"] && ordinal % 3 === 0
                 ? {
                     goal: {
@@ -352,9 +337,29 @@ try {
       );
       await nextTurn();
     }
+    if (values["runtime-workload"]) {
+      for (const agentId of Object.keys(cfg.agents.entries).filter((id) => id !== "main")) {
+        agentDb.runOpenClawAgentWriteTransaction(
+          (owner) => {
+            for (let ordinal = 0; ordinal < 512; ordinal++) {
+              const id = `synthetic-lane-${ordinal}`;
+              const model = catalog[ordinal % catalog.length]!;
+              entryStore.writeSessionEntry(owner, `agent:${agentId}:${id}`, {
+                sessionId: `${agentId}-${id}`,
+                updatedAt: anchor - ordinal * 60_000,
+                archivedAt: ordinal % 4 ? anchor - 1 : undefined,
+                providerOverride: model.provider,
+                modelOverride: model.id,
+                thinkingLevel: thinkingLevels[ordinal % thinkingLevels.length],
+              });
+            }
+          },
+          { agentId },
+        );
+      }
+    }
   }
   await persistence.restoreSubagentRunsFromDisk({ runs: memory.subagentRuns });
-  // Keep a bounded live cohort alongside the retained ancestry, without starting turns.
   const liveRuns = [...memory.subagentRuns.values()].slice(0, 12);
   for (const [index, run] of liveRuns.entries()) {
     memory.subagentRuns.set(run.runId, {
@@ -386,10 +391,11 @@ try {
   projection = await projections.createSessionRowProjection({ cfg, modelCatalog: catalog });
   await projection.ensureMaterialized();
   await projection.prepareSelection({ metadataOnly: false, includeCatalog: true });
-  const identities = await lists.prepareSessionSearchIdentityNames(projection, {}, true);
+  const identities = await lists.prepareSessionSearchIdentityNames(projection, {});
   const shapeRows = projection.selectEntries({ sortBy: null });
   const shape = {
     rows: shapeRows.length,
+    agents: new Set(shapeRows.map((row) => row.agentId)).size,
     archived: shapeRows.filter((row) => row.entry?.archivedAt !== undefined).length,
     parented: shapeRows.filter((row) => row.entry?.parentSessionKey).length,
     worktrees: shapeRows.filter((row) => row.entry?.worktree).length,
@@ -401,6 +407,54 @@ try {
   };
   assert(shape.rows >= sessions && shape.parented > 100 && shape.archived > 100);
   assert(shape.worktrees > 100 && shape.retainedRuns > 100 && shape.groups > 0);
+  if (values["tool-workload"]) {
+    const { sessionToolListPages } = await import("../../src/shared/session-tool-list-page.js");
+    const samples: Record<string, number[]> = { unchanged: [], subagentUpdate: [] };
+    for (let index = -warmup; index < iterations; index++) {
+      for (const [name, cpuMs] of Object.entries(samples)) {
+        if (name === "subagentUpdate") {
+          const run = memory.subagentRuns.get(liveRuns[Math.abs(index) % liveRuns.length]!.runId)!;
+          memory.subagentRuns.set(run.runId, {
+            ...run,
+            execution: { status: "running", startedAt: anchor - 60_000 - index },
+          });
+          publications.publishSubagentRunChanges([run.childSessionKey], [run.runId]);
+        }
+        await nextTurn();
+        const opts: SessionsListParams = {
+          search: `unmatched ${name} phrase ${index}`,
+          limit: 5,
+          archived: false,
+          activeOnly: false,
+          excludeSubagents: false,
+          includeGlobal: true,
+          includeUnknown: true,
+        };
+        sessionToolListPages.add(opts);
+        const before = process.threadCpuUsage();
+        const page = await lists.listProjectedSessions({ projection, client: viewers[0], opts });
+        const used = process.threadCpuUsage(before);
+        assert.equal(page.sessions.length, 0);
+        if (index >= 0) {
+          cpuMs.push((used.user + used.system) / 1000);
+        }
+      }
+    }
+    const report = Object.fromEntries(
+      Object.entries(samples).map(([name, cpuMs]) => {
+        const sorted = cpuMs.toSorted((left, right) => left - right);
+        const at = (quantile: number) => sorted[Math.ceil(sorted.length * quantile) - 1];
+        return [name, { samples: sorted.length, cpuP50Ms: at(0.5), cpuP95Ms: at(0.95) }];
+      }),
+    );
+    console.log(
+      JSON.stringify({
+        toolSearch: { query: "unique miss", ...report },
+        shape,
+        hostLoad: loadavg(),
+      }),
+    );
+  }
   const results = [];
   const golden: Record<string, string> = {};
   const responseRequests = new Map<string, Parameters<typeof lists.listProjectedSessions>[0]>();
@@ -469,7 +523,7 @@ try {
       name === "typing"
         ? typingPrefixes.map((prefix) => Object.assign({}, opts, { search: prefix }))
         : [opts];
-    const prepare = (listOwner = lists, request = opts) => {
+    const prepare = (listOwner = lists, request = opts): SessionListFilterParams => {
       const current = projection!;
       if (values["selection-workload"]) {
         return listOwner.prepareProjectedSessionList({
@@ -503,7 +557,6 @@ try {
       };
     };
     const window = { offset: 0, limit: 50, ownerLimit: 0 };
-    // Keep owner dispatch call shapes identical between arms.
     const createArm = (
       armName: string,
       listOwner: typeof lists,
@@ -517,7 +570,6 @@ try {
           const { cfg: modelConfig, modelCatalog, rowContext } = projection!.state;
           prepared.modelSearchMayMatch = (query) => {
             const inputs = { cfg: modelConfig, modelCatalog, rowContext, rows: shapeRows };
-            // Baseline copies precede the prepared-vocabulary API; keep their code unchanged.
             if (modelOwner.prepareSessionRowModelSearch) {
               return modelOwner.prepareSessionRowModelSearch(inputs)(query);
             }
@@ -710,7 +762,6 @@ try {
     assert(baseLists);
     const baseline = await baseLists.listProjectedSessions(request);
     const candidate = await candidateLists.listProjectedSessions(request);
-    // Each non-retained row array gets a fresh UUID, including identical-source calls.
     assert.equal(typeof candidate.rowsRevision, typeof baseline.rowsRevision);
     const responseDigest = digest({ ...candidate, rowsRevision: undefined });
     assert.equal(

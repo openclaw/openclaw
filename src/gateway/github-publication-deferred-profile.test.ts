@@ -1,4 +1,3 @@
-// Register shared transport mocks before publication owners load.
 // oxfmt-ignore
 import {
   githubPublicationTestMocks,
@@ -12,7 +11,7 @@ import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js"
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
-import { prepareGitHubPublicationRequesterV2 } from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   createRequesterPublicationFixture,
   guestScopes,
@@ -136,9 +135,9 @@ it.each(["kept", "revoked"] as const)(
   "rechecks a queued deferred-profile publication when access is %s before GitHub writes",
   async (access) => {
     const f = await createDeferredProfileFixture();
-    const captured = await prepareGitHubPublicationRequesterV2(
-      { client: f.client, context: f.guestSource.context },
+    const captured = await admitGitHubPublicationRequester(
       { sessionKey: f.session.sessionKey, agentId: "main" },
+      { request: { client: f.client, context: f.guestSource.context } },
     );
     onTestFinished(captured.release);
     const claim = await holdWorkerTurn(f);

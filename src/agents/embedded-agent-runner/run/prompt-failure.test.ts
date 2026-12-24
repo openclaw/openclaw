@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   buildExternalRunFailureReply,
   buildKnownAgentRunFailureReplyPayload,
-  resolveAgentRunFailureText,
+  resolveAgentRunFailure,
 } from "../../../auto-reply/reply/agent-runner-failure-reply.js";
 import { assertCurrentSessionTranscriptHeader } from "../../../config/sessions/session-entry-codec.js";
 import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
@@ -26,10 +26,10 @@ type Params = Parameters<typeof handleEmbeddedPromptFailure>[0];
 
 type FixtureOptions = Partial<
   Params["terminal"] &
-    Pick<Params["runtime"], "pluginHarnessOwnsTransport" | "thinkLevel"> &
+    Pick<Params["runtime"], "pluginHarnessOwnsTransport" | "thinkLevel" | "attemptedThinking"> &
     Pick<
       Params["preparedRuntime"],
-      "provider" | "modelId" | "maybeRefreshRuntimeAuthForAuthError" | "attemptedThinking"
+      "provider" | "modelId" | "maybeRefreshRuntimeAuthForAuthError"
     > &
     Pick<Params["runInput"], "fallbackConfigured"> &
     Pick<Params["normalizedAttempt"], "activeErrorContext">
@@ -73,9 +73,9 @@ function makeParams(overrides: FixtureOptions = {}): Params {
       attemptAuthProfileStore: { version: 1, profiles: {} },
       maybeRefreshRuntimeAuthForAuthError:
         overrides.maybeRefreshRuntimeAuthForAuthError ?? vi.fn(async () => false),
-      attemptedThinking: overrides.attemptedThinking ?? new Set(),
     },
     runtime: {
+      attemptedThinking: overrides.attemptedThinking ?? new Set(),
       lastProfileId: "openai:p1",
       thinkLevel: overrides.thinkLevel ?? "low",
       pluginHarnessOwnsTransport: overrides.pluginHarnessOwnsTransport ?? false,
@@ -164,7 +164,6 @@ describe("handleEmbeddedPromptFailure", () => {
     expect(() => guard?.()).toThrow("not advertised");
   });
   it("keeps a stale session Access choice out of shared credential health", async () => {
-    // The same guard runs again before a request, after initial preparation.
     const attempt = {
       provider: "openai",
       modelId: "gpt-5",
@@ -290,6 +289,34 @@ describe("handleEmbeddedPromptFailure", () => {
     expect(params.traceAttempts[0]).not.toHaveProperty("status");
   });
 
+  it("keeps the newly committed effort after a prompt auth refresh", async () => {
+    const input = makeParams({
+      promptError: new Error("401 invalid API key"),
+      maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => true),
+    });
+    input.runtime.thinkLevel = "high";
+    input.getThinkLevel = () => "low";
+    expect(await handleEmbeddedPromptFailure(input)).toMatchObject({
+      action: "retry",
+      authRetryPending: true,
+      thinkLevel: "low",
+    });
+  });
+
+  it("skips a disallowed effort suggested by a prompt failure", async () => {
+    const input = makeParams({
+      promptError: new Error(
+        'Unsupported reasoning_effort. Supported values are: "high", "medium"',
+      ),
+      attemptedThinking: new Set(["low"]),
+    });
+    input.runtime.canRetryThinkingLevel = (level) => level !== "high";
+    expect(await handleEmbeddedPromptFailure(input)).toMatchObject({
+      action: "retry",
+      thinkLevel: "medium",
+    });
+  });
+
   it.each(["401 invalid API key", "Reasoning is mandatory for this endpoint"])(
     "does not recover a recorded terminal failure despite provider-shaped text: %s",
     async (message) => {
@@ -304,7 +331,7 @@ describe("handleEmbeddedPromptFailure", () => {
       expect(params.runInput.suspendForFailure).not.toHaveBeenCalled();
       expect(params.failover.advanceAuthProfile).not.toHaveBeenCalled();
       expect(params.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
-      expect(params.preparedRuntime.attemptedThinking).toEqual(new Set());
+      expect(params.runtime.attemptedThinking).toEqual(new Set());
       expect(params.traceAttempts).toEqual([]);
     },
   );
@@ -425,9 +452,6 @@ describe("handleEmbeddedPromptFailure", () => {
   );
 
   it("never refreshes auth or retries a recorded CLI terminal stop, even with an auth-shaped reason", async () => {
-    // The stop message repeats the backend's own terminal_reason; a value like
-    // `unauthorized` reads as an auth failure to text classifiers, and a retry
-    // would replay tool effects the terminal-stop policy exists to protect.
     const promptError = new FailoverError(
       "Claude CLI ended the turn without a reply (terminal_reason: unauthorized, stop_reason: end_turn). " +
         "Tool actions may already have run; verify their effects before retrying.",
@@ -562,12 +586,12 @@ describe("handleEmbeddedPromptFailure", () => {
       });
       const reply = buildExternalRunFailureReply({ message: String(error), error });
       expect(
-        resolveAgentRunFailureText({
+        resolveAgentRunFailure({
           ...reply,
           replyExpectation: "optional",
           visibleReplyDelivered: false,
         }),
-      ).toBe(reply.text);
+      ).toEqual({ text: reply.text });
     },
   );
 });

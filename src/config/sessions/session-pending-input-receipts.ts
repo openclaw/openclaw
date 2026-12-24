@@ -9,7 +9,6 @@ import { captureSessionActorStorageOwner } from "./session-actor-storage-binding
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
-/** Reconcile exact run receipts without reading pending input payloads on the Gateway. */
 export async function readSessionPendingInputReceiptsInWorker(
   scope: SessionAccessScope & { agentId: string; sessionId: string },
   options: { runIds: readonly string[] },

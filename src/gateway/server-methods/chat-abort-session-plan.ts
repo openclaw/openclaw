@@ -1,11 +1,19 @@
+import {
+  captureSessionMcpRuntimeRetirement,
+  startSessionMcpRuntimeRetirement,
+} from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
 import { effectMatchesSessionId } from "../../sessions/session-controller.lifecycle-projections.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
-import type { SessionControllerInput } from "../../sessions/session-controller.mailbox.js";
+import {
+  isSessionControllerSourceQueued,
+  type SessionControllerInput,
+} from "../../sessions/session-controller.mailbox.js";
 import {
   isRpcSourceQueued,
   isRpcSourceRegistered,
@@ -21,6 +29,7 @@ import {
   type SessionStopRequest,
   type SessionStopExecution,
 } from "../../sessions/session-controller.stop.js";
+import { captureWaitingRestartTurns } from "../../sessions/session-restart-waiting-turns.js";
 import {
   isExplicitRunStopSource,
   notifySessionRunStopped,
@@ -42,7 +51,6 @@ import {
 import type { ChatSessionAbortParams, ChatSessionAbortResult } from "./chat-abort-runtime.types.js";
 import { createSessionAbortPersistence } from "./session-abort-persistence.js";
 
-/** Resolve once at the cancellation boundary; persist captured partials only after Stop. */
 export function prepareChatSessionAbort(
   params: ChatSessionAbortParams,
   workerCancellation: WorkerInferenceCancellation | undefined,
@@ -63,7 +71,6 @@ export function prepareChatSessionAbort(
       matchesGateway(entry.input) && entry.input.target ? [entry.input.target.storeScope] : [],
     ),
   );
-  // Metadata failure cannot erase one unambiguous captured cancellation owner.
   const storePath =
     params.controllerTargets?.[0]?.storeScope ??
     session?.storePath ??
@@ -83,16 +90,23 @@ export function prepareChatSessionAbort(
     {
       sessionKey: params.sessionKey,
       sessionId: params.requiredSessionId ?? params.sessionId,
+      includeUnboundActions:
+        params.requiredSessionId === undefined &&
+        (params.stopSource === "client-session" || params.stopSource === "channel-user"),
       agentId: params.agentId,
     },
     acceptsRequest,
   );
+  const waitingTurns = captureWaitingRestartTurns(
+    {
+      sessionKeys: isExplicitRunStopSource(params.stopSource) ? sessionKeys : [],
+      agentId: params.agentId,
+    },
+    resolveGatewayContext,
+  );
   const sessionOrigin = captureSessionAbortRequestOrigin(params, acceptsRequest);
-  // A lifecycle disposer must not join the source whose cleanup it is performing.
   const includesSource = (input: SessionControllerInput) =>
     params.stopSource !== "mutation" || !isCurrentSessionControllerTurnInput(input);
-  // Narrow admission limits a full-session Stop to the admitted incarnation. The target carries
-  // no incarnation: as an alias it would also select other chats that share that transcript id.
   const inIncarnation = (input: SessionControllerInput) =>
     inputMatchesStopIncarnation(input, params.requiredSessionId);
   const operationInIncarnation = (operation: ReplyOperation) =>
@@ -109,7 +123,6 @@ export function prepareChatSessionAbort(
           }),
         ]
       : []);
-  // Membership in the chat's controller selects its sources; authority is the request's.
   const chatSources = [
     ...new Map(
       targets
@@ -149,9 +162,6 @@ export function prepareChatSessionAbort(
   const hasWorkerRun = Boolean(
     (!hasAuthorizedGatewayRuns || isLifecycleAbort) && workerCancellation?.runIds.length,
   );
-  // The worker manager admits at most one active inference per session, and a
-  // worker-backed turn shares its controller's runId. One exact match therefore
-  // represents the only worker owner instead of inventing a second owner.
   const hasControllerRepresentedWorkerRun =
     hasWorkerRun && matchedActiveRunIds.some((runId) => workerCancellation?.runIds.includes(runId));
   const capturedTargets = [...queuedPlan.authorizedRuns, ...authorizedRuns];
@@ -162,13 +172,14 @@ export function prepareChatSessionAbort(
     ...(keepQueued ? { includeQueued: false } : {}),
   });
   const candidateInputs = candidates.inputs.filter(
-    (input) => includesSource(input) && inIncarnation(input),
+    (input) =>
+      includesSource(input) &&
+      inIncarnation(input) &&
+      (!keepQueued || !isSessionControllerSourceQueued(input)),
   );
   const candidateOperations = params.requester.participationOnly
     ? []
     : candidates.operations.filter(operationInIncarnation);
-  // Native inputs and bare operations that record no owner follow the RPC sources' rule: a refused
-  // one is reported as unauthorized and never selected, announced or stopped.
   const rpcInputs = new Set(listRpcSourceEntries().map(([, entry]) => entry.input));
   const refusedInputs = new Set(
     candidateInputs.filter((input) => {
@@ -204,6 +215,7 @@ export function prepareChatSessionAbort(
     queuedPlan.hasUnauthorizedRuns ||
     refusedInputs.size > 0 ||
     refusedOperations.size > 0 ||
+    waitingTurns.turns.some(() => !canRequesterAbortChatRun({}, requester)) ||
     (hasWorkerRun && !hasControllerRepresentedWorkerRun && !params.requester.isAdmin);
   const hasProtectedLifecycleRuns = hasProtectedActiveRuns || queuedPlan.hasProtectedRuns;
   const hasUnauthorizedProtectedOwner =
@@ -211,8 +223,6 @@ export function prepareChatSessionAbort(
   const hasUnauthorizedLifecycleOwner = isLifecycleAbort && hasUnauthorizedProtectedOwner;
   const canRunLifecycleCleanup =
     !params.requester.participationOnly && !hasUnauthorizedOwner && !hasProtectedLifecycleRuns;
-  // Keep ordinary chat.abort's admin worker behavior; only the injected broad
-  // lifecycle path must preserve hidden or explicitly preserved Gateway runs.
   const canCancelWorkerSession = !isLifecycleAbort || !hasProtectedLifecycleRuns;
   const controllerStop = captureSessionControllerStop({
     pendingCaptures: [candidates],
@@ -233,6 +243,24 @@ export function prepareChatSessionAbort(
     operations: controllerStop?.operations,
     effects: controllerStop.effects,
   });
+  const mcpRetirements = new Map(
+    (params.announceRunStopped ? [...stopCapture.activeInputs, ...stopCapture.operations] : []).map(
+      (target) => {
+        const operation = "instance" in target ? target.claim?.operation : target;
+        const sessionIds = operation
+          ? [...operation.captureOwnedSessionIds()]
+          : "instance" in target
+            ? [getSessionControllerSourceIdentity(target).sessionId]
+            : [];
+        return [
+          target,
+          sessionIds.flatMap(
+            (sessionId) => captureSessionMcpRuntimeRetirement({ sessionId }) ?? [],
+          ),
+        ] as const;
+      },
+    ),
+  );
   const terminalWrites: Promise<unknown>[] = [];
   const persistSessionAbort = createSessionAbortPersistence({
     sessionKey: params.sessionKey,
@@ -247,8 +275,6 @@ export function prepareChatSessionAbort(
     SessionControllerInput | ReplyOperation,
     Parameters<typeof persistSessionAbort>[0]
   >();
-  // Capture direct-host identity before cancellation detaches its native backend.
-  // RPC sources retain their own terminal-persistence path.
   for (const target of [...stopCapture.activeInputs, ...stopCapture.operations]) {
     const operation = "instance" in target ? target.claim?.operation : target;
     if (
@@ -267,14 +293,12 @@ export function prepareChatSessionAbort(
     }
   }
 
-  // Preview the identities this prepared Stop can cancel so an explicit-stop bridge can
-  // register suppression before the abort effect. The final result.runIds still records
-  // only what actually committed; these are the same selected identities.
   const selectedRunIds = [
     ...new Set([
       ...capturedTargets.map(({ runId }) => runId),
       ...[...controllerRuns.values()].map(({ runId }) => runId),
       ...stopCapture.effects.flatMap((effect) => (effect.run?.runId ? [effect.run.runId] : [])),
+      ...waitingTurns.runIds,
       ...(params.requester.isAdmin && canCancelWorkerSession
         ? (workerCancellation?.runIds ?? [])
         : []),
@@ -283,8 +307,6 @@ export function prepareChatSessionAbort(
 
   let workerCancellationPersistence: Promise<string[]> | undefined;
   let stopExecution: SessionStopExecution | undefined;
-  // Reentrant cancellation can revoke the next effect. Keep committed outcomes
-  // available to the partial-persistence owner even when abort() then throws.
   const result: ChatSessionAbortResult = { aborted: false, runIds: [], unauthorized: false };
   const recordRun = (runId: string) => {
     result.aborted = true;
@@ -297,8 +319,6 @@ export function prepareChatSessionAbort(
       assertCurrent: params.assertCurrent,
       onCancelled: recordRun,
     });
-    // The synchronous abort owner must return before persistence settles. Observe
-    // rejection now, but finish() still joins the original operation and its cause.
     void workerCancellationPersistence?.catch(() => undefined);
   };
   const abortAuthorizedRuns = () => {
@@ -308,13 +328,15 @@ export function prepareChatSessionAbort(
     );
     params.onControllerTargets?.([...capturedTargets]);
     if (!hasAuthorizedGatewayRuns) {
-      // A persisted session id must not bypass a matching connection or protected run owner.
       if (hasUnauthorizedOwner || hasUnauthorizedLifecycleOwner) {
         result.unauthorized = true;
         return result;
       }
     }
     const onCancelled: NonNullable<SessionStopRequest["onCancelled"]> = (target) => {
+      for (const retirement of mcpRetirements.get(target) ?? []) {
+        startSessionMcpRuntimeRetirement(retirement);
+      }
       const source = "instance" in target ? targetByInput.get(target) : undefined;
       const controllerRun = controllerRuns.get(target);
       if (source) {
@@ -325,7 +347,6 @@ export function prepareChatSessionAbort(
         terminalWrites.push(persistence);
         void persistence.catch(() => undefined);
       } else if ("instance" in target && target.protocolRunId) {
-        // Channel input has no Gateway source but may carry its accepted protocol run id.
         recordRun(target.protocolRunId);
       } else {
         result.aborted = true;
@@ -384,10 +405,13 @@ export function prepareChatSessionAbort(
         ) {
           cancelWorker();
         }
-        // Newly stopped commands name the runs that started them, so the reply is never
-        // aborted with an empty run list; a repeat Stop finds them already cancelled.
         if (commands.cancel()) {
+          result.aborted = true;
           commands.requestRunIds.forEach(recordRun);
+        }
+        if (!hasUnauthorizedOwner && waitingTurns.stop()) {
+          result.aborted = true;
+          waitingTurns.runIds.forEach(recordRun);
         }
       }
     };
@@ -395,8 +419,6 @@ export function prepareChatSessionAbort(
     if (!params.hookContext && isCommandStop) {
       throw new Error(`Stop source ${params.stopSource} requires command hook context`);
     }
-    // Accepted Stop with confirmed authority. The notification never precedes this gate, so a
-    // rejected Stop announces nothing.
     if (params.announceRunStopped === true && isExplicitRunStopSource(params.stopSource)) {
       notifySessionRunStopped({
         source: params.stopSource,
@@ -457,15 +479,15 @@ export function prepareChatSessionAbort(
     abort: abortAuthorizedRuns,
     async finish() {
       let stopFailure: unknown;
+      params.markPhase?.("stopSettlement");
       try {
         await stopExecution?.completed;
       } catch (error) {
-        // Cancellation can commit for an earlier exact target before authority
-        // revocation blocks a later one. Preserve the committed target's output.
         stopFailure = error;
       }
+      params.markPhase?.("terminalPersistence");
       const abortedRunIds = new Set(result.runIds);
-      const [worker, terminal, exec] = await waitForChatAbortAcknowledgment(
+      const [worker, terminal, exec, waiting] = await waitForChatAbortAcknowledgment(
         Promise.allSettled([
           workerCancellationPersistence,
           Promise.all([
@@ -475,6 +497,7 @@ export function prepareChatSessionAbort(
               .map(({ entry }) => waitForChatAbortTerminalPersistence(entry)),
           ]),
           commands.settle(),
+          waitingTurns.settle(),
         ]),
       );
 
@@ -482,7 +505,7 @@ export function prepareChatSessionAbort(
       if (stopFailure !== undefined) {
         failures.add(stopFailure);
       }
-      for (const settled of [worker, terminal, exec]) {
+      for (const settled of [worker, terminal, exec, waiting]) {
         if (settled.status === "rejected") {
           failures.add(settled.reason);
         }

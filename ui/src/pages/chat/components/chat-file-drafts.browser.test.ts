@@ -1,4 +1,5 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { canReloadControlUiDocument } from "../../../app/document-reload-guard.ts";
 import "../../../lib/toast-host.tsx";
 import {
@@ -13,17 +14,9 @@ import { setFileDraft } from "./chat-file-drafts.ts";
 import type { SidebarContent } from "./chat-sidebar-content-types.ts";
 import { createChatSidebarContainer } from "./chat-sidebar.test-support.ts";
 
-const browserMode = "__vitest_browser__" in globalThis;
-let page: (typeof import("vitest/browser"))["page"];
 type FileContent = Extract<SidebarContent, { kind: "file" }>;
 type DetailPanel = HTMLElement & { content: FileContent; updateComplete: Promise<unknown> };
 const files: FileContent[] = [];
-
-beforeAll(async () => {
-  if (browserMode) {
-    ({ page } = await import("vitest/browser"));
-  }
-});
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -56,7 +49,7 @@ async function openFile(content: FileContent) {
   return panel;
 }
 
-describe.runIf(browserMode)("file draft document reload protection", () => {
+describe("file draft document reload protection", () => {
   it("recovers closed file edits locally while the stale route is inert", async () => {
     document.body.append(document.createElement("openclaw-toast-host"));
     const file: FileContent = {
@@ -79,7 +72,12 @@ describe.runIf(browserMode)("file draft document reload protection", () => {
 
     expect(canReloadControlUiDocument(true)).toBe(false);
     await expect
-      .element(page.getByText("Save or discard your file edits before reloading.", { exact: true }))
+      .element(
+        page.getByText(
+          "This page can’t reload while you have unsaved file edits. Select Review file drafts.",
+          { exact: true },
+        ),
+      )
       .toBeVisible();
     expect(
       document.querySelector(".app-toast__action"),
@@ -253,7 +251,10 @@ describe.runIf(browserMode)("file draft document reload protection", () => {
       if (mode === "manual") {
         await expect
           .element(
-            page.getByText("Save or discard your file edits before reloading.", { exact: true }),
+            page.getByText(
+              "This page can’t reload while you have unsaved file edits. Select Review file drafts.",
+              { exact: true },
+            ),
           )
           .toBeVisible();
       }

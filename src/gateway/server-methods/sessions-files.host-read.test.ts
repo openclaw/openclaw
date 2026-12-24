@@ -253,26 +253,28 @@ it("stats only the references a preview would open", async () => {
     "src/readme.md",
   ];
 
-  const full = await fixture.files.ok("stat", {
-    files: paths.map((filePath) => ({ path: filePath, messageEntryId: "entry-1" })),
-  });
-  expect(full).toEqual({
+  const expected = {
     sessionKey,
     files: [
-      ["readme.md", "file"],
-      ["twin.ts", "missing"],
-      ["src/readme.md", "file"],
-      ["./src/readme.md", "file"],
-      [outsidePath, "file"],
-      [`${outsidePath}.missing`, "missing"],
-      ["src/absent.md", "missing"],
-      ["src", "missing"],
-      ["src/readme.md", "file"],
-    ].map(([filePath, status]) => ({ path: filePath, status })),
-  });
-  for (const file of (full.files as { path: string; status: string }[]).filter((entry) =>
-    entry.path.includes("/"),
-  )) {
+      { path: "readme.md", status: "file" },
+      { path: "twin.ts", status: "missing" },
+      { path: "src/readme.md", status: "file" },
+      { path: "./src/readme.md", status: "file" },
+      { path: outsidePath, status: "file" },
+      { path: `${outsidePath}.missing`, status: "missing" },
+      { path: "src/absent.md", status: "missing" },
+      { path: "src", status: "missing" },
+      { path: "src/readme.md", status: "file" },
+    ],
+  };
+  await expect
+    .poll(() =>
+      fixture.files.ok("stat", {
+        files: paths.map((filePath) => ({ path: filePath, messageEntryId: "entry-1" })),
+      }),
+    )
+    .toEqual(expected);
+  for (const file of expected.files.filter((entry) => entry.path.includes("/"))) {
     const preview = await fixture.files.request("get", file.path);
     expect(preview[0]?.ok).toBe(file.status === "file");
   }
@@ -297,7 +299,6 @@ it("stats a reference as openable only when the reader would open it", async () 
     path.join(workspaceRoot, "docs/source.md"),
     path.join(workspaceRoot, "docs/linked.md"),
   );
-  // A touched path resolves only from the session cwd; an untouched one also tries the root.
   const fixture = prepareHostFileRead({
     permissionMode: "full",
     spawnedWorkspaceDir: workspaceRoot,
@@ -313,7 +314,6 @@ it("stats a reference as openable only when the reader would open it", async () 
     { path: "docs/report.md", status: "missing" },
     { path: "docs/other.md", status: "file" },
     { path: "docs/linked.md", status: "missing" },
-    // The unique bare-name match is the hard link, which the reader then refuses to open.
     { path: "linked.md", status: "missing" },
   ]);
   expect(
@@ -334,7 +334,6 @@ it("stats touched references that name literal @ files like the reader", async (
   expect(preview[0]?.ok).toBe(true);
   expect(stat.files).toEqual([{ path: "./@report.md", status: "file" }]);
 
-  // A bare name whose only match needs @-sensitive resolution is left to the reader.
   fs.mkdirSync(path.join(workspaceRoot, "@docs"), { recursive: true });
   fs.writeFileSync(path.join(workspaceRoot, "@docs/notes.md"), "# Notes\n");
   const bare = await fixture.files.ok("stat", { files: [{ path: "notes.md" }] });

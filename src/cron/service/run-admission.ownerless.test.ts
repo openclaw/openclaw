@@ -6,6 +6,7 @@ import {
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   enqueueCommandInLane,
   getTotalQueueSize,
@@ -193,20 +194,16 @@ describe("ownerless reservation and manual completion", () => {
     const { state, storePath, finished, execute } = await setupOwnerlessJob(job);
     const revision = resolveCronJobConfigRevision(job);
     state.schedulingPaused = true;
-    const entered = createDeferred();
-    const release = createDeferred();
+    const enteredGate = createEnteredGate();
     setCommandLaneConcurrency(CommandLane.Cron, 1);
-    const blocker = enqueueCommandInLane(CommandLane.Cron, async () => {
-      entered.resolve();
-      await release.promise;
-    });
+    const blocker = enqueueCommandInLane(CommandLane.Cron, enteredGate.wait);
     try {
-      await entered.promise;
+      await enteredGate.entered;
       const ack = await enqueueRun(state, job.id, "force");
       expect(ack).toEqual({ ok: true, ran: false, reason: "ownerless" });
       expect(getTotalQueueSize()).toBe(1);
       vi.setSystemTime(scheduledAt + 1);
-      release.resolve();
+      enteredGate.release();
       await blocker;
       await finished.promise;
       await vi.waitFor(() => expect(getTotalQueueSize()).toBe(0));
@@ -223,7 +220,7 @@ describe("ownerless reservation and manual completion", () => {
       ]);
       expect(execute).not.toHaveBeenCalled();
     } finally {
-      release.resolve();
+      enteredGate.release();
       await blocker;
     }
   });
@@ -362,7 +359,6 @@ describe("ownerless skip transaction guards", () => {
     const job = commandJob("ownerless-restored-owner");
     const { state, storePath, events } = await setupOwnerlessJob(job);
     const before = await loadCronStore(storePath);
-    // Restore the owner between classification and the worker snapshot.
     state.deps.resolveDefaultAgentId = vi
       .fn<() => string | undefined>()
       .mockReturnValueOnce(undefined)

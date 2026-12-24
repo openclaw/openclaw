@@ -1,6 +1,7 @@
 import CoreTransferable
 import Foundation
 import Observation
+import OpenClawKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -25,10 +26,17 @@ private struct OpenClawSendableCameraImage: @unchecked Sendable {
 struct OpenClawChatAttachmentCaptureOwner {
     let viewModel: OpenClawChatViewModel
     let session: OpenClawChatViewModel.SessionSnapshot
+}
 
+extension OpenClawChatAttachmentCaptureOwner {
     init(viewModel: OpenClawChatViewModel) {
-        self.viewModel = viewModel
-        self.session = viewModel.currentSessionSnapshot()
+        self.init(viewModel: viewModel, session: viewModel.currentSessionSnapshot())
+    }
+
+    func setReload(_ id: UUID?, _ load: @escaping @MainActor (Self) async -> Void) {
+        self.viewModel.setAttachmentPreparationReload(id) { [session] model in
+            await load(Self(viewModel: model, session: session))
+        }
     }
 
     func addAttachments(urls: [URL]) {
@@ -70,9 +78,6 @@ struct OpenClawChatComposer: View {
     }
 
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
-    #if os(iOS)
-    @Environment(\.openClawChatNewSessionOptionsPresented) private var newSessionOptionsPresented
-    #endif
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -93,7 +98,9 @@ struct OpenClawChatComposer: View {
 
     @State private var isSlashPopoverPresented = false
     @State private var suppressNextSlashPopoverUpdate = false
+    #if !os(iOS)
     @State private var slashPanelHeight: CGFloat = 0
+    #endif
     @State private var slashRowsHeight: CGFloat = 0
     @Environment(ChatTranscriptRoom.self) private var transcriptRoom: ChatTranscriptRoom?
     @State private var slashHighlightIndex = 0
@@ -119,8 +126,10 @@ struct OpenClawChatComposer: View {
     #if os(iOS)
     /// UIKit owns first responder; its bridge needs stored state, not an unbound SwiftUI FocusState.
     @State var isFocused = false
+    @State var focusedEditor: UITextView?
     @Environment(\.isEnabled) var interactionEnabled
     @Environment(\.openClawChatComposerPanels) var composerPanels
+    @State private var slashCommandColumnWidth: CGFloat = 0
     @State var showsPermissionsSheet = false
     @State var showsAddSheet = false
     /// What runs once the "+" sheet is gone: a picker, or the keyboard after a skill went into the draft.
@@ -128,6 +137,7 @@ struct OpenClawChatComposer: View {
     /// The draft had the keyboard when the "+" sheet opened; it gets it back once the sheet, or the picker
     /// it opened, closes.
     @State var addSheetReturnsFocus = false
+    @State private var addSheetBranchFocusOwner: OpenClawChatComposerPresentationOwner?
     @State var pickedAttachmentFocusIDs: Set<UUID> = []
     /// Text or an attachment tile keeps the composer open when the keyboard goes down; only an empty
     /// composer closes to one row.
@@ -179,11 +189,6 @@ struct OpenClawChatComposer: View {
                 .accessibilityIdentifier("chat-composer-model-sign-in-notice")
             }
             self.viewModel.composerNotice.map(ChatComposerRestoredNotice.init)
-            #if os(iOS)
-            if let optionsPresented = self.newSessionCommandOptions {
-                ChatNewSessionSlashOption(optionsPresented: optionsPresented) { self.isFocused = false }
-            }
-            #endif
             self.lifecycleComposer
             if self.viewModel.modelCatalogMessage != nil || self.showsModelSignInRow {
                 HStack {
@@ -215,17 +220,19 @@ struct OpenClawChatComposer: View {
         // Presented from here, not from the shield: the shield leaves the hierarchy while capabilities reload.
             .chatComposerPermissionsSheet(isPresented: self.$showsPermissionsSheet, viewModel: self.viewModel)
         .modifier(ChatNewDraftFocus(composer: self))
-        .sheet(isPresented: self.$showsAddSheet, onDismiss: self.addSheetDidDismiss) {
+        .sheet(isPresented: self.$showsAddSheet, onDismiss: self.addSheetDidDismissRestoringBranchFocus) {
             ChatComposerAddSheet(
                 viewModel: self.viewModel,
                 isAttachmentInputEnabled: self.isAttachmentInputEnabled,
+                onCloseButton: { self.closeAddSheet(self.addSheetReturnsFocus ? .focusDraft : nil) },
                 onAttachPhotos: { assets in
                     guard self.isAttachmentInputEnabled, !assets.isEmpty else { return }
                     self.viewModel.addRecentPhotos(
                         assets,
                         owner: OpenClawChatAttachmentCaptureOwner(viewModel: self.viewModel))
                 },
-                onClose: self.closeAddSheet)
+                onClose: self.closeAddSheet,
+                onBranchSwitch: self.closeAddSheetForBranchSwitch)
                 .id(self.viewModel.composerCapabilityOwnerID)
         }
         // A picker counts as gone once it starts to leave, so the keyboard is asked for then, not after its tile
@@ -370,10 +377,6 @@ struct OpenClawChatComposer: View {
 
     private var recorderLifecycleComposer: some View {
         self.platformComposer
-            .onChange(of: self.voiceNoteControl?.recorder.completedRecording) { _, recording in
-                guard recording != nil else { return }
-                self.stageCompletedVoiceNoteIfNeeded()
-            }
             .onChange(of: self.voiceNoteControl?.recorder.ownsPendingChatAttachment) { _, _ in
                 self.viewModel.attachmentOwnerActivityChanged()
             }
@@ -390,6 +393,11 @@ struct OpenClawChatComposer: View {
                 self.viewModel.loadSlashCommandsIfNeeded()
             }
             .onChange(of: self.presentationOwner) { _, _ in
+                #if os(iOS)
+                if let owner = self.addSheetBranchFocusOwner, !self.canRestoreBranchFocus(for: owner) {
+                    self.addSheetBranchFocusOwner = nil
+                }
+                #endif
                 ChatDictationActions.cancel(task: self.$dictationTask, control: self.dictationControl)
                 #if !os(macOS)
                 self.dismissAttachmentCapture()
@@ -397,14 +405,16 @@ struct OpenClawChatComposer: View {
             }
             .onAppear {
                 self.viewModel.attachmentOwnerActivityChanged()
-                self.stageCompletedVoiceNoteIfNeeded()
             }
             .onDisappear {
+                #if os(iOS)
+                self.addSheetBranchFocusOwner = nil
+                #endif
                 ChatDictationActions.cancel(task: self.$dictationTask, control: self.dictationControl)
                 #if !os(macOS)
                 self.dismissAttachmentCapture()
                 #endif
-                self.cancelActiveVoiceNoteIfNeeded()
+                self.voiceNoteControl?.recorder.interrupt()
                 self.viewModel.attachmentOwnerActivityChanged()
             }
     }
@@ -414,7 +424,7 @@ struct OpenClawChatComposer: View {
             if self.composerChrome == .clean {
                 self.cleanComposerCard
             } else {
-                if self.style == .standard, self.voiceNoteControl?.recorder.isRecording != true {
+                if self.style == .standard, self.presentedVoiceNote == nil {
                     self.composerToolbar
                 }
 
@@ -424,8 +434,8 @@ struct OpenClawChatComposer: View {
 
                 self.composerContextRows
 
-                if let voiceNoteControl, voiceNoteControl.recorder.isRecording {
-                    OpenClawVoiceNoteRecordingRow(recorder: voiceNoteControl.recorder)
+                if let recorder = self.presentedVoiceNote {
+                    self.voiceNoteRow(recorder, embedded: false)
                         .padding(self.composerPadding)
                 } else {
                     self.editor
@@ -636,38 +646,42 @@ struct OpenClawChatComposer: View {
             onRemove: { self.viewModel.removeAttachment($0) })
     }
 
-    private var newSessionCommandOptions: Binding<Bool>? {
-        #if os(iOS)
-        if self.isFocused, self.slashQuery?.lowercased() == "new" {
-            return self.newSessionOptionsPresented
-        }
-        #endif
-        return nil
-    }
-
     private var showsAttachmentsStrip: Bool {
-        self.style == .standard
+        #if os(iOS)
+        if self.presentedVoiceNote != nil { return false }
+        #endif
+        return self.style == .standard
             && (!self.viewModel.composerAttachments.isEmpty || !self.viewModel.composerPreparingAttachments.isEmpty)
     }
 
     private var editor: some View {
         ChatComposerSection { self.editorContent }
-            .overlay(alignment: .top) {
-                if self.isSlashPopoverPresented, self.newSessionCommandOptions == nil {
-                    self.slashCommandPanel
-                        .background(
-                            GeometryReader { geo in
-                                Color.clear.preference(
-                                    key: SlashPanelHeightKey.self,
-                                    value: geo.size.height)
-                            })
-                        .offset(y: -(self.slashPanelHeight + 8))
-                        .transition(.opacity)
+            #if os(iOS)
+                .anchorPreference(key: ChatSlashPanelAnchor.self, value: .bounds) { bounds in
+                    self.isSlashPopoverPresented ? .init(editor: bounds, composer: self) : nil
                 }
-            }
-            .onPreferenceChange(SlashPanelHeightKey.self) { newHeight in
-                self.slashPanelHeight = newHeight
-            }
+                .onChange(of: self.slashCommandsUnavailable, initial: true) { _, unavailable in
+                    self.postSlashCommandsStatus(unavailable: unavailable)
+                }
+                .onDisappear { self.postSlashCommandsStatus(unavailable: false) }
+            #else
+                .overlay(alignment: .top) {
+                    if self.isSlashPopoverPresented {
+                        self.slashCommandPanel
+                            .background(
+                                GeometryReader { geo in
+                                    Color.clear.preference(
+                                        key: SlashPanelHeightKey.self,
+                                        value: geo.size.height)
+                                })
+                            .offset(y: -(self.slashPanelHeight + 8))
+                            .transition(.opacity)
+                    }
+                }
+                .onPreferenceChange(SlashPanelHeightKey.self) { newHeight in
+                    self.slashPanelHeight = newHeight
+                }
+            #endif
     }
 
     @ViewBuilder
@@ -755,13 +769,10 @@ struct OpenClawChatComposer: View {
                 self.composerContextRows
                 #endif
 
-                if let voiceNoteControl, voiceNoteControl.recorder.isRecording {
-                    OpenClawVoiceNoteRecordingRow(
-                        recorder: voiceNoteControl.recorder,
-                        embedded: true)
+                if let recorder = self.presentedVoiceNote {
+                    self.voiceNoteRow(recorder, embedded: true)
                         #if os(iOS)
-                            .padding(.horizontal, CleanChatComposerMetrics.footerInlineInset)
-                            .padding(.vertical, CleanChatComposerMetrics.footerBlockInset)
+                            .padding(CleanChatComposerMetrics.collapsedControlInset)
                         #endif
                 } else {
                     self.editor
@@ -897,14 +908,21 @@ struct OpenClawChatComposer: View {
             #elseif os(iOS)
             ChatComposerTextViewIOS(
                 text: self.inputText,
+                mentionPicks: self.inputModel?.composerMentionPicks ?? [],
+                onMentionEdit: { text, picks in
+                    guard let model = self.inputModel else { return }
+                    model.input = text
+                    if model.composerMentionPicks != picks { model.sessionPresence.mentionPicks = picks }
+                },
                 provisionalText: self.dictationProvisionalText,
                 focusRequested: self.isFocused,
                 isEnabled: self.isComposerEnabled,
                 // Clean: as tall as its lines, so it centers like the placeholder; the editor frame sets the target.
                 minHeight: self.composerChrome == .clean ? 0 : self.textMinHeight,
                 maxHeight: self.textMaxHeight,
-                onFocusChange: { focused in
-                    self.isFocused = focused
+                onFocusChange: { editor in
+                    self.focusedEditor = editor
+                    self.isFocused = editor != nil
                 },
                 onHistoryUp: {
                     !self.isSlashPopoverPresented && self.inputModel?.recallPreviousInput(caretOnFirstLine: $0) == true
@@ -989,7 +1007,17 @@ extension OpenClawChatComposer {
         return body.contains(where: \.isWhitespace) ? nil : body
     }
 
+    @ViewBuilder
     var slashCommandPanel: some View {
+        #if os(iOS)
+        self.phoneSlashCommandPanel
+        #else
+        self.listSlashCommandPanel
+        #endif
+    }
+
+    #if !os(iOS)
+    private var listSlashCommandPanel: some View {
         // Query and catalog reads belong to the panel body, not the surrounding composer.
         ChatComposerSection {
             let query = self.slashQuery ?? ""
@@ -1072,17 +1100,114 @@ extension OpenClawChatComposer {
                     }
                 }
             }
-            .background(
-                .regularMaterial,
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.secondary.opacity(0.15), lineWidth: 0.5))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+            .chatComposerSuggestionSurface()
         }
     }
 
+    #endif
+
+    #if os(iOS)
+    private var phoneSlashCommandPanel: some View {
+        ChatComposerSection {
+            let query = self.slashQuery ?? ""
+            let matches = self.viewModel.slashCommandMatches(query: query, filter: .all)
+            let room = self.transcriptRoom?.height ?? 0
+            let rowsLimit = room > 0 ? max(room - 16, 60) : 340
+            if !matches.isEmpty {
+                let list = ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(matches) { command in
+                            Button {
+                                self.selectSlashCommand(command)
+                            } label: {
+                                self.phoneSlashCommandRow(command, query: query)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(command.displayInvocation)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+                .scrollDismissesKeyboard(.never)
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
+                    self.slashRowsHeight = height
+                }
+                .frame(height: min(self.slashRowsHeight > 0 ? self.slashRowsHeight : rowsLimit, rowsLimit))
+                .background {
+                    ZStack(alignment: .leading) {
+                        ForEach(matches) { command in
+                            Text(verbatim: command.displayInvocation)
+                                .font(OpenClawChatTypography.phoneSlashCommand)
+                                .fixedSize()
+                        }
+                    }
+                    .hidden()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                        self.slashCommandColumnWidth = width
+                    }
+                }
+                .clipShape(RoundedRectangle(
+                    cornerRadius: CleanChatComposerMetrics.expandedCornerRadius,
+                    style: .continuous))
+                .modifier(CleanChatComposerSurface(cornerRadius: CleanChatComposerMetrics.expandedCornerRadius))
+                if #available(iOS 26, *) {
+                    list.scrollEdgeEffectHidden()
+                } else {
+                    list
+                }
+            }
+        }
+    }
+
+    private func phoneSlashCommandRow(_ command: OpenClawChatCommandChoice, query: String) -> some View {
+        HStack(spacing: 12) {
+            Self.phoneSlashInvocation(command.displayInvocation, typed: query)
+                .font(OpenClawChatTypography.phoneSlashCommand)
+                .lineLimit(1)
+                .frame(minWidth: self.slashCommandColumnWidth, alignment: .leading)
+            ChatSlashCommandDescription(
+                text: command.description.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    private static func phoneSlashInvocation(_ invocation: String, typed query: String) -> Text {
+        guard !query.isEmpty,
+              let typed = invocation.range(of: "/" + query, options: [.caseInsensitive, .anchored])
+        else {
+            return Text(verbatim: invocation).foregroundStyle(.primary)
+        }
+        return Text(verbatim: String(invocation[typed])).foregroundStyle(.primary)
+            + Text(verbatim: String(invocation[typed.upperBound...])).foregroundStyle(.secondary)
+    }
+
+    private var slashCommandsUnavailable: Bool {
+        self.isSlashPopoverPresented && self.viewModel.slashCommandsErrorText != nil &&
+            self.viewModel.slashCommands.isEmpty
+    }
+
+    private func postSlashCommandsStatus(unavailable: Bool) {
+        let strip = self.viewModel.statusStrip
+        guard unavailable else {
+            strip.clear(Self.slashCommandsStatusID)
+            return
+        }
+        let viewModel = self.viewModel
+        strip.post(OpenClawChatStatus(
+            id: Self.slashCommandsStatusID,
+            priority: Self.slashCommandsStatusPriority,
+            text: String(localized: "Commands unavailable"),
+            tone: .error,
+            action: .init(title: String(localized: "Try again")) { await viewModel.retrySlashCommands() }))
+    }
+
+    private static let slashCommandsStatusID = "slash-commands"
+    private static let slashCommandsStatusPriority = 30
+    #endif
+
+    #if !os(iOS)
     private func slashCommandRow(
         _ command: OpenClawChatCommandChoice,
         isHighlighted: Bool) -> some View
@@ -1134,6 +1259,8 @@ extension OpenClawChatComposer {
         .allowsHitTesting(false)
     }
 
+    #endif
+
     private func selectSlashCommand(_ command: OpenClawChatCommandChoice) {
         guard let inputModel else { return }
         self.suppressNextSlashPopoverUpdate = true
@@ -1168,6 +1295,7 @@ extension OpenClawChatComposer {
         #endif
     }
 
+    #if !os(iOS)
     /// Keyboard-driven row highlight is macOS-only; on touch platforms a
     /// persistent highlight on row 0 would read as a stray selection.
     private var usesSlashKeyboardHighlight: Bool {
@@ -1177,6 +1305,8 @@ extension OpenClawChatComposer {
         false
         #endif
     }
+
+    #endif
 
     private func updateSlashPopoverPresentation() {
         if self.suppressNextSlashPopoverUpdate {
@@ -1322,10 +1452,10 @@ extension OpenClawChatComposer {
                         } label: {
                             switch mode {
                             case .steer:
-                                Label("Steer now", systemImage: "arrow.turn.up.right")
+                                Label("Steer Now", systemImage: "arrow.turn.up.right")
                                     .font(OpenClawChatTypography.body)
                             case .followup:
-                                Label("Queue next", systemImage: "clock")
+                                Label("Queue Next", systemImage: "clock")
                                     .font(OpenClawChatTypography.body)
                             }
                         }
@@ -1362,6 +1492,7 @@ extension OpenClawChatComposer {
     #if os(iOS)
     /// The "+" sheet opens with the keyboard down, and over any open panel.
     func openAddSheet() {
+        self.addSheetBranchFocusOwner = nil
         self.addSheetReturnsFocus = self.isFocused
         self.addSheetFollowUp = nil
         self.composerPanels?.dismiss()
@@ -1369,6 +1500,28 @@ extension OpenClawChatComposer {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         self.pickedAttachmentFocusIDs.removeAll()
         self.showsAddSheet = true
+    }
+
+    private func closeAddSheetForBranchSwitch() {
+        if self.addSheetReturnsFocus {
+            self.addSheetBranchFocusOwner = self.presentationOwner
+            self.addSheetReturnsFocus = false
+        }
+        self.closeAddSheet(nil)
+    }
+
+    private func addSheetDidDismissRestoringBranchFocus() {
+        if let owner = self.addSheetBranchFocusOwner {
+            self.addSheetBranchFocusOwner = nil
+            if self.canRestoreBranchFocus(for: owner) { self.focusDraft() }
+        }
+        self.addSheetDidDismiss()
+    }
+
+    private func canRestoreBranchFocus(for owner: OpenClawChatComposerPresentationOwner) -> Bool {
+        let current = self.presentationOwner
+        return !self.viewModel.isTransportDetached && current.viewModelID == owner.viewModelID &&
+            (current.session == owner.session || self.viewModel.didRecoverBranch(from: owner.session))
     }
     #endif
 
@@ -1414,13 +1567,11 @@ extension OpenClawChatComposer {
             return 160
         }
         #endif
-        let base: CGFloat = if self.style == .onboarding {
-            52
-        } else {
-            self.composerChrome == .clean ? 48 : 64
+        if self.composerChrome == .clean {
+            return CleanChatComposerMetrics.editorMaxHeight(
+                lineHeight: self.scaledBodyLineHeight, onboarding: self.style == .onboarding)
         }
-        // The clean draft grows to six lines, then scrolls inside the composer.
-        return max(base, self.scaledBodyLineHeight * (self.composerChrome == .clean ? 6 : 4))
+        return max(self.style == .onboarding ? 52 : 64, self.scaledBodyLineHeight * 4)
     }
 
     private var sendButtonSize: CGFloat {
@@ -1443,8 +1594,7 @@ extension OpenClawChatComposer {
         #if os(macOS)
         self.isDesktopLayout ? CleanChatComposerMetrics.surfaceCornerRadius : 24
         #elseif os(iOS)
-        self.isFocused || self.hasComposerContent ? CleanChatComposerMetrics.expandedCornerRadius :
-            self.cleanControlHeight / 2 + CleanChatComposerMetrics.collapsedControlInset
+        CleanChatComposerMetrics.cornerRadius(expanded: self.isFocused || self.hasComposerContent)
         #else
         CleanChatComposerMetrics.surfaceCornerRadius
         #endif
@@ -1474,27 +1624,49 @@ extension OpenClawChatComposer {
                 inputModel.composerAttachments.isEmpty && inputModel.composerPreparingAttachments.isEmpty)
     }
 
-    private func stageCompletedVoiceNoteIfNeeded() {
-        guard let recorder = voiceNoteControl?.recorder,
-              let recording = recorder.claimCompletedRecording()
-        else { return }
-
-        let viewModel = self.viewModel
-        Task {
-            await viewModel.addVoiceNoteAttachment(
-                fileURL: recording.fileURL,
-                durationSeconds: recording.durationSeconds)
-            recorder.completeStaging(recording)
-        }
+    private var presentedVoiceNote: OpenClawVoiceNoteRecorder? {
+        guard let recorder = voiceNoteControl?.recorder else { return nil }
+        return recorder.ownsPendingChatAttachment && !recorder.isRequestingPermission ? recorder : nil
     }
 
-    private func cancelActiveVoiceNoteIfNeeded() {
-        guard let recorder = voiceNoteControl?.recorder,
-              recorder.isRecording || recorder.isRequestingPermission
+    private func voiceNoteRow(_ recorder: OpenClawVoiceNoteRecorder, embedded: Bool) -> some View {
+        #if os(iOS)
+        PhoneVoiceNoteRecordingRow(
+            recorder: recorder,
+            canSend: self.isComposerEnabled && self.isAttachmentInputEnabled && self.viewModel
+                .canSendSeparateAttachment,
+            sessionKey: self.viewModel.sessionKey,
+            send: { self.finishVoiceNote(recorder) })
+        #else
+        OpenClawVoiceNoteRecordingRow(
+            recorder: recorder,
+            embedded: embedded,
+            finish: { self.finishVoiceNote(recorder) })
+        #endif
+    }
+
+    private func finishVoiceNote(_ recorder: OpenClawVoiceNoteRecorder) {
+        #if os(iOS)
+        guard self.isComposerEnabled, self.isAttachmentInputEnabled, self.viewModel.canSendSeparateAttachment
         else { return }
-        // The app-owned recorder outlives this view. Release the microphone
-        // when its only recording UI disappears so capture never runs hidden.
-        recorder.cancel()
+        #endif
+        if recorder.isRecording { recorder.finish() }
+        guard let recording = recorder.claimCompletedRecording() else { return }
+        let model = self.viewModel
+        Task {
+            #if os(iOS)
+            let accepted = await model.sendVoiceNote(recording)
+            #else
+            let accepted = await model.addVoiceNoteAttachment(
+                fileURL: recording.fileURL,
+                durationSeconds: recording.durationSeconds)
+            #endif
+            if accepted {
+                recorder.completeStaging(recording)
+            } else {
+                recorder.restoreUnsentRecording(recording)
+            }
+        }
     }
 
     private var placeholderText: String {
@@ -1574,7 +1746,7 @@ extension OpenClawChatComposer {
         // session update cannot adopt this camera result under a new owner.
         self.cameraEncodingTask = viewModel.runAttachmentPreparation([preparation]) { @MainActor in
             let data = await Task.detached(priority: .userInitiated) {
-                sendableImage.value.jpegData(compressionQuality: 0.92)
+                try? ChatImageProcessor.processForUpload(image: sendableImage.value)
             }.value
             guard !Task.isCancelled,
                   self.viewModel === viewModel,
@@ -1587,12 +1759,7 @@ extension OpenClawChatComposer {
                     preparation: preparation)
                 return
             }
-            await viewModel.addImageAttachment(
-                data: data,
-                fileName: fileName,
-                mimeType: "image/jpeg",
-                for: session,
-                preparation: preparation)
+            await viewModel.addProcessedCameraImage(data, fileName: fileName, for: session, preparation: preparation)
         }
     }
     #endif
@@ -1648,9 +1815,7 @@ extension OpenClawChatComposer {
                 fileName: "\(baseName).\(metadata.fileExtension)",
                 mimeType: metadata.mimeType)
             let pick = OpenClawPhotosPick(item: item, type: type, baseName: baseName, preparation: preparation)
-            viewModel.setAttachmentPreparationReload(preparation) {
-                await pick.load(owner: owner)
-            }
+            owner.setReload(preparation, pick.load)
             return pick
         }
         viewModel.runAttachmentPreparation(picks.map(\.preparation)) { @MainActor in
@@ -1667,6 +1832,47 @@ extension OpenClawChatComposer {
     func sendDraftIfEnabled(queueMode: OpenClawChatQueueMode? = nil) {
         guard self.canSendMessage else { return }
         ChatBehaviorProbe.mark("send")
+        #if os(iOS)
+        self.inputModel?.send(queueMode: queueMode) { [weak editor = self.focusedEditor] in
+            editor?.resignFirstResponder()
+        }
+        #else
         self.inputModel?.send(queueMode: queueMode)
+        #endif
     }
 }
+
+#if os(iOS)
+private struct ChatSlashCommandDescription: View {
+    let text: String
+    @State private var textWidth: CGFloat = 0
+    @State private var roomWidth: CGFloat = 0
+
+    var body: some View {
+        let overflows = self.textWidth > self.roomWidth + 0.5
+        Text(verbatim: self.text)
+            .font(OpenClawChatTypography.body(size: 15, weight: .regular, relativeTo: .subheadline))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize()
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { self.textWidth = $0 }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { self.roomWidth = $0 }
+            .clipped()
+            .mask {
+                if overflows, self.roomWidth > 26 {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0),
+                            .init(color: .black, location: (self.roomWidth - 26) / self.roomWidth),
+                            .init(color: .clear, location: 1),
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing)
+                } else {
+                    Rectangle()
+                }
+            }
+    }
+}
+#endif

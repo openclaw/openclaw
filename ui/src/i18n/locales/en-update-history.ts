@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Only Settings → Updates reads this copy; it stays out of the chat boot chunk.
 const enUpdateHistory = {
   updates: {
     history: {
@@ -16,19 +15,30 @@ const enUpdateHistory = {
       rolledBack: "Update to {version} rolled back",
       failed: "Update to {version} didn’t finish",
       skipped: "Update to {version} skipped",
-      partial:
-        "The update finished, but a follow-up step failed. Open the details to see what to retry.",
-      partialNext: "The update finished, but a follow-up step failed. Next: {next}",
-      unknownVersion: "a new version",
+      partialTitle: "Updated to {version}, but some plugins need attention",
+      partial: "Show details to see which plugins to fix.",
+      followUp: "A follow-up step failed. Select Show details to review it.",
+      untargeted: {
+        succeeded: "Updated OpenClaw",
+        "rolled-back": "Update rolled back",
+        failed: "Update didn’t finish",
+        skipped: "Update skipped",
+        running: "Updating OpenClaw",
+      },
+      untargetedFrom: {
+        "rolled-back": "Update from {version} rolled back",
+        failed: "Update from {version} didn’t finish",
+        skipped: "Update from {version} skipped",
+      },
       quiet: "{count} checks with no new version",
       quietOne: "1 check with no new version",
       from: "from {version}",
       offline: "Gateway offline {duration}",
       showDetails: "Show details",
       unstaged: "This update ran in place, so OpenClaw didn’t record how long each step took.",
-      stoppedAt: "Stopped at",
-      codes: "Codes",
       errorOutput: "Error output",
+      pluginOutput: "Plugin messages",
+      output: "Update output",
       trigger: {
         chat: "Chat",
         "control-ui": "Control UI",
@@ -56,29 +66,26 @@ const enUpdateHistory = {
         gatewayOffline: "Gateway offline",
       },
       cause: {
-        "node-unsupported": "This Node.js version can’t run the new release.",
+        "node-unsupported": "The Node.js compatibility check failed.",
         "git-unsupported": "This Git version can’t run the update.",
-        "disk-full": "The disk ran out of space.",
-        "permission-denied": "OpenClaw didn’t have permission to change the install.",
+        "disk-full": "There wasn’t enough free disk space.",
+        "permission-denied": "OpenClaw couldn’t write to the installation directory.",
         network: "OpenClaw couldn’t download the update.",
         "config-invalid": "The new version couldn’t read your config.",
         "install-failed": "The new version didn’t install.",
         "state-migration-failed": "The new version couldn’t move your saved data to its format.",
         "plugin-failed": "A plugin didn’t load in the new version.",
         pluginNamed: "The {plugin} plugin didn’t load in the new version.",
-        "service-failed": "The Gateway service didn’t start the new version.",
+        "service-failed": "The Gateway service check failed.",
         interrupted: "The update was interrupted.",
         refused: "OpenClaw didn’t start the update.",
         unknown: "The update stopped before it finished.",
       },
       wentBack: "OpenClaw went back to {version}.",
-      wentBackEarly: "OpenClaw went back to {version} before restarting. Your chats kept running.",
-      nothingChanged: "Nothing changed, and your chats kept running.",
       next: {
         plugin:
           "Retrying runs into the same problem. Ask OpenClaw to look into the plugin, or update the plugin and then retry.",
         retry: "Try again.",
-        other: "Try again. If it fails again, ask OpenClaw to look into it.",
       },
       now: {
         upToDate: "Up to date",
@@ -89,9 +96,6 @@ const enUpdateHistory = {
         versionAvailable: "{version} is available",
         moreCommits: "and {count} more",
         compare: "Compare on GitHub",
-        takes: "Updates usually take about {total}.",
-        takesOffline:
-          "Updates usually take about {total}, with the Gateway offline for about {downtime}.",
         updateAndRestart: "Update and restart",
         updateAnyway: "Update anyway",
         updatingTo: "Updating to {target}",
@@ -113,8 +117,7 @@ const enUpdateHistory = {
         installedOn: "{kind} on {branch}",
         typical: "Typical update",
         typicalValue: "About {total}",
-        typicalOffline: "offline about {downtime}",
-        typicalHint: "Median of your last {count} updates",
+        typicalOffline: "Gateway offline about {downtime}",
         earlierVersion: "Going back to an earlier version",
       },
       report: {

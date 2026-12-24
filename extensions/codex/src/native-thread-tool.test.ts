@@ -270,6 +270,52 @@ describe("native Codex thread tool", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("preserves the response envelope and pages raw turns for the native thread tool", async () => {
+    const thread = { ...nativeThread("thread-1", "active"), historyMode: "paginated", turns: [] };
+    const item = { id: "one", type: "agentMessage", text: "first" };
+    const readState = { id: "read-receipt" };
+    const page = {
+      data: [{ id: "t", status: "inProgress", itemsView: "notLoaded", items: [], metadata: null }],
+    };
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ thread, readState })
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce({ data: [{ turnId: "t", item }] })
+      .mockResolvedValueOnce({ thread, readState })
+      .mockResolvedValueOnce(page);
+    const tool = await createTool({ ...supervised, allowRawTranscripts: true, request });
+    const result = await tool?.execute("read", {
+      action: "read",
+      thread_id: "thread-1",
+      include_turns: true,
+    });
+    expect(request.mock.calls.map((args) => args[1])).toEqual([
+      "thread/read",
+      "thread/turns/list",
+      "thread/items/list",
+      "thread/read",
+      "thread/turns/list",
+    ]);
+    expect(request.mock.calls[4]?.[2]).toEqual({
+      threadId: "thread-1",
+      itemsView: "notLoaded",
+      sortDirection: "desc",
+      limit: 1,
+    });
+    expectRequest(request, CODEX_CONTROL_METHODS.readThread, {
+      threadId: "thread-1",
+      includeTurns: false,
+    });
+    expect(result?.details).toEqual({
+      thread: {
+        ...thread,
+        turns: [{ id: "t", status: "inProgress", items: [item], itemsView: "full" }],
+      },
+      readState,
+    });
+  });
+
   it("preserves supervised transcript fields when raw reads are explicitly enabled", async () => {
     const response = {
       thread: {
@@ -278,7 +324,10 @@ describe("native Codex thread tool", () => {
         turns: [{ id: "turn-1", items: [] }],
       },
     };
-    const request = vi.fn(async () => response);
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ thread: nativeThread("thread-1") })
+      .mockResolvedValueOnce(response);
     const tool = await createTool({
       ...supervised,
       allowRawTranscripts: true,

@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { SQLInputValue } from "node:sqlite";
 import { setTimeout as delay, setImmediate as yieldImmediate } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
@@ -14,6 +15,9 @@ import {
   planSessionMessageCut,
 } from "../config/sessions/session-message-cut-plan.js";
 import { createSessionTranscriptHeader } from "../config/sessions/transcript-header.js";
+import { OPENCLAW_AGENT_SCHEMA_SQL } from "../state/openclaw-agent-schema.js";
+import { requireNodeSqlite } from "./node-sqlite.js";
+import { liveForkHeadersQuery } from "./session-cost-usage-fork-recount.worker.js";
 import { selectBilledTranscriptEvents } from "./session-cost-usage-inherited.js";
 import { partitionUsageCostRollup } from "./session-cost-usage-partitions.js";
 import type { UsageCostRollupEntry } from "./session-cost-usage-rollup-codec.js";
@@ -22,6 +26,7 @@ import {
   createUsageCostTranscriptReader,
   scanUsageCostRollupInWorker,
 } from "./session-cost-usage-worker-refresh.js";
+import { captureSqliteDatabaseDescriptorCustodyLocations } from "./sqlite-database-admission.js";
 import { readThreadDiskReadBytes } from "./thread-disk-io.js";
 
 vi.mock("node:timers/promises", { spy: true });
@@ -55,7 +60,7 @@ function makeRow(
     },
   };
 }
-const cut = { billsDisplaced: true }; // an in-place cut bills the branch it displaced
+const cut = { billsDisplaced: true };
 const control = (
   seq: number,
   type: string,
@@ -99,7 +104,6 @@ async function scan(
     resolveCosts: async (pairs) => pairs.map(() => undefined),
     readGeneration: async () => generation,
     checkProgress,
-    // A short page does not mean end-of-range; decoded byte limits can cut any page.
     readRows: async (_marker, afterSeq, throughSeq, consume) => {
       const page = rows.filter((row) => row.seq > afterSeq && row.seq <= throughSeq).slice(0, 2);
       readSequences?.push(...page.map((row) => row.seq));
@@ -160,9 +164,9 @@ it("yields resident stats without changing physical and fallback timer requests"
           .mockReturnValueOnce(0)
           .mockReturnValueOnce(8 * mib)
           .mockReturnValueOnce(8 * mib + 1)
-          .mockReturnValueOnce(0) // accounting regressed
+          .mockReturnValueOnce(0)
           .mockReturnValueOnce(undefined)
-          .mockReturnValueOnce(0) // a single valid sample does not establish a delta
+          .mockReturnValueOnce(0)
           .mockReturnValueOnce(0);
         const reader = createPacingReader(signal);
         sleep.mockClear();
@@ -195,7 +199,6 @@ it("accumulates resident payload debt below one millisecond and settles it witho
   try {
     await sleep.withImplementation(
       async (ms = 1) => {
-        // Node truncates a fractional timeout; the fractional budget must survive.
         now += Math.floor(ms);
       },
       async () => {
@@ -243,7 +246,7 @@ it.each(["physical", "unknown"])(
           accounting.mockReturnValueOnce(accountingKind === "physical" ? mib : undefined);
           const reader = createPacingReader(signal);
           sleep.mockClear();
-          await reader.yieldRead(8 * 1024, now); // 0.48828125 ms of resident budget
+          await reader.yieldRead(8 * 1024, now);
           const startedAt = now;
           now += 0.25;
           await reader.yieldRead(mib, startedAt);
@@ -303,6 +306,7 @@ it("lets foreground work cancel a resident page before the worker can take anoth
 });
 
 it("stops reading subsequent transcript pages when its owner cancels", async () => {
+  const descriptors = new Set(captureSqliteDatabaseDescriptorCustodyLocations());
   const reason = new Error("usage client disconnected");
   const readSequences: number[] = [];
   await expect(
@@ -313,9 +317,11 @@ it("stops reading subsequent transcript pages when its owner cancels", async () 
     }),
   ).rejects.toBe(reason);
   expect(readSequences).toEqual([1, 4]);
+  expect(new Set(captureSqliteDatabaseDescriptorCustodyLocations())).toEqual(descriptors);
 });
 
 it("ignores unknown usage across incremental refreshes", async () => {
+  const descriptors = new Set(captureSqliteDatabaseDescriptorCustodyLocations());
   const before = await scan(initial);
   const interrupted = [...initial, makeRow(9, "aborted", "a", 100, true)];
   const afterAbort = await scan(interrupted, before);
@@ -324,6 +330,26 @@ it("ignores unknown usage across incremental refreshes", async () => {
     await scan([...interrupted, makeRow(12, "completed", "aborted", 4)], afterAbort),
     7,
   );
+  expect(new Set(captureSqliteDatabaseDescriptorCustodyLocations())).toEqual(descriptors);
+});
+
+it("seeks the sequence-zero header during both full and resumed fork recounts", () => {
+  const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
+  try {
+    db.exec(OPENCLAW_AGENT_SCHEMA_SQL);
+    const headers = liveForkHeadersQuery(db);
+    for (const query of [headers, headers.where("window.session_id", "in", ["a", "b"])]) {
+      const { sql, parameters } = query.compile();
+      const plan = db
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(...(parameters as readonly SQLInputValue[]));
+      expect(plan.map((row) => row.detail)).toContainEqual(
+        expect.stringMatching(/SEARCH header .*\(session_id=\? AND seq=\?\)/),
+      );
+    }
+  } finally {
+    db.close();
+  }
 });
 
 it("selects a branch after reading all short pages and preserves sparse sequence numbers", async () => {
@@ -335,17 +361,12 @@ it("selects a branch after reading all short pages and preserves sparse sequence
     makeRow(13, "chosen", "switch", 2),
     makeRow(20, "chosen-tail", "chosen", 3),
   ]);
-  // Three turns, a rewind back to the first reply, then two more turns: base
-  // reports 206 for that history across its retired copy and its successor, and
-  // the one in-place transcript reports the same.
   expectUsage(result, 206, 5, "chosen-tail");
   expect(result.checkpoint).toMatchObject({ maxSeq: 20, eventCount: 6 });
 });
 
 it.each<[string, Row[], [number, number, string], string?]>([
   ["append", [...appended, makeRow(16, "d", "c", 16)], [31, 5, "d"]],
-  // A rewind to the first reply keeps the spend of the branch it displaced; base
-  // reports 15 for four turns followed by that rewind.
   ["leaf", [...appended, control(20, "leaf", "switch", "c", "root")], [15, 4, "root"]],
   [
     "reset",
@@ -384,7 +405,6 @@ const answerEvent = (id: string, parentId: string, tokens: number) => {
   const message = { ...(event.message as Record<string, unknown>), stopReason: "stop" };
   return { ...event, message: { ...message, content: [{ type: "text", text: `${id} answer` }] } };
 };
-/** u1 -> a1(10), the never-active sibling u2b -> a2b(40), then the active u2 -> a2(20). */
 const branchedSource = (): TranscriptEvent[] => [
   createSessionTranscriptHeader({ sessionId: "source", timestamp: fixtureCreatedAt }),
   userEvent("u1", null),
@@ -394,7 +414,6 @@ const branchedSource = (): TranscriptEvent[] => [
   userEvent("u2", "a1"),
   answerEvent("a2", "u2", 20),
 ];
-// Stored transcripts keep the session header at seq 0.
 const scanWithNewTurn = async (events: readonly unknown[], newTurnParent: string) =>
   scan(
     [...events.filter(isRecord), answerEvent("new", newTurnParent, 5)].map((event, index) => ({
@@ -405,8 +424,6 @@ const scanWithNewTurn = async (events: readonly unknown[], newTurnParent: string
 const billedTokens = (entry: UsageCostRollupEntry) =>
   Object.values(entry.rollup.buckets).reduce((sum, b) => sum + b.totals.totalTokens, 0);
 
-// A fork copies the counted active path, so the source already counts every copied turn and the
-// copy only adds its own 5-token turn.
 it.each([
   ["fork", "a1", 5],
   ["parent fork", "a2", 5],
@@ -443,9 +460,6 @@ it.each([
   },
 );
 
-// A maintenance rewrite re-appends one turn as a copy carrying `supersedesEntryId`
-// and publishes its own leaf control, so the original and every copy become
-// reachable billed paths. They are one spend: no model call happened.
 it("bills each real turn once across rewrites, copies and displaced paths", async () => {
   const turn: TranscriptEvent[] = [
     createSessionTranscriptHeader({ sessionId: "source", timestamp: fixtureCreatedAt }),
@@ -467,21 +481,14 @@ it("bills each real turn once across rewrites, copies and displaced paths", asyn
     );
     superseded = copy;
   }
-  // Two rewrites of one 10-token turn: one spend, because no model call happened.
   expect(
     billedTokens(
       await scan(rewritten.map((event, seq) => ({ seq, event: event as Row["event"] }))),
     ),
   ).toBe(10);
-  // A rewind and regenerate is two real turns: 10 displaced + 5 new.
   expect(billedTokens(await scanWithNewTurn(applyInPlaceCut(turn, "rewind", "u1"), "u1"))).toBe(15);
-  // Rows without an id carry no navigation: with no leaf control the transcript is
-  // one branch and every row is billed, as on base.
   const flat = Array.from({ length: 8 }, () => ({ message: answerEvent("f", "u1", 9).message }));
   expect(selectBilledTranscriptEvents(flat)).toHaveLength(8);
-  // Three windows the merge base produced by copying on every cut: ids are copied
-  // verbatim and `inheritedThrough` names the paths each source already counted,
-  // so the family still reports its 70 tokens (10 + 40 + 20), each turn once.
   const window = (sessionId: string, inheritedThrough: string[], leaves: TranscriptEvent[]) => [
     createSessionTranscriptHeader({
       sessionId,
@@ -505,7 +512,6 @@ it("bills each real turn once across rewrites, copies and displaced paths", asyn
       window("legacy-after-rewind", ["a2", "a2b"], [switchLeaf, rewindLeaf]),
     ].reduce((sum, rows) => sum + tokensOf(rows), 0),
   ).toBe(70);
-  // A v2026.11.3 copy keeps stable's active-path bill; a later in-place cut keeps its a2b.
   const stableCopy = (targetId: string, ...leaves: TranscriptEvent[]) => [
     createSessionTranscriptHeader(),
     ...branchedSource().slice(1),
@@ -516,12 +522,10 @@ it("bills each real turn once across rewrites, copies and displaced paths", asyn
   expect([stableCopy("a1"), stableCopy("a2b"), stableCopy("a2b", rewound)].map(tokensOf)).toEqual([
     10, 50, 50,
   ]);
-  // Rewinding the marked switch copy in place keeps its own a2b, which its source never billed.
   const upgraded = [switchLeaf, { ...rewound, parentId: "97c81933" }];
   expect(tokensOf(window("source", [], [])) + tokensOf(window("c", ["a2"], upgraded))).toBe(70);
 });
 
-/** The real in-place install: one appended leaf control on the same transcript. */
 function applyInPlaceCut(
   events: readonly TranscriptEvent[],
   mode: "rewind" | "switch",
@@ -544,9 +548,6 @@ function applyInPlaceCut(
   return plan.status === "prepared" ? [...events, plan.leafEvent] : [...events];
 }
 
-// Rewind and branch switch append a leaf control instead of copying, so the one transcript now
-// reports what the retired copy and its successor reported together. Each expected total is what
-// the base commit reports for the same user history (handoff USAGE-PARITY.md).
 it.each([
   ["rewind", [["rewind", "u2"]], "a1", 35],
   ["switch", [["switch", "a2b"]], "a2b", 75],
@@ -572,10 +573,6 @@ it.each([
   },
 );
 
-// Canonical navigation, not the physical append cursor or billing's emission
-// order, decides what is billed and whose turn each reply answers. Every case
-// extends u1@12:00:00 -> a1@12:00:01, reporting tokens, latency samples and the
-// cursor the next append-only scan continues from.
 const stamp = <T extends Record<string, unknown>>(event: T, second: number) => ({
   ...event,
   timestamp: new Date(timestamp + second * 1_000).toISOString(),
@@ -593,13 +590,8 @@ const latencySamples = (entry: UsageCostRollupEntry) =>
 const flatUserEvent = { type: "message", message: { role: "user", content: "q" } };
 const side = { type: "custom", id: "s", parentId: "u1", appendMode: "side" };
 const timingCases: Array<[string, Record<string, unknown>[], number, number[], number?]> = [
-  // A side row moves the append cursor off the active branch, so a rewind must
-  // still bill a1: the retired copy kept counting the displaced branch.
   ["side cursor", [side, leafRow("s", null)], 1, [1_000]],
-  // Sibling replies each answer their own user turn, whichever one is active.
   ["sibling switch", [a("a2", "u1", 3), leafRow("a2", "a1")], 2, [1_000, 3_000], 0],
-  // With no new turn the cursor stays on the active branch's own turn, so the
-  // reply at 12:00:06 measures 6 s, as the never-rewound control does.
   ["rewind", [u("u2", "a1", 2), leafRow("u2", "a1"), a("a4", "a1", 6)], 2, [1_000, 6_000], 0],
   [
     "rewind and continue",
@@ -657,6 +649,24 @@ it.each([
       { type: "reset", id: "reset", parentId: null },
       { type: "leaf", id: "rewind", parentId: "reset", targetId: "old", ...cut },
       a("new", "reset", 4),
+    ],
+  ],
+  [
+    "rewrite copies of inherited history stay inherited, copies of copies included",
+    [
+      { type: "session", inheritedThrough: ["a1"] },
+      u("u1", null, 0),
+      a("a1", "u1", 1),
+      u("child", "a1", 2),
+      a("own", "child", 3),
+      ...["", "-c1"].flatMap((from, round) => {
+        const to = `-c${round + 1}`;
+        return [
+          { ...a(`a1${to}`, "u1", 4), supersedesEntryId: `a1${from}` },
+          { ...u(`child${to}`, `a1${to}`, 4), supersedesEntryId: `child${from}` },
+          { ...a(`own${to}`, `child${to}`, 4), supersedesEntryId: `own${from}` },
+        ];
+      }),
     ],
   ],
 ] satisfies Array<[string, Record<string, unknown>[]]>)(
@@ -720,8 +730,6 @@ it("folds same-millisecond replies before chronological quarter merge, including
   });
 });
 
-// A transcript without navigation ids is one flat branch, as its legacy appender
-// wrote it: the first scan keeps the user turn its appended reply measures from.
 it("times an appended reply against a flat transcript's cursor", async () => {
   const flat = [{ seq: 0, event: stamp(flatUserEvent, 0) }];
   const first = await scan(flat);
@@ -742,4 +750,147 @@ it("times an appended reply against a flat transcript's cursor", async () => {
   expect(Object.keys(exact.rollup.buckets)).toEqual([String(replyTime)]);
   expect(latencySamples(exact)).toEqual([2_000]);
   expect(exact.rollup.lastUserTimestamp).toBe(timestamp);
+});
+
+it("replays a rewrite at an unchanged maxSeq and computes exact counts when stats reuse a checkpoint", async () => {
+  const initialRows = [
+    { seq: 0, event: stamp(makeRow(0, "a0", null, 10).event, 0) },
+    { seq: 1, event: stamp(makeRow(1, "a1", "a0", 20).event, 1) },
+  ];
+  const baseline = await scan(initialRows, undefined, "gen-1");
+  expect(baseline.checkpoint.kind).toBe("sqlite");
+  if (baseline.checkpoint.kind !== "sqlite") {
+    throw new Error("expected sqlite checkpoint");
+  }
+  const rewrittenRows = [
+    { seq: 0, event: stamp(makeRow(0, "a0", null, 10).event, 0) },
+    { seq: 1, event: stamp(makeRow(1, "a1", "a0", 90).event, 1) },
+  ];
+  const scope = { agentId: "main", storePath: "/tmp/store.json", sessionId: "s-rewrite-same-seq" };
+  const filePath = `sqlite:${scope.agentId}:${scope.storePath}:${scope.sessionId}`;
+  const rewrittenFile = {
+    kind: "sqlite" as const,
+    filePath,
+    sourcePath: filePath,
+    size: baseline.checkpoint.size,
+    mtimeMs: baseline.checkpoint.mtimeMs,
+    eventCount: baseline.checkpoint.eventCount,
+    maxSeq: baseline.checkpoint.maxSeq,
+    generation: "gen-2",
+    rewriteUpdatedAtMs: 2_000,
+  };
+  const { sameUsageCostSqliteRewrite } =
+    await import("./session-cost-usage-refresh-inputs.worker.js");
+  expect(sameUsageCostSqliteRewrite(baseline.checkpoint, rewrittenFile)).toBe(false);
+  expect(
+    sameUsageCostSqliteRewrite(baseline.checkpoint, {
+      ...rewrittenFile,
+      generation: "gen-1",
+      rewriteUpdatedAtMs: baseline.checkpoint.rewriteUpdatedAtMs,
+    }),
+  ).toBe(true);
+  const replayed = await scanUsageCostRollupInWorker({
+    file: rewrittenFile,
+    previous: baseline,
+    pricingFingerprint: "test",
+    resolveCosts: async (pairs) => pairs.map(() => undefined),
+    sqliteRollup: { kind: "quarters" },
+    readGeneration: async () => "gen-2",
+    readRows: async (_marker, afterSeq, throughSeq, consume) => {
+      let last = afterSeq;
+      for (const row of rewrittenRows) {
+        if (row.seq > afterSeq && row.seq <= throughSeq) {
+          const json = JSON.stringify(row.event);
+          consume(row.seq, row.event, undefined, undefined, Buffer.byteLength(json));
+          last = row.seq;
+        }
+      }
+      return last;
+    },
+  });
+  const fromScratch = await scan(rewrittenRows, undefined, "gen-2");
+  expect(billedTokens(replayed)).toBe(100);
+  expect(billedTokens(replayed)).toBe(billedTokens(fromScratch));
+  expect(replayed.checkpoint.kind).toBe("sqlite");
+  if (replayed.checkpoint.kind === "sqlite") {
+    const expectedSize =
+      rewrittenRows.reduce((sum, r) => sum + Buffer.byteLength(JSON.stringify(r.event)), 0) +
+      (rewrittenRows.length - 1);
+    expect(replayed.checkpoint.eventCount).toBe(2);
+    expect(replayed.checkpoint.size).toBe(expectedSize);
+  }
+});
+
+it("defers an over-budget row in createUsageCostTranscriptReader before decoding while preserving pacing", async () => {
+  const { withOpenClawTestState } = await import("../test-utils/openclaw-test-state.js");
+  const { openOpenClawAgentDatabase, runOpenClawAgentWriteTransaction } =
+    await import("../state/openclaw-agent-db.js");
+  const { UsageReplayBudgetDeferredError } = await import("./session-cost-usage-worker-refresh.js");
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentId = "replay-budget-reader";
+    const sessionId = "s-replay-budget";
+    const opened = openOpenClawAgentDatabase({ agentId, env: state.env });
+    const row0Json = JSON.stringify(stamp(makeRow(0, "a0", null, 10).event, 0));
+    // Invalid JSON proves the over-budget row is deferred before JSON.parse/decode runs.
+    const row1Json = `{not-valid-json-${"x".repeat(2048)}`;
+    const row0Bytes = Buffer.byteLength(row0Json, "utf8");
+    const row1Bytes = Buffer.byteLength(row1Json, "utf8");
+    runOpenClawAgentWriteTransaction(
+      (owner) => {
+        const now = Date.now();
+        owner.db
+          .prepare(
+            "INSERT INTO session_nodes (session_key, current_session_id, updated_at, entry_json, entry_valid) VALUES (?, ?, ?, ?, 1)",
+          )
+          .run(
+            `agent:${agentId}:main`,
+            sessionId,
+            now,
+            JSON.stringify({ sessionId, updatedAt: now }),
+          );
+        owner.db
+          .prepare(
+            "INSERT INTO session_windows (session_key, session_id, created_at, updated_at, transcript_updated_at) VALUES (?, ?, ?, ?, ?)",
+          )
+          .run(`agent:${agentId}:main`, sessionId, now, now, now);
+        const ins = owner.db.prepare(
+          "INSERT INTO transcript_events (session_id, seq, created_at, event_json, event_utf8_bytes) VALUES (?, ?, ?, ?, ?)",
+        );
+        ins.run(sessionId, 0, now, row0Json, row0Bytes);
+        ins.run(sessionId, 1, now, row1Json, row1Bytes);
+      },
+      { agentId, path: opened.path },
+    );
+    const signal = new AbortController().signal;
+    const sleep = vi.mocked(delay);
+    const immediate = vi.mocked(yieldImmediate);
+    sleep.mockClear();
+    immediate.mockClear();
+    const reader = createUsageCostTranscriptReader({
+      target: () => ({ agentId, path: opened.path }),
+      readStore: async (_a, _s, read) => read(),
+      readFacts: () => ({ cold: false }),
+      control: {
+        signal,
+        throwIfCancelled: () => signal.throwIfAborted(),
+        runNativeSection: async (run) => run(),
+      },
+      env: state.env,
+      cooperativePacing: true,
+    });
+    const consumed: number[] = [];
+    await expect(
+      reader.readRows(
+        { agentId, storePath: opened.path, sessionId },
+        -1,
+        1,
+        (seq) => {
+          consumed.push(seq);
+        },
+        row0Bytes + 10,
+      ),
+    ).rejects.toThrow(UsageReplayBudgetDeferredError);
+    expect(consumed).toEqual([0]);
+    expect(sleep.mock.calls.length + immediate.mock.calls.length).toBeGreaterThan(0);
+  });
 });

@@ -33,6 +33,45 @@ function installed(overrides: Partial<PluginCatalogEntry>): PluginCatalogEntry {
 }
 
 describe("plugin discovery identity and local join", () => {
+  it.each([
+    {
+      artifactContracts: { webSearchProviders: ["finder"] },
+      filters: ["web-search", "web-fetch"],
+      publishedOnly: true,
+    },
+    { artifactContracts: undefined, filters: ["web-fetch"], publishedOnly: true },
+    {
+      artifactContracts: { webFetchProviders: ["reader"] },
+      filters: ["web-fetch"],
+      publishedOnly: undefined,
+    },
+    {
+      artifactContracts: { webSearchProviders: ["finder"] },
+      filters: [],
+      publishedOnly: undefined,
+    },
+  ])(
+    "separates selected-release matches from installed declarations: %j",
+    ({ artifactContracts, filters, publishedOnly }) => {
+      const local = catalogState([
+        installed({
+          clawhubPackage: remote.packageName,
+          version: "1.0.0",
+        }),
+      ]);
+      const [row] = joinClawHubPluginCatalog({
+        remote: [{ ...remote, latestVersion: "2.0.0" }],
+        local,
+        capabilityFilter: filters.length
+          ? { slugs: filters, manifests: new Map([["memory-plus", { artifactContracts }]]) }
+          : undefined,
+      });
+      expect(row?.local.installed).toBe(true);
+      expect(row?.local.publishedOnlyCapabilityMatch).toBe(publishedOnly);
+      expect(Value.Check(PluginDiscoveryEntrySchema, row)).toBe(true);
+    },
+  );
+
   it("keeps third-party prompt text in local detail without requiring runtime inspection", () => {
     const recommendedPrompts = ["Plan my week. Prioritize commitments."];
     const plugin = installed({ id: "community-planner", origin: "global", recommendedPrompts });
@@ -454,6 +493,29 @@ describe("plugin discovery identity and local join", () => {
       );
     },
   );
+
+  it("keeps a curated Official category pin above a bundled addition", () => {
+    const items = joinClawHubPluginCatalog({
+      intent: "official",
+      category: "memory",
+      includeBundledOnly: true,
+      categories: [
+        {
+          slug: "memory",
+          label: "Memory",
+          description: "Memory",
+          icon: "brain",
+          order: 0,
+          pinnedPackages: [remote.packageName],
+        },
+      ],
+      remote: [{ ...remote, isOfficial: true, downloads: 1 }],
+      local: catalogState([
+        installed({ id: "bundled", name: "Bundled", origin: "bundled", categories: ["memory"] }),
+      ]),
+    });
+    expect(items.map((item) => item.catalog.name)).toEqual(["Memory Plus", "Bundled"]);
+  });
 
   it.each([false, true])(
     "sorts browse by downloads with category pinning=%s and ignores local namesakes",

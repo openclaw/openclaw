@@ -7,10 +7,8 @@ import { createResizeObserver } from "../../../lib/reactive/observers.ts";
 
 registerEnglishCatalog(registerChatPublicQrEnglish);
 
-// The decorated symbol can lose scan reliability when downscaled on narrow surfaces.
 const CLAW_QR_SIZE = 240;
 
-/** One lazy public-link presentation for the desktop menu and mobile sharing page. */
 export function ChatSessionPublicQr(props: { url: string }) {
   let slot: HTMLDivElement | undefined;
   const [fitsClaw, setFitsClaw] = createSignal(false);

@@ -6,8 +6,6 @@ struct DashboardRouteMapTests {
     @Test func `route constants match Control UI paths`() {
         #expect(DashboardRouteMap.settingsPath == "/settings")
         #expect(DashboardRouteMap.appearanceSettingsPath == "/settings/appearance")
-        #expect(DashboardRouteMap.deviceSettingsPath == "/settings/device")
-        #expect(DashboardRouteMap.devicePermissionsSettingsPath == "/settings/device/permissions")
         #expect(DashboardRouteMap.cronJobsPagePath == "/automations")
         #expect(DashboardRouteMap.sessionsPagePath == "/sessions")
         #expect(DashboardRouteMap.systemsPagePath == "/systems")
@@ -18,7 +16,7 @@ struct DashboardRouteMapTests {
         DashboardRouteMap.cronJobsPagePath,
         DashboardRouteMap.activityPagePath, DashboardRouteMap.workboardPagePath,
         DashboardRouteMap.skillWorkshopPagePath, DashboardRouteMap.devicesSettingsPath,
-        DashboardRouteMap.dreamingPagePath, DashboardRouteMap.usagePagePath,
+        "/settings/memory/dreams", DashboardRouteMap.usagePagePath,
         DashboardRouteMap.systemsPagePath,
     ])
     func `same-app path validation accepts rooted paths`(_ path: String) {
@@ -49,13 +47,11 @@ struct DashboardRouteMapTests {
     @Test(arguments: [
         DashboardRouteMap.settingsPath,
         DashboardRouteMap.appearanceSettingsPath,
-        DashboardRouteMap.deviceSettingsPath,
-        DashboardRouteMap.devicePermissionsSettingsPath,
         DashboardRouteMap.activityPagePath,
         DashboardRouteMap.workboardPagePath,
         DashboardRouteMap.skillWorkshopPagePath,
         DashboardRouteMap.devicesSettingsPath,
-        DashboardRouteMap.dreamingPagePath,
+        "/settings/memory/dreams",
         DashboardRouteMap.usagePagePath,
         DashboardRouteMap.cronJobsPagePath,
     ])

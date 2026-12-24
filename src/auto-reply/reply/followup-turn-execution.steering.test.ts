@@ -40,7 +40,7 @@ import { completeFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import { isFollowupRunAborted } from "./queue/types.js";
 import { createReplyActorFixture } from "./reply-actor.test-support.js";
-import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
+import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 import { readChannelSourceTurnId } from "./source-turn-id.js";
 import { createMockTypingController } from "./test-helpers.js";
 
@@ -185,7 +185,6 @@ describe("queued turn steering", () => {
             },
             session: {
               ...target,
-              resolvedSessionModel: { provider: "anthropic", model: "claude" },
               cfg: {},
               entry: turn.session.current(),
               clientRunId,
@@ -425,7 +424,6 @@ describe("queued ingress acceptance", () => {
             expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
             await vi.advanceTimersByTimeAsync(250);
             expect(selectedGroups).toContainEqual(["Second request"]);
-            // The waiting input keeps its heartbeat until its own preparation fails.
             await vi.advanceTimersByTimeAsync(90);
             expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
           } else {
@@ -571,7 +569,7 @@ describe("queued ingress acceptance", () => {
           expect(replies).toEqual(
             failure === "user-abort"
               ? []
-              : [expect.objectContaining({ text: expect.stringContaining("⚠️") })],
+              : [expect.objectContaining({ text: "OpenClaw couldn’t finish this reply." })],
           );
           if (ingressFailed) {
             await expect(ingressFailed).resolves.toBe(true);

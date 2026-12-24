@@ -64,14 +64,15 @@ type SessionActionContext = {
   initialSessionInput: string;
   initialSessionAgentId: string | null;
   resolveSessionSelection: (raw?: string, agentId?: string) => { key: string; agentId: string };
-  updateHeader: () => void;
+  updateHeader: (resolvedAlias?: boolean) => void;
   updateFooter: () => void;
   updateAutocompleteProvider: () => void;
   setActivityStatus: (text: string) => void;
   invalidateRunOwnership?: () => void;
+  isLocalRunId?: (runId: string) => boolean;
   clearLocalRunIds?: () => void;
   rememberSessionKey?: (sessionKey: string) => void | Promise<void>;
-  onSessionSelection?: () => void;
+  onSessionSelection?: (history?: Promise<TuiHistoryLoadResult>) => void | Promise<void>;
   flushEditorSubmit?: () => void;
 };
 
@@ -109,11 +110,8 @@ export function createSessionActions(context: SessionActionContext) {
       return false;
     }
 
-    // Flush Enter against its original chat before changing the send target.
     context.flushEditorSubmit?.();
     client.cancelPendingRequests?.(captureTuiSessionSelection(state));
-    // Retire the previous session's runs before history can adopt a new
-    // in-flight owner; otherwise its completion can promote an old run.
     invalidateRunOwnership?.();
     reduceTuiSessionProjection(state, {
       type: "sessionReset",
@@ -128,7 +126,6 @@ export function createSessionActions(context: SessionActionContext) {
     state.sessionInfo = {};
     lastSessionDefaults = null;
     state.historyLoaded = false;
-    // Live prompt identities belong to the old selection, not its pending successor.
     chatLog.clearAll();
     clearLocalRunIds?.();
     btw.clear();
@@ -180,9 +177,12 @@ export function createSessionActions(context: SessionActionContext) {
     updateFooter();
   };
 
-  const refreshAgents = async (ownsRefresh: () => boolean = () => true): Promise<boolean> => {
+  const refreshAgents = async (
+    ownsRefresh: () => boolean = () => true,
+    prefetched?: Promise<TuiAgentsList>,
+  ): Promise<boolean> => {
     try {
-      const result = await client.listAgents();
+      const result = await (prefetched ?? client.listAgents());
       if (ownsRefresh()) {
         applyAgentsResult(result);
       }
@@ -196,7 +196,7 @@ export function createSessionActions(context: SessionActionContext) {
     }
   };
 
-  const adoptSessionKey = (key: string | undefined) => {
+  const adoptSessionKey = (key: string | undefined, resolvedAlias = false) => {
     if (!key || key === state.currentSessionKey) {
       return false;
     }
@@ -208,7 +208,7 @@ export function createSessionActions(context: SessionActionContext) {
       }
     }
     state.currentSessionKey = key;
-    updateHeader();
+    updateHeader(resolvedAlias);
     return true;
   };
 
@@ -264,6 +264,7 @@ export function createSessionActions(context: SessionActionContext) {
       "verboseLevel",
       "traceLevel",
       "reasoningLevel",
+      "effectiveQueueMode",
       "responseUsage",
       "effectiveResponseUsage",
       "inputTokens",
@@ -278,9 +279,6 @@ export function createSessionActions(context: SessionActionContext) {
       next.totalTokens = entry.totalTokens;
       next.totalTokensFresh = entry.totalTokensFresh === true;
     } else if (entry?.totalTokensFresh === true) {
-      // Fresh session: the total is known to be 0. The gateway strips the 0 via
-      // resolvePositiveNumber but still flags it fresh, so render 0 (not "?"),
-      // matching /status.
       next.totalTokens = 0;
       next.totalTokensFresh = true;
     }
@@ -355,15 +353,9 @@ export function createSessionActions(context: SessionActionContext) {
     }
   };
 
-  // Many TUI paths ask for the same session snapshot at once; bursts need only
-  // one active lookup and one follow-up with the latest selection.
   const refreshSessionInfoRunner = createTuiRefreshCoalescer(runRefreshSessionInfo);
   const refreshSessionInfo = () => refreshSessionInfoRunner.run();
 
-  /**
-   * Applies the row a selected-session event carries. Rows the picker hides
-   * fall back to the description path, which reports them as missing.
-   */
   const applySessionEventRow = (row: TuiSessionRow) => {
     if (!isListedTuiSession(row)) {
       return false;
@@ -398,12 +390,13 @@ export function createSessionActions(context: SessionActionContext) {
     result?: TuiSessionMutationResult | null,
     requestSelection = captureTuiSessionSelection(state),
   ): boolean => {
-    // A reset can legitimately return a replacement key. Reject results using
-    // the request's original selection, not the key the response must adopt.
-    if (!result?.entry || !matchesTuiSessionSelection(state, requestSelection)) {
+    if (!matchesTuiSessionSelection(state, requestSelection)) {
       return false;
     }
-    // Invalidate same-key history/session-info readers before adopting the replacement epoch.
+    void onSessionSelection?.();
+    if (!result?.entry) {
+      return false;
+    }
     historyLoadGeneration += 1;
     state.sessionGeneration = (state.sessionGeneration ?? 0) + 1;
     reduceTuiSessionProjection(state, {
@@ -436,8 +429,6 @@ export function createSessionActions(context: SessionActionContext) {
     preserveBtw = false,
   }: { preserveBtw?: boolean } = {}): Promise<TuiHistoryLoadResult> => {
     const incarnation = preserveBtw ? captureTuiSessionIncarnation(state) : undefined;
-    // History rebuilds mutate shared UI state after multiple awaits. Only the
-    // latest request may render, or a slow reload can replace a newer selection.
     const generation = ++historyLoadGeneration;
     const sessionGeneration = state.sessionGeneration ?? 0;
     const selection = captureTuiSessionSelection(state);
@@ -477,7 +468,7 @@ export function createSessionActions(context: SessionActionContext) {
       };
       const sessionInfo = record.sessionInfo;
       const historyKey = sessionInfo?.key ?? read.legacyHistoryKey;
-      if (adoptSessionKey(historyKey)) {
+      if (adoptSessionKey(historyKey, Boolean(read.legacyHistoryKey))) {
         selection.sessionKey = state.currentSessionKey;
         selection.agentId = state.currentAgentId;
       }
@@ -603,6 +594,7 @@ export function createSessionActions(context: SessionActionContext) {
         state.activeChatRunId = inFlightRunId;
         setActivityStatus("streaming");
       }
+      const openingSession = !state.historyLoaded;
       state.historyLoaded = true;
       if (record.runtimePluginsPrewarm?.status === "failed") {
         chatLog.addSystem(
@@ -611,7 +603,31 @@ export function createSessionActions(context: SessionActionContext) {
       }
       restoreBtw?.();
       void rememberSessionKey?.(state.currentSessionKey);
-      tui.requestRender(true);
+      if (
+        openingSession &&
+        client.startFirstRunWelcome &&
+        state.currentSessionId &&
+        record.messages?.length === 0 &&
+        parseAgentSessionKey(state.currentSessionKey)?.rest === "dashboard:welcome"
+      ) {
+        const welcome = captureTuiSessionIncarnation(state);
+        tui.renderNow(true);
+        void client.startFirstRunWelcome(state.currentSessionKey).then(
+          ({ started }) => {
+            if (started && state.historyLoaded && welcome.isCurrent()) {
+              void loadHistory({ preserveBtw: true });
+            }
+          },
+          (error: unknown) => {
+            if (welcome.isCurrent() && !isAbortError(error)) {
+              chatLog.addSystem(`welcome failed: ${formatTuiErrorMessage(error)}`);
+              tui.requestRender();
+            }
+          },
+        );
+      } else {
+        tui.requestRender(true);
+      }
       const status = sessionInfo?.status;
       const runOutcome = inFlightRunId
         ? ({ state: "active", runId: inFlightRunId } as const)
@@ -642,10 +658,14 @@ export function createSessionActions(context: SessionActionContext) {
 
   const setSession = async (rawKey: string, agentId?: string) => {
     const changed = applySessionSelection(resolveSessionSelection(rawKey, agentId));
-    onSessionSelection?.();
-    if (changed || !state.historyLoaded) {
-      await loadHistory();
+    state.initialSessionApplied = true;
+    const history = changed || !state.historyLoaded ? loadHistory() : undefined;
+    const selection = onSessionSelection?.(history);
+    if (!history) {
+      void rememberSessionKey?.(state.currentSessionKey);
     }
+    await history;
+    await selection;
   };
 
   const abortActive = async (params?: { wholeSession?: boolean }) => {
@@ -670,14 +690,16 @@ export function createSessionActions(context: SessionActionContext) {
     const pendingSubmissionId = state.pendingSubmit?.runId;
     const activeRunId = state.activeChatRunId;
     try {
-      // Session-scoped abort is the only reliable TUI stop contract: queued
-      // chat.send calls can terminalize before the queue drains, so their run
-      // ids may no longer exist in local UI state.
       const target = {
         sessionKey: selection.sessionKey,
         ...(!parseAgentSessionKey(selection.sessionKey) ? { agentId: selection.agentId } : {}),
       };
-      const result = await sendTuiStop(client, target, params?.wholeSession, pendingRunId);
+      const turnRunId =
+        !params?.wholeSession && !opts.local && activeRunId && context.isLocalRunId?.(activeRunId)
+          ? activeRunId
+          : null;
+      const stopTarget = turnRunId ? { ...target, runId: turnRunId } : target;
+      const result = await sendTuiStop(client, stopTarget, params?.wholeSession, pendingRunId);
       const history = result.aborted
         ? undefined
         : await client.loadHistory({ ...target, limit: 1 });
@@ -704,17 +726,13 @@ export function createSessionActions(context: SessionActionContext) {
       for (const runId of result.runIds ?? []) {
         const stillTracked =
           state.activeChatRunId === runId || submit.getPendingSubmitAcceptedRunId(state) === runId;
-        // The active prompt is already persisted. Pending/queued prompts may
-        // terminalize while the RPC is in flight, so inspect their live state.
         if (runId !== activeRunId && !stillTracked) {
           dropPendingRun(runId);
         }
       }
-      if (pendingRunId) {
-        // Re-read after abortChat: an event may already have dropped the queued row.
+      if (pendingRunId && (!turnRunId || turnRunId === pendingRunId || clearIdleRun)) {
         const pendingDraft = submit.getPendingSubmitDraft(state);
-        submit.clearPendingSubmit(state, pendingRunId);
-        if (pendingDraft?.runId === pendingRunId) {
+        if (submit.clearPendingSubmit(state, pendingRunId) && pendingDraft) {
           dropPendingRun(pendingRunId);
         }
       }
@@ -731,7 +749,6 @@ export function createSessionActions(context: SessionActionContext) {
           return run && run.status !== "streaming";
         },
       );
-      // The event owns terminal presentation; the RPC acknowledgment only fills a missing one.
       if (
         !hasNewerRun &&
         !hasNewerSubmission &&

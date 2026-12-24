@@ -15,6 +15,8 @@ import {
   type BoardCommandEvent,
   type BoardProvider,
 } from "../../lib/board/provider.ts";
+import type { BoardWidget } from "../../lib/board/types.ts";
+import { createBoardWidget } from "../../lib/board/widget.test-support.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { createMockBoardProvider } from "../../test-helpers/board-provider.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
@@ -103,7 +105,6 @@ function createTestPane(
   const client = {
     request: vi.fn(async () => ({ session: { key: "agent:main:current", kind: "direct" } })),
   } as unknown as GatewayBrowserClient;
-  // Panes always ask whether their session's archive is still inside its Undo window.
   sessions.archiveVisibility ??= () => undefined;
   const connectionBootstrap = createConnectionBootstrapCoordinator();
   connectionBootstrap.synchronize({ client, connected: true });
@@ -289,6 +290,38 @@ describe("chat pane board shell", () => {
       }
     },
   );
+
+  it.each([
+    ["opens for the next pinned widget", true, true, true],
+    ["stays closed when that board is removed", true, false, false],
+    ["stays closed for later widgets after a reload", false, true, false],
+  ])("keeps the dashboard closed for a plugin's own board and %s", (_, live, pinned, opens) => {
+    const pane = createTestPane(undefined, "agent:main:plugin-board");
+    pane.boardProvider = createMockBoardProvider("agent:main:plugin-board");
+    pane.routeFace = "chat";
+    pane.onFaceChange = vi.fn();
+    const publish = (widgets: BoardWidget[], hasBoard = true) => {
+      const view = pane.resolveBoardView();
+      pane.syncRetainedBoardSession({
+        ...view,
+        snapshot: { ...view.snapshot, widgets },
+        hasBoard,
+      });
+    };
+    const board = createBoardWidget({
+      contentKind: "plugin",
+      pluginKind: "example:board",
+      presentation: "full-bleed",
+      sizeW: 12,
+    });
+    if (live) {
+      publish([], false);
+    }
+    publish([board]);
+    expect(slots(pane)).not.toContain("dashboard");
+    publish(pinned ? [board, createBoardWidget({ name: "chart", position: 1 })] : []);
+    expect(slots(pane).includes("dashboard")).toBe(opens);
+  });
 
   it("publishes conversation presentation per pane without overwriting shared session state", () => {
     const first = createTestPane();

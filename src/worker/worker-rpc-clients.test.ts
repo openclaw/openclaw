@@ -13,7 +13,11 @@ import type {
   WorkerInferenceTerminalFrame,
   WorkerInferenceTerminalOutcome,
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
-import { WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
+import {
+  WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES,
+  WORKER_TRANSCRIPT_MAX_JSON_DEPTH,
+} from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
+import { WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import * as transcriptBudget from "../../packages/gateway-protocol/src/worker-transcript-budget.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
@@ -25,6 +29,7 @@ import { WorkerConnection, type WorkerConnectionState } from "./worker-connectio
 import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 import { WorkerLiveEventClient } from "./worker-rpc-live-event-client.js";
 import { WorkerTranscriptCommitClient } from "./worker-rpc-transcript-client.js";
+import { createWorkerToolAdmission } from "./worker-tool-admission.js";
 
 type TranscriptRequest = typeof WorkerConnectionFrameDispatcher.prototype.request<"transcript">;
 type LiveRequest = typeof WorkerConnectionFrameDispatcher.prototype.request<"live-event">;
@@ -224,7 +229,6 @@ it("splits semantic batches at the gateway frame byte ceiling", async () => {
 
   const committed = client.commit(messages, () => submitted.resolve());
   await submitted.promise;
-  // Inference may follow only the final submitted frame, before its ACK arrives.
   expect(client.baseLeafId).toBe("leaf-1");
   expect(harness.commit).toHaveBeenCalledTimes(2);
   acknowledged.resolve(successResponse({ entryIds: ["entry-2"], newLeafId: "leaf-2" }));
@@ -266,7 +270,6 @@ it("reads and serializes bounded transcript batches with linear work", async () 
   await client.commit(input);
   serialization.mockRestore();
 
-  // Permit envelope and transport overhead, but never growing-prefix serialization.
   expect(serializedBytes).toBeLessThan(2 * Buffer.byteLength(stringify(messages), "utf8"));
   const requests = harness.commit.mock.calls.map(([, request]) => request);
   expect(requests.map((request) => request.messages.length)).toEqual([64, 64, 1]);
@@ -310,7 +313,6 @@ it("preserves exact frame-budget batch boundaries for UTF-8, escapes and images"
       }),
     );
   }
-  // The second message takes the first frame to exactly the transport ceiling ±1 byte.
   const prefix = userMessage('🦞"\\\n'.repeat(100));
   const controlRoom =
     WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES -
@@ -333,7 +335,6 @@ it("preserves exact frame-budget batch boundaries for UTF-8, escapes and images"
   fixtures.push([userMessage("accepted"), userMessage("x".repeat(80_000))]);
 
   for (const messages of fixtures) {
-    // Oracle: try whole frames, independently of incremental byte accounting.
     const expected: WorkerTranscriptCommitRequestFrame["params"][] = [];
     let offset = 0;
     let seq = 9;
@@ -610,4 +611,73 @@ it("reattaches an active turn and consumes its replayed terminal", async () => {
   expect(harness.start.mock.calls[1]?.[1]).toEqual(harness.start.mock.calls[0]?.[1]);
   expect(onStreamGap).not.toHaveBeenCalled();
   client.dispose();
+});
+
+it("enforces fail-closed worker tool admission, matcher skipping, payload bounds, and authority checks", async () => {
+  const admitToolCall = vi.fn<WorkerConnection["admitToolCall"]>();
+  let authErr: Error | undefined;
+  const conn = {
+    captureToolAdmissionAuthority: () => () => {
+      if (authErr) {
+        throw authErr;
+      }
+    },
+    admitToolCall,
+  };
+  const scoped = createWorkerToolAdmission(conn, { runId: "r", toolNames: ["exec"] });
+  expect(await scoped({ toolName: "read", params: { p: 1 }, toolCallId: "c0" })).toEqual({
+    blocked: false,
+    params: { p: 1 },
+  });
+  const admit = createWorkerToolAdmission(conn, { runId: "r" });
+  const call = (toolCallId: string, signal?: AbortSignal) =>
+    admit({ toolName: "exec", params: {}, toolCallId, signal });
+  const fail = (disposition: string) => ({ blocked: true, kind: "failure", disposition });
+  let deep: unknown = "x";
+  for (let i = 0; i <= WORKER_TRANSCRIPT_MAX_JSON_DEPTH; i += 1) {
+    deep = { deep };
+  }
+  const big = "x".repeat(WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES);
+  for (const req of [
+    { toolName: "write", params: { big }, toolCallId: "b" },
+    { toolName: "write", params: { deep }, toolCallId: "d" },
+    { toolName: "exec", params: { env: new Map([["MODE", "value"]]) }, toolCallId: "map" },
+    { toolName: "exec", params: { timeoutSeconds: -0 }, toolCallId: "number" },
+    { toolName: "exec", params: [], toolCallId: "array" },
+    { toolName: "exec", params: {}, toolCallId: "" },
+  ]) {
+    expect(await admit(req)).toMatchObject(fail("blocked"));
+  }
+  expect(admitToolCall).not.toHaveBeenCalled();
+
+  admitToolCall.mockResolvedValueOnce(successResponse({ outcome: "veto", reason: "audit down" }));
+  const providerId = "x".repeat(458);
+  expect(await call(providerId)).toMatchObject({
+    blocked: true,
+    kind: "veto",
+    reason: "audit down",
+  });
+  expect(admitToolCall.mock.calls[0]?.[0].toolCallId).toBe(providerId);
+  const prepared = { command: "echo ok", env: { A: "a", B: "b" } };
+  const request = { toolName: "exec", params: prepared, toolCallId: "prepared" };
+  admitToolCall.mockResolvedValueOnce(successResponse({ outcome: "allow" }));
+  const allowed = await admit(request);
+  expect(allowed.blocked).toBe(false);
+  expect(allowed.params).toBe(prepared);
+  admitToolCall.mockImplementationOnce(async () => {
+    prepared.env = { B: "b", A: "a" };
+    return successResponse({ outcome: "allow" });
+  });
+  expect(await admit(request)).toMatchObject(fail("blocked"));
+
+  admitToolCall.mockRejectedValueOnce(new Error("worker tool-admission response timed out"));
+  expect(await call("c2")).toMatchObject(fail("timed_out"));
+  const aborted = new AbortController();
+  aborted.abort();
+  expect(await call("c3", aborted.signal)).toMatchObject(fail("cancelled"));
+  admitToolCall.mockImplementationOnce(async () => {
+    authErr = new Error("connection lost");
+    return successResponse({ outcome: "allow" });
+  });
+  expect(await call("c4")).toMatchObject(fail("failed"));
 });

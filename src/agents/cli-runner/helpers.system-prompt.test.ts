@@ -1,11 +1,17 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
-// Verifies CLI system-prompt construction without loading the full runner.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createDefaultProactiveJob } from "../../cron/default-proactive-job.js";
+import { assembleScheduledAdmissionFacts } from "../../cron/execution-context-admission.js";
+import { bindScheduledExecutionContext } from "../../cron/execution-context-registry.js";
+import { buildScheduledExecutionContext } from "../../cron/execution-context.js";
+import type { CronStoredJob } from "../../cron/types.js";
 import { clearPluginCommands, registerPluginCommand } from "../../plugins/commands.js";
+import * as projects from "../../projects/project-registry.js";
 import { resolveSessionGitCoauthorPrompt } from "../git-coauthor-prompt.js";
+import { createOperationalRunInstanceRef } from "../operational-run-instance.js";
 import { withPreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
 import { prepareAgentPromptRepoRoot, withAgentPromptProjects } from "../prompt-projects.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
@@ -95,6 +101,96 @@ describe("buildCliAgentSystemPrompt", () => {
     expect(await prepare(otherConfig)).not.toContain("- Current: fixture/current");
   });
 
+  it("keeps the project list on the owner's automations in their own chats", async () => {
+    const workspaceDir = "/workspace";
+    const config = { agents: { entries: { main: { workspace: workspaceDir } } } };
+    vi.spyOn(projects, "listProjectRegistry").mockResolvedValue([
+      { id: "website", displayName: "Website", source: "registered", repoRoot: "/website" },
+    ]);
+    const home = "agent:main:main";
+    const chat = "agent:main:telegram:direct:1001";
+    const turn = (
+      sessionKey: string,
+      requester: Parameters<typeof prepareCliSystemPrompt>[0]["requester"],
+      chatType: "direct" | "group" = "direct",
+    ) =>
+      prepareCliSystemPrompt({
+        workspaceDir,
+        config,
+        agentId: "main",
+        sessionKey,
+        sessionId: "chat",
+        preparedSessionEntry: { sessionId: "chat", updatedAt: 1, chatType },
+        tools: [createStubTool("session_project")],
+        modelDisplay: "claude-cli/opus",
+        requester,
+      });
+    const heartbeat = createDefaultProactiveJob(config, "main", 0);
+    const madeInChat: CronStoredJob = {
+      ...heartbeat,
+      sessionTarget: `session:${chat}`,
+      sessionKey: chat,
+      sourceConversation: { sessionKey: chat, sessionId: "chat" },
+      toolsAllowProvenance: {
+        version: 1,
+        source: "authenticated-requester",
+        channelRequester: {
+          version: 1,
+          channel: "telegram",
+          accountId: "default",
+          senderId: "1001",
+        },
+      },
+    };
+    const automation = (job: CronStoredJob, runSessionKey: string, owner?: boolean) => {
+      const facts = assembleScheduledAdmissionFacts(
+        { cfg: config, job, trigger: "cron", runId: "run", agentId: "main", runSessionKey },
+        { sessionId: "chat", archived: false, sandboxRequired: false },
+        owner,
+      );
+      const result = buildScheduledExecutionContext(job, facts);
+      if (result.status !== "ready") {
+        throw new Error(result.status);
+      }
+      const operationalRunInstance = createOperationalRunInstanceRef("run");
+      bindScheduledExecutionContext(operationalRunInstance, {
+        ...result.facts,
+        assertCurrent: () => {},
+      });
+      return { operationalRunInstance };
+    };
+
+    const ownerHome = await turn(home, { senderIsOwner: true });
+    const ownerChat = await turn(chat, { senderIsOwner: true });
+    expect(ownerHome).toContain('{"id":"website","name":"Website"}');
+    expect(ownerChat).toContain('{"id":"website","name":"Website"}');
+    expect(await turn(home, automation(heartbeat, home))).toBe(ownerHome);
+    expect(await turn(chat, automation(madeInChat, chat, true))).toBe(ownerChat);
+
+    const other = "agent:main:telegram:direct:2002";
+    const unchecked: CronStoredJob = {
+      ...madeInChat,
+      toolsAllowProvenance: undefined,
+      scheduledToolPolicy: { version: 1, mode: "trusted" },
+    };
+    const fromElsewhere = { ...heartbeat, owner: { agentId: "main", sessionKey: chat } };
+    for (const prompt of [
+      await turn(chat, automation(madeInChat, chat, false)),
+      await turn(chat, automation(madeInChat, chat, true), "group"),
+      await turn(other, automation(madeInChat, other, true)),
+      await turn(other, automation(heartbeat, other)),
+      await turn(chat, automation(unchecked, chat)),
+      await turn(home, automation(fromElsewhere, home)),
+      await turn(
+        home,
+        automation({ ...fromElsewhere, scheduledToolPolicy: unchecked.scheduledToolPolicy }, home),
+      ),
+      await turn(chat, {}),
+    ]) {
+      expect(prompt).not.toContain("Website");
+    }
+  });
+
   it.each([true, false])(
     "gates ClawHub guidance on the CLI tool schema (available=%s)",
     async (available) => {
@@ -122,7 +218,7 @@ describe("buildCliAgentSystemPrompt", () => {
     });
 
     expect(prompt).toContain("No OpenClaw tool list is injected");
-    expect(prompt).not.toContain("Approval-pending:");
+    expect(prompt).not.toContain("## Exec Approvals");
   });
 
   it("distinguishes the CLI working directory from the agent workspace", async () => {
@@ -139,8 +235,6 @@ describe("buildCliAgentSystemPrompt", () => {
   });
 
   it("renders the Bootstrap Pending gate for full bootstrap mode", async () => {
-    // CLI-backend runs must gate the first reply on a pending BOOTSTRAP.md the
-    // same way the embedded runner does, not just inject the file as context.
     const prompt = await buildCliAgentSystemPrompt({
       workspaceDir: "/tmp/openclaw",
       tools: [],
@@ -155,7 +249,7 @@ describe("buildCliAgentSystemPrompt", () => {
     });
 
     expect(prompt).toContain("## Bootstrap Pending");
-    expect(prompt).toContain("Can finish BOOTSTRAP.md here: do it.");
+    expect(prompt).toContain("If you can finish BOOTSTRAP.md in this run, do it.");
   });
 
   it("renders limited bootstrap guidance when the run cannot complete bootstrap", async () => {
@@ -170,8 +264,6 @@ describe("buildCliAgentSystemPrompt", () => {
   });
 
   it("includes CLI-scoped plugin command guidance", async () => {
-    // Plugin command guidance is surface-filtered; CLI prompts must not leak
-    // OpenClaw-main command text into external CLI backends.
     registerPluginCommand("demo-plugin", {
       name: "demo_cli",
       description: "Demo CLI command",

@@ -2,8 +2,9 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { castAgentMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { makeUserMessage } from "../../test/helpers/user-message.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { BUILTIN_AGENT_HARNESS_METADATA } from "../agents/harness/builtin-openclaw-metadata.js";
 import { runAgentHarnessLifecycleAttempt } from "../agents/harness/lifecycle.js";
 import {
@@ -154,27 +155,33 @@ describe("user turn transcript persistence", () => {
   );
 
   it.each([
+    { accepted: true, reset: true, expected: { state: "cancelled", endCause: "reset" } },
     { accepted: true, expected: { state: "queued", endCause: undefined } },
     { accepted: false, expected: { state: "cancelled", endCause: "restart-unrecoverable" } },
-  ])("hands an unconsumed input to restart replay only once accepted=$accepted", async (row) => {
-    const target = makeTarget();
-    await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
-    const recorder = record(userInput("acked input", `restart-${row.accepted}:user`), target);
-    await recorder.stageApproved!({ runId: `restart-${row.accepted}`, assertCurrent: () => {} });
-    const restart = createAgentRunRestartAbortError();
-    await settleUserTurnPendingInput(
-      recorder,
-      AbortSignal.abort(restart),
-      restart,
-      false,
-      "cancelled",
-      row.accepted,
-    );
-    const { items } = await listSessionPendingInputs(target);
-    expect(items).toHaveLength(1);
-    expect(items[0]).toMatchObject({ state: row.expected.state });
-    expect(items[0]?.endCause).toBe(row.expected.endCause);
-  });
+  ])(
+    "settles unconsumed input after backend shutdown (accepted=$accepted, reset=$reset)",
+    async (row) => {
+      const target = makeTarget();
+      await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
+      const recorder = record(userInput("acked input", `restart-${row.accepted}:user`), target);
+      await recorder.stageApproved!({ runId: `restart-${row.accepted}`, assertCurrent: () => {} });
+      const restart = row.reset
+        ? Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" })
+        : createAgentRunRestartAbortError();
+      await settleUserTurnPendingInput(
+        recorder,
+        AbortSignal.abort(restart),
+        restart,
+        false,
+        "cancelled",
+        row.accepted,
+      );
+      const { items } = await listSessionPendingInputs(target);
+      expect(items).toHaveLength(1);
+      expect(items[0]).toMatchObject({ state: row.expected.state });
+      expect(items[0]?.endCause).toBe(row.expected.endCause);
+    },
+  );
 
   describe("trusted human transcript ownership", () => {
     it("keeps producer requester custody through staging and live collection", async () => {
@@ -187,7 +194,7 @@ describe("user turn transcript persistence", () => {
       };
       const original = structuredClone(requesterOrigin);
       const input = { text: "continue", idempotencyKey: "requester-custody:user", requesterOrigin };
-      const resolvingTarget = createDeferred();
+      const resolvingTarget = createTestCheckpoint();
       const releaseTarget = createDeferred();
       const recorder = createUserTurnTranscriptRecorder({
         input,
@@ -216,11 +223,7 @@ describe("user turn transcript persistence", () => {
           runId: "requester-custody",
           assertCurrent: () => {},
         });
-        await awaitGateBeforeSettlement(
-          resolvingTarget.promise,
-          staging,
-          "staging settled before resolving its target",
-        );
+        await resolvingTarget.waitBefore(staging, "staging settled before resolving its target");
         exposedMessage["__openclaw"] = { requesterOrigin: { ...original, senderId: "carol" } };
         releaseTarget.resolve();
         expect(await staging).toBe(true);
@@ -486,7 +489,6 @@ describe("user turn transcript persistence", () => {
       expect(readModelPromptProjection(replacement)).toBeUndefined();
     });
 
-    // Every harness attempt runs through the lifecycle owner, which records its declaration.
     it.each([
       ["built-in embedded", BUILTIN_AGENT_HARNESS_METADATA.promptProjection],
       ["undeclared plugin", undefined],
@@ -506,10 +508,8 @@ describe("user turn transcript persistence", () => {
       });
       const capture = sent.captureModelPromptProjection!("too late", () => {});
       if (kind === "captures") {
-        // A capturing harness can never have sent this turn without a projection.
         await expect(capture).rejects.toThrow("before provider dispatch");
       } else {
-        // An external runtime built its own prompt: the turn stays at its transcript text.
         await expect(capture).resolves.toMatchObject({ content: "already sent" });
         expect(await sent.prepareModelPromptProjection!("too late", () => {})).toBeUndefined();
       }
@@ -519,7 +519,6 @@ describe("user turn transcript persistence", () => {
     it("does not apply a declaration from an attempt that never sent to a later send", async () => {
       const sent = record({ text: "sent by a worker" });
       await sent.persistApproved();
-      // The capturing harness's attempt ends before dispatch; a send outside the lifecycle follows.
       await runAgentHarnessLifecycleAttempt(
         createLifecycleHarness({ promptProjection: "captures" }),
         { ...createAttemptParams(), userTurnTranscriptRecorder: sent },
@@ -528,6 +527,32 @@ describe("user turn transcript persistence", () => {
       await expect(sent.captureModelPromptProjection!("later", () => {})).resolves.toMatchObject({
         content: "sent by a worker",
       });
+    });
+
+    it("publishes a held recording only after confirmed provider submission", async () => {
+      const committed = vi.fn();
+      const recorder = record({ text: "recording" }, undefined, {
+        message: {
+          role: "user",
+          content: "",
+          timestamp: 1,
+          __openclaw: {
+            chatSendRuntime: { recordingRevision: "test-recording" },
+            media: [
+              { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true },
+            ],
+          },
+        },
+        onOriginalInputCommitted: committed,
+      });
+      await recorder.persistApproved();
+      expect(recorder.getPersistedMessage?.()?.excludeFromContext).toBe(true);
+      expect(committed).not.toHaveBeenCalled();
+      recorder.markSentToProvider?.();
+      await recorder.waitForRuntimePersistence();
+      expect(recorder.getPersistedMessage?.()?.excludeFromContext).toBeUndefined();
+      expect(committed).toHaveBeenCalledOnce();
+      expect(committed.mock.calls[0]?.[0].message).toEqual(recorder.getPersistedMessage?.());
     });
 
     it("persists fallback user turns only once", async () => {
@@ -691,7 +716,6 @@ describe("user turn transcript persistence", () => {
         sender: { id: "operator-1", name: "Operator" },
       };
       const recorder = record(input, target);
-      // Steering resolves its message at enqueue, before acceptance names the target run.
       await recorder.resolveMessage();
       await recorder.confirmSteerTargetRunIdForPersistence?.("active-run");
       const persisted = await persistUserTurnTranscript({ ...target, input });

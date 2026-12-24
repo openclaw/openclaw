@@ -48,7 +48,6 @@ const EMBEDDING_ERROR_BODY_MAX_BYTES = 8 * 1024;
 const EMBEDDING_ERROR_BODY_MAX_CHARS = 1_000;
 const EMBEDDING_ERROR_TRUNCATED_SUFFIX = "... [truncated]";
 
-/** Normalized OpenAI-compatible embedding client configuration. */
 type OpenAICompatibleEmbeddingClient = {
   providerId: string;
   baseUrl: string;
@@ -115,8 +114,6 @@ function normalizeDimensions(value: number): number {
   return value;
 }
 
-// Servers that ignore `dimensions` return the model's native size instead of failing.
-// Accepting those vectors would index them under an identity that records the requested size.
 function assertRequestedDimensions(
   vectors: number[][],
   dimensions: number | undefined,
@@ -238,7 +235,6 @@ async function resolveConfiguredProviderApiKey(params: {
   const agentDir =
     params.options.agentDir?.trim() ||
     (agentId ? resolveAgentDir(params.options.config, agentId) : undefined);
-  // Without an owned auth store, a configured string retains its literal meaning.
   if (!agentDir) {
     return apiKey;
   }
@@ -251,8 +247,6 @@ async function resolveConfiguredProviderApiKey(params: {
     agentDir,
   };
   const store = await resolveScopedAuthProfileStoreAsync(authParams);
-  // Only explicit profile bindings enter model auth. General discovery would
-  // replace literal/runtime-resolved keys with unrelated profile or env credentials.
   const auth = await resolveProviderEntryApiKeyAuth({ ...authParams, store });
   return auth ? auth.apiKey : apiKey;
 }
@@ -350,7 +344,6 @@ async function createEmbeddingHttpError(
   return error;
 }
 
-// The caller owns the deadline; Undici's defaults must not cut short a slow batch.
 const fetchWithCallerDeadline: typeof fetchWithRuntimeDispatcher = (url, init) =>
   fetchWithRuntimeDispatcher(url, {
     ...init,
@@ -444,7 +437,6 @@ async function postEmbeddingRequest(params: {
   }
 }
 
-/** Creates a normalized OpenAI-compatible embedding client from runtime config. */
 async function createOpenAICompatibleEmbeddingClient(
   options: EmbeddingProviderCreateOptions,
 ): Promise<OpenAICompatibleEmbeddingClient> {
@@ -457,7 +449,6 @@ async function createOpenAICompatibleEmbeddingClient(
   const remoteBaseUrl = normalizeOptionalString(options.remote?.baseUrl);
   const providerBaseUrl = normalizeOptionalString(configuredProvider?.baseUrl);
   const baseUrl = normalizeBaseUrl(remoteBaseUrl ?? providerBaseUrl);
-  // The embedding SDK also loads the provider registry; keep this shared policy edge lazy.
   const {
     embeddingProviderOwnsDestination,
     resolveEmbeddingEndpointUrl,
@@ -522,10 +513,10 @@ async function createOpenAICompatibleEmbeddingClient(
   };
 }
 
-/** Embedding provider adapter for OpenAI-compatible remote embedding APIs. */
 export const openAICompatibleEmbeddingProviderAdapter: EmbeddingProviderAdapter = {
   id: OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
   transport: "remote",
+  resolveIndexModel: normalizeModel,
   create: async (options) => {
     const client = await createOpenAICompatibleEmbeddingClient(options);
     const embedBatch: EmbeddingProvider["embedBatch"] = async (inputs, callOptions) => {
@@ -549,7 +540,6 @@ export const openAICompatibleEmbeddingProviderAdapter: EmbeddingProviderAdapter 
       ...(client.documentInputType ? { documentInputType: client.documentInputType } : {}),
       ...(cacheHeaders ? { headers: cacheHeaders } : {}),
     };
-    // Older indexes included declared auth headers not recognized by the sensitive-name filter.
     const legacyHeaders =
       client.authHeaderName &&
       Object.hasOwn(client.headers, client.authHeaderName) &&
@@ -573,8 +563,6 @@ export const openAICompatibleEmbeddingProviderAdapter: EmbeddingProviderAdapter 
       runtime: {
         id: OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
         inlineBatchTimeoutMs: 10 * 60_000,
-        // Bound the indexing backlog for same-host servers that queue requests,
-        // preserving capacity for interactive query embeddings.
         ...(isLoopbackBaseUrl(client.baseUrl) ? { inlineIndexConcurrency: 1 } : {}),
         cacheKeyData,
         ...(legacyHeaders

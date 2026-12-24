@@ -76,7 +76,6 @@ process.exitCode = 7;
           expect(output.code).toBe(7);
         }
       };
-      // The registry lifetime can exist before Gateway broker startup.
       const use = await acquireSandboxRuntimeUse({ scopeKey: "preexisting" });
       use[Symbol.dispose]();
       return { run, check };

@@ -173,7 +173,7 @@ internal fun List<SessionEditorAttachment>.toPendingAttachments(): List<PendingA
   mapIndexed { index, attachment ->
     PendingAttachment(
       id = "restored:${UUID.randomUUID()}",
-      fileName = "image-${index + 1}",
+      fileName = attachment.fileName ?: "${if (attachment.mimeType.startsWith("image/", ignoreCase = true)) "image" else "attachment"}-${index + 1}",
       mimeType = attachment.mimeType,
       base64 = attachment.data,
     )

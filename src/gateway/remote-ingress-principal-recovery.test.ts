@@ -9,6 +9,7 @@ import type {
   GatewayIngressPrincipalRecovery,
 } from "../plugins/gateway-ingress.types.js";
 import { createOpenClawIdAuthority } from "./openclaw-id/authority.js";
+import { memberAddition } from "./openclaw-id/member-addition.test-support.js";
 import { MEMBER_ROLE_PRESETS } from "./openclaw-id/member-role-presets.test-support.js";
 import { linkedClaw } from "./openclaw-id/openclaw-id.test-support.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-principal.js";
@@ -35,14 +36,7 @@ it("keeps the original app admission through recovery without revoking independe
   const peerKey = formatIrohEndpointKey(new Uint8Array(32).fill(171));
   const accountId = "recovered-member";
   const profileId = "recovered-person";
-  const add = () =>
-    claw.sign({
-      op: "add",
-      account_id: accountId,
-      role: "operator",
-      peer_keys: [peerKey],
-      invite_id: null,
-    });
+  const add = () => claw.sign(memberAddition(accountId, "operator", [peerKey], null));
   expect(await claw.authority.submit(await add(), "tunnel")).toMatchObject({ ok: true });
   setOpenClawIdTunnelPrincipalLookup((key) => claw.authority.currentPeer(key));
   const principal = await claw.authority.resolvePeer(peerKey);
@@ -52,7 +46,6 @@ it("keeps the original app admission through recovery without revoking independe
     authenticatedUserProfile: gatewayProfile(profileId),
     internal: { authenticatedOperator: true, openclawIdPrincipal: principal },
   });
-  // The owner reconstructs stored grants; only core interprets the opaque admission.
   const grants = new Map<string, string>([
     ["delegated", JSON.stringify(captured)],
     ["independent", JSON.stringify({ kind: "person", profileId })],
@@ -97,7 +90,6 @@ it("keeps the original app admission through recovery without revoking independe
   };
   const recovered: Array<Awaited<ReturnType<typeof restore>>> = [];
   try {
-    // A new authority object must hydrate before original stored consent can resume.
     await reloadAuthority();
     const original = await restore();
     recovered.push(original);
@@ -130,7 +122,6 @@ it("keeps the original app admission through recovery without revoking independe
       name: "OperatorRefusalError",
     });
 
-    // Reapproving the same key is a new listing, not a revival of the old app approval.
     expect(await claw.authority.submit(await add(), "tunnel")).toMatchObject({ ok: true });
     await reloadAuthority();
     await expect(restore()).rejects.toMatchObject({

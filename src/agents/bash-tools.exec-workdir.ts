@@ -1,14 +1,10 @@
-/**
- * Internal exec workdir resolver.
- * Owns cwd selection and validation before exec approval, hooks, or
- * process launch can observe an invalid selected working directory.
- */
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
   normalizeOptionalString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
+import { hasErrnoCode } from "../infra/errno.js";
 import type { ExecHost } from "../infra/exec-approvals.js";
 import { realpathForExec } from "../infra/exec-command-resolution.js";
 import { safeStat } from "../infra/path-existence.js";
@@ -349,7 +345,15 @@ export async function resolveExecWorkdir(params: {
 }): Promise<ExecWorkdirResolution> {
   const confined = async (workdir: string) => {
     if (params.participationRoot) {
-      const root = await fs.realpath(params.participationRoot);
+      const root = await fs.realpath(params.participationRoot).catch((error: unknown) => {
+        if (!hasErrnoCode(error, "ENOENT")) {
+          throw error;
+        }
+        throw new Error(
+          `exec participation root "${params.participationRoot}" no longer exists: command was not executed. Restore that folder, or start a session in an existing one.`,
+          { cause: error },
+        );
+      });
       const actual = await fs.realpath(workdir);
       if (!isPathInside(root, actual)) {
         throw new Error(
@@ -370,7 +374,6 @@ export async function resolveExecWorkdir(params: {
       );
     }
     const remoteCwd = readNonBlankString(params.workdir) ?? readNonBlankString(params.nodeCwd);
-    // Node-host cwd is forwarded verbatim; preserve whitespace (unlike local/sandbox).
     return remoteCwd ? { kind: "node", remoteCwd } : { kind: "node" };
   }
 
@@ -412,7 +415,6 @@ export async function resolveExecWorkdir(params: {
     if (!baseCwd) {
       return unavailable(defaultCwd);
     }
-    // Preserve filesystem traversal through symlinks and reject missing path segments.
     hostPath = `${baseCwd}${path.sep}${requestedCwd}`;
   }
   const resolved = await resolveExistingHostWorkdir(hostPath);

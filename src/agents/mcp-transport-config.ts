@@ -1,6 +1,3 @@
-/**
- * Resolves MCP transport command, environment, and timeout configuration.
- */
 import {
   clampPositiveTimerTimeoutMs,
   resolvePositiveTimerTimeoutMs,
@@ -19,9 +16,6 @@ import {
   type StdioMcpServerLaunchConfig,
 } from "./mcp-stdio.js";
 
-// Resolves raw MCP server config into the transport shape used by bundle MCP
-// runtime startup. Stdio is preferred when launch config is valid; otherwise
-// HTTP/SSE transports are attempted with normalized timeout fields.
 type ResolvedBaseMcpTransportConfig = {
   description: string;
   connectionTimeoutMs: number;
@@ -54,8 +48,6 @@ type ResolvedMcpTransportConfig = ResolvedStdioMcpTransportConfig | ResolvedHttp
 const DEFAULT_CONNECTION_TIMEOUT_MS = 30_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const MAX_WARNED_DROPPED_STDIO_ENV_KEYS = 4096;
-// Warning state spans repeated MCP transport resolutions in one gateway process;
-// bounding it means evicted server/env pairs can re-warn instead of growing unbounded.
 const warnedDroppedStdioEnvKeys = createDedupeCache({
   ttlMs: 0,
   maxSize: MAX_WARNED_DROPPED_STDIO_ENV_KEYS,
@@ -82,7 +74,6 @@ export function resolveMcpRequestTimeoutMs(
   );
 }
 
-/** Resolve one MCP server's launch transport config, or null when unsupported. */
 export function resolveMcpTransportConfig(
   serverName: string,
   rawServer: unknown,
@@ -110,8 +101,6 @@ export function resolveMcpTransportConfig(
       : undefined,
   );
   if (stdioLaunch.ok) {
-    // A command-bearing server is always treated as stdio even when HTTP-ish
-    // aliases are present, matching existing MCP config precedence.
     return {
       kind: "stdio",
       transportType: "stdio",

@@ -1,4 +1,3 @@
-// Register closed mocks before runtime imports; keep the shared row fixtures real.
 import "./sessions-list.mocks.test-support.js";
 import { Value } from "typebox/value";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -142,6 +141,45 @@ describe("sessions-list-tool", () => {
       ]);
     },
   );
+
+  it("keeps the inventory scan width after filtering rows", async () => {
+    const rows = Array.from({ length: 252 }, (_, i) =>
+      i >= 199 && i < 250
+        ? sessionRow(`agent:other:dashboard:${i}`, "dashboard", "other")
+        : sessionRow(`agent:main:dashboard:${i}`),
+    );
+    mocks.gatewayCall.mockImplementation(async ({ params: { offset, limit } }) => ({
+      sessions: rows.slice(offset, offset + limit),
+      hasMore: offset + limit < rows.length,
+      nextOffset: offset + limit < rows.length ? offset + limit : undefined,
+    }));
+    const page = await list({ limit: 200 }, { inventoryScan: () => ({}) });
+    expect(page).toMatchObject({ count: 200, nextOffset: 251 });
+    expect(mocks.gatewayCall).toHaveBeenCalledTimes(2);
+  });
+
+  it("lists an unsearched kind filter in one owner-backed page", async () => {
+    const rows = [
+      sessionRow("agent:main:main", "main"),
+      sessionRow("agent:main:dashboard:fixture", "dashboard"),
+    ];
+    mocks.gatewayCall.mockImplementation(async (request: unknown) => {
+      const { limit, offset } = (request as { params: { limit: number; offset: number } }).params;
+      const sessions = rows.slice(offset, offset + limit);
+      return { sessions, hasMore: offset + sessions.length < rows.length };
+    });
+
+    const result = await list({ limit: 1, kinds: ["group"] }, { requireSessionReadOwner: true });
+
+    expect(result.sessions).toEqual([]);
+    expect(mocks.gatewayCall).toHaveBeenCalledTimes(1);
+    expect(mocks.gatewayCall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "sessions.list",
+        params: expect.objectContaining({ limit: 200 }),
+      }),
+    );
+  });
 
   it("never exposes incognito rows or hidden hierarchy references to cross-session tools", async () => {
     mocks.gatewayCall.mockResolvedValue({

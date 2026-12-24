@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { lstat, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { appendRegularFileSync } from "@openclaw/fs-safe/advanced";
@@ -10,8 +11,11 @@ import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
 import { formatConsoleDiagnosticLine } from "./json-console-line.js";
 import {
   executeFileLogIO,
+  fileLogBlocks,
+  installFileLogSync,
   prepareFileLogTarget,
   resolveDefaultFileLogTarget,
+  resolveExistingDefaultFileLogTarget,
   rotateLogFile,
   type DefaultFileLogRoot,
   type FileLogIORequest,
@@ -28,8 +32,6 @@ export const prepareFileLogWriter = createLazyRuntimeNamedExport(
 async function runFileLogIO<Request extends FileLogIORequest>(
   request: Request,
 ): Promise<FileLogIOResults[Request["type"]]> {
-  // Worker threads write directly: their first flush can follow SIGTERM,
-  // after an update has replaced the old hashed chunks.
   if (!isMainThread) {
     // SAFETY: The filesystem switch returns the result for this request discriminant.
     return (await executeFileLogIO(request)) as FileLogIOResults[Request["type"]];
@@ -115,10 +117,8 @@ function prepareTarget(
     }));
 }
 
-// Keep burst memory bounded while one equally bounded batch is in flight.
 const DEFAULT_MAX_QUEUED_RECORDS = 4_096;
 const MAX_APPEND_BATCH_BYTES = 64 * 1024;
-// A failing path stays armed until recovery; cap retained paths so target churn cannot leak memory.
 const MAX_TRACKED_APPEND_FAILURE_FILES = 64;
 
 type FileLogQueueEntry = {
@@ -129,13 +129,103 @@ type FileLogQueueEntry = {
   targetPreparation?: FileLogTargetPreparation;
 };
 
+export function fileLogRevision(info: fs.BigIntStats) {
+  return [info.dev, info.ino, info.size, info.mtimeNs].join(":");
+}
+
+type FileLogPrefix = {
+  bytes: number;
+  revision: string;
+  suffix: Iterable<Uint8Array>;
+};
+
+async function cloneFileLogPrefix(file: string, temp: string, prefix: FileLogPrefix) {
+  const info = await lstat(file, { bigint: true });
+  if (
+    !info.isFile() ||
+    info.nlink !== 1n ||
+    (info.mode & 0o777n) !== 0o600n ||
+    prefix.bytes <= 0 ||
+    prefix.bytes >= info.size
+  ) {
+    return false;
+  }
+  if (fileLogRevision(info) !== prefix.revision) {
+    throw new Error("File log changed before its replacement");
+  }
+  // The full source may exceed a quota even when the rolled file fits. Only the
+  // optional clone may fail here. The ordinary writer still reports write errors.
+  let cloned = true;
+  try {
+    await fs.promises.copyFile(
+      file,
+      temp,
+      fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE_FORCE,
+    );
+  } catch {
+    cloned = false;
+  }
+  if (fileLogRevision(await lstat(file, { bigint: true })) !== prefix.revision) {
+    throw new Error("File log changed while preparing its replacement");
+  }
+  if (!cloned) {
+    return false;
+  }
+  await using clone = await open(temp, fs.constants.O_RDWR | fs.constants.O_NOFOLLOW);
+  const staged = await clone.stat({ bigint: true });
+  if (
+    !staged.isFile() ||
+    staged.nlink !== 1n ||
+    staged.size !== info.size ||
+    staged.ino === info.ino
+  ) {
+    throw new Error("Invalid file log replacement");
+  }
+  await clone.truncate(prefix.bytes);
+  return true;
+}
+
+type FileLogBatch = { file: string; assertCurrent: () => void } & (
+  | { append: Uint8Array }
+  | { replace: Iterable<Uint8Array>; prefix?: FileLogPrefix }
+);
+type QueuedWrite =
+  | FileLogQueueEntry
+  | { batch: FileLogBatch; resolve: () => void; reject: (error: unknown) => void };
+
+async function writeBatch(batch: FileLogBatch) {
+  const { file, assertCurrent } = batch;
+  if ("append" in batch) {
+    assertCurrent();
+    await runFileLogIO({ type: "append", file, payload: batch.append, create: false });
+    return;
+  }
+  const temp = file + ".tmp";
+  try {
+    const cloned =
+      batch.prefix && (await cloneFileLogPrefix(file, temp, batch.prefix))
+        ? batch.prefix
+        : undefined;
+    for (const block of fileLogBlocks(temp, cloned?.suffix ?? batch.replace)) {
+      await runFileLogIO(cloned ? { ...block, create: false } : block);
+    }
+    assertCurrent();
+    await rename(temp, file);
+  } catch (error) {
+    await rm(temp, { force: true });
+    throw error;
+  }
+}
+
 type FileCursor = {
   bytes: number;
 };
 
-let queue: FileLogQueueEntry[] = [];
-let queueStart = 0;
-let activeBatch: FileLogQueueEntry[] | null = null;
+type ClaimedWrites = Array<QueuedWrite | undefined>;
+
+const queue = new Map<number | symbol, QueuedWrite>();
+let nextRecordSlot = 0;
+let activeBatch: ClaimedWrites | null = null;
 let activeIndex = 0;
 let droppedCount = 0;
 let droppedTarget: FileLogQueueEntry | null = null;
@@ -188,7 +278,6 @@ function writeFileTransportWarning(message: string, synchronous: boolean): boole
     }
     return true;
   } catch {
-    // Logging diagnostics must not stop the file queue.
     return false;
   }
 }
@@ -235,11 +324,10 @@ function clearAppendFailure(entry: FileLogQueueEntry): void {
   }
 }
 
-function claimQueuedEntries(): FileLogQueueEntry[] {
-  const entries =
-    queueStart === 0 ? queue : [...queue.slice(queueStart), ...queue.slice(0, queueStart)];
-  queue = [];
-  queueStart = 0;
+function claimQueuedEntries(): QueuedWrite[] {
+  const entries = Array.from(queue.values());
+  queue.clear();
+  nextRecordSlot = 0;
   if (droppedCount > 0 && droppedTarget) {
     entries.unshift(buildDroppedMarker(droppedTarget, droppedCount));
   }
@@ -252,22 +340,20 @@ function prepareWrite(
   entry: FileLogQueueEntry,
   currentBytes: number,
   synchronous: boolean,
-  entries: FileLogQueueEntry[],
+  entries: ClaimedWrites,
   index: number,
 ): { payload: string; payloadBytes: number; nextIndex: number } {
   let payloadBytes = Buffer.byteLength(entry.payload, "utf8");
   let nextIndex = index + 1;
-  // fs-safe's synchronous helper can short-write, so keep exit rescue per record.
   if (synchronous) {
     return { payload: entry.payload, payloadBytes, nextIndex };
   }
   const payloads = [entry.payload];
-  // Rotate only between appends, preserving record boundaries and target changes.
-  // An oversized record remains one append; ordinary bursts share bounded secured I/O.
   for (; nextIndex < entries.length; nextIndex += 1) {
     const next = entries[nextIndex];
     if (
       !next ||
+      "batch" in next ||
       next.file !== entry.file ||
       next.maxFileBytes !== entry.maxFileBytes ||
       next.targetPreparation !== entry.targetPreparation
@@ -287,7 +373,7 @@ function prepareWrite(
   return { payload: payloads.join(""), payloadBytes, nextIndex };
 }
 
-async function writeEntries(entries: FileLogQueueEntry[]): Promise<void> {
+async function writeEntries(entries: ClaimedWrites): Promise<void> {
   const cursors = new Map<string, FileCursor>();
   for (let index = 0; index < entries.length;) {
     if (processExiting) {
@@ -296,6 +382,12 @@ async function writeEntries(entries: FileLogQueueEntry[]): Promise<void> {
     const entry = entries[index];
     if (!entry) {
       return;
+    }
+    if ("batch" in entry) {
+      entries[index] = undefined;
+      activeIndex = ++index;
+      await writeBatch(entry.batch).then(entry.resolve, entry.reject);
+      continue;
     }
     let file: string;
     try {
@@ -320,7 +412,6 @@ async function writeEntries(entries: FileLogQueueEntry[]): Promise<void> {
     const rotate =
       cursor.bytes > 0 && cursor.bytes + Buffer.byteLength(entry.payload) > entry.maxFileBytes;
     const batch = prepareWrite(entry, rotate ? 0 : cursor.bytes, false, entries, index);
-    // Forced drains must skip the whole issued append, which cannot be safely replayed.
     activeIndex = batch.nextIndex;
     try {
       const result = await runFileLogIO({
@@ -342,25 +433,30 @@ async function writeEntries(entries: FileLogQueueEntry[]): Promise<void> {
         warnAboutDroppedRecords(entry, false);
       }
     } catch {
-      // A lost worker result leaves the file size unknown; the next batch observes it once.
       cursors.delete(file);
       warnAboutDroppedRecords(entry, false);
     } finally {
-      // Drains share entries; release settled text even while a later append is still pending.
-      for (const written of entries.slice(index, batch.nextIndex)) {
-        written.payload = "";
+      for (; index < batch.nextIndex; index++) {
+        const written = entries[index];
+        if (written && "payload" in written) {
+          written.payload = "";
+        }
       }
-      index = batch.nextIndex;
     }
   }
 }
 
-function writeEntriesSync(entries: FileLogQueueEntry[]): void {
+function writeEntriesSync(entries: ClaimedWrites): void {
   const cursors = new Map<string, FileCursor>();
   for (let index = 0; index < entries.length;) {
     const entry = entries[index];
     if (!entry) {
       return;
+    }
+    if ("batch" in entry) {
+      entry.reject(new Error("File log batch interrupted by synchronous shutdown"));
+      index++;
+      continue;
     }
     let file: string;
     try {
@@ -393,7 +489,6 @@ function writeEntriesSync(entries: FileLogQueueEntry[]): void {
       cursor.bytes += batch.payloadBytes;
       clearAppendFailure(entry);
     } catch {
-      // Match the old best-effort transport: a failed append must not stop later records.
       warnAboutDroppedRecords(entry, true);
     }
     entry.payload = "";
@@ -426,7 +521,7 @@ function startFlush(): void {
   flushPromise = running;
   void running.then(() => {
     flushPromise = null;
-    if (queue.length > 0 || droppedCount > 0) {
+    if (queue.size > 0 || droppedCount > 0) {
       scheduleFlush();
     }
   });
@@ -460,38 +555,36 @@ function installProcessHooks(): void {
   registerProcessExitCleanup(handleProcessExit);
 }
 
-/** Enqueues one serialized record without waiting for filesystem I/O. */
-function enqueueFileLog(entry: FileLogQueueEntry): void {
+function enqueueFileLog(entry: QueuedWrite): void {
   if (processExiting) {
     writeEntriesSync([entry]);
     return;
   }
   installProcessHooks();
-  // Keep the newest diagnostics and report every eviction once in the next drain batch.
-  if (queue.length >= DEFAULT_MAX_QUEUED_RECORDS) {
-    const dropped = queue[queueStart];
-    if (dropped) {
-      // The overflow marker retains this entry's metadata, so release its discarded text now.
+  if ("batch" in entry) {
+    queue.set(Symbol("file log batch"), entry);
+  } else {
+    const slot = nextRecordSlot;
+    nextRecordSlot = (slot + 1) % DEFAULT_MAX_QUEUED_RECORDS;
+    const dropped = queue.get(slot);
+    if (dropped && "payload" in dropped) {
       dropped.payload = "";
       droppedTarget ??= dropped;
       droppedCount += 1;
+      queue.delete(slot);
     }
-    queue[queueStart] = entry;
-    queueStart = (queueStart + 1) % queue.length;
-  } else {
-    queue.push(entry);
+    queue.set(slot, entry);
   }
   scheduleFlush();
 }
 
-/** Waits until every record currently queued for the async transport has settled. */
 async function flushFileLogQueue(): Promise<void> {
   for (;;) {
     if (scheduledFlush) {
       clearImmediate(scheduledFlush);
       scheduledFlush = null;
     }
-    if (!flushPromise && (queue.length > 0 || droppedCount > 0)) {
+    if (!flushPromise && (queue.size > 0 || droppedCount > 0)) {
       startFlush();
     }
     const running = flushPromise;
@@ -502,14 +595,11 @@ async function flushFileLogQueue(): Promise<void> {
   }
 }
 
-/** Synchronously rescues pending records for process.exit() and crash-adjacent paths. */
 function drainFileLogQueueSync(): void {
   if (scheduledFlush) {
     clearImmediate(scheduledFlush);
     scheduledFlush = null;
   }
-  // An issued append cannot be cancelled or safely replayed. Graceful exits await it; forced
-  // exits rescue the still-queued tail without risking duplicate or interleaved JSONL records.
   const entries = activeBatch ? activeBatch.slice(activeIndex) : [];
   activeBatch = null;
   activeIndex = 0;
@@ -517,11 +607,9 @@ function drainFileLogQueueSync(): void {
   writeEntriesSync(entries);
 }
 
-// Source backends and compiled worker carriers must enqueue and flush through one owner.
 export const fileLogTransport = resolveGlobalSingleton(
   Symbol.for("openclaw.fileLogTransport"),
   () => {
-    // Production rescues logs from other exit listeners; tests install hooks when logging starts.
     if (process.env.VITEST !== "true") {
       installProcessHooks();
     }
@@ -544,8 +632,22 @@ export const fileLogTransport = resolveGlobalSingleton(
           : {}),
       }),
       resolveTarget,
+      resolveExistingTarget: (target: FileLogTargetPreparation): string | undefined => {
+        const root = target.defaultRoot;
+        if (!root) {
+          return target.file;
+        }
+        return root.directory === undefined
+          ? resolveExistingDefaultFileLogTarget(target.file, root.options)
+          : path.join(root.directory, target.file);
+      },
       drainSync: drainFileLogQueueSync,
-      enqueue: enqueueFileLog,
+      enqueue: (entry: FileLogQueueEntry) => enqueueFileLog(entry),
+      writeBatch: (batch: FileLogBatch) =>
+        new Promise<void>((resolve, reject) => {
+          enqueueFileLog({ batch, resolve, reject });
+        }),
+      installSync: installFileLogSync,
       flush: flushFileLogQueue,
     };
   },

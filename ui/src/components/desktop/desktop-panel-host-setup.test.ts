@@ -138,8 +138,9 @@ describe("Desktop host setup guidance", () => {
       true,
     );
     await waitForSolid(() => expect(panel.textContent).toContain("Screen Sharing is available"));
-    expect(panel.textContent).toContain("Desktop access is off.");
-    expect(panel.textContent).toContain("This will share the Gateway host's screen.");
+    expect(panel.textContent).toContain(
+      "Desktop access is off on the computer running OpenClaw. This panel connects to that computer, not the device running your browser.",
+    );
     expect(panel.textContent).toContain(
       "Enable it to view and control the screen of the machine running your Gateway.",
     );
@@ -226,6 +227,25 @@ describe("Desktop host setup guidance", () => {
     );
     expect(button(ENABLE)?.disabled).toBe(false);
     expect(connect).not.toHaveBeenCalled();
+  });
+
+  it("explains how to retry when Host Desktop was not confirmed", async () => {
+    const { panel, request, button, runtimeConfig } = await mount(
+      gatewayHost,
+      { state: "ready" },
+      true,
+    );
+    runtimeConfig.patch.mockResolvedValueOnce(false);
+    await waitForSolid(() => expect(button(ENABLE)).toBeDefined());
+    button(ENABLE)!.click();
+    await waitForSolid(() =>
+      expect(panel.querySelector('[role="alert"]')?.textContent).toBe(
+        "Couldn’t confirm desktop access was enabled. If OpenClaw is updating, wait for it to finish. If the Enable desktop access in OpenClaw button is still available, select it to try again.",
+      ),
+    );
+    expect(button(ENABLE)?.disabled).toBe(false);
+    expect(runtimeConfig.patch).toHaveBeenCalledOnce();
+    expect(observeHost(request)).toHaveLength(0);
   });
 
   it("keeps the unavailable message and Retry in the same status", async () => {

@@ -119,6 +119,23 @@ it("publishes and explicitly clears the background-process wait independently of
   expectBoth(wire(snapshot({})), { waitingForBackgroundProcess: null });
 });
 
+it("publishes and clears the prompt cache expiry", () => {
+  expectBoth(wire(snapshot({ promptCacheExpiresAt: 1_800_000 })), {
+    promptCacheExpiresAt: 1_800_000,
+  });
+  expectBoth(wire(snapshot({})), { promptCacheExpiresAt: null });
+});
+
+it.each([false, true])("publishes and clears yielded waits (lifecycle=%s)", (lifecycle) => {
+  expectBoth(
+    wire(snapshot({ yieldWaitReasons: ["children", "background-command"] }, { lifecycle })),
+    {
+      yieldWaitReasons: ["children", "background-command"],
+    },
+  );
+  expectBoth(wire(snapshot({}, { lifecycle })), { yieldWaitReasons: null });
+});
+
 it("preserves active run id ownership across omitted, liveness, and exact states", () => {
   const build = (activeRunState?: { active: boolean; runIds?: string[] }) =>
     wire(snapshot({ kind: "global", updatedAt: 7 }, { activeRunState }));
@@ -225,3 +242,36 @@ it.each([
     { status, hasActiveRun: true, endedAt: 200, runtimeMs: 100 },
   );
 });
+
+it.each([true, false])(
+  "applies the history audience to event-derived failure snapshots (history=%s)",
+  async (history) => {
+    const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } =
+      await import("../config/runtime-snapshot.js");
+    setRuntimeConfigSnapshot({
+      messages: { providerErrorDetails: { direct: false, history } },
+    });
+    try {
+      const generic = "The AI service is having trouble.";
+      const error = `${generic}\n\nError details: Upstream refused this request`;
+      const result = snapshot(
+        { sessionId: "s1", status: "running", startedAt: 1 },
+        {
+          event: {
+            runId: "run-1",
+            seq: 1,
+            stream: "lifecycle",
+            ts: 2,
+            sessionId: "s1",
+            data: { phase: "error", error, errorObservation: { provider: "fixture" } },
+          },
+        },
+      );
+      expect((result.session as { lastRunError?: string }).lastRunError).toBe(
+        history ? error.replace(/\s+/gu, " ") : generic,
+      );
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  },
+);

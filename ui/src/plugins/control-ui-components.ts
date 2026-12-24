@@ -8,6 +8,8 @@ import type {
 } from "../../../src/plugin-sdk/control-ui-components.js";
 import type { ApplicationContext } from "../app/context.ts";
 import { readGatewayOperatorAccess } from "../app/operator-access.ts";
+import "../components/image-lightbox.tsx";
+import type { ImageLightboxItem } from "../components/image-lightbox.types.ts";
 import { listen as listenTo } from "../lib/reactive/listener.ts";
 import { projectSource } from "../lib/reactive/projection.ts";
 import {
@@ -68,7 +70,6 @@ export function createControlUiComponents(options: {
       const unlistenAbort = listenTo(options.signal, "abort", dispose, { once: true });
       void load()
         .then(() => {
-          // Late imports must not reconnect retired dialogs, leases, or callbacks.
           if (!active || options.signal.aborted) {
             return;
           }
@@ -123,6 +124,42 @@ export function createControlUiComponents(options: {
   }
 
   return {
+    mountFilePreview(container, { files, index = 0, returnFocusTarget, onClose }) {
+      const load = (file: (typeof files)[number]): ImageLightboxItem => {
+        if ("contents" in file) {
+          return { title: file.name, src: "", document: { contents: file.contents } };
+        }
+        const src = URL.createObjectURL(file.image);
+        return {
+          title: file.name,
+          src,
+          mimeType: file.image.type,
+          release: () => URL.revokeObjectURL(src),
+        };
+      };
+      const selected = files[index];
+      if (!selected) {
+        throw new RangeError("Choose a file in the preview list.");
+      }
+      return component(
+        "openclaw-image-lightbox",
+        () => customElements.whenDefined("openclaw-image-lightbox"),
+        () => ({}),
+        (element) => {
+          const initial = load(selected);
+          element.gallery = {
+            index,
+            filePreview: { initial, returnFocusTarget },
+            items: files.map((file) => async () => load(file)),
+          };
+          const stop = listenTo(element, "image-lightbox-close", onClose);
+          return () => {
+            stop();
+            initial.release?.();
+          };
+        },
+      )(container, files).dispose;
+    },
     resolveAppearanceColor(value) {
       options.current();
       options.signal.throwIfAborted();
@@ -189,20 +226,18 @@ export function createControlUiComponents(options: {
           style: next.style ?? "",
         }),
         (element, getProps) => {
-          // Plugin content is a foreign DOM island with native autofocus semantics.
           element.initialFocus = () =>
             content?.matches("[autofocus]")
               ? content
               : (content?.querySelector<HTMLElement>("[autofocus]") ?? null);
           return listenTo(element, "modal-cancel", (event) => {
-            if (getProps().onCancel() === false) {
+            if (event.target === element && getProps().onCancel() === false) {
               event.preventDefault();
             }
           });
         },
         undefined,
         (element, next) => {
-          // SDK updates settle content custody and focus targets synchronously.
           if (next.returnFocusTarget !== undefined) {
             element.setReturnFocusTarget(next.returnFocusTarget);
           }
@@ -222,11 +257,25 @@ export function createControlUiComponents(options: {
       () => import("../components/agent-select-registration.ts"),
       (next, current) => {
         const agents = current().agents.state.agentsList?.agents ?? [];
+        let agentsById: Map<string, (typeof agents)[number]> | undefined;
+        if (next.options.length > 1) {
+          agentsById = new Map();
+          for (const agent of agents) {
+            const id = agent.id;
+            if (!agentsById.has(id)) {
+              agentsById.set(id, agent);
+            }
+          }
+        }
         return {
-          "prop:options": next.options.map((option) => ({
-            ...option,
-            agent: agents.find((agent) => agent.id === option.agent?.id) ?? option.agent,
-          })),
+          "prop:options": next.options.map((option) => {
+            if (!option.agent) {
+              return { ...option, agent: undefined };
+            }
+            const id = option.agent.id;
+            const live = agentsById ? agentsById.get(id) : agents.find((agent) => agent.id === id);
+            return { ...option, agent: live ?? option.agent };
+          }),
           "prop:value": next.value,
           "prop:placeholder": next.placeholder ?? "",
           "prop:accessibleLabel": next.accessibleLabel,
