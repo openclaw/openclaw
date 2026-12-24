@@ -46,6 +46,7 @@ type CliLiveSessionRecord = {
   cleanup?: () => Promise<void>;
   cleanupPromise?: Promise<void>;
   slowRetirement?: boolean;
+  checkingExit?: boolean;
   capture?: {
     token: string;
     key: string;
@@ -133,10 +134,7 @@ function makeRoomForWaiters(eligible: typeof waiters): void {
     }
   }
   const idle = Array.from(liveSessions.values()).find(({ handle }) => handle.isIdle());
-  if (idle) {
-    idle.handle.close("idle");
-    return;
-  }
+  idle?.handle.close("idle");
 }
 
 function logCleanupFailure(error: unknown): void {
@@ -400,19 +398,24 @@ function detachUnconfirmedExit(record: CliLiveSessionRecord, error: unknown): vo
 }
 
 async function recheckUnconfirmedExits(): Promise<void> {
-  await Promise.all(
-    Array.from(unconfirmedExits, async (record) => {
-      try {
-        await record.handle.waitForExit();
-      } catch {
-        return;
-      }
-      if (!unconfirmedExits.delete(record)) {
-        return;
-      }
-      await releaseDetachedExit(record);
-    }),
-  );
+  const checks = Array.from(unconfirmedExits, async (record) => {
+    if (record.checkingExit) {
+      return;
+    }
+    record.checkingExit = true;
+    try {
+      await record.handle.waitForExit();
+    } catch {
+      return;
+    } finally {
+      record.checkingExit = false;
+    }
+    unconfirmedExits.delete(record);
+    await releaseDetachedExit(record);
+  });
+  await raceWithTimeout(Promise.all(checks), IDLE_RETIREMENT_GRACE_MS, () => undefined, {
+    ref: false,
+  });
 }
 
 function settleRetirement(key: string, record: CliLiveSessionRecord): Promise<void> {
@@ -801,7 +804,11 @@ export function createCliLiveSessionCapability(params: {
       ) {
         throw new Error("CLI live session registration does not match its admitted owner.");
       }
-      if (!starting.has(params.abortSignal) && (admittedWarmSession || startedHandle)) {
+      if (
+        !starting.has(params.abortSignal) &&
+        (admittedWarmSession || startedHandle) &&
+        !waiters.some((entry) => entry.signal === params.abortSignal)
+      ) {
         if (!tryReserveSlot(params.abortSignal, isForegroundStart(context))) {
           throw createSessionLimitError(context);
         }

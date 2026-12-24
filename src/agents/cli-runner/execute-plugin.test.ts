@@ -729,6 +729,38 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
+  it("reclaims another idle slot when an ordinary plugin stalls on its exit recheck", async () => {
+    vi.useFakeTimers();
+    const { context: owner } = await createExecution();
+    const [first, second] = await fillLiveSessions(owner);
+    assert(first && second);
+    vi.spyOn(first.handle, "isIdle").mockReturnValue(true);
+    vi.spyOn(second.handle, "isIdle").mockReturnValue(true);
+    const confirmation = createDeferred();
+    const exit = vi
+      .spyOn(first.handle, "waitForExit")
+      .mockRejectedValueOnce(new Error("uncertain"))
+      .mockReturnValue(confirmation.promise);
+    const { context } = await createExecution({ timeoutMs: 0 });
+    context.params.trigger = "user";
+    const started = vi.fn();
+    const pending = runTurn(context, started, { liveSession: true });
+    try {
+      await vi.advanceTimersByTimeAsync(999);
+      expect(started).not.toHaveBeenCalled();
+      expect(exit).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(second.close).toHaveBeenCalledWith("idle");
+      expect(started).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(exit).toHaveBeenCalledTimes(2);
+    } finally {
+      confirmation.resolve();
+      await pending;
+      await disposeAllCliLiveSessions();
+    }
+  });
+
   it("rechecks a one-off process exit once for a waiting conversation without overbooking", async () => {
     vi.useFakeTimers();
     const { context: owner } = await createExecution();
