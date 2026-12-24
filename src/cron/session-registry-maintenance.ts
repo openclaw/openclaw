@@ -4,6 +4,7 @@ import {
   resolveConfiguredAgentDatabaseTargets,
   runSessionRegistryMaintenanceForStore,
 } from "../config/sessions.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -16,7 +17,8 @@ import {
 import { createRetainedAgentDatabaseMatcherFromSnapshot } from "../state/agent-deletion-discovery.js";
 import { prepareAgentDatabaseDeletionSnapshotRead } from "../state/agent-deletion-journal.read.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
-import { loadCronJobsStore } from "./store.js";
+import { listClosingAgentDatabaseTargets } from "../state/openclaw-agent-db-resources.js";
+import { loadCronJobsStoreWithConfigJobsReadOnly } from "./store/read-only.js";
 
 const log = createSubsystemLogger("cron/maintenance");
 
@@ -37,6 +39,7 @@ type SessionRegistryMaintenanceStoreSummary =
       skippedReason:
         | "agent-deletion-pending"
         | "agent-deletion-complete"
+        | "agent-database-closing"
         | AgentDatabaseAdmissionRefusal["code"];
     })
   | (SessionRegistryMaintenanceStoreIdentity & {
@@ -51,7 +54,6 @@ type SessionRegistryMaintenanceSummary = {
   skippedStores: number;
   stores: SessionRegistryMaintenanceStoreSummary[];
   nextSweepAtMs: number | null;
-  /** Set when missing cron or child inventory facts prevent safe pruning. */
   skippedReason?: string;
 };
 
@@ -66,11 +68,9 @@ type RunningCronJobIds =
 
 async function readRunningCronJobIds(cronStorePath: string): Promise<RunningCronJobIds> {
   try {
-    const runningJobs = (await loadCronJobsStore(cronStorePath)).jobs.filter(
-      (job) => typeof job.state?.runningAtMs === "number",
-    );
-    // A running detached job may have been retargeted after its session was created. Keep its
-    // explicit session segment because the registry has no producer metadata for the transcript.
+    const runningJobs = (
+      await loadCronJobsStoreWithConfigJobsReadOnly(cronStorePath)
+    ).store.jobs.filter((job) => typeof job.state?.runningAtMs === "number");
     const ids = new Set<string>();
     for (const job of runningJobs) {
       ids.add(job.id.toLowerCase());
@@ -88,8 +88,6 @@ async function readRunningCronJobIds(cronStorePath: string): Promise<RunningCron
       count: runningJobs.length,
     };
   } catch (err) {
-    // An unreadable cron store must not look like "no running jobs": the
-    // session sweep would then archive transcripts of jobs that are running.
     return { ok: false, reason: formatErrorMessage(err) };
   }
 }
@@ -134,7 +132,7 @@ export async function runSessionRegistryMaintenance(params: {
       };
       assertCurrent();
       const registeredDatabases = (snapshot?.registeredAgentDatabases ?? []).filter(
-        (entry) => entry.schemaVersion === OPENCLAW_AGENT_SCHEMA_VERSION,
+        (entry) => entry.schemaVersion >= OPENCLAW_AGENT_SCHEMA_VERSION,
       );
       const isRetained = createRetainedAgentDatabaseMatcherFromSnapshot(
         env,
@@ -144,9 +142,44 @@ export async function runSessionRegistryMaintenance(params: {
       const deletedAgents = new Map(
         snapshot?.deletedAgents.map(({ agentId, status }) => [agentId, status]),
       );
+      const closing = listClosingAgentDatabaseTargets();
+      if (closing.hasGlobalFence || closing.rootPaths.size > 0) {
+        return {
+          nextSweepAtMs: Date.now() + 60_000,
+          skippedReason: "agent database closing",
+          retentionMs: SESSION_REGISTRY_RETENTION_MS,
+          runningCronJobs: runningCronJobs.count,
+          pruned: 0,
+          skippedStores: stores.length,
+          stores,
+        };
+      }
+      const excludeAgentIds = new Set<string>([...deletedAgents.keys(), ...closing.agentIds]);
+      const excludeDatabasePaths = new Set<string>(closing.paths);
+      for (const [agentId, status] of deletedAgents) {
+        if (status === "pending") {
+          stores.push({
+            agentId,
+            storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId, env }),
+            skippedReason: "agent-deletion-pending",
+          });
+        }
+      }
+      for (const agentId of closing.agentIds) {
+        if (!deletedAgents.has(agentId)) {
+          stores.push({
+            agentId,
+            storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId, env }),
+            skippedReason: "agent-database-closing",
+          });
+        }
+      }
       const targets = await resolveAllAgentSessionStoreTargetsAsync(cfg, {
         env,
         registeredDatabases,
+        excludeAgentIds,
+        excludeDatabasePaths,
+        assertCurrent,
       });
       const eligibleTargets: typeof targets = [];
       for (const target of targets) {
@@ -163,7 +196,6 @@ export async function runSessionRegistryMaintenance(params: {
         const retained =
           deletion === "absent" ? isRetained(databasePath, target.agentId) : undefined;
         if (deletion !== "absent" || typeof retained === "object") {
-          // Deletion owns these stores until cleanup settles and retains its tombstone afterward.
           stores.push({
             ...target,
             skippedReason:
@@ -183,14 +215,15 @@ export async function runSessionRegistryMaintenance(params: {
         }
         eligibleTargets.push(target);
       }
-      // Unavailable stores can still own live children of otherwise eligible parents.
-      const incompleteInventory = stores.some(
-        (store) =>
-          "skippedReason" in store &&
-          store.skippedReason !== "agent-deletion-pending" &&
-          store.skippedReason !== "agent-deletion-complete" &&
-          !deletedAgents.has(store.agentId),
-      );
+      const incompleteInventory =
+        closing.pathOnlyPaths.size > 0 ||
+        stores.some(
+          (store) =>
+            "skippedReason" in store &&
+            store.skippedReason !== "agent-deletion-pending" &&
+            store.skippedReason !== "agent-deletion-complete" &&
+            !deletedAgents.has(store.agentId),
+        );
       for (const target of incompleteInventory ? [] : eligibleTargets) {
         assertCurrent();
         const result = await runSessionRegistryMaintenanceForStore({

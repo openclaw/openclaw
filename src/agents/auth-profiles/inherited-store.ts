@@ -2,7 +2,7 @@ import path from "node:path";
 import type { Result } from "@openclaw/normalization-core/result";
 import {
   AgentDatabaseAdmissionError,
-  readAgentDatabaseAdmissionRefusal,
+  readAgentDatabaseReadAdmissionRefusal,
 } from "../../state/agent-database-admission.js";
 import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
 import { resolveSharedAuthStoreOwnership, resolveSharedAuthStorePath } from "./path-resolve.js";
@@ -12,7 +12,6 @@ import { resolveAuthProfileDatabaseOwnerId, resolveAuthProfileDatabasePath } fro
 import { AuthProfileStoreUnreadableError } from "./store-unreadable-error.js";
 import type { AuthProfileStore } from "./types.js";
 
-/** Keep local auth available while an inherited owner is pending or unreadable and refused. */
 export function loadInheritedAuthProfileStore(
   read: () => AuthProfileStore,
   agentDir?: string,
@@ -38,7 +37,7 @@ export function loadInheritedAuthProfileStore(
       ? resolveAuthProfileDatabasePath(agentDir)
       : resolveSharedAuthStorePath(env);
     const ownerId = resolveAuthProfileDatabaseOwnerId(agentDir ?? path.dirname(databasePath));
-    const refusal = readAgentDatabaseAdmissionRefusal(ownerId, { env });
+    const refusal = readAgentDatabaseReadAdmissionRefusal(ownerId, { env });
     const isOwnerPath = (pathname: string) =>
       isSameOpenClawAgentDatabasePath(pathname, databasePath);
     if (
@@ -67,7 +66,6 @@ function readResult(result: Result<AuthProfileStore, unknown>): AuthProfileStore
   return result.value;
 }
 
-/** One lazy snapshot policy; adapters supply only the demanded persisted reads. */
 export function* readRuntimeAuthProfileStoreFromSnapshots(
   params: RuntimeAuthSnapshotReadScope,
 ): Generator<{ agentDir?: string }, AuthProfileStore | null, Result<AuthProfileStore, unknown>> {

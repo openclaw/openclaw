@@ -4,8 +4,9 @@ import type { ChannelDoctorConfigMutation } from "../../../channels/plugins/type
 import { getConfigValueAtPath, setConfigValueAtPath } from "../../../config/config-paths.js";
 import { resolveConfigPath, resolveIsConfigReadOnly } from "../../../config/paths.js";
 import { cloneConfigWithResolutionFacts } from "../../../config/resolution-facts.js";
-import type { ConfigFileSnapshot } from "../../../config/types.openclaw.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isTruthyEnvValue } from "../../../infra/env.js";
+import { withStateDatabaseColdAdmission } from "../../../infra/gateway-state-owner.js";
 import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
@@ -20,9 +21,12 @@ import { normalizeOptionalAccountId } from "../../../routing/account-id.js";
 import { readConfigMachineStateAsync } from "../../../state/config-machine-state-async.js";
 import { writeConfigMachineState } from "../../../state/config-machine-state-write.js";
 import { readConfigMachineState } from "../../../state/config-machine-state.js";
+import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../../../state/openclaw-state-db-contract.js";
+import { isStatePostgres } from "../../../state/openclaw-state-db-engine.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "../../../state/openclaw-state-db-readonly.js";
 import { tableExists } from "../../../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../../../state/openclaw-state-db.generated.js";
+import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
 
 export const HISTORICAL_WEBHOOK_CHANNELS = ["telegram", "feishu", "msteams", "nextcloud-talk"];
 
@@ -30,13 +34,30 @@ function webhookCompletionKey(env: NodeJS.ProcessEnv): string {
   return `webhookListeners:${resolveConfigPath(env)}`;
 }
 
-export function readUnwrittenWebhookCompletion(env: NodeJS.ProcessEnv) {
-  return readConfigMachineStateAsync<true | Record<string, string[][]>>(webhookCompletionKey(env), {
-    env,
-  });
+type WebhookCompletion = true | Record<string, string[][]>;
+
+function mergeWebhookCompletion(
+  configured: WebhookCompletion | undefined,
+  recorded: WebhookCompletion | undefined,
+) {
+  return configured && configured !== true && recorded && recorded !== true
+    ? { ...recorded, ...configured }
+    : (configured ?? recorded);
 }
 
-/** No config bytes changed, so this completion does not depend on config rollback. */
+export async function readWebhookCompletion(
+  config: Pick<OpenClawConfig, "meta">,
+  env: NodeJS.ProcessEnv,
+) {
+  const configured = config.meta?.migrations?.webhookListeners;
+  return configured === true
+    ? configured
+    : mergeWebhookCompletion(
+        configured,
+        await readConfigMachineStateAsync<WebhookCompletion>(webhookCompletionKey(env), { env }),
+      );
+}
+
 export function prepareUnwrittenWebhookCompletion(
   snapshot: Pick<ConfigFileSnapshot, "sourceConfig">,
   mutation: ChannelDoctorConfigMutation,
@@ -86,7 +107,6 @@ type HistoricalWebhookPinState = {
   existingInstallation?: boolean;
 };
 
-/** One synchronous pass shares its receipt, including its own rehearsal writes. */
 export function createHistoricalWebhookPinMigration(
   env: NodeJS.ProcessEnv = process.env,
   completion?: HistoricalWebhookCompletion,
@@ -96,7 +116,38 @@ export function createHistoricalWebhookPinMigration(
   return applyHistoricalWebhookPins.bind(undefined, state);
 }
 
-/** Pins and completion travel together through Doctor's config backup and publication. */
+function hasHistoricalInstallation(env: NodeJS.ProcessEnv): boolean {
+  const read = () =>
+    Boolean(
+      withExistingOpenClawStateDatabaseReadOnly(
+        ({ db }) => {
+          const query = getNodeSqliteKysely<DB>(db);
+          let evidence = query
+            .selectFrom("gateway_boot_lifecycle")
+            .select("boot_id as evidence")
+            .unionAll(query.selectFrom("channel_ingress_events").select("event_id as evidence"));
+          if (tableExists(db, "update_runs")) {
+            evidence = evidence.unionAll(
+              query.selectFrom("update_runs").select("run_id as evidence"),
+            );
+          }
+          return executeSqliteQueryTakeFirstSync(db, evidence.limit(1));
+        },
+        { env },
+      ),
+    );
+  if (isStatePostgres()) {
+    return read();
+  }
+  return withStateDatabaseColdAdmission(
+    {
+      databasePath: resolveOpenClawStateSqlitePath(env),
+      busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+    },
+    read,
+  );
+}
+
 function applyHistoricalWebhookPins(
   state: HistoricalWebhookPinState,
   mutation: ChannelDoctorConfigMutation,
@@ -108,13 +159,16 @@ function applyHistoricalWebhookPins(
   } = {},
 ): ChannelDoctorConfigMutation {
   const { env } = state;
+  const configured = mutation.config.meta?.migrations?.webhookListeners;
   const marker =
-    mutation.config.meta?.migrations?.webhookListeners ??
-    (state.completion ??= {
-      marker: readConfigMachineState<true | Record<string, string[][]>>(webhookCompletionKey(env), {
-        env,
-      }),
-    }).marker;
+    configured === true
+      ? configured
+      : mergeWebhookCompletion(
+          configured,
+          (state.completion ??= {
+            marker: readConfigMachineState<WebhookCompletion>(webhookCompletionKey(env), { env }),
+          }).marker,
+        );
   if (marker === true || mutation.warnings?.length) {
     return mutation;
   }
@@ -137,25 +191,7 @@ function applyHistoricalWebhookPins(
     state.preserveConfiguredListeners ||
     marker !== undefined ||
     isTruthyEnvValue(env.OPENCLAW_UPDATE_IN_PROGRESS) ||
-    (state.existingInstallation ??= Boolean(
-      withExistingOpenClawStateDatabaseReadOnly(
-        ({ db }) => {
-          const query = getNodeSqliteKysely<DB>(db);
-          let evidence = query
-            .selectFrom("gateway_boot_lifecycle")
-            .select("boot_id as evidence")
-            .unionAll(query.selectFrom("channel_ingress_events").select("event_id as evidence"));
-          // The update ledger exists only after its first write.
-          if (tableExists(db, "update_runs")) {
-            evidence = evidence.unionAll(
-              query.selectFrom("update_runs").select("run_id as evidence"),
-            );
-          }
-          return executeSqliteQueryTakeFirstSync(db, evidence.limit(1));
-        },
-        { env },
-      ),
-    ));
+    (state.existingInstallation ??= hasHistoricalInstallation(env));
   const completed = { ...marker };
   const channelId = declaration?.channelId;
   if (existing && (!channelId || !accountIds || Object.hasOwn(completed, channelId))) {

@@ -26,19 +26,18 @@ import {
 import { resolveHookEntries } from "../hooks/policy.js";
 import { loadWorkspaceHookEntries } from "../hooks/workspace.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { withoutFileLogging } from "../logging/state.js";
 import { loadGatewayStartupPluginPlanWithMetadata } from "../plugins/channel-plugin-ids.js";
 import { withPluginDiagnosticsReport } from "../plugins/status.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { summarizeStringEntries } from "../shared/string-sample.js";
 import { displayPath } from "../utils.js";
 import { resolveOptionFromCommand } from "./cli-utils.js";
 import { formatCliCommand } from "./command-format.js";
-import {
-  ExpectedCliError,
-  formatCliJsonFailure,
-  rethrowExpectedCliError,
-} from "./failure-output.js";
+import { ExpectedCliError } from "./expected-cli-error.js";
+import { formatCliJsonFailure, rethrowExpectedCliError } from "./failure-output.js";
 import { canFallbackToImplicitLocalGateway } from "./gateway-rpc.js";
 import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
@@ -46,7 +45,11 @@ import { runNativeHookRelayCli, type NativeHookRelayCliOptions } from "./native-
 import { requestExitAfterOneShotOutput } from "./one-shot-exit.js";
 import type { RunPluginInstallCommandParams } from "./plugins-install-preflight.js";
 import type { RunPluginUpdateCommandParams } from "./plugins-update-command.js";
-import { formatCliRequirements, formatCliStatusTable } from "./skills-hooks-cli.format.js";
+import {
+  formatCliRequirements,
+  formatCliStatusTable,
+  formatInventoryListCommand,
+} from "./skills-hooks-cli.format.js";
 
 type HooksReportOptions = {
   agent?: string;
@@ -133,7 +136,7 @@ function formatHooksList(report: HookStatusReport, opts: HooksListOptions): stri
 
   if (hooks.length === 0) {
     return opts.eligible
-      ? `No eligible hooks found. Run \`${formatCliCommand("openclaw hooks list")}\` to see all hooks.`
+      ? `No eligible hooks found. Run \`${formatInventoryListCommand("hooks", opts.agent)}\` to see all hooks.`
       : "No hooks found.";
   }
 
@@ -167,7 +170,7 @@ function formatHookInfo(
       const failure = formatCliJsonFailure(`Hook "${hookName}" not found.`);
       return JSON.stringify({ ...failure, hook: hookName }, null, 2);
     }
-    return terminalText`Hook "${hookName}" not found. Run \`${formatCliCommand("openclaw hooks list")}\` to see available hooks.`;
+    return terminalText`Hook "${hookName}" not found. Run \`${formatInventoryListCommand("hooks", opts.agent)}\` to see available hooks.`;
   }
 
   if (opts.json) {
@@ -274,7 +277,8 @@ function resolveHooksReportTarget(config: OpenClawConfig, rawAgentId?: string) {
   if (rawAgentId !== undefined && !requested) {
     throw new Error("--agent must not be blank");
   }
-  const requestedAgentId = requested ? normalizeAgentId(requested) : undefined;
+  const normalized = requested ? normalizeAgentIdSelectorStrict(requested) : undefined;
+  const requestedAgentId = normalized?.ok ? normalized.value : requested;
   if (requestedAgentId) {
     resolveConfiguredAgentId(config, requestedAgentId);
   }
@@ -293,11 +297,8 @@ async function withHooksReport<T>(
   target: HooksReportTarget,
   consume: (report: HookStatusReport) => T,
 ): Promise<T> {
-  // Plugin-managed and workspace hooks share one resolved policy view for status/actions.
   const workspaceDir = target.workspaceDir;
   const workspaceEntries = loadWorkspaceHookEntries(workspaceDir, { config });
-  // Native plugin hooks only exist after registration. Match the Gateway's startup
-  // plan so active hooks remain visible without executing unrelated installed plugins.
   const startup = loadGatewayStartupPluginPlanWithMetadata({
     config,
     workspaceDir,
@@ -321,22 +322,38 @@ async function withHooksReport<T>(
 async function loadHooksReport<T>(
   agentId: string | undefined,
   consume: (report: HookStatusReport) => T,
-): Promise<T> {
+): Promise<T | undefined> {
+  const signal = getAsyncWorkSignal();
   const config = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
-  const target = resolveHooksReportTarget(config, agentId);
-  const { callGateway } = await import("../gateway/call.js");
+  const { callGateway, isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
+  const requested = agentId?.trim();
+  const local = await isImplicitLocalGatewayTarget({ config });
+  const explicit = local || !requested ? undefined : normalizeAgentIdSelectorStrict(requested);
+  let target: HooksReportTarget | undefined;
+  let rpcAgentId: string;
+  if (explicit?.ok) {
+    rpcAgentId = explicit.value;
+  } else {
+    target = resolveHooksReportTarget(config, agentId);
+    rpcAgentId = target.agentId;
+  }
   let report: HookStatusReport;
   try {
     report = await callGateway<HookStatusReport>({
       config,
       method: "hooks.status",
-      params: { agentId: target.agentId },
+      signal,
+      params: { agentId: rpcAgentId },
       timeoutMs: GATEWAY_HOOKS_STATUS_TIMEOUT_MS,
       clientName: GATEWAY_CLIENT_NAMES.CLI,
       mode: GATEWAY_CLIENT_MODES.CLI,
     });
   } catch (error) {
+    if (signal?.aborted) {
+      return undefined;
+    }
     if (
+      !target ||
       !(await canFallbackToImplicitLocalGateway({
         config,
         error,
@@ -346,17 +363,15 @@ async function loadHooksReport<T>(
     ) {
       throw error;
     }
-    // Only implicit local Gateways may use offline or older-Gateway discovery.
     return withHooksReport(config, target, consume);
   }
-  return consume(report);
+  return signal?.aborted ? undefined : consume(report);
 }
 
 function resolveHookSelection(
   report: HookStatusReport,
   hookName: string,
 ): HookStatusEntry | undefined {
-  // A metadata key may alias another hook's name; exact names always win.
   const nameMatches = report.hooks.filter((hook) => hook.name === hookName);
   const matches =
     nameMatches.length > 0 ? nameMatches : report.hooks.filter((hook) => hook.hookKey === hookName);
@@ -380,28 +395,29 @@ function writeHooksOutput(value: string, json: boolean | undefined): void {
   defaultRuntime.log(value);
 }
 
+function hooksCliFailure(message: string): ExpectedCliError {
+  const humanOutput = `${theme.error("Error:")} ${message
+    .split("\n")
+    .map((line) => terminalText`${line}`)
+    .join("\n")}`;
+  return new ExpectedCliError({ message, humanOutput, machineOutput: message });
+}
+
 async function runOneShotHooksCliAction(
   action: () => Promise<number | void>,
   failureOwner: "command" | "root" = "command",
 ): Promise<void> {
   const result = await action().catch((err: unknown) => {
     rethrowExpectedCliError(err);
-    const message = formatErrorMessage(err);
-    // Owner remedies span lines (Config:/Fix:); keep the breaks, strip controls per line.
-    const humanOutput = `${theme.error("Error:")} ${message
-      .split("\n")
-      .map((line) => terminalText`${line}`)
-      .join("\n")}`;
+    const failure = hooksCliFailure(formatErrorMessage(err));
     if (failureOwner === "root") {
-      throw new ExpectedCliError({ message, humanOutput, machineOutput: message });
+      throw failure;
     }
-    defaultRuntime.error(humanOutput);
+    defaultRuntime.error(failure.humanOutput);
     defaultRuntime.exit(1);
     throw new Error("unreachable");
   });
   const exitCode = typeof result === "number" ? result : 0;
-  // CLI setup and handlers can leave ref'd handles behind. Defer exit until
-  // runCli finishes shared teardown and drains both output streams.
   requestExitAfterOneShotOutput(defaultRuntime, exitCode);
 }
 
@@ -417,14 +433,14 @@ export function registerHooksCli(program: Command): void {
   hooks.hook("preAction", (_thisCommand, actionCommand) => {
     const parentAgent = hooks.opts<{ agent?: string }>().agent;
     if (parentAgent !== undefined && !parentAgent.trim()) {
-      throw new Error("--agent must not be blank");
+      throw hooksCliFailure("--agent must not be blank");
     }
     if (
       parentAgent &&
       actionCommand !== hooks &&
       !new Set(["list", "info", "check", "enable", "disable"]).has(actionCommand.name())
     ) {
-      throw new Error(
+      throw hooksCliFailure(
         `openclaw hooks ${actionCommand.name()} does not support --agent; the option only selects an owner for read-only hook reports.`,
       );
     }
@@ -435,11 +451,13 @@ export function registerHooksCli(program: Command): void {
     (opts: HooksListOptions, command: Command) =>
       runOneShotHooksCliAction(async () => {
         const json = hasJsonOutput(opts);
-        const output = await loadHooksReport(
-          resolveOptionFromCommand<string>(command, "agent"),
-          (report) => format(report, { ...opts, json }),
+        const agent = resolveOptionFromCommand<string>(command, "agent");
+        const output = await loadHooksReport(agent, (report) =>
+          format(report, { ...opts, json, agent }),
         );
-        writeHooksOutput(output, json);
+        if (output !== undefined) {
+          writeHooksOutput(output, json);
+        }
       }, "root");
   const runHooksList = reportAction(formatHooksList);
 
@@ -460,16 +478,17 @@ export function registerHooksCli(program: Command): void {
     .action(async (name, opts: HooksReportOptions, command: Command) =>
       runOneShotHooksCliAction(async () => {
         const json = hasJsonOutput(opts);
-        const result = await loadHooksReport(
-          resolveOptionFromCommand<string>(command, "agent"),
-          (report) => {
-            const hook = resolveHookSelection(report, name);
-            return {
-              output: formatHookInfo(hook, name, { ...opts, json }),
-              exitCode: hook ? 0 : 1,
-            };
-          },
-        );
+        const agent = resolveOptionFromCommand<string>(command, "agent");
+        const result = await loadHooksReport(agent, (report) => {
+          const hook = resolveHookSelection(report, name);
+          return {
+            output: formatHookInfo(hook, name, { json, agent }),
+            exitCode: hook ? 0 : 1,
+          };
+        });
+        if (result === undefined) {
+          return undefined;
+        }
         writeHooksOutput(result.output, json);
         return result.exitCode;
       }, "root"),
@@ -598,9 +617,9 @@ export function registerHooksCli(program: Command): void {
 
   hooks
     .command("update")
-    .description("Deprecated: update hook packs via `openclaw plugins update`")
-    .argument("[id]", "Hook pack id (omit with --all)")
-    .option("--all", "Update all tracked hooks", false)
+    .description("Deprecated alias for `openclaw plugins update`")
+    .argument("[id]", "Plugin or hook-pack id or npm spec (omit with --all)")
+    .option("--all", "Update all tracked plugins and hook packs", false)
     .option("--dry-run", "Show what would change without writing", false)
     .option(
       "--acknowledge-install-policy-warning",
@@ -609,10 +628,17 @@ export function registerHooksCli(program: Command): void {
     )
     .action(async (id: string | undefined, opts: RunPluginUpdateCommandParams["opts"]) => {
       const { runPluginUpdateCommand } = await import("./plugins-update-command.js");
-      defaultRuntime.log(
-        theme.warn("`openclaw hooks update` is deprecated; use `openclaw plugins update`."),
-      );
-      await runPluginUpdateCommand({ ids: id ? [id] : [], opts });
+      const run = async () => {
+        defaultRuntime.log(
+          theme.warn(
+            opts.all
+              ? "`hooks update` is deprecated. Use `plugins update` with the same options. `--all` selects both tracked plugins and hook packs."
+              : "`openclaw hooks update` is deprecated. Use `openclaw plugins update` instead.",
+          ),
+        );
+        await runPluginUpdateCommand({ ids: id ? [id] : [], opts });
+      };
+      await (opts.dryRun ? withoutFileLogging(run) : run());
     });
 
   hooks.action(runHooksList);

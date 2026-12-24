@@ -4,17 +4,18 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerCronEnglish } from "../../../i18n/locales/en-cron.ts";
+import { createSessionAutomationSchedule } from "../../../lib/cron/session-automation-schedule-loader.ts";
 import { handleNavigationClick } from "../../../lib/navigation-click.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
-import {
-  SessionAutomationRead,
-  type SessionAutomationInventory,
-} from "./chat-summary-automations.tsx";
 import "../../../styles/chat/automation-mobile.css";
 import "../../../styles/chat/summary-automations.css";
-import { SessionAutomationResult } from "./session-automation-result.tsx";
-import { createSessionAutomationSchedule } from "./session-automation-schedule-loader.ts";
+import {
+  SessionAutomationRead,
+  SessionAutomationActions,
+  SessionAutomationError,
+} from "./chat-summary-automations.tsx";
+import type { SessionAutomationInventory } from "./session-automation-inventory.tsx";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
@@ -95,6 +96,10 @@ export function SessionAutomationMobileList(props: SessionAutomationMobileListPr
               description={t("chat.sessionAutomation.emptyHint")}
             />
           )}
+        <div class="session-automation-mobile__actions">
+          <SessionAutomationActions inventory={inventory()} />
+        </div>
+        <SessionAutomationError inventory={inventory()} />
         <div class="session-automation-mobile__group">
           <For each={inventory().jobs()} keyed={(job) => job.id}>
             {(job) => {
@@ -113,7 +118,7 @@ export function SessionAutomationMobileList(props: SessionAutomationMobileListPr
                     handleNavigationClick(event, () => props.onOpenAutomation(job().id))
                   }
                 >
-                  <span class="session-automation-mobile__list-icon">
+                  <span class="chat-summary__automation-icon">
                     <Icon name="clock" />
                     {job().autoDisabled ? (
                       <span class="chat-summary__automation-attention" />
@@ -134,7 +139,6 @@ export function SessionAutomationMobileList(props: SessionAutomationMobileListPr
                             ? t("common.running")
                             : schedule()}
                     </small>
-                    <SessionAutomationResult job={job()} />
                   </span>
                   <Icon name="chevronRight" />
                 </a>

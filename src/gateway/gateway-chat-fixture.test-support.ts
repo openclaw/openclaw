@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
 import { expect } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
+import { waitForGatewayStartup } from "../../test/helpers/gateway-startup.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setTestEnvValue } from "../test-utils/env.js";
@@ -14,7 +15,11 @@ import {
   resetGatewayTestState,
   setupGatewayTempHome,
 } from "./gateway.test-support.js";
-import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
+import {
+  disconnectGatewayClient,
+  startGatewayWithClient,
+  waitForTestChatRun,
+} from "./test-helpers.e2e.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
 type Gateway = Awaited<ReturnType<typeof startGatewayWithClient>>;
@@ -32,6 +37,8 @@ export function createChatFixture(
       response: ServerResponse,
     ) => Promise<string | undefined>;
     reset?: () => void;
+    caps?: string[];
+    onEvent?: Parameters<typeof startGatewayWithClient>[0]["onEvent"];
   } = {},
 ) {
   const requests: string[] = [];
@@ -61,20 +68,25 @@ export function createChatFixture(
   });
   let home: Awaited<ReturnType<typeof setupGatewayTempHome>> | undefined;
   let gateway: Gateway | undefined;
-  let startup: Pick<
-    Parameters<typeof startGatewayWithClient>[0],
-    "cfg" | "configPath" | "token" | "clientDisplayName"
-  >;
+  let startup: {
+    cfg: OpenClawConfig;
+    configPath: string;
+    token: string;
+    clientDisplayName: string;
+  };
   const launch = async () => {
     const portClaim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
     gateway = await startGatewayWithClient({
       ...startup,
+      onEvent: options.onEvent,
+      caps: options.caps,
       portClaim,
       clientName: GATEWAY_CLIENT_NAMES.CONTROL_UI,
       mode: GATEWAY_CLIENT_MODES.WEBCHAT,
       origin: `http://127.0.0.1:${portClaim.port}`,
     });
     await gateway.server.startupSettled;
+    await waitForGatewayStartup(gateway.port);
   };
   return {
     requests,
@@ -85,6 +97,12 @@ export function createChatFixture(
         throw new Error("chat fixture has not started");
       }
       return gateway.client;
+    },
+    get connection() {
+      if (!gateway) {
+        throw new Error("chat fixture has not started");
+      }
+      return { url: `ws://127.0.0.1:${gateway.port}`, token: startup.token };
     },
     async start() {
       resetGatewayTestState();
@@ -117,12 +135,20 @@ export function createChatFixture(
       };
       await launch();
     },
-    async restart() {
+    async restart(channels?: OpenClawConfig["channels"]) {
       if (!gateway) {
         throw new Error("chat fixture has not started");
       }
       await disconnectGatewayClient(gateway.client);
       await gateway.server.close({ reason: "prompt-prefix restart proof" });
+      const [lifecycleRuntime, { prepareGatewayRestartIteration }] = await Promise.all([
+        import("../cli/gateway-cli/lifecycle.runtime.js"),
+        import("../cli/gateway-cli/run-loop-startup.js"),
+      ]);
+      await prepareGatewayRestartIteration(lifecycleRuntime, { warn: console.warn }, () => true);
+      if (channels) {
+        startup.cfg = { ...startup.cfg, channels };
+      }
       await launch();
     },
     async close() {
@@ -151,7 +177,7 @@ export async function sendChatAndWait(
   client: Gateway["client"],
   sessionKey: string,
   message: string,
-  timeoutMs = 30_000,
+  timeoutMs: number | AbortSignal = 30_000,
 ): Promise<string> {
   const accepted = await client.request<{ runId: string; status: string }>("chat.send", {
     sessionKey,
@@ -160,11 +186,14 @@ export async function sendChatAndWait(
     idempotencyKey: randomUUID(),
   });
   expect(accepted.status).toBe("started");
-  const completed = await client.request<{ status: string }>(
-    "agent.wait",
-    { runId: accepted.runId, timeoutMs },
-    { timeoutMs: timeoutMs + 5_000 },
-  );
+  const completed =
+    typeof timeoutMs === "number"
+      ? await client.request<{ status: string }>(
+          "agent.wait",
+          { runId: accepted.runId, timeoutMs },
+          { timeoutMs: timeoutMs + 5_000 },
+        )
+      : await waitForTestChatRun(client, accepted.runId, timeoutMs);
   expect(completed.status).toBe("ok");
   return accepted.runId;
 }

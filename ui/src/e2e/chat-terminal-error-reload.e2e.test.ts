@@ -16,17 +16,53 @@ function message(
 
 suite.define(() => {
   it.each([
-    { name: "visible internal-result notice", suppressed: false, reloadActive: false },
-    { name: "suppressed internal-result notice", suppressed: true, reloadActive: false },
-    { name: "durable failure after active-run reload", suppressed: undefined, reloadActive: true },
-  ])("preserves $name", async ({ suppressed, reloadActive }) => {
+    {
+      name: "visible internal-result notice",
+      suppressed: false,
+      reloadActive: false,
+      nativeGuidance: undefined,
+    },
+    {
+      name: "suppressed internal-result notice",
+      suppressed: true,
+      reloadActive: false,
+      nativeGuidance: undefined,
+    },
+    {
+      name: "failure after active-run reload",
+      suppressed: undefined,
+      reloadActive: true,
+      nativeGuidance: undefined,
+    },
+    {
+      name: "native shutdown guidance after active-run reload",
+      suppressed: undefined,
+      reloadActive: true,
+      nativeGuidance:
+        "The previous conversation process did not confirm shutdown; the conversation was preserved. Wait a moment, then try again in this conversation.",
+    },
+    {
+      name: "a pre-write handoff timeout after active-run reload",
+      suppressed: undefined,
+      reloadActive: true,
+      nativeGuidance:
+        "Codex couldn't confirm that the previous turn had closed. Wait a moment, then continue in this chat.",
+    },
+  ])("preserves $name", async ({ suppressed, reloadActive, nativeGuidance }) => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
       const runId = reloadActive ? "reloaded-run" : "followup-run";
       const now = Date.now();
+      const viewer = {
+        id: "riley",
+        name: "Riley",
+        identity: { type: "profile" as const, id: "riley" },
+      };
       const messages = reloadActive
         ? [
             message("user", "Summarize the project status.", now - 2, {
               id: "input",
+              senderId: viewer.id,
+              senderIdentity: viewer.identity,
               seq: 1,
               runId,
               idempotencyKey: runId + ":user",
@@ -58,24 +94,43 @@ suite.define(() => {
       const gateway = await installMockGateway(page, {
         sessionKey,
         sessions: [active],
+        presenceUsers: [{ ...viewer, self: true }],
         methodResponses: {
           "chat.history": history,
           ...(reloadActive ? { "chat.startup": history } : {}),
         },
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-      const stop = page.getByRole("button", { name: "Stop generating" });
+      const stop = page.getByRole("button", { name: "Stop", exact: true });
       const failure = page.locator(".chat-run-failure");
       const draft = page.locator(".agent-chat__input textarea");
       await stop.waitFor();
       if (reloadActive) {
         await page.reload();
         await stop.waitFor();
+        if (nativeGuidance) {
+          await gateway.emitGatewayEvent("chat", {
+            sessionKey,
+            runId,
+            state: "status",
+            phase: "waiting_for_state",
+          });
+          await page.getByText("Temporarily busy—waiting", { exact: true }).first().waitFor();
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        }
         await draft.fill("Keep this unsent draft");
       }
-      const summary = reloadActive
-        ? "The AI service is temporarily unavailable."
-        : "No answer was returned. Ask again if you still need one.";
+      const summary = nativeGuidance ?? "No answer was returned. Ask again if you still need one.";
+      const attachment = page.locator(".chat-attachment-thumb").filter({ hasText: "outline.txt" });
+      if (nativeGuidance) {
+        await page.locator(".agent-chat__file-input").setInputFiles({
+          name: "outline.txt",
+          mimeType: "text/plain",
+          buffer: Buffer.from("A draft outline"),
+        });
+        await attachment.waitFor();
+        await stop.waitFor();
+      }
       const noticePolicy = suppressed === undefined ? {} : { suppressErrorNotice: suppressed };
       const failed = {
         ...active,
@@ -96,10 +151,19 @@ suite.define(() => {
           ? { timestamp: now + 1 }
           : { display: !suppressed, excludeFromContext: true }),
         details: { runId, error: summary },
-        ...(!suppressed ? { openclawRunError: { runId, summary } } : {}),
+        ...(!suppressed
+          ? {
+              openclawRunError: {
+                runId,
+                summary,
+                ...(nativeGuidance
+                  ? { summaryAsTitle: true, presentation: { title: summary } }
+                  : {}),
+              },
+            }
+          : {}),
         __openclaw: { id: "failure", seq: reloadActive ? 2 : 3, runId },
       };
-      // History is display-projected; custom receipts have no session.message event.
       const settled = {
         sessionId: active.sessionId,
         sessionInfo: failed,
@@ -137,11 +201,79 @@ suite.define(() => {
       };
       await expectNotice();
       if (reloadActive) {
-        await page.getByRole("button", { name: "Try again", exact: true }).waitFor();
+        const retry = page.getByRole("button", { name: "Try again", exact: true });
+        if (nativeGuidance) {
+          await failure.getByText(summary, { exact: true }).waitFor();
+          expect(await retry.count()).toBe(0);
+          expect(await draft.inputValue()).toBe("Keep this unsent draft");
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          const copyText = page.getByRole("button", { name: "Copy message text", exact: true });
+          await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+            origin: new URL(suite.server.baseUrl).origin,
+          });
+          const copyAndCheck = async () => {
+            expect(await copyText.count()).toBe(0);
+            expect((await failure.locator(".chat-run-failure__title").textContent())?.trim()).toBe(
+              "Couldn’t finish this reply",
+            );
+            expect(
+              (await failure.locator(".chat-run-failure__description").textContent())?.trim(),
+            ).toBe(summary);
+            await page
+              .locator(".chat-group.user")
+              .getByText("Summarize the project status.", { exact: true })
+              .hover();
+            await page.getByRole("button", { name: "Copy as markdown", exact: true }).click();
+            await expect
+              .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+              .toBe("Summarize the project status.");
+            expect(await draft.inputValue()).toBe("Keep this unsent draft");
+            await attachment.waitFor();
+          };
+          await copyAndCheck();
+          await page.reload();
+          await failure.getByText(summary, { exact: true }).waitFor();
+          await attachment.waitFor();
+          await copyAndCheck();
+          expect(await draft.inputValue()).toBe("Keep this unsent draft");
+          const next = message("user", "New turn in the same chat.", now + 2, {
+            id: "new-input",
+            seq: 3,
+            idempotencyKey: "new-run:user",
+            senderId: viewer.id,
+            senderIdentity: viewer.identity,
+          });
+          const superseded = { ...settled, messages: [...settled.messages, next] };
+          await gateway.setMethodResponse("chat.history", superseded);
+          await gateway.setMethodResponse("chat.startup", superseded);
+          await page.reload();
+          await page.getByText("New turn in the same chat.", { exact: true }).waitFor();
+          expect(await copyText.count()).toBe(0);
+          expect(await draft.inputValue()).toBe("Keep this unsent draft");
+          await attachment.waitFor();
+          expect(await retry.count()).toBe(0);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          expect(await gateway.getRequests("sessions.reset")).toHaveLength(0);
+          return;
+        }
+        await retry.waitFor();
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         expect({
           errors: await page.locator(".chat-error").count(),
           draft: await draft.inputValue(),
         }).toEqual({ errors: 0, draft: "Keep this unsent draft" });
+        await retry.click();
+        const request = await gateway.waitForRequest("chat.send");
+        expect(request.params).toMatchObject({
+          sessionKey,
+          message:
+            "Continue from where you stopped. Check which actions already completed before retrying anything.",
+        });
+        expect(request.params).toMatchObject({ idempotencyKey: expect.stringMatching(/\S/) });
+        expect(request.params).not.toMatchObject({ idempotencyKey: runId });
+        expect(await draft.inputValue()).toBe("Keep this unsent draft");
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+        expect(await gateway.getRequests("sessions.reset")).toHaveLength(0);
       } else {
         await page.reload();
         await page.getByText(answer, { exact: true }).waitFor();

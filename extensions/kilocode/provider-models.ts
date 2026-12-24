@@ -1,5 +1,7 @@
 import {
   buildLiveModelProviderConfig,
+  collectEligibleLiveModelCapabilities,
+  readEligibleOpenAICompatibleLiveModelId,
   readLiveModelCatalogStringField,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
@@ -73,15 +75,23 @@ function toPricePerMillion(perToken: string | undefined, fallback = 0): number {
   return Number.isFinite(num) && num >= 0 ? num * 1_000_000 : fallback;
 }
 
-function parseModality(entry: GatewayModelEntry): Array<"text" | "image"> {
+function parseModality(
+  entry: GatewayModelEntry,
+  chat: boolean | undefined,
+  audioDecision: boolean | undefined,
+): ModelDefinitionConfig["input"] {
   const modalities = entry.architecture?.input_modalities;
-  if (!Array.isArray(modalities)) {
-    return ["text"];
+  const hasImage =
+    Array.isArray(modalities) &&
+    modalities.some((m) => typeof m === "string" && normalizeLowercaseStringOrEmpty(m) === "image");
+  const input: ModelDefinitionConfig["input"] = ["text"];
+  if (hasImage) {
+    input.push("image");
   }
-  const hasImage = modalities.some(
-    (m) => typeof m === "string" && normalizeLowercaseStringOrEmpty(m) === "image",
-  );
-  return hasImage ? ["text", "image"] : ["text"];
+  if (chat !== false && audioDecision === true) {
+    input.push("audio");
+  }
+  return input;
 }
 
 function parseReasoning(entry: GatewayModelEntry): boolean {
@@ -131,48 +141,61 @@ export async function discoverKilocodeModels(
     policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(KILOCODE_BASE_URL),
     auditContext: "kilocode.model_discovery",
     projectRows(rows: readonly unknown[]): ModelDefinitionConfig[] {
-      const models: ModelDefinitionConfig[] = [];
-      const discoveredIds = new Set<string>();
+      const validEntries: GatewayModelEntry[] = [];
       for (const rawEntry of rows) {
+        if (!isRecord(rawEntry)) {
+          continue;
+        }
         const id = readLiveModelCatalogStringField(rawEntry, "id");
+        if (!id || !readEligibleOpenAICompatibleLiveModelId(rawEntry)) {
+          continue;
+        }
         try {
           const entry = asGatewayModelEntry(rawEntry);
-          if (
-            !id ||
-            discoveredIds.has(id) ||
-            entry.architecture?.output_modalities?.includes("image")
-          ) {
+          if (entry.architecture?.output_modalities?.includes("image")) {
             continue;
           }
-          const fallbackCost =
-            entry.id === KILOCODE_DEFAULT_MODEL_ID ? KILOCODE_DEFAULT_COST : undefined;
-          models.push({
-            id: entry.id,
-            name: entry.name || entry.id,
-            reasoning: parseReasoning(entry),
-            input: parseModality(entry),
-            cost: {
-              input: toPricePerMillion(entry.pricing.prompt, fallbackCost?.input),
-              output: toPricePerMillion(entry.pricing.completion, fallbackCost?.output),
-              cacheRead: toPricePerMillion(entry.pricing.input_cache_read),
-              cacheWrite: toPricePerMillion(entry.pricing.input_cache_write),
-            },
-            // The primary provider window bounds real requests; the catalog-wide value can be larger.
-            contextWindow:
-              asPositiveSafeInteger(entry.top_provider?.context_length) ??
-              asPositiveSafeInteger(entry.context_length) ??
-              KILOCODE_DEFAULT_CONTEXT_WINDOW,
-            maxTokens:
-              asPositiveSafeInteger(entry.top_provider?.max_completion_tokens) ??
-              KILOCODE_DEFAULT_MAX_TOKENS,
-          });
-          discoveredIds.add(id);
-        } catch {
-          // A malformed row must not hide a later valid row with the same id.
-        }
+          validEntries.push(entry);
+        } catch {}
+      }
+      const eligibleCapabilities = collectEligibleLiveModelCapabilities(validEntries, (row) =>
+        readLiveModelCatalogStringField(row, "id"),
+      );
+      const models: ModelDefinitionConfig[] = [];
+      for (const [id, { representative: entry, chat, audioDecision }] of eligibleCapabilities) {
+        const inference =
+          chat === false
+            ? { chat: false }
+            : audioDecision === false
+              ? { chat: true, audioInput: false }
+              : undefined;
+        const fallbackCost = id === KILOCODE_DEFAULT_MODEL_ID ? KILOCODE_DEFAULT_COST : undefined;
+        models.push({
+          id,
+          name: entry.name || id,
+          ...(inference ? { inference } : {}),
+          reasoning: parseReasoning(entry),
+          input: parseModality(entry, chat, audioDecision),
+          ...(Array.isArray(entry.supported_parameters)
+            ? { compat: { supportsTools: entry.supported_parameters.includes("tools") } }
+            : {}),
+          cost: {
+            input: toPricePerMillion(entry.pricing.prompt, fallbackCost?.input),
+            output: toPricePerMillion(entry.pricing.completion, fallbackCost?.output),
+            cacheRead: toPricePerMillion(entry.pricing.input_cache_read),
+            cacheWrite: toPricePerMillion(entry.pricing.input_cache_write),
+          },
+          contextWindow:
+            asPositiveSafeInteger(entry.top_provider?.context_length) ??
+            asPositiveSafeInteger(entry.context_length) ??
+            KILOCODE_DEFAULT_CONTEXT_WINDOW,
+          maxTokens:
+            asPositiveSafeInteger(entry.top_provider?.max_completion_tokens) ??
+            KILOCODE_DEFAULT_MAX_TOKENS,
+        });
       }
       for (const staticModel of models.length > 0 ? buildStaticCatalog() : []) {
-        if (!discoveredIds.has(staticModel.id)) {
+        if (!eligibleCapabilities.has(staticModel.id)) {
           models.unshift(staticModel);
         }
       }

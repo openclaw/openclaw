@@ -2,7 +2,10 @@ import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { isContainerEnvironment } from "../infra/container-environment.js";
 import { isTruthyEnvValue } from "../infra/env.js";
-import { isGatewayExternallySupervised } from "../infra/gateway-supervision.js";
+import {
+  isGatewayExternallySupervised,
+  resolveGatewayPlatformSupervisor,
+} from "../infra/gateway-supervision.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
 import {
   UPDATE_IN_PROGRESS_ENV,
@@ -35,19 +38,31 @@ export function assertDoctorServiceSelection(
   }
 }
 
-/** Missing activation policy belongs to legacy parents, not an explicit denial. */
 export function resolveUpdateParentGatewayActivation(env: NodeJS.ProcessEnv): boolean | undefined {
   const policy = env[UPDATE_PARENT_ALLOWS_GATEWAY_ACTIVATION_ENV];
   return policy === undefined ? undefined : isTruthyEnvValue(policy);
 }
 
+export async function hasOperatorDisabledGateway(env: NodeJS.ProcessEnv): Promise<boolean> {
+  if (process.platform === "win32") {
+    const [{ resolveTaskName }, { probeScheduledTaskState }] = await Promise.all([
+      import("../daemon/schtasks-layout.js"),
+      import("../daemon/schtasks-state-probe.js"),
+    ]);
+    const task = probeScheduledTaskState(resolveTaskName(env));
+    return task.status === "found" && task.enabled === false;
+  }
+  if (process.platform !== "darwin") {
+    return false;
+  }
+  const { isLaunchAgentOperatorDisabled } = await import("../daemon/launchd-operator-disable.js");
+  return isLaunchAgentOperatorDisabled(env);
+}
+
 export async function shouldManageGatewayService(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
-  if (
-    isGatewayExternallySupervised(env) ||
-    (env.KUBERNETES_SERVICE_HOST?.trim() && env.KUBERNETES_SERVICE_PORT?.trim())
-  ) {
+  if (resolveGatewayPlatformSupervisor(env)) {
     return false;
   }
   if (!isContainerEnvironment()) {
@@ -58,8 +73,6 @@ export async function shouldManageGatewayService(
   }
   try {
     const { findInstalledSystemdGatewayScope } = await import("../daemon/systemd.js");
-    // Container placement is not ownership; user Doctor can repair only its
-    // installed user unit through a reachable systemd user manager.
     if ((await findInstalledSystemdGatewayScope(env))?.scope !== "user") {
       return false;
     }
@@ -71,16 +84,16 @@ export async function shouldManageGatewayService(
   }
 }
 
-/** The existing updater marker selects internal deferral, not external supervision. */
 export function resolveServiceRepairPolicy(
   env: NodeJS.ProcessEnv = process.env,
 ): ServiceRepairPolicy {
-  // Published updater parents already set this marker. Finalization owns the
-  // backed-up installer rewrite; Doctor must not publish an earlier definition.
-  if (env[SERVICE_REPAIR_POLICY_ENV]?.trim().toLowerCase() === "external") {
+  if (isGatewayExternallySupervised(env)) {
     return "external";
   }
-  return isTruthyEnvValue(env[UPDATE_IN_PROGRESS_ENV]) ? "update" : "auto";
+  if (isTruthyEnvValue(env[UPDATE_IN_PROGRESS_ENV])) {
+    return "update";
+  }
+  return env[SERVICE_REPAIR_POLICY_ENV]?.trim().toLowerCase() === "external" ? "external" : "auto";
 }
 
 export function isServiceRepairExternallyManaged(
@@ -88,11 +101,11 @@ export function isServiceRepairExternallyManaged(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   return (
-    (policy ?? resolveServiceRepairPolicy(env)) === "external" || isGatewayExternallySupervised(env)
+    (policy ?? env[SERVICE_REPAIR_POLICY_ENV]?.trim().toLowerCase()) === "external" ||
+    isGatewayExternallySupervised(env)
   );
 }
 
-/** Maintenance inspection remains separate from publishing or activating a service. */
 export function isServiceRepairDeferred(
   policy: ServiceRepairPolicy = resolveServiceRepairPolicy(),
 ): boolean {
@@ -107,7 +120,6 @@ export function formatServiceRepairDeferredNote(
     : EXTERNAL_SERVICE_REPAIR_NOTE;
 }
 
-/** Confirms a service repair only when Doctor owns publication and activation. */
 export async function confirmDoctorServiceRepair(
   prompter: DoctorPrompter,
   params: Parameters<DoctorPrompter["confirmRuntimeRepair"]>[0],

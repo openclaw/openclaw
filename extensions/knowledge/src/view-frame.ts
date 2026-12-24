@@ -1,17 +1,39 @@
 import { renderBrowse } from "./browse-view.js";
+import { t } from "./i18n/index.js";
 import { commitBrowse, loadingPlaceholder, syncBrowseControls } from "./loading-view.js";
 import type { Page } from "./page-context.js";
 import { button, el } from "./page-dom.js";
 import { loadingLabel } from "./page-state.js";
 
-/** Acknowledge a load in the destination pane while keeping readable content in place. */
+const RETAINED_VIEWS = 4;
+
+function retainView(ui: Page) {
+  const { s, content } = ui;
+  if (!s.viewReady || !s.displayView || !content.children.length) {
+    return;
+  }
+  s.retainedViews.delete(s.displayView);
+  s.retainedViews.set(s.displayView, [...content.childNodes]);
+  for (const key of s.retainedViews.keys()) {
+    if (s.retainedViews.size <= RETAINED_VIEWS) {
+      break;
+    }
+    s.retainedViews.delete(key);
+  }
+}
+
 export function prepareLoading(ui: Page, n: number) {
   const { s, content, loading, announce } = ui;
   const screen = JSON.stringify([s.tab, s.selectedId]);
   if (s.mountedScreen !== screen || !content.children.length) {
+    retainView(ui);
     s.viewReady = false;
     s.mountedScreen = screen;
-    if (!s.selectedId && s.tab === "browse") {
+    const retained = s.retainedViews.get(ui.viewKey());
+    s.retainedViews.delete(ui.viewKey());
+    if (retained) {
+      content.replaceChildren(...retained);
+    } else if (!s.selectedId && s.tab === "browse") {
       renderBrowse(ui, n, content);
     } else {
       const placeholder = loadingPlaceholder(
@@ -22,7 +44,6 @@ export function prepareLoading(ui: Page, n: number) {
       content.replaceChildren(placeholder);
     }
   }
-  // Controls acknowledge the request immediately; retained rows cannot open stale records.
   const frame = content.querySelector<HTMLElement>(".knowledge-browse");
   if (!s.selectedId && s.tab === "browse" && frame) {
     const candidate = el("div");
@@ -58,10 +79,9 @@ export function prepareLoading(ui: Page, n: number) {
       loadingLabel(s) +
       (data.querySelector(".knowledge-placeholder")
         ? ""
-        : " Showing previous results until ready.");
+        : " " + t("knowledge.page.showingPrevious"));
     loading.hidden = true;
   } else {
-    // Recent, Search and detail reloads have the same local data boundary.
     let data = content.querySelector<HTMLElement>(":scope > .knowledge-view-data");
     if (!data) {
       data = el("div", undefined, "knowledge-view-data");
@@ -77,13 +97,12 @@ export function prepareLoading(ui: Page, n: number) {
       loadingLabel(s) +
       (data.querySelector(".knowledge-placeholder")
         ? ""
-        : " Showing previous results until ready.");
+        : " " + t("knowledge.page.showingPrevious"));
     loading.hidden = true;
   }
   announce(loadingLabel(s));
   content.setAttribute("aria-busy", "true");
 }
-// The Browse workspace stays mounted through data commits, including background checks.
 export function commitContent(ui: Page, target: HTMLElement) {
   const { content } = ui;
   const current = content.querySelector<HTMLElement>(".knowledge-browse"),
@@ -103,7 +122,6 @@ export function commitContent(ui: Page, target: HTMLElement) {
     }
   }
 }
-// Terminal errors end loading without discarding a readable same-store snapshot.
 export function showLoadingFailure(ui: Page, error: unknown, retry: () => void) {
   const { content, loading, failure } = ui;
   content.removeAttribute("aria-busy");
@@ -114,6 +132,9 @@ export function showLoadingFailure(ui: Page, error: unknown, retry: () => void) 
     )
     .forEach((node) => node.remove());
   const feedback = content.querySelector<HTMLElement>(".knowledge-pane-status") ?? loading;
-  feedback.replaceChildren(failure(error), button("Retry", retry, "knowledge-quiet"));
+  feedback.replaceChildren(
+    failure(error),
+    button(t("knowledge.common.retry"), retry, "knowledge-quiet"),
+  );
   feedback.hidden = false;
 }

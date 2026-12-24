@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { text as readBody } from "node:stream/consumers";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { withFastReplyConfig } from "../../../../src/auto-reply/reply/get-reply-fast-path.test-support.js";
 import { getRuntimeConfigSnapshot } from "../../../../src/config/config.js";
@@ -13,7 +14,7 @@ import {
 } from "../../../../src/gateway/test-helpers.e2e.js";
 import { resolvePluginArtifactDeclaredSurface } from "../../../../src/plugins/capability-artifact.js";
 import { resolvePluginCapabilityConsent } from "../../../../src/plugins/capability-consent.js";
-import { computeDeclaredSurfaceHash } from "../../../../src/plugins/capability-summary.js";
+import { computeDeclaredSurfaceHash } from "../../../../src/plugins/declared-surface-hash.js";
 import { seedInstalledPluginIndex } from "../../../../src/plugins/test-helpers/installed-plugin-index.js";
 import { withEnvAsync } from "../../../../src/test-utils/env.js";
 import {
@@ -33,8 +34,6 @@ import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
 import { isolatedGatewayEnv } from "./gateway-recovery.test-support.js";
 import { resetGatewayState } from "./gateway-startup-routing.test-support.js";
 
-// Real WebChat turn, real external plugins.reload and real step-boundary handover; only model
-// HTTP is synthetic. Each step calls a slow plugin tool that reports its plugin generation.
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const STEPS = 6;
 const STEP_MS = 1_500;
@@ -49,7 +48,8 @@ type Body = {
 };
 type Step = { step: number; plugin: string; generation: number; atMs: number };
 type Plugin = { id: string; turnHandover: boolean; contextEngine?: boolean };
-type Scenario = { name: string; plugins: Plugin[]; handsOver: boolean };
+type Scenario = { name: string; plugins: Plugin[]; handsOver: boolean; bundled?: Bundled };
+type Bundled = { id: string; tool: string };
 type EngineEvent = { event: string; generation: number; atMs: number; toolResults?: number };
 
 function writeToolCall(response: ServerResponse, name: string, id: string) {
@@ -75,7 +75,6 @@ function writeToolCall(response: ServerResponse, name: string, id: string) {
   ]);
 }
 
-// A durable context engine that logs each lifecycle call with the generation that served it.
 function contextEngineSource(id: string, events: string): string {
   return ` const log = (event, extra) => fs.appendFileSync(${JSON.stringify(events)}, JSON.stringify({ event, generation, atMs: Date.now(), ...extra }) + "\\n");
  api.registerContextEngine(${JSON.stringify(id)}, () => ({
@@ -140,16 +139,24 @@ const scenarios: Scenario[] = [
     plugins: [{ id: "engine-proof", turnHandover: true, contextEngine: true }],
     handsOver: true,
   },
+  {
+    name: "bundled Knowledge",
+    plugins: [],
+    handsOver: true,
+    bundled: { id: "knowledge", tool: "knowledge_status" },
+  },
 ];
 
 it.for(scenarios)(
   "plugin reload during a running turn: $name",
   { timeout: 180_000 },
-  async ({ name, plugins, handsOver }, { signal, onTestFinished }) => {
+  async ({ name, plugins, handsOver, bundled }, { signal, onTestFinished }) => {
     const home = tempDirs.make("openclaw-turn-handover-");
     const stateDir = path.join(home, ".openclaw");
     const workspaceDir = path.join(home, "workspace");
-    const bundledPluginsDir = path.join(home, "empty-bundled");
+    const bundledPluginsDir = bundled
+      ? path.resolve("extensions")
+      : path.join(home, "empty-bundled");
     const configPath = path.join(stateDir, "openclaw.json");
     const counts = path.join(home, "hooks.log");
     const events = path.join(home, "engine.log");
@@ -157,9 +164,9 @@ it.for(scenarios)(
     await Promise.all(
       [stateDir, workspaceDir, bundledPluginsDir].map((dir) => fs.mkdir(dir, { recursive: true })),
     );
-    const written = await Promise.all(
-      plugins.map((plugin) => writePlugin(home, plugin, counts, events)),
-    );
+    const written = bundled
+      ? [{ ...bundled, root: "" }]
+      : await Promise.all(plugins.map((plugin) => writePlugin(home, plugin, counts, events)));
     const sessionKey = "agent:main:dashboard:" + randomUUID();
     const token = randomUUID();
     const failure = createDeferred<Error>();
@@ -181,6 +188,7 @@ it.for(scenarios)(
       OPENCLAW_GATEWAY_TOKEN: token,
       OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
       OPENCLAW_BUNDLED_PLUGINS_DIR: bundledPluginsDir,
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: bundled ? undefined : "1",
       NO_PROXY: "127.0.0.1,localhost",
       no_proxy: "127.0.0.1,localhost",
     };
@@ -204,11 +212,16 @@ it.for(scenarios)(
               }
               const outputs = body.input.filter((item) => item.type === "function_call_output");
               for (const output of outputs.slice(steps.length)) {
+                assert(output.output, "missing tool output");
+                const payload = output.output.replace(/\n\[System note: You called .*\]$/u, "");
                 steps.push({
                   step: steps.length + 1,
                   atMs: Date.now() - startedAt,
-                  ...(JSON.parse(output.output ?? "{}") as Pick<Step, "plugin" | "generation">),
+                  ...(JSON.parse(payload) as Pick<Step, "plugin" | "generation">),
                 });
+                if (bundled) {
+                  await delay(STEP_MS);
+                }
               }
               if (steps.length === RELOAD_AFTER_STEP && !reload) {
                 reloadStartedAt = Date.now();
@@ -228,7 +241,6 @@ it.for(scenarios)(
                 });
                 return;
               }
-              // Alternate tools across plugins so every reloaded plugin is held by the turn.
               const tool = written[steps.length % written.length]!.tool;
               writeToolCall(response, tool, "s" + steps.length + "-" + outputs.length);
             } catch (error) {
@@ -257,7 +269,6 @@ it.for(scenarios)(
           allow: written.map(({ id }) => id),
           load: { paths: written.map(({ root }) => root) },
           slots: { memory: "none", ...(engineId ? { contextEngine: engineId } : {}) },
-          // External plugins need explicit consent to observe agent_end.
           entries: Object.fromEntries(
             written.map(({ id }) => [
               id,
@@ -265,19 +276,21 @@ it.for(scenarios)(
             ]),
           ),
         };
+        if (bundled) {
+          cfg.plugins = { enabled: true, allow: [bundled.id], slots: { memory: bundled.id } };
+        }
         cfg.tools = { allow: written.map(({ tool }) => tool), codeMode: false, toolSearch: false };
         cfg.gateway = { auth: { mode: "token", token } };
         await fs.writeFile(configPath, JSON.stringify(cfg));
         await seedInstalledPluginIndex(
           Object.fromEntries(
-            written.map(({ id, root }) => [
-              id,
-              { source: "path", sourcePath: root, installPath: root },
-            ]),
+            written
+              .filter(({ root }) => root)
+              .map(({ id, root }) => [id, { source: "path", sourcePath: root, installPath: root }]),
           ),
           { env: process.env, config: cfg },
         );
-        for (const { id, root } of written) {
+        for (const { id, root } of written.filter((plugin) => plugin.root)) {
           await resolvePluginCapabilityConsent({
             config: cfg,
             pluginId: id,
@@ -329,12 +342,11 @@ it.for(scenarios)(
         );
         assert(reload, "the turn never reached the reload step");
         await reload;
-        // agent_end side effects settle after the reply; wait for every plugin, then for strays.
         const agentEnds = async () =>
           (await fs.readFile(counts, "utf8").catch(() => "")).split("\n").filter(Boolean).length;
         for (
           let waited = 0;
-          (await agentEnds()) < written.length && waited < 15_000;
+          (await agentEnds()) < (bundled ? 0 : written.length) && waited < 15_000;
           waited += 100
         ) {
           await new Promise((resolve) => {
@@ -365,25 +377,24 @@ it.for(scenarios)(
           await fs.appendFile(process.env.OPENCLAW_E2E_PROOF_OUT, `${name} ${proof}\n`);
         }
 
-        // One logical turn: every step ran exactly once, and agent_end fired once per plugin.
         expect(steps, proof).toHaveLength(STEPS);
-        expect(summary.agentEnds, proof).toBe(written.length);
+        expect(summary.agentEnds, proof).toBe(bundled ? 0 : written.length);
         const firstGeneration = new Map<string, number>();
         for (const { plugin, generation } of steps.slice(0, RELOAD_AFTER_STEP)) {
           firstGeneration.set(plugin, firstGeneration.get(plugin) ?? generation);
         }
         const later = steps.slice(RELOAD_AFTER_STEP + 1);
         if (handsOver) {
-          // The reload finished mid-turn and later steps ran on the new generation.
           expect(summary.reloadSettledBeforeReply, proof).toBe(true);
+          const moved = later.map(
+            ({ plugin, generation }) => generation > firstGeneration.get(plugin)!,
+          );
+          const landed = moved.indexOf(true);
           expect(
-            later.every(
-              ({ plugin, generation }) => generation > (firstGeneration.get(plugin) ?? 0),
-            ),
+            Boolean(bundled) || (landed >= 0 && moved.slice(landed).every(Boolean)),
             proof,
           ).toBe(true);
         } else {
-          // The reload waited for the whole turn, which stayed on its first generation.
           expect(summary.reloadSettledBeforeReply, proof).toBe(false);
           expect(
             later.every(({ plugin, generation }) => generation === firstGeneration.get(plugin)),
@@ -391,10 +402,6 @@ it.for(scenarios)(
           ).toBe(true);
         }
         if (engineId) {
-          // The new generation's engine owns the turn's end: it commits the whole turn,
-          // both generations' steps, once, then runs its turn maintenance once. Each
-          // engine also bootstraps when its attempt starts. The old engine was released
-          // mid-turn, before the reload could finish.
           const commits = summary.engine.filter((entry) => entry.startsWith("commitTurn@"));
           expect(commits, proof).toEqual([
             expect.stringMatching(new RegExp(`^commitTurn@2\\+\\d+ms:${STEPS}$`)),

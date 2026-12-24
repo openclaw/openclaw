@@ -7,8 +7,8 @@ import {
   MAX_WORKSPACE_INVENTORY_PATH_BYTES,
   MAX_WORKSPACE_INVENTORY_TOTAL_BYTES,
   MAX_WORKSPACE_MANIFEST_BYTES,
+  WorkspaceResultLimitError,
 } from "./workspace-inventory-limits.js";
-import { workspacePathAncestors } from "./workspace-path-ancestors.js";
 import { projectWorkspaceEntries, buildCacheInputPaths } from "./workspace-path-exclusions.js";
 
 export type WorkerWorkspaceManifestEntry =
@@ -20,7 +20,6 @@ export type WorkerWorkspaceManifest = {
   baseCommit: string | null;
   entries: WorkerWorkspaceManifestEntry[];
   directories?: string[];
-  /** Local guest build-cache policy and trusted inputs; never serialized into receipt bytes. */
   buildCacheInputs?: string[];
 };
 
@@ -43,24 +42,35 @@ type WorkerWorkspaceReconciliationPlan = Omit<WorkerWorkspaceReconciliationJourn
 
 export type WorkerWorkspaceReconciliationJournalAdapter = {
   load(): Promise<WorkerWorkspaceReconciliationJournal | undefined>;
-  begin(journal: WorkerWorkspaceReconciliationJournal): Promise<void>;
+  begin?(
+    journal: WorkerWorkspaceReconciliationJournal,
+    publicationPack?: Uint8Array<ArrayBuffer>,
+  ): Promise<void>;
   commit(manifestRef: string): Promise<void>;
   abort(): Promise<void>;
 };
 
-// A complete rebase can replace every entry in both valid inventories.
 export const MAX_RECONCILIATION_ENTRIES = MAX_WORKSPACE_INVENTORY_ENTRIES * 2;
-export const MAX_RECONCILIATION_FILE_BYTES = 64 * 1024 * 1024;
+export { MAX_RECONCILIATION_FILE_BYTES } from "./workspace-inventory-limits.js";
 export const MAX_RECONCILIATION_TOTAL_BYTES = 768 * 1024 * 1024;
-// Keep the durable SQLite rollback blob bounded independently of raw file bytes.
 export const MAX_RECONCILIATION_PACK_BYTES = 256 * 1024 * 1024;
 const MANIFEST_REF_PATTERN = /^sha256:([a-f0-9]{64})$/u;
 const GIT_COMMIT_PATTERN = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
+
+export class UnsafeWorkspaceManifestPathError extends Error {
+  constructor() {
+    super(
+      "Worker workspace manifest contains an unsafe path. Rename invalid paths in the source workspace, then regenerate the result and retry.",
+    );
+  }
+}
 
 export function manifestPath(value: unknown): string {
   if (
     typeof value !== "string" ||
     !value ||
+    !value.isWellFormed() ||
+    value.endsWith("/") ||
     value.includes("\\") ||
     path.posix.isAbsolute(value) ||
     path.posix.normalize(value) !== value ||
@@ -68,7 +78,7 @@ export function manifestPath(value: unknown): string {
     value === ".." ||
     value.startsWith("../")
   ) {
-    throw new Error("Worker workspace manifest contains an unsafe path");
+    throw new UnsafeWorkspaceManifestPathError();
   }
   return value;
 }
@@ -92,8 +102,6 @@ type RawManifestEntry =
   | { path: string; type: "directory"; mode: number }
   | WorkerWorkspaceManifestEntry;
 
-// Stored baselines retain their admitted inventory until normal reconciliation;
-// applying today's exclusions while decoding them would change their references.
 export type WorkspaceManifestPathPolicy = "current" | "stored";
 
 function createManifestBudget() {
@@ -108,10 +116,14 @@ function createManifestBudget() {
           ? Buffer.byteLength(entry.target)
           : 0;
     if (pathBytes > MAX_WORKSPACE_INVENTORY_PATH_BYTES) {
-      throw new Error("Worker workspace manifest paths exceed their byte limit");
+      throw new WorkspaceResultLimitError(
+        "Worker workspace manifest paths exceed their byte limit.",
+      );
     }
     if (totalBytes > MAX_WORKSPACE_INVENTORY_TOTAL_BYTES) {
-      throw new Error("Worker workspace manifest exceeds its eligible byte limit");
+      throw new WorkspaceResultLimitError(
+        "Worker workspace manifest exceeds its eligible byte limit.",
+      );
     }
   };
 }
@@ -175,7 +187,9 @@ function validateAndProjectEntries(
   directories: string[];
 } {
   if (values.length > MAX_WORKSPACE_INVENTORY_ENTRIES) {
-    throw new Error("Worker workspace manifest has too many entries");
+    throw new WorkspaceResultLimitError(
+      `Worker workspace manifest has too many entries: ${values.length} files/directories (limit ${MAX_WORKSPACE_INVENTORY_ENTRIES}).`,
+    );
   }
   const rawEntries = values.map(parseRawEntry);
   let previous = "";
@@ -185,10 +199,9 @@ function validateAndProjectEntries(
     if (previous >= entry.path) {
       throw new Error("Worker workspace manifest paths are not unique and sorted");
     }
-    for (const ancestor of workspacePathAncestors(entry.path)) {
-      if (byPath.get(ancestor)?.type !== "directory") {
-        throw new Error("Worker workspace manifest entry has a non-directory parent");
-      }
+    const separator = entry.path.lastIndexOf("/");
+    if (separator >= 0 && byPath.get(entry.path.slice(0, separator))?.type !== "directory") {
+      throw new Error("Worker workspace manifest entry has a non-directory parent");
     }
     recordBudget(entry);
     byPath.set(entry.path, entry);
@@ -214,12 +227,17 @@ export function serializeWorkerWorkspaceManifest(
   manifest: WorkerWorkspaceManifest,
   pathPolicy: WorkspaceManifestPathPolicy = "current",
 ): string {
+  return serializeWorkerWorkspaceManifestDocument(manifest, pathPolicy).rawManifest;
+}
+
+export function serializeWorkerWorkspaceManifestDocument(
+  manifest: WorkerWorkspaceManifest,
+  pathPolicy: WorkspaceManifestPathPolicy = "current",
+) {
   const rawEntries = [
     ...(manifest.directories ?? []).map((entryPath) => ({
       path: entryPath,
       type: "directory" as const,
-      // Phase 1 projects directory permissions away. Keep recomputed
-      // manifests deterministic without creating a new mode contract.
       mode: 0o700,
     })),
     ...manifest.entries,
@@ -235,7 +253,9 @@ export function serializeWorkerWorkspaceManifest(
           manifest.buildCacheInputs !== undefined,
         );
   if (entries.length > MAX_WORKSPACE_INVENTORY_ENTRIES) {
-    throw new Error("Worker workspace manifest has too many entries");
+    throw new WorkspaceResultLimitError(
+      `Worker workspace manifest has too many entries: ${entries.length} files/directories (limit ${MAX_WORKSPACE_INVENTORY_ENTRIES}).`,
+    );
   }
   const recordBudget = createManifestBudget();
   let entryBytes = 0;
@@ -246,10 +266,19 @@ export function serializeWorkerWorkspaceManifest(
     entryBytes += Buffer.byteLength(JSON.stringify(entry));
     recordBudget(entry);
     if (emptyBytes + entryBytes + Math.max(0, entries.length - 1) > MAX_WORKSPACE_MANIFEST_BYTES) {
-      throw new Error("Worker workspace manifest exceeds the 64 MiB safety limit");
+      throw new WorkspaceResultLimitError(
+        "Worker workspace manifest exceeds the 64 MiB safety limit.",
+      );
     }
   }
-  return JSON.stringify({ version: manifest.version, baseCommit: manifest.baseCommit, entries });
+  return {
+    rawManifest: JSON.stringify({
+      version: manifest.version,
+      baseCommit: manifest.baseCommit,
+      entries,
+    }),
+    entries,
+  };
 }
 
 export function parseWorkerWorkspaceManifest(
@@ -259,7 +288,9 @@ export function parseWorkerWorkspaceManifest(
   pathPolicy: WorkspaceManifestPathPolicy = "current",
 ): WorkerWorkspaceManifest {
   if (Buffer.byteLength(raw) > MAX_WORKSPACE_MANIFEST_BYTES) {
-    throw new Error("Worker workspace manifest exceeds the 64 MiB safety limit");
+    throw new WorkspaceResultLimitError(
+      "Worker workspace manifest exceeds the 64 MiB safety limit.",
+    );
   }
   const match = MANIFEST_REF_PATTERN.exec(expectedRef);
   if (!match) {
@@ -321,7 +352,6 @@ export function parseWorkerWorkspaceReconciliationPlan(
   if (!isRecord(plan)) {
     throw new Error("Worker workspace reconciliation journal is invalid");
   }
-  // Only absent arrays default to empty; persisted null must still fail validation.
   const {
     baseDirectories: rawBaseDirectories = [],
     appliedDirectories: rawAppliedDirectories = [],

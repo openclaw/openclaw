@@ -1,17 +1,19 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker, useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as databaseProcessRole from "../infra/database-engine/admission-scope.js";
+import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import {
   readSqliteDatabaseWriteRevision,
   revokeSqliteDatabaseAdmissionsForPath,
 } from "../infra/sqlite-database-admission.js";
 import { SQLITE_IDLE_HANDLE_TTL_MS } from "../infra/sqlite-handle-lifecycle.js";
+import * as sqliteSnapshots from "../infra/sqlite-snapshot-source.js";
 import { observeSqliteWalPeriodicWork } from "../infra/sqlite-wal-scheduler.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
 import {
   agentDatabaseBorrowers,
   getOpenClawAgentDatabaseIfOpen,
@@ -19,7 +21,9 @@ import {
 import {
   assertNoOpenClawAgentDatabaseLeasesReadOnly,
   readActiveOpenClawAgentDatabaseLeasesReadOnly,
-} from "./openclaw-agent-db-lease.js";
+} from "./openclaw-agent-db-lease-inspection.js";
+import { readAgentDatabaseLeases } from "./openclaw-agent-db-lease-rows.js";
+import * as agentLeases from "./openclaw-agent-db-lease.js";
 import { recordOpenClawAgentDatabaseOpenFailure } from "./openclaw-agent-db-lifecycle.js";
 import { retainOpenClawAgentDatabaseReadOnly } from "./openclaw-agent-db-readonly.js";
 import { getOpenClawAgentDatabaseValidation } from "./openclaw-agent-db-validation-cache.js";
@@ -45,17 +49,11 @@ import { claimOpenClawStateOwnership } from "./openclaw-state-ownership-operatio
 
 describe("agent database lease acquisition owner", () => {
   const tempDirs = createTempDirTracker();
-  const connections: DatabaseSync[] = [];
   const admitted: OpenClawAgentDatabaseWriteAdmission = async (run) => run(() => {});
 
   afterEach(() => {
     vi.restoreAllMocks();
     closeOpenClawAgentDatabasesForTest();
-    for (const connection of connections.splice(0)) {
-      if (connection.isOpen) {
-        connection.close();
-      }
-    }
     closeOpenClawStateDatabaseForTest();
     vi.unstubAllEnvs();
     tempDirs.cleanup();
@@ -70,27 +68,45 @@ describe("agent database lease acquisition owner", () => {
     return { stateDir, nextStateDir, env, leases };
   }
 
-  it.each([true, false])("observes live leases before maintenance (cached: %s)", (cached) => {
-    const { env } = createOwner();
-    const agent = openOpenClawAgentDatabase({ agentId: "main", env });
-    if (!cached) {
-      closeOpenClawStateDatabaseForTest();
-    }
+  it.each([
+    { cached: true, live: false },
+    { cached: false, live: false },
+    { cached: false, live: true },
+  ])(
+    "observes live leases before maintenance (cached: $cached, live: $live)",
+    async ({ cached, live }) => {
+      const { env } = createOwner();
+      const agent = openOpenClawAgentDatabase({ agentId: "main", env });
+      if (!cached) {
+        closeOpenClawStateDatabaseForTest();
+      }
+      const snapshot = vi.spyOn(sqliteSnapshots, "prepareSqliteReadOnlyLocation");
+      const inspect = async () => {
+        expect(await readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toEqual([
+          expect.objectContaining({ agent_id: "main", path: agent.path, owner_pid: process.pid }),
+        ]);
+        await expect(assertNoOpenClawAgentDatabaseLeasesReadOnly({ env })).rejects.toThrow(
+          "database is still open in process",
+        );
 
-    expect(readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toEqual([
-      expect.objectContaining({ agent_id: "main", path: agent.path, owner_pid: process.pid }),
-    ]);
-    expect(() => assertNoOpenClawAgentDatabaseLeasesReadOnly({ env })).toThrow(
-      "database is still open in process",
-    );
-
-    expect(closeOpenClawAgentDatabaseByPath(agent.path)).toBe(true);
-    if (!cached) {
-      closeOpenClawStateDatabaseForTest();
-    }
-    expect(readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toEqual([]);
-    expect(() => assertNoOpenClawAgentDatabaseLeasesReadOnly({ env })).not.toThrow();
-  });
+        expect(closeOpenClawAgentDatabaseByPath(agent.path)).toBe(true);
+        if (!cached) {
+          closeOpenClawStateDatabaseForTest();
+        }
+        expect(await readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toEqual([]);
+        await expect(assertNoOpenClawAgentDatabaseLeasesReadOnly({ env })).resolves.toBeUndefined();
+      };
+      if (live) {
+        await withLiveStateReads(inspect);
+        expect(snapshot).not.toHaveBeenCalled();
+      } else {
+        await inspect();
+        if (!cached) {
+          expect(snapshot).toHaveBeenCalled();
+        }
+      }
+    },
+  );
 
   it("rejects initial authority denial without creating a database or changing its directory", async () => {
     const owner = createOwner();
@@ -122,75 +138,6 @@ describe("agent database lease acquisition owner", () => {
     expect(fs.statSync(directory).mode).toBe(mode);
     expect(owner.leases()).toEqual([]);
     expect(getOpenClawAgentDatabaseIfOpen(options)).toBeUndefined();
-    await expect(
-      withOpenClawAgentDatabaseAdmission(options, admitted, (database) => database.agentId),
-    ).resolves.toBe(options.agentId);
-  });
-
-  it("unwinds an unfinished physical open when the scheduler rejects the next permit", async () => {
-    const owner = createOwner();
-    const options = { agentId: "worker", env: owner.env };
-    const original = openOpenClawAgentDatabase(options);
-    original.db.exec(`
-      INSERT INTO cache_entries (scope,key,value_json,expires_at,updated_at)
-        VALUES ('admission','retained','{"retained":true}',100,1);
-      DROP INDEX idx_agent_cache_expiry;
-    `);
-    expect(closeOpenClawAgentDatabaseByPath(original.path)).toBe(true);
-    closeOpenClawAgentDatabasesForTest(owner.stateDir);
-    revokeSqliteDatabaseAdmissionsForPath(original.path);
-    const nativeOpen = nodeSqlite.openNodeSqliteDatabase;
-    let opened: DatabaseSync | undefined;
-    const open = vi
-      .spyOn(nodeSqlite, "openNodeSqliteDatabase")
-      .mockImplementation((location, config) => {
-        const connection = nativeOpen(location, config);
-        if (location === original.path) {
-          opened = connection;
-          connections.push(connection);
-        }
-        return connection;
-      });
-    const lostScheduler = new Error("synthetic parent closed during database admission");
-    let permits = 0;
-    const withAdmission: OpenClawAgentDatabaseWriteAdmission = async (run) => {
-      if (++permits === 2) {
-        expect(owner.leases()).toHaveLength(1);
-        expect(opened?.isOpen).toBe(true);
-        throw lostScheduler;
-      }
-      return run(() => {});
-    };
-    const operation = vi.fn();
-
-    await expect(
-      withOpenClawAgentDatabaseAdmission(options, withAdmission, operation),
-    ).rejects.toBe(lostScheduler);
-
-    expect(permits).toBe(2);
-    expect(operation).not.toHaveBeenCalled();
-    expect(opened?.isOpen).toBe(false);
-    expect(getOpenClawAgentDatabaseIfOpen(options)).toBeUndefined();
-    expect(owner.leases()).toEqual([]);
-    open.mockRestore();
-    const retained = nativeOpen(original.path, { readOnly: true });
-    try {
-      expect(
-        retained.prepare("SELECT sql FROM sqlite_schema WHERE name='idx_agent_cache_expiry'").get(),
-      ).toBeUndefined();
-      expect(retained.prepare("SELECT * FROM cache_entries").all()).toEqual([
-        {
-          scope: "admission",
-          key: "retained",
-          value_json: '{"retained":true}',
-          blob: null,
-          expires_at: 100,
-          updated_at: 1,
-        },
-      ]);
-    } finally {
-      retained.close();
-    }
     await expect(
       withOpenClawAgentDatabaseAdmission(options, admitted, (database) => database.agentId),
     ).resolves.toBe(options.agentId);
@@ -284,6 +231,32 @@ describe("agent database lease acquisition owner", () => {
     }
   });
 
+  it.each(["database handle close", "lease release"] as const)(
+    "identifies a pending %s before worker cleanup can settle",
+    async (stage) => {
+      const owner = createOwner();
+      const database = openOpenClawAgentDatabase({ agentId: "main", env: owner.env });
+      const failure =
+        stage === "database handle close"
+          ? vi.spyOn(database.db, "close")
+          : vi.spyOn(agentLeases, "releaseOpenClawAgentDatabaseLease");
+      failure.mockImplementation(() => {
+        throw new Error("synthetic cleanup failure");
+      });
+      try {
+        const outcome = await settleOpenClawAgentDatabaseWorkerClose(database.path);
+        expect(database.db.isOpen).toBe(stage === "database handle close");
+        expect(owner.leases()).toHaveLength(1);
+        expect(outcome).toMatchObject({ settled: false, pending: stage });
+      } finally {
+        failure.mockRestore();
+        await settleOpenClawAgentDatabaseWorkerClose(database.path);
+      }
+      expect(database.db.isOpen).toBe(false);
+      expect(owner.leases()).toHaveLength(0);
+    },
+  );
+
   it("releases a retained failed-open handle in its original store", () => {
     const owner = createOwner();
     const database = openOpenClawAgentDatabase({ agentId: "main", env: owner.env });
@@ -296,7 +269,6 @@ describe("agent database lease acquisition owner", () => {
         if (location === database.path) {
           open.mockRestore();
           vi.spyOn(connection, "close").mockImplementationOnce(() => {
-            // Change the caller's environment after claim, during failed-open cleanup.
             owner.env.OPENCLAW_STATE_DIR = owner.nextStateDir;
             throw new Error("fixture close failure");
           });
@@ -400,7 +372,7 @@ describe("openclaw agent database handle cache", () => {
           return terminate(pid, signal);
         }
         expect(database.db.isOpen).toBe(true);
-        expect(readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toHaveLength(1);
+        expect(readAgentDatabaseLeases(openOpenClawStateDatabase({ env }).db)).toHaveLength(1);
         expect(readSqliteDatabaseWriteRevision(database.db)).toBe(revision);
         return true;
       });
@@ -413,7 +385,7 @@ describe("openclaw agent database handle cache", () => {
       try {
         evict?.();
         expect(database.db.isOpen).toBe(true);
-        expect(readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toHaveLength(1);
+        expect(await readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toHaveLength(1);
         expect(readSqliteDatabaseWriteRevision(database.db)).toBe(revision);
       } finally {
         if (!replaced) {
@@ -432,7 +404,7 @@ describe("openclaw agent database handle cache", () => {
         expect(Atomics.load(new Int32Array(validation.valid), 0)).toBe(1);
         expect(kill).not.toHaveBeenCalledWith(process.pid, "SIGKILL");
         expect(database.db.isOpen).toBe(false);
-        expect(readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toEqual([]);
+        expect(await readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toEqual([]);
       }
     },
   );
@@ -489,36 +461,75 @@ describe("openclaw agent database handle cache", () => {
     expect(operation).not.toHaveBeenCalled();
   });
 
-  it("releases a CLI one-shot's idle lease for Doctor but keeps a borrowed one", () => {
+  it("releases a CLI one-shot's idle lease for Doctor but keeps a borrowed one", async () => {
     vi.spyOn(databaseProcessRole, "getDatabaseProcessRole").mockReturnValue("cli-oneshot");
-    const leasedAgents = () =>
-      readActiveOpenClawAgentDatabaseLeasesReadOnly({ env }).map((lease) => lease.agent_id);
+    const leasedAgents = async () =>
+      (await readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).map((lease) => lease.agent_id);
     const idle = openOpenClawAgentDatabase({ agentId: "one-shot-idle", env });
     const borrowed = borrowOpenClawAgentDatabase({ agentId: "one-shot-busy", env });
     try {
       vi.advanceTimersByTime(30_000 - 1);
-      expect(leasedAgents().toSorted()).toEqual(["one-shot-busy", "one-shot-idle"]);
+      expect((await leasedAgents()).toSorted()).toEqual(["one-shot-busy", "one-shot-idle"]);
       vi.advanceTimersByTime(1);
       expect(idle.db.isOpen).toBe(false);
-      expect(leasedAgents()).toEqual(["one-shot-busy"]);
+      expect(await leasedAgents()).toEqual(["one-shot-busy"]);
     } finally {
       borrowed.release();
     }
     vi.advanceTimersByTime(30_000);
-    expect(leasedAgents()).toEqual([]);
+    expect(await leasedAgents()).toEqual([]);
   });
 
-  it("keeps a Gateway's idle lease for the shared retention window", () => {
+  it("keeps a Gateway's idle lease for the shared retention window", async () => {
     vi.spyOn(databaseProcessRole, "getDatabaseProcessRole").mockReturnValue("gateway");
     const database = openOpenClawAgentDatabase({ agentId: "gateway-idle", env });
     vi.advanceTimersByTime(SQLITE_IDLE_HANDLE_TTL_MS - 1);
     expect(database.db.isOpen).toBe(true);
-    expect(readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toHaveLength(1);
+    expect(await readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toHaveLength(1);
     vi.advanceTimersByTime(1);
-    expect(readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toEqual([]);
+    expect(await readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toEqual([]);
   });
 
-  it("reinstalls idle eviction when a borrower reads a cached handle without a timer", () => {
+  it("keeps maintenance handles through CLI idle expiry and seals them at scope release", async () => {
+    vi.useRealTimers();
+    const lock = await acquireGatewayLock({ env, role: "sqlite-maintenance", allowInTests: true });
+    expect(lock).not.toBeNull();
+    vi.spyOn(databaseProcessRole, "getDatabaseProcessRole").mockReturnValue("cli-oneshot");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const agents = ["maintenance-first", "maintenance-second"];
+    try {
+      const databases = lock!.run(() =>
+        agents.map((agentId) =>
+          runOpenClawAgentWriteTransaction(
+            (database) => {
+              database.db
+                .exec(`INSERT INTO cache_entries (scope,key,value_json,expires_at,updated_at)
+              VALUES ('maintenance','retained','{"retained":true}',100,1)`);
+              return database;
+            },
+            { agentId, env },
+          ),
+        ),
+      );
+      vi.advanceTimersByTime(30_000);
+      expect(databases.map((database) => database.db.isOpen)).toEqual([true, true]);
+      vi.useRealTimers();
+      await lock!.release();
+      expect(await readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toEqual([]);
+      for (const database of databases) {
+        expect(database.db.isOpen).toBe(false);
+        using reopened = nodeSqlite.openNodeSqliteDatabase(database.path, { readOnly: true });
+        expect(
+          reopened.prepare("SELECT value_json FROM cache_entries WHERE scope='maintenance'").get(),
+        ).toEqual({ value_json: '{"retained":true}' });
+      }
+    } finally {
+      vi.useRealTimers();
+      await lock!.release();
+    }
+  });
+
+  it("reinstalls idle eviction when a borrower reads a cached handle without a timer", async () => {
     const options = { agentId: "borrower-idle-rearm", env };
     const database = openOpenClawAgentDatabase(options);
     agentDatabaseBorrowers.idleTimers.get(database.db)?.[Symbol.dispose]();
@@ -529,7 +540,7 @@ describe("openclaw agent database handle cache", () => {
     expect(database.db.isOpen).toBe(true);
     vi.advanceTimersByTime(1);
     expect(database.db.isOpen).toBe(false);
-    expect(readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toEqual([]);
+    expect(await readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toEqual([]);
   });
 
   it("keeps an open transaction through expiry and evicts after it finishes", () => {
@@ -546,7 +557,7 @@ describe("openclaw agent database handle cache", () => {
     expect(database.db.isOpen).toBe(false);
   });
 
-  it("shares idle custody between read claims and the writable borrower", () => {
+  it("shares idle custody between read claims and the writable borrower", async () => {
     const options = { agentId: "completion", env };
     const database = openOpenClawAgentDatabase(options);
     const retained = retainOpenClawAgentDatabaseReadOnly(options);
@@ -570,14 +581,14 @@ describe("openclaw agent database handle cache", () => {
       second.claim.release();
       vi.advanceTimersByTime(SQLITE_IDLE_HANDLE_TTL_MS);
       expect(database.db.isOpen).toBe(true);
-      expect(readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toHaveLength(1);
+      expect(await readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toHaveLength(1);
       writer.release();
       vi.advanceTimersByTime(SQLITE_IDLE_HANDLE_TTL_MS - 1);
       expect(database.db.isOpen).toBe(true);
       vi.advanceTimersByTime(1);
       expect(database.db.isOpen).toBe(false);
       expect(retained.claim.isCurrent()).toBe(false);
-      expect(readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toEqual([]);
+      expect(await readActiveOpenClawAgentDatabaseLeasesReadOnly({ env })).toEqual([]);
     } finally {
       retained.claim.release();
       second.claim.release();

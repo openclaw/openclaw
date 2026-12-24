@@ -10,10 +10,12 @@ import type { UsageSummary } from "../../infra/provider-usage.types.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { resolveProviderAuthLookupMaps } from "../../secrets/provider-env-vars.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
+import { expectCollected } from "../../test-utils/retention.js";
+import type { PreparedGatewayModelCatalogSnapshot } from "../server-model-catalog-auth.js";
+import { readModelAuthStatusFacts } from "./models-auth-status-facts.js";
 import { createOpenAiCodexOauthHealthSummary } from "./models-auth-status.health.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-// Config publication replaces the object, so every read shares one unchanged config.
 const config = {};
 const agentDir = resolveAgentDir(config, "main");
 const store = authStore({ "openai:default": oauth("openai", 1_000_000) });
@@ -86,7 +88,6 @@ beforeEach(() => {
   vi.stubEnv("OPENAI_API_KEY", "");
   vi.clearAllMocks();
   clearModelAuthStatusUsageCache();
-  // usage.status resolves the agent directory without the prepared owner; both must agree.
   replaceRuntimeAuthProfileStoreSnapshots([{ agentDir, store }]);
   vi.spyOn(authProfileSnapshots, "refreshRuntimeAuthProfileStoreSources").mockResolvedValue();
   mocks.readPreparedCatalog.mockResolvedValue({
@@ -95,7 +96,9 @@ beforeEach(() => {
     workspaceDir: "/tmp/workspace",
     config,
     authStore: store,
+    authModes: {},
     metadataSnapshot: createPluginMetadataSnapshotFixture(),
+    isCurrent: () => true,
   });
   mocks.buildAuthHealthSummary.mockReturnValue(createOpenAiCodexOauthHealthSummary());
 });
@@ -106,9 +109,42 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+it("does not let retained configs keep retired auth generations alive", async () => {
+  class Generation {
+    current = true;
+  }
+  const metadataSnapshot = createPluginMetadataSnapshotFixture();
+  const configs = Array.from({ length: 20 }, () => ({}));
+  const generations: WeakRef<Generation>[] = [];
+  const readGeneration = (generationConfig: object) => {
+    const generation = new Generation();
+    generations.push(new WeakRef(generation));
+    const snapshot: PreparedGatewayModelCatalogSnapshot = {
+      agentId: "main",
+      agentDir,
+      workspaceDir: "/tmp/workspace",
+      config: generationConfig,
+      observationConfig: generationConfig,
+      catalogComplete: true,
+      entries: [],
+      routeVariants: [],
+      authModes: {},
+      authStore: store,
+      authMaterializations: [],
+      metadataSnapshot,
+      isCurrent: () => generation.current,
+    };
+    readModelAuthStatusFacts(snapshot, false, 0);
+    readModelAuthStatusFacts(snapshot, false, 0);
+  };
+  configs.forEach(readGeneration);
+  readGeneration(configs[0]!);
+  expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(21);
+  await expectCollected(...generations);
+  expect(configs).toHaveLength(20);
+});
+
 it("serves repeated Models page loads from one auth and usage refresh per provider set", async () => {
-  // The page reads models.authStatus (refreshable credentials) and usage.status
-  // (every usage provider) together; #174741 made each read evict the other's refresh.
   const loadPage = async () => {
     const auth = createOptions("models.authStatus");
     const usage = createOptions("usage.status");
@@ -120,7 +156,6 @@ it("serves repeated Models page loads from one auth and usage refresh per provid
       usage: usage.respond.mock.calls[0]?.[1] as UsageSummary,
     };
   };
-  // Concurrent cold reads may each prepare a runtime snapshot before one is published.
   await loadPage();
   await loadPage();
   const work = () => ({

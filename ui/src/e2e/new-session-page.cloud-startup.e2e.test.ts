@@ -127,9 +127,7 @@ suite.define(() => {
           phase: "preparing_context",
           seq: 1,
         });
-        await expect
-          .poll(() => working.textContent())
-          .toContain(firstMessage === "optimistic" ? "Preparing this turn" : "Working");
+        await expect.poll(() => working.textContent()).toContain("Preparing reply");
         await gateway.emitGatewayEvent("chat", {
           sessionKey,
           runId,
@@ -235,7 +233,6 @@ suite.define(() => {
         attachments: [{ fileName: "pixel.png", content: ONE_PIXEL_PNG_B64 }],
       });
       await waitForCommittedChatRoute(page);
-      // Keep automatic retries unacknowledged until the pending turn survives reload.
       await gateway.deferNext("chat.send");
       await gateway.rejectDeferred("chat.send", {
         code: "UNAVAILABLE",

@@ -2,7 +2,7 @@ import type {
   ReplyToolAuthorityOverlay,
   SessionControllerInput,
 } from "../../sessions/session-controller.contracts.js";
-import type { controlRealtimeVoiceAgentRun } from "../../talk/agent-run-control.js";
+import type { controlTalkAgentRun } from "../../talk/agent-run-control.js";
 import type {
   RealtimeVoiceAgentConsultRunner,
   RealtimeVoiceGatewayControl,
@@ -12,7 +12,7 @@ import type { TalkRunCancelContext } from "./realtime-run-control.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
 
 export type TalkRequesterFinalBinding = {
-  append: (text: string) => boolean;
+  append: (text: string, hasPendingSiblings?: boolean) => boolean;
 };
 
 export type TalkAgentConsultRequest = Parameters<RealtimeVoiceAgentConsultRunner>[0] & {
@@ -44,7 +44,6 @@ export type ReusableTalkAgentConsult = (
   signal: AbortSignal,
   assertCurrent?: () => void,
   source?: TalkAgentConsultSource,
-  /** Mailbox input reserved when the tool call arrived; the run adopts it. */
   sourceInput?: SessionControllerInput,
 ) => Promise<{ text: string }>;
 
@@ -53,6 +52,7 @@ type GatewayTalkAgentConsultRunner = (
 ) => ReturnType<RealtimeVoiceAgentConsultRunner>;
 
 export type GatewayControlOwner = {
+  readonly brain: "none" | "agent-consult";
   readonly signal: AbortSignal;
   adoptProvider: (closeProvider: () => Promise<void>) => Promise<void>;
   activate: () => void;
@@ -78,11 +78,10 @@ export type TalkClientGatewayControlOptions = {
   voiceSessionId: string;
   providerId?: string;
   supportsToolCalls?: boolean;
-  controlSource?: "delegation" | "transcript";
+  controlSource?: "none" | "delegation" | "transcript";
   sessionTarget: PreparedTalkSessionTarget;
   connId: string;
-  context: Pick<GatewayRequestContext, "broadcastToConnIds" | "logGateway" | "inputRecovery"> &
-    TalkRunCancelContext;
+  context: Pick<GatewayRequestContext, "broadcastToConnIds" | "logGateway"> & TalkRunCancelContext;
   assertConnectionOpen?: () => void;
   runToolAgentConsult: ReusableTalkAgentConsult;
   runAgentConsult: LifecycleBoundTalkAgentConsult;
@@ -94,6 +93,6 @@ export type TalkClientGatewayControlOptions = {
   flushTranscript: () => Promise<void>;
   closeLogicalSession: () => Promise<void>;
   withCloseSettlement?: (run: () => Promise<void>) => Promise<void>;
-  controlAgentRun?: typeof controlRealtimeVoiceAgentRun;
-  getToolAuthorityOverlay?: (source?: "reply" | "attempt") => ReplyToolAuthorityOverlay;
+  controlAgentRun?: typeof controlTalkAgentRun;
+  getToolAuthorityOverlay?: (source?: "reply" | "attempt") => Promise<ReplyToolAuthorityOverlay>;
 };

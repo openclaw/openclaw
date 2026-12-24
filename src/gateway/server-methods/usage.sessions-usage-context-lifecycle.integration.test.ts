@@ -1,8 +1,10 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   patchSessionEntryCore,
@@ -12,6 +14,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { promptReport } from "../../config/sessions/system-prompt-report.test-support.js";
 import * as sessionCostUsage from "../../infra/session-cost-usage.js";
+import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -34,7 +37,7 @@ it.for([
   "revocation after context read",
   "page backfill after revocation",
 ] as const)(
-  "does not expose revoked usage context after %s",
+  "exposes usage context only within the access admitted for each request after %s",
   async (change, { signal, onTestFinished }) => {
     const reset = change === "session reset";
     const revoke = change === "revocation after context read";
@@ -247,9 +250,41 @@ it.for([
         sql?.restore();
       }
       expect(respond).toHaveBeenCalledOnce();
-      const [ok, payload] = expectDefined(respond.mock.calls[0], "usage response");
-      expect(ok).toBe(true);
-      const result = payload as SessionsUsageResult;
+      const [admittedOk, admittedPayload] = expectDefined(respond.mock.calls[0], "usage response");
+      expect(admittedOk).toBe(true);
+      let result = admittedPayload as SessionsUsageResult;
+      if (afterContext) {
+        expect(result.sessions.map((row) => row.key)).toEqual(
+          backfill ? [scope.sessionKey] : [scope.sessionKey, sibling.sessionKey],
+        );
+        expect(result.totals.totalTokens).toBe(40);
+        restoreSummaryLoader?.();
+        restoreTargetReader?.();
+        const next = vi.fn();
+        await expectDefined(
+          coreGatewayHandlers["sessions.usage"],
+          "registered usage handler",
+        )({
+          req: { type: "req", id: "context-lifecycle-next", method: "sessions.usage" },
+          params: {
+            agentId: "main",
+            range: "all",
+            limit: backfill ? 1 : 2,
+            includeContextWeight: true,
+          },
+          respond: next,
+          client,
+          isWebchatConnect: () => false,
+          context: bindSessionRowProjection(
+            { getRuntimeConfig: () => config } as GatewayRequestContext,
+            () => projection,
+          ),
+        });
+        expect(next).toHaveBeenCalledOnce();
+        const [ok, payload] = expectDefined(next.mock.calls[0], "next usage response");
+        expect(ok).toBe(true);
+        result = payload as SessionsUsageResult;
+      }
       expect(result.sessions.map((row) => row.key)).toEqual(
         reset ? [scope.sessionKey, sibling.sessionKey] : [sibling.sessionKey],
       );
@@ -281,18 +316,26 @@ it.for([
   { revoke: true, offset: 0 },
   { revoke: true, offset: 10 },
 ] as const)(
-  "publishes overview accounting only for sessions visible after aggregation (revoke=$revoke, offset=$offset)",
+  "publishes overview accounting for the sessions visible at admission (revoke=$revoke, offset=$offset)",
   async ({ revoke, offset }, { onTestFinished }) => {
     const state = await createOpenClawTestState({
       label: "usage-overview-revocation",
       prepareProfileCatalog: true,
     });
-    const aggregated = createDeferred();
-    const release = createDeferred();
-    // Created after the cleanup hook is registered.
+    const aggregatedGate = createEnteredGate();
     const owned: { projection?: SessionRowProjection; releaseProfileCatalog?: () => void } = {};
+    const workerRun = vi.spyOn(WorkerTaskPool.prototype, "run");
+    const dispatches = () =>
+      workerRun.mock.calls.flatMap(([task]) =>
+        isRecord(task) &&
+        (task.kind === "prepare" || task.kind === "cohorts" || task.kind === "report") &&
+        isRecord(task.input) &&
+        Array.isArray(task.input.rows)
+          ? [task.kind]
+          : [],
+      );
     const actualReporter = usageOverviewReport.createUsageOverviewReporter;
-    // Hold every worker report after it completes, so access can change before publication.
+    let reportRuns = 0;
     const reporter = vi
       .spyOn(usageOverviewReport, "createUsageOverviewReporter")
       .mockImplementation((params) => {
@@ -301,17 +344,18 @@ it.for([
           created && {
             ...created,
             async run(rows) {
+              reportRuns += 1;
               const slice = await created.run(rows);
-              aggregated.resolve();
-              await release.promise;
+              await aggregatedGate.hold();
               return slice;
             },
           }
         );
       });
     onTestFinished(async () => {
-      release.resolve();
+      aggregatedGate.release();
       reporter.mockRestore();
+      workerRun.mockRestore();
       owned.projection?.dispose();
       owned.releaseProfileCatalog?.();
       await state.cleanup();
@@ -352,6 +396,7 @@ it.for([
         updatedAt: timestamp - index,
         createdActor: { type: "human", source: "profile", id: viewer.id },
         visibility: "shared",
+        ...(index === 0 ? { systemPromptReport: promptReport(timestamp, 100, 0) } : {}),
       });
       await persistSessionTranscriptTurn(scope, {
         cwd: state.workspaceDir,
@@ -378,6 +423,10 @@ it.for([
       endMs: timestamp + 1,
     });
     owned.projection = await createSessionRowProjection({ cfg: config, getConfig: () => config });
+    const context = bindSessionRowProjection(
+      { getRuntimeConfig: () => config } as GatewayRequestContext,
+      () => owned.projection,
+    );
     const respond = vi.fn();
     const request = Promise.resolve(
       expectDefined(
@@ -385,18 +434,22 @@ it.for([
         "registered usage handler",
       )({
         req: { type: "req", id: "overview-revocation", method: "sessions.usage" },
-        params: { agentId: "main", range: "all", projection: "overview", offset },
+        params: {
+          agentId: "main",
+          range: "all",
+          projection: "overview",
+          query: "model:synthetic",
+          includeContextWeight: false,
+          offset,
+        },
         respond,
         client,
         isWebchatConnect: () => false,
-        context: bindSessionRowProjection(
-          { getRuntimeConfig: () => config } as GatewayRequestContext,
-          () => owned.projection,
-        ),
+        context,
       }),
     );
     await Promise.race([
-      aggregated.promise,
+      aggregatedGate.entered,
       request.then(() => {
         throw new Error("Usage request returned before the report hold");
       }),
@@ -408,12 +461,42 @@ it.for([
       );
       invalidateOperatorRolePolicy(viewer.id);
     }
-    release.resolve();
+    aggregatedGate.release();
     await request;
+    expect(reportRuns).toBe(offset === 0 ? 2 : 1);
     expect(respond).toHaveBeenCalledOnce();
     const [ok, payload] = expectDefined(respond.mock.calls[0], "usage response");
     expect(ok).toBe(true);
-    const result = payload as SessionsUsageResult;
+    let result = payload as SessionsUsageResult;
+    expect(result.totals.totalTokens).toBe(40);
+    expect(result.sessions.map((row) => row.key)).toEqual(
+      offset === 0 ? sessions.map(({ sessionKey }) => sessionKey) : [],
+    );
+    if (revoke) {
+      const next = vi.fn();
+      await expectDefined(
+        coreGatewayHandlers["sessions.usage"],
+        "registered usage handler",
+      )({
+        req: { type: "req", id: "overview-revocation-next", method: "sessions.usage" },
+        params: {
+          agentId: "main",
+          range: "all",
+          projection: "overview",
+          query: "model:synthetic",
+          includeContextWeight: false,
+          offset,
+        },
+        respond: next,
+        client,
+        isWebchatConnect: () => false,
+        context,
+      });
+      expect(next).toHaveBeenCalledOnce();
+      const [nextOk, nextPayload] = expectDefined(next.mock.calls[0], "next usage response");
+      expect(nextOk).toBe(true);
+      result = nextPayload as SessionsUsageResult;
+    }
     const visible = revoke ? sessions.slice(1) : sessions;
     expect(result.totals.totalTokens).toBe(visible.reduce((sum, { tokens }) => sum + tokens, 0));
     expect(result.aggregates.sessionCount).toBe(visible.length);
@@ -424,5 +507,51 @@ it.for([
     expect(result.sessions.map((row) => row.key)).toEqual(
       offset === 0 ? visible.map(({ sessionKey }) => sessionKey) : [],
     );
+    if (!revoke) {
+      expect(dispatches()).toEqual(["prepare", "cohorts"]);
+      expect(result.sessions[0]).toMatchObject({
+        sessionId: sessions[0]!.sessionId,
+        hasContextWeight: true,
+      });
+      expect(result.sessions[0]!.contextWeight).toBeUndefined();
+
+      const read = async (query: string, includeContextWeight = false) => {
+        workerRun.mockClear();
+        const reply = vi.fn();
+        await coreGatewayHandlers["sessions.usage"]!({
+          req: { type: "req", id: query, method: "sessions.usage" },
+          params: {
+            agentId: "main",
+            range: "all",
+            projection: "overview",
+            query,
+            includeContextWeight,
+          },
+          respond: reply,
+          client,
+          isWebchatConnect: () => false,
+          context,
+        });
+        expect(reply).toHaveBeenCalledOnce();
+        const [success, response] = reply.mock.calls[0]!;
+        expect(success).toBe(true);
+        return response as SessionsUsageResult;
+      };
+      const contextOnly = await read("has:context");
+      expect(dispatches()).toEqual(["prepare", "report"]);
+      expect(contextOnly.totals.totalTokens).toBe(17);
+      expect(contextOnly.sessions.map((row) => row.sessionId)).toEqual([sessions[0]!.sessionId]);
+      const minimumTokens = await read("minTokens:1");
+      expect(minimumTokens.totals.totalTokens).toBe(40);
+      expect(minimumTokens.sessions[0]).toMatchObject({
+        sessionId: sessions[0]!.sessionId,
+        hasContextWeight: true,
+      });
+      expect(dispatches()).toEqual(["report"]);
+      const withContext = await read("model:synthetic", true);
+      expect(dispatches()).toEqual(["prepare", "cohorts"]);
+      expect(withContext.totals.totalTokens).toBe(40);
+      expect(withContext.sessions[0]!.contextWeight).toEqual(promptReport(timestamp, 100, 0));
+    }
   },
 );

@@ -11,14 +11,18 @@ import { defaultRuntime } from "../../runtime.js";
 import { UPDATE_ACTIVATION_TIMEOUT_REASON } from "../../shared/update-outcome.js";
 import { createUpdateCommandAuthority } from "./update-command-authority.js";
 import { createUpdateCommandExecutionGuards } from "./update-command-execution-guards.js";
-import type { FinishUpdateParams } from "./update-command-finish-types.js";
+import type { FinishUpdateOptions, FinishUpdateParams } from "./update-command-finish-types.js";
 import {
   captureMutableUpdateCompensation,
   withMutableUpdateForwardScope,
   recordMutableUpdateInterruption,
 } from "./update-command-mutable-signals.js";
 import { createUpdateCommandFinalizationFence } from "./update-command-recovery.js";
-import { isUpdateStateReadContention, UpdateCommandFailure } from "./update-command-result.js";
+import {
+  isUpdateStateReadContention,
+  UpdateCommandFailure,
+  UpdateCommandPendingRecoveryFailure,
+} from "./update-command-result.js";
 import { GatewayRestartHealthError } from "./update-command-service-command.js";
 import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
 import type { UpdateCommandTerminalRecord } from "./update-command-terminal-record.js";
@@ -27,10 +31,17 @@ import {
   resolveSettledUpdateCommandResult,
 } from "./update-command-terminal.js";
 
-export function captureUpdateFinalization(params: FinishUpdateParams) {
+export function captureUpdateFinalization(
+  params: FinishUpdateParams,
+  { adoptedFinalization }: Pick<FinishUpdateOptions, "adoptedFinalization">,
+) {
   const fence = createUpdateCommandFinalizationFence(params);
   const assertCurrent = params.opts.run?.requesterAuthority
-    ? createUpdateCommandAuthority({ opts: params.opts, assertCurrent: fence }).assertCurrent
+    ? createUpdateCommandAuthority({
+        opts: params.opts,
+        assertCurrent: fence,
+        checkRequesterOnce: adoptedFinalization,
+      }).assertCurrent
     : fence;
   const { recordPhase } = createUpdateCommandExecutionGuards(params.opts, params.root, {
     kind: "current-core-finalization",
@@ -49,7 +60,6 @@ export function captureUpdateFinalization(params: FinishUpdateParams) {
     interruptedResult: (result: UpdateRunResult) =>
       recordMutableUpdateInterruption(params.opts, result),
     beganSuccessfully: params.result.status === "ok",
-    // Publication follows environment restoration; retain the admitted notice and sentinel scope.
     sentinelOptions: {
       meta: params.controlPlaneUpdateSentinelMeta,
       jsonMode: Boolean(params.opts.json),
@@ -70,7 +80,6 @@ export async function withUpdateProgressSettlement(
       await settle();
     }
   } catch (cause) {
-    // A settled receipt refusal must not bypass owned rollback. Uncertain writers still fence it.
     if (hasCommandProcessCleanupError(cause)) {
       throw cause;
     }
@@ -198,6 +207,9 @@ export async function prepareSettledUpdateCommandResult(
     state.pendingResult,
     state.failure,
     state.terminalRecord,
+    assertCurrent && params.opts.run?.executorFence
+      ? { runId: params.opts.run.runId, fence: params.opts.run.executorFence }
+      : undefined,
   );
   assertCurrent?.();
   const result = completeUpdateCommandResult(params, settled.result);
@@ -207,7 +219,6 @@ export async function prepareSettledUpdateCommandResult(
     await reporting.notify(result);
   }
   assertCurrent?.();
-  // Notification can yield. Preserve the finalizer's original observation points.
   const { rolledBack, completedDowntimeMs } = state.readReportingState();
   return prepareUpdateCommandTerminalResult(
     params,
@@ -236,21 +247,19 @@ export function createPostUpdateExceptionResult(
   activationVerified = false,
 ): { result: UpdateRunResult; message: string } {
   const message = formatErrorMessage(error);
+  if (error instanceof UpdateCommandPendingRecoveryFailure) {
+    return { result: error.result, message };
+  }
   const failureFacts = collectUpdateDoctorFailureFacts(error);
   const refusal = classifyDoctorMaintenanceRefusal(error);
   if (
     activationVerified &&
     collectNestedErrorCandidates(error).every(
-      (cause) =>
-        cause instanceof GatewayRestartHealthError ||
-        (cause instanceof UpdateCommandFailure &&
-          cause.result.reason === "wrapper-retirement-failed" &&
-          cause.result.recovery?.serviceRestartSafe !== false),
+      (cause) => cause instanceof GatewayRestartHealthError,
     ) &&
     error instanceof Error &&
     !(params.result.recovery?.serviceRestartSafe === false && params.result.recovery.dataAtRisk)
   ) {
-    // Only known maintenance failures qualify; health does not grant authority.
     const warning = `Gateway activation verified; post-update maintenance needs attention: ${message}`;
     return {
       message: warning,

@@ -1,22 +1,3 @@
-/**
- * Ordered admission reader cost with and without unused lifecycle freshness.
- * Synthetic 10,000-row state only; no Gateway or production access. Prepare once:
- * node --import ./scripts/tsx.mjs scripts/perf/chat-admission-freshness-measure.ts \
- *   --fixture .local/chat-admission-fixture --prepare
- * Then alternate --arm before / --arm after (2,000 reads each), separately for
- * --mode timing and --mode allocation, adding --expose-gc before --import.
- * The before request includes lifecycleSessionKey; after omits it, exactly as
- * non-restart-safe chat admission does. Restart-safe admission is unchanged.
- * Measures the real ordered reader and main-isolate allocation, not full chat
- * latency. Add --workload preliminary-row to compare ordered preparation (before)
- * with the already-prepared entry (after), followed by the unchanged final ordered read.
- * This mode calls the qualified Gateway owner and real ACP metadata reader, and
- * includes both new ACP binding captures plus the final binding comparison.
- * The final projection excludes shared lifecycle-header derivation and caller policy.
- * It uses 40 synthetic plugin config entries; no plugin loading or policy benchmark.
- * The selected legacy row lacks sessionStartedAt and has a large saved
- * skills snapshot and 128-message history; 9,999 unrelated rows stay in storage.
- */
 import assert from "node:assert/strict";
 import { channel } from "node:diagnostics_channel";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -25,6 +6,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -240,12 +222,7 @@ try {
     consumed = 0;
     globalThis.gc();
     if (values.mode === "allocation") {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 32768,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 32768);
     }
     const hostLoadBefore = loadavg();
     const threadStart = process.threadCpuUsage();

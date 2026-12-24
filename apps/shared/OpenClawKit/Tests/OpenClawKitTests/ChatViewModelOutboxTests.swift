@@ -1,8 +1,8 @@
 import Foundation
 import GRDB
-import OpenClawKit
 import Testing
 @testable import OpenClawChatUI
+@testable import OpenClawKit
 
 func makeOutboxStore() throws -> (
     store: OpenClawChatSQLiteTranscriptCache,
@@ -48,6 +48,43 @@ private func userTexts(_ vm: OpenClawChatViewModel) async -> [String] {
     }
 }
 
+private func startupAdmissionRefusalFromWire() async throws -> GatewayResponseError {
+    let socketSession = FakeGatewayWebSocketSession()
+    let gateway = GatewayNodeSession()
+    try await gateway.connect(
+        url: #require(URL(string: "ws://startup-outbox-test.invalid")),
+        credentials: .init(),
+        connectOptions: GatewayConnectOptions(
+            role: "operator",
+            scopes: ["operator.read", "operator.write"],
+            caps: [],
+            commands: [],
+            permissions: [:],
+            clientId: "openclaw-ios-test",
+            clientMode: "ui",
+            clientDisplayName: "Outbox Test",
+            includeDeviceIdentity: false,
+            allowStoredDeviceAuth: false),
+        sessionBox: WebSocketSessionBox(session: socketSession),
+        onConnected: {},
+        onDisconnected: { _ in },
+        onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+    let socket = try #require(socketSession.latestTask())
+    let request = Task { try await gateway.request(method: "chat.send", paramsJSON: "{}") }
+    await socket.waitForSentRequests(method: "chat.send", count: 1)
+    let frame = try #require(socket.sentRequests(method: "chat.send").first)
+    try socket.emitResponse(id: #require(frame["id"] as? String), payload: [:], error: [
+        "code": "UNAVAILABLE", "message": "Agent is preparing", "retryable": true,
+        "details": ["reason": "startup-sidecars", "method": "chat.send"],
+    ])
+    let result = await request.result
+    await gateway.disconnect()
+    let error: Error? = if case let .failure(error) = result {
+        error
+    } else { nil }
+    return try #require(error as? GatewayResponseError)
+}
+
 private struct OutboxSendError: Error, LocalizedError {
     var errorDescription: String? {
         "transport unreachable"
@@ -66,17 +103,25 @@ actor OutboxTransportState {
     var healthy: Bool
     var advertisedMethods: Set<String>?
     var branchListingBehavior: BranchListingBehavior = .unsupportedTransport
+    var branchListGate: OutboxTestGate?
     var branchListCalls = 0
     var routeGeneration = 0
     var sendFails: Bool
     var sendFailsAfterRecording = false
+    var supportsInputCustody = false
+    var socketLossesRemaining = 0
+    var socketLossKeys: [String] = []
     var sendRejects = false
     var sendResponseErrors = false
     var sendRestartRejections = false
+    var sendStartupRejections = false
     var restartRejectedKeys: [String] = []
     var sendRoutingChanged = false
     var sendSettingsChanged = false
     var historyFails = false
+    /// A slow health answer that still honors the request timeout, like the gateway request does.
+    var healthDelayMs: Int?
+    var healthTimeoutsMs: [Int] = []
     var activeRun: OpenClawChatInFlightRun?
     var sessionListFails = false
     var historyRequestCount = 0
@@ -84,11 +129,16 @@ actor OutboxTransportState {
     var sendGate: OutboxTestGate?
     var historyGate: OutboxTestGate?
     var routeLeaseGate: OutboxTestGate?
+    var collaborationLease: OpenClawChatCollaborationRouteLease?
     var commandListGate: DeleteGate?
     let commandListStarted = DeleteGate()
     var sessionListGate: DeleteGate?
     let sessionListStarted = DeleteGate()
     var staleHistoryRows: [AnyCodable]?
+    var historyForRequestedInput: (id: String, payload: Data)?
+    /// With `staleHistoryRows`, full pages carry this cursor and cursor reads
+    /// answer with an empty delta at the same tip.
+    var historyDeltaCursor: String?
     private var stateWaiters: [(
         condition: @Sendable (isolated OutboxTransportState) -> Bool,
         continuation: CheckedContinuation<Void, Never>)] = []
@@ -96,6 +146,12 @@ actor OutboxTransportState {
     func update(_ operation: @Sendable (isolated OutboxTransportState) -> Void) {
         operation(self)
         self.resumeStateWaiters()
+    }
+
+    func takeReceiptHistory(for ids: [String]) throws -> OpenClawChatHistoryPayload? {
+        guard let fixture = self.historyForRequestedInput, ids.contains(fixture.id) else { return nil }
+        self.historyForRequestedInput = nil
+        return try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: fixture.payload)
     }
 
     func waitForState(_ condition: @escaping @Sendable (isolated OutboxTransportState) -> Bool) async {
@@ -135,6 +191,8 @@ actor OutboxTransportState {
     var historyRequestAgentIDs: [String?] = []
     var sentThinkingLevels: [String] = []
     var sentQueueModes: [OpenClawChatQueueMode?] = []
+    var sentReplyToIds: [String?] = []
+    var sentAttachmentFileNames: [[String]] = []
     var sentSessionSettings: [OpenClawChatSessionSettingsExpectation?] = []
 
     init(healthy: Bool, sendFails: Bool) {
@@ -162,8 +220,10 @@ actor OutboxTransportState {
         idempotencyKey: String,
         thinking: String,
         expectedSessionSettings: OpenClawChatSessionSettingsExpectation? = nil,
-        queueMode: OpenClawChatQueueMode? = nil)
+        queueMode: OpenClawChatQueueMode? = nil,
+        replyToId: String? = nil)
     {
+        self.sentReplyToIds.append(replyToId)
         self.sentSessionKeys.append(sessionKey)
         self.sentAgentIDs.append(agentID)
         self.sentMessages.append(message)
@@ -227,6 +287,30 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         try await self.requestHistory(sessionKey: sessionKey, agentID: nil, expectedRoute: nil)
     }
 
+    func requestHistory(
+        sessionKey: String,
+        cursor: String?,
+        inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
+    {
+        if let history = try await self.state.takeReceiptHistory(for: inputRunIDs) { return history }
+        if let cursor { return try await self.requestHistory(sessionKey: sessionKey, cursor: cursor) }
+        return try await self.requestHistory(sessionKey: sessionKey)
+    }
+
+    func requestHistory(sessionKey: String, cursor: String) async throws -> OpenClawChatHistoryPayload {
+        guard await self.state.historyDeltaCursor == cursor else {
+            return try await self.requestHistory(sessionKey: sessionKey)
+        }
+        guard await self.state.healthy, await !self.state.historyFails else { throw OutboxSendError() }
+        return OpenClawChatHistoryPayload(
+            sessionKey: sessionKey,
+            sessionId: "sess-live",
+            messages: [],
+            thinkingLevel: "off",
+            kind: "delta",
+            deltaCursor: cursor)
+    }
+
     func gatewayAdvertisesMethod(_ method: String) async -> Bool? {
         let advertisedMethods = await state.advertisedMethods
         return advertisedMethods.map { $0.contains(method) }
@@ -242,7 +326,8 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
 
     func loadComposerCapabilityCatalog(
         sessionKey _: String,
-        agentID _: String?) async -> OpenClawChatComposerCapabilityCatalog
+        agentID _: String?,
+        isLocalDraft _: Bool) async -> OpenClawChatComposerCapabilityCatalog
     {
         self.composerCapabilityCatalog ?? OpenClawChatComposerCapabilityCatalog()
     }
@@ -272,6 +357,7 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         sessionKey _: String,
         agentID _: String?) async throws -> OpenClawChatSessionBranchesResponse
     {
+        await self.state.branchListGate?.wait()
         switch await self.state.recordBranchListing() {
         case .unsupportedTransport:
             throw NSError(
@@ -312,11 +398,12 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         guard await self.state.healthy, await !self.state.historyFails else { throw OutboxSendError() }
         if let stale = await state.staleHistoryRows {
             // Gateway lag: the snapshot predates the just-acked send.
-            return OpenClawChatHistoryPayload(
+            return await OpenClawChatHistoryPayload(
                 sessionKey: sessionKey,
                 sessionId: "sess-live",
                 messages: stale,
-                thinkingLevel: "off")
+                thinkingLevel: "off",
+                deltaCursor: self.state.historyDeltaCursor)
         }
         let keys = await state.sentIdempotencyKeys
         let texts = await state.sentMessages
@@ -371,6 +458,7 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         idempotencyKey: String,
         expectedSessionSettings: OpenClawChatSessionSettingsExpectation?,
         queueMode: OpenClawChatQueueMode? = nil,
+        replyToId: String? = nil,
         expectedRoute: Int?) async throws -> OpenClawChatSendResponse
     {
         if let expectedRoute, await state.routeGeneration != expectedRoute {
@@ -386,6 +474,13 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         if let expectedRoute, await state.routeGeneration != expectedRoute {
             throw OpenClawChatTransportSendError.notDispatched
         }
+        if await self.state.socketLossesRemaining > 0 {
+            await self.state.update {
+                $0.socketLossesRemaining -= 1
+                $0.socketLossKeys.append(idempotencyKey)
+            }
+            throw GatewayRequestSocketLost()
+        }
         if await self.state.sendFails {
             throw OutboxSendError()
         }
@@ -395,6 +490,10 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
                 code: "INVALID_REQUEST",
                 message: "rejected",
                 details: nil)
+        }
+        if await self.state.sendStartupRejections {
+            await self.state.update { $0.restartRejectedKeys.append(idempotencyKey) }
+            throw try await startupAdmissionRefusalFromWire()
         }
         if await self.state.sendRestartRejections {
             await self.state.update { $0.restartRejectedKeys.append(idempotencyKey) }
@@ -431,11 +530,16 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
             idempotencyKey: idempotencyKey,
             thinking: thinking,
             expectedSessionSettings: expectedSessionSettings,
-            queueMode: queueMode)
+            queueMode: queueMode,
+            replyToId: replyToId)
         if await self.state.sendFailsAfterRecording {
             throw OutboxSendError()
         }
         return OpenClawChatSendResponse(runId: idempotencyKey, status: "accepted")
+    }
+
+    func acquireCollaborationRouteLease() async -> OpenClawChatCollaborationRouteLease? {
+        await self.state.collaborationLease
     }
 
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
@@ -455,17 +559,18 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
                         idempotencyKey: idempotencyKey,
                         attachments: attachments)
                 },
-                requestTargetedHistory: { sessionKey, _ in
-                    try await transport.requestHistory(sessionKey: sessionKey)
+                requestHistoryWithReceipts: { sessionKey, _, ids in
+                    try await transport.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: ids)
                 }))
         }
         let expectedRoute = await state.routeGeneration
         let routingContract = await state.sessionRoutingContract
         let transport = self
-        return .available(OpenClawChatTransportRouteLease(
+        return await .available(OpenClawChatTransportRouteLease(
             sendTargetedMessage: {
-                sessionKey, target, message, thinking, idempotencyKey, _ in
-                try await transport.sendMessage(
+                sessionKey, target, message, thinking, idempotencyKey, attachments in
+                await transport.state.update { $0.sentAttachmentFileNames.append(attachments.map(\.fileName)) }
+                return try await transport.sendMessage(
                     sessionKey: sessionKey,
                     agentID: target.agentID,
                     message: message,
@@ -473,16 +578,19 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
                     idempotencyKey: idempotencyKey,
                     expectedSessionSettings: target.expectedSessionSettings,
                     queueMode: target.queueMode,
+                    replyToId: target.replyToId,
                     expectedRoute: expectedRoute)
             },
-            requestTargetedHistory: { sessionKey, agentID in
-                try await transport.requestHistory(
+            requestHistoryWithReceipts: { sessionKey, agentID, ids in
+                let history = try await transport.requestHistory(
                     sessionKey: sessionKey,
                     agentID: agentID,
                     expectedRoute: expectedRoute)
+                return try await transport.state.takeReceiptHistory(for: ids) ?? history
             },
             sessionRoutingContract: routingContract,
-            supportsSessionSettingsCAS: self.supportsSessionSettingsCAS))
+            supportsSessionSettingsCAS: self.supportsSessionSettingsCAS,
+            supportsInputCustody: self.state.supportsInputCustody))
     }
 
     /// Gated model patch: `setSessionModel` blocks until `releaseModelPatch`
@@ -523,8 +631,13 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
             sessions: self.sessions)
     }
 
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        await self.state.healthy
+    func requestHealth(timeoutMs: Int) async throws -> Bool {
+        await self.state.update { $0.healthTimeoutsMs.append(timeoutMs) }
+        if let delayMs = await self.state.healthDelayMs {
+            try await Task.sleep(nanoseconds: UInt64(min(delayMs, timeoutMs)) * 1_000_000)
+            if delayMs > timeoutMs { throw URLError(.timedOut) }
+        }
+        return await self.state.healthy
     }
 
     func events() -> AsyncStream<OpenClawChatTransportEvent> {
@@ -730,6 +843,10 @@ actor ScriptedOutbox: OpenClawChatCommandOutbox {
         guard let commands = await base.loadCommandsIfAvailable() else { return nil }
         await self.finishHeldLoad()
         return commands
+    }
+
+    func loadCommandStatusesIfAvailable() async -> [(id: String, status: OpenClawChatOutboxCommand.Status)]? {
+        await self.base.loadCommandStatusesIfAvailable()
     }
 
     private func delayLoad() async {
@@ -949,6 +1066,10 @@ struct ChatViewModelBusySendTests {
             vm.sessions[0].effectiveQueueMode = mode
             #expect(vm.sendModeChoices == [.steer, .followup])
         }
+        vm.defaultFollowUpMode = .followup
+        #expect(vm.sendModeChoices == [.steer])
+        vm.defaultFollowUpMode = .steer
+        #expect(vm.sendModeChoices == [.followup])
         vm.input = "/steer use the shorter approach"
         #expect(vm.sendModeChoices.isEmpty)
         vm.input = "use the shorter approach"
@@ -1028,10 +1149,13 @@ struct ChatViewModelBusySendTests {
         #expect(vm.pendingToolCalls.map(\.toolCallId) == ["tool-1"])
     }
 
-    @Test(arguments: [OpenClawChatQueueMode.steer, .followup])
+    @Test(
+        arguments: [OpenClawChatQueueMode.steer, .followup],
+        ["explicit", "preference", "override"])
     @MainActor
-    func `per message send mode survives reopening and reaches the route lease`(
-        mode: OpenClawChatQueueMode) async throws
+    func `send mode survives reopening and explicit choices override the host preference`(
+        mode: OpenClawChatQueueMode,
+        source: String) async throws
     {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
@@ -1041,8 +1165,13 @@ struct ChatViewModelBusySendTests {
         await vm.bootstrapTask?.value
         await waitForObservedState { vm.hasRestoredOutboxMessages }
         vm.input = "use the shorter approach"
-        let send = try #require(vm.send(queueMode: mode))
-        #expect(vm.send(queueMode: mode) == nil)
+        if source != "explicit" {
+            vm.hasActiveSessionRunWithoutChatSnapshot = true
+            vm.defaultFollowUpMode = source == "preference" ? mode : (mode == .steer ? .followup : .steer)
+        }
+        let explicitMode: OpenClawChatQueueMode? = source == "preference" ? nil : mode
+        let send = try #require(vm.send(queueMode: explicitMode))
+        #expect(vm.send(queueMode: explicitMode) == nil)
         await send.value
         #expect(vm.input.isEmpty)
         #expect(await offline.state.sentMessages.isEmpty)
@@ -1123,7 +1252,7 @@ struct ChatViewModelBusySendTests {
     }
 
     @Test @MainActor
-    func `busy admission still rejects branch switches and attachments`() async throws {
+    func `busy admission still rejects branch switches`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
         let transport = OutboxTestTransport(healthy: true)
@@ -1136,18 +1265,54 @@ struct ChatViewModelBusySendTests {
         #expect(!vm.canSend)
         #expect(vm.send() == nil)
         vm.endSessionBranchSwitchActivity(branchSwitch)
-        vm.attachments = [OpenClawPendingAttachment(
-            url: nil,
-            data: Data([1]),
-            fileName: "note.txt",
-            mimeType: "text/plain",
-            preview: nil)]
-        #expect(!vm.canSend)
-        #expect(vm.send() == nil)
-        #expect(vm.send(queueMode: .steer) == nil)
+        #expect(vm.canSend)
         #expect(vm.input == "next task")
         #expect(await store.loadCommands().isEmpty)
         #expect(await transport.state.sentMessages.isEmpty)
+    }
+
+    /// A photo sent while a reply runs goes out behind it, or steers it, like text: the outbox keeps
+    /// its bytes and its mode, and the Gateway gets both.
+    @Test(arguments: [
+        (OpenClawChatQueueMode?.none, "look at this"),
+        (.followup, ""),
+        (.steer, "use this one instead"),
+    ])
+    @MainActor
+    func `busy attachment drafts go out with their queue mode`(
+        mode: OpenClawChatQueueMode?,
+        text: String) async throws
+    {
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+        vm.load()
+        await vm.bootstrapTask?.value
+        await waitForObservedState { vm.hasRestoredOutboxMessages }
+        vm.hasActiveSessionRunWithoutChatSnapshot = true
+        vm.defaultFollowUpMode = .followup
+        vm.input = text
+        vm.attachments = [OpenClawPendingAttachment(
+            url: nil,
+            data: Data([1, 2, 3]),
+            fileName: "photo.jpg",
+            mimeType: "image/jpeg",
+            preview: nil)]
+        #expect(vm.canSend)
+        #expect(vm.canChooseSendMode)
+        let send = try #require(vm.send(queueMode: mode))
+        await send.value
+        #expect(vm.input.isEmpty)
+        #expect(vm.attachments.isEmpty)
+        if let flush = vm.outboxFlushTask { await flush.value }
+        var waits = 0
+        while await transport.state.sentAttachmentFileNames.isEmpty, waits < 500 {
+            waits += 1
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await transport.state.sentAttachmentFileNames == [["photo.jpg"]])
+        #expect(await transport.state.sentQueueModes == [mode ?? .followup])
     }
 
     @Test @MainActor
@@ -1179,6 +1344,70 @@ struct ChatViewModelBusySendTests {
         #expect(await Set(transport.state.sentIdempotencyKeys).count == 2)
         #expect(await store.loadCommands().isEmpty)
     }
+
+    @Test(arguments: [false, true]) @MainActor
+    func `image comment preserves composer and queues only selected image`(oversized: Bool) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let vm = await makeOutboxViewModel(
+            transport: OutboxTestTransport(healthy: false),
+            outbox: store,
+            transcriptCache: store)
+        vm.load()
+        await vm.bootstrapTask?.value
+        var image = try #require(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4////GQAJ+wP/2hN8NwAAAABJRU5ErkJggg=="))
+        let limit = GatewayAttachmentLimits.legacyClientFallback.maxImageBytes
+        if oversized { image.append(Data(count: limit)) }
+        let attachment = OpenClawPendingAttachment(
+            url: nil,
+            data: image,
+            fileName: "second.png",
+            mimeType: "image/png",
+            type: "image",
+            preview: nil)
+        vm.input = "Same text"
+        vm.setReplyTarget(messageID: UUID(), text: "Other message", senderLabel: "Agent", sourceMessageID: "other")
+        #expect(await vm.sendImageComment(
+            "Same text",
+            attachment: attachment,
+            replyingTo: "album",
+            in: vm.currentSessionSnapshot()))
+        let commands = await store.loadCommands()
+        let command = try #require(commands.first)
+        #expect(commands.count == 1)
+        #expect(command.replyToId == "album")
+        #expect(command.attachments.count == 1)
+        let queued = try #require(command.attachments.first)
+        if oversized {
+            #expect(queued.data.count <= limit)
+            #expect(queued.data.starts(with: [0xFF, 0xD8]))
+            #expect(queued.mimeType == "image/jpeg" && queued.fileName == "second.jpg")
+        } else {
+            #expect(queued.data == image)
+        }
+        #expect(vm.input == "Same text")
+        #expect(vm.replyTarget?.sourceMessageID == "other")
+    }
+
+    @Test @MainActor
+    func `a reply queued during a run is sent linked to the original`() async throws {
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+        vm.load()
+        await vm.bootstrapTask?.value
+        await waitForObservedState { vm.hasRestoredOutboxMessages }
+        vm.hasActiveSessionRunWithoutChatSnapshot = true
+        vm.setReplyTarget(messageID: UUID(), text: "1. Seed\n2. Water", senderLabel: "main", sourceMessageID: "a-1")
+        vm.input = "I will start today."
+        let send = try #require(vm.send(queueMode: .followup))
+        await send.value
+        if let flush = vm.outboxFlushTask { await flush.value }
+        #expect(await transport.state.sentMessages == ["I will start today."])
+        #expect(await transport.state.sentReplyToIds == ["a-1"])
+    }
 }
 
 @Suite(.timeLimit(.minutes(1)))
@@ -1191,7 +1420,9 @@ struct ChatViewModelOutboxTests {
         #expect(await MainActor.run { vm.supportsOfflineTextOutbox })
 
         await MainActor.run { vm.load() }
+        #expect(await vm.localSendRevision == 0)
         try await sendWhileOffline(vm, text: "hello offline")
+        #expect(await vm.localSendRevision == 1)
 
         // Nothing hit the transport; the command is durable instead.
         #expect(await transport.state.sentIdempotencyKeys.isEmpty)
@@ -1219,6 +1450,7 @@ struct ChatViewModelOutboxTests {
         try await waitForOutboxState { vm2.hasRestoredOutboxMessages }
         #expect(await MainActor.run { vm2.messages.contains { vm2.outboxState(for: $0.id) == .queued } })
         #expect(await userTexts(vm2) == ["hello offline"])
+        #expect(await vm2.localSendRevision == 0)
 
         // A cold launch can restore before the gateway provides its default
         // agent. The captured owner still keeps the bubble visible; replay
@@ -1256,6 +1488,90 @@ struct ChatViewModelOutboxTests {
         #expect(await MainActor.run { vm.errorText == message })
         #expect(await store.loadCommands().map(\.status) == [.queued])
         #expect(await transport.state.sentMessages.isEmpty)
+    }
+
+    @Test @MainActor func `confirmation during a failed branch lookup unblocks the remaining chat`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let now = Date().timeIntervalSince1970
+        let other = outboxTestCommand(id: "other", text: "Delivered", createdAt: now, sessionKey: "other")
+        try #require(await store.enqueueCommand(other))
+        let claimed = try #require(await store.claimNextCommand())
+        try #require(await store.markCommandAwaitingConfirmation(
+            id: claimed.id,
+            attemptVersion: claimed.attemptVersion) == .updated)
+        let queued = outboxTestCommand(id: "next", text: "Send now", createdAt: now)
+        try #require(await store.enqueueCommand(queued))
+        let gate = OutboxTestGate()
+        let transport = OutboxTestTransport(healthy: true)
+        await transport.state.update {
+            $0.advertisedMethods = ["sessions.branches.list"]
+            $0.branchListingBehavior = .legacyAdminScopeRejection
+            $0.branchListGate = gate
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store, retryDelaysMs: [60000])
+        defer { model.detachTransport() }
+        model.allowOutboxReplayWithoutBranching(model.currentSessionSnapshot())
+        model.applyTransportHealth(true)
+        await gate.waitUntilStarted()
+        let confirmed = await store.confirmCommand(id: claimed.id, attemptVersion: claimed.attemptVersion)
+        await gate.release()
+        try #require(confirmed == .updated)
+        while model.outboxRetryTask == nil, await transport.state.sentMessages.isEmpty {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        await model.outboxFlushTask?.value
+        #expect(await transport.state.sentMessages == [queued.text])
+        #expect(await transport.state.branchListCalls == 1)
+        #expect(model.outboxRetryTask == nil)
+    }
+
+    @Test @MainActor func `reconnect backs off a failed branch lookup without consuming a send attempt`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let command = outboxTestCommand(id: "first", text: "Still queued", createdAt: Date().timeIntervalSince1970)
+        #expect(await store.enqueueCommand(command))
+        let transport = OutboxTestTransport(healthy: true)
+        await transport.state.update {
+            $0.advertisedMethods = ["sessions.branches.list"]
+            $0.branchListingBehavior = .legacyAdminScopeRejection
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store, retryDelaysMs: [60000])
+        defer { model.detachTransport() }
+        model.applyTransportHealth(true)
+        while await transport.state.branchListCalls == 0 {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        while model.outboxRetryTask == nil, await transport.state.branchListCalls == 1 {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        let attempted = await transport.state.branchListCalls
+        model.applyTransportHealth(false)
+        #expect(attempted == 1)
+        #expect(await transport.state.sentMessages.isEmpty)
+        let pending = try #require(await store.loadCommands().first)
+        #expect(pending.id == command.id)
+        #expect(pending.status == .queued)
+        #expect(pending.retryCount == 0)
+        #expect(pending.attemptVersion == command.attemptVersion)
+
+        await transport.state.update { $0.branchListingBehavior = .unsupportedTransport }
+        model.applyTransportHealth(true)
+        while await transport.state.sentMessages.isEmpty {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        await model.outboxFlushTask?.value
+        #expect(await transport.state.sentMessages == [command.text])
     }
 
     @Test func `released 2026.7.x gateway without branch listing dispatches queued send without polling branches`()
@@ -1553,6 +1869,40 @@ struct ChatViewModelOutboxTests {
         #expect(await transport.state.sentThinkingLevels == ["max"])
     }
 
+    @Test(arguments: [false, true])
+    @MainActor
+    func `a previous session list failure cannot disconnect a healthy chat`(switchChats: Bool) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let oldList = DeleteGate()
+        let newHistory = OutboxTestGate()
+        await transport.state.update {
+            $0.sessionListGate = oldList
+            $0.sessionListFails = true
+            $0.historyGate = newHistory
+        }
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+        vm.applyTransportHealth(true, refreshSessionsOnReconnect: false)
+        let request = Task { await vm.fetchSessions(limit: 50, sessionSnapshot: vm.currentSessionSnapshot()) }
+        await transport.state.sessionListStarted.wait()
+
+        if switchChats {
+            vm.switchSession(to: "agent:main:next")
+            await newHistory.waitUntilStarted()
+        } else {
+            vm.applyTransportHealth(false)
+        }
+        vm.applyTransportHealth(true, refreshSessionsOnReconnect: false)
+        #expect(vm.healthOK && !vm.hasCurrentSessionMetadata)
+        await oldList.open()
+        await request.value
+        #expect(vm.healthOK)
+
+        vm.detachTransport()
+        if switchChats { await newHistory.release() }
+    }
+
     @Test func `reconnect retries metadata after a transient session list failure`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
@@ -1738,7 +2088,7 @@ struct ChatViewModelOutboxTests {
         let previousError = await MainActor.run { vm.errorText }
         await MainActor.run { vm.retryOutboxMessage(messageID) }
         try await waitForOutboxState { vm.errorText != nil && vm.errorText != previousError }
-        #expect(await MainActor.run { vm.errorText == "Select an agent before retrying this message." })
+        #expect(await MainActor.run { vm.errorText == "Choose an agent first." })
         let command = await store.loadCommands().first
         #expect(command?.status == .failed)
         #expect(command?.agentID == nil)
@@ -1871,6 +2221,39 @@ struct ChatViewModelOutboxTests {
         })
     }
 
+    @Test(arguments: [true, false])
+    func `side reply settles a queued side question`(chatIsOpen: Bool) async throws {
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        let transport = OutboxTestTransport(healthy: false)
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+        await MainActor.run { vm.load() }
+        try await sendWhileOffline(vm, text: "/btw what is left?")
+        let sendGate = OutboxTestGate()
+        await transport.state.update {
+            // History never holds a side question.
+            $0.staleHistoryRows = []
+            $0.sendGate = sendGate
+        }
+        await transport.goOnline()
+        try await finishOutboxFlush(vm, at: sendGate)
+        #expect(await store.loadCommands().map(\.status) == [.awaitingConfirmation])
+
+        let runID = try #require(await transport.state.sentIdempotencyKeys.last)
+        if !chatIsOpen { await MainActor.run { vm.switchSession(to: "agent:main:second") } }
+        transport.emit(.sideResult(OpenClawChatSideResultEvent(
+            runId: runID, sessionKey: "main", agentId: nil, text: "Side answer.")))
+        for _ in 0..<500 where await !store.loadCommands().isEmpty {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(await store.loadCommands().isEmpty)
+        guard chatIsOpen else { return }
+        try await waitForOutboxState { vm.messages.count == 2 && vm.outboxStatesByMessageID.isEmpty }
+        #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == [
+            "/btw what is left?", "Side answer.",
+        ])
+    }
+
     @Test func `acknowledged turn stays in client state until history confirms it`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
@@ -1989,7 +2372,7 @@ struct ChatViewModelOutboxTests {
             vm.send()
         }
         try await waitForOutboxState { !vm.isSubmittingDraft }
-        #expect(await MainActor.run { vm.errorText == "Connect to the gateway to run this command." })
+        #expect(await MainActor.run { vm.errorText == "Connect to run this command." })
         #expect(await MainActor.run { vm.input } == "/new")
         #expect(await store.loadCommands().isEmpty)
         #expect(await transport.state.sentMessages.isEmpty)
@@ -2142,12 +2525,15 @@ struct ChatViewModelOutboxTests {
         #expect(await transport.state.sentIdempotencyKeys.isEmpty)
     }
 
-    @Test(arguments: [false, true])
-    func `restart admission rejection resumes the same send after reconnect`(liveSend: Bool) async throws {
+    @Test(arguments: [false, true], ["gateway-restarting", "startup-sidecars"])
+    func `admission rejection resumes the same send after reconnect`(liveSend: Bool, reason: String) async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
         let transport = OutboxTestTransport(healthy: liveSend)
-        await transport.state.update { $0.sendRestartRejections = true }
+        await transport.state.update {
+            $0.sendRestartRejections = reason == "gateway-restarting"
+            $0.sendStartupRejections = reason == "startup-sidecars"
+        }
         let vm = await makeOutboxViewModel(transport: transport, outbox: store)
         await MainActor.run { vm.load() }
         await vm.bootstrapTask?.value
@@ -2161,7 +2547,11 @@ struct ChatViewModelOutboxTests {
             await transport.goOnline()
         }
         await transport.state.waitForState { !$0.restartRejectedKeys.isEmpty }
-        try await waitForOutboxState { !vm.healthOK }
+        if liveSend { try #require(await store.loadCommands().count == 1) }
+        try await waitForOutboxState {
+            !vm.healthOK || vm.messages.contains { vm.outboxState(for: $0.id)?.isFailed == true }
+        }
+        try #require(await MainActor.run { !vm.healthOK })
         // Task handles are not observable; join reconnect's coalesced flushes directly.
         while let flush = await vm.outboxFlushTask {
             await flush.value
@@ -2178,6 +2568,7 @@ struct ChatViewModelOutboxTests {
         let sendGate = OutboxTestGate()
         await transport.state.update {
             $0.sendRestartRejections = false
+            $0.sendStartupRejections = false
             $0.sendGate = sendGate
         }
         await transport.goOnline()
@@ -2185,6 +2576,240 @@ struct ChatViewModelOutboxTests {
         #expect(await transport.state.sentIdempotencyKeys == [queued.id])
         #expect(await userTexts(vm) == ["survive the restart"])
         #expect(await store.loadCommands().isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func `startup rejection retains the original send after typing or switching chats`(
+        switchSession: Bool) async throws
+    {
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let sendGate = OutboxTestGate()
+        await transport.state.update {
+            $0.sendStartupRejections = true
+            $0.sendGate = sendGate
+        }
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+        await MainActor.run { vm.load() }
+        await vm.bootstrapTask?.value
+        try await waitForOutboxState { vm.hasRestoredOutboxMessages }
+        let send = await MainActor.run {
+            vm.input = "retain the first draft"
+            return vm.send()
+        }
+        await sendGate.waitUntilStarted()
+        await MainActor.run {
+            if switchSession { vm.switchSession(to: "other") }
+            vm.input = "keep the newer draft"
+        }
+        if switchSession {
+            await vm.bootstrapTask?.value
+            try await waitForOutboxState { vm.hasRestoredOutboxMessages }
+            try #require(await MainActor.run { vm.healthOK })
+        }
+        await sendGate.release()
+        await send?.value
+        #expect(await MainActor.run { vm.input } == "keep the newer draft")
+        try #require(await MainActor.run { !vm.healthOK })
+        let queued = try #require(await store.loadCommands().first)
+        #expect(queued.status == .queued)
+        #expect(queued.text == "retain the first draft")
+        #expect(queued.sessionKey == "main")
+        #expect(queued.retryCount == 0)
+        #expect(await transport.state.restartRejectedKeys == [queued.id])
+        #expect(await transport.state.sentIdempotencyKeys.isEmpty)
+
+        let retryGate = OutboxTestGate()
+        await transport.state.update {
+            $0.sendStartupRejections = false
+            $0.sendGate = retryGate
+        }
+        await transport.goOnline()
+        try await finishOutboxFlush(vm, at: retryGate)
+        #expect(await transport.state.sentIdempotencyKeys == [queued.id])
+        #expect(await transport.state.sentMessages == ["retain the first draft"])
+        #expect(await transport.state.sentThinkingLevels == [queued.thinking])
+        #expect(await userTexts(vm) == (switchSession ? [] : ["retain the first draft"]))
+        #expect(await store.loadCommands().isEmpty)
+        #expect(await MainActor.run { vm.sessionKey } == (switchSession ? "other" : "main"))
+        #expect(await MainActor.run { vm.input } == "keep the newer draft")
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func `editing a suggestion preserves the active draft after the receipt`(switchChat: Bool) async throws {
+        let transport = OutboxTestTransport(healthy: true)
+        let gate = OutboxTestGate()
+        let vm = OpenClawChatViewModel(sessionKey: "agent:main:first", transport: transport)
+        defer { vm.detachTransport() }
+        func suggestion(_ state: String) -> OpenClawSessionSuggestion {
+            .init(
+                id: "s",
+                sessionKey: vm.sessionKey,
+                agentId: "main",
+                author: .init(id: "guest"),
+                text: "Proposal",
+                createdAt: 1,
+                state: state)
+        }
+        let offer = suggestion("pending")
+        let receipt = try JSONEncoder().encode(["suggestion": suggestion("edited")])
+        vm.sessionParticipation.suggestions.target = vm.currentSessionTarget
+        vm.sessionParticipation.suggestions.role = "owner"
+        vm.sessionParticipation.suggestions.apply(offer)
+        await transport.state.update {
+            $0.collaborationLease = .init(
+                routeID: UUID(),
+                methods: ["session.suggestions.resolve"],
+                userID: nil,
+                isCurrent: { true },
+                send: { _ in
+                    await gate.wait()
+                    return receipt
+                })
+        }
+        let edit = Task { await vm.resolveSessionSuggestion(offer, resolution: "edit") }
+        await gate.waitUntilStarted()
+        if switchChat { vm.switchSession(to: "agent:main:second") }
+        vm.input = "New text"
+        await gate.release()
+
+        #expect(await edit.value == !switchChat)
+        #expect(vm.input == (switchChat ? "New text" : "New text\n\nProposal"))
+    }
+
+    enum ReturnedSuggestionAccess: CaseIterable, Sendable {
+        case manager, forbidden, viewer, differentManager, withoutWrite
+    }
+
+    @Test(arguments: ReturnedSuggestionAccess.allCases) @MainActor
+    func `accepted suggestion edit follows its authorized source draft across navigation`(
+        returning: ReturnedSuggestionAccess) async throws
+    {
+        let a = "agent:main:first"
+        let b = "agent:main:second"
+        let (store, databases, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let gate = OutboxTestGate()
+        let route = UUID()
+        actor Source {
+            var edits = 0
+            var returnLists = 0
+            var restored = false
+            func accept() { self.edits += 1 }
+            func restore() { self.restored = true }
+            func list() -> (accepted: Bool, restored: Bool) {
+                if self.edits > 0 { self.returnLists += 1 }
+                return (self.edits > 0, self.restored)
+            }
+        }
+        let source = Source()
+        func row(_ id: String, _ key: String, _ state: String) -> [String: Any] {
+            ["id": id, "sessionKey": key, "agentId": "main", "state": state, "createdAt": 1,
+             "text": id == "s" ? "Proposal" : "Another idea", "author": ["type": "human", "id": "guest"]]
+        }
+        let offer = try JSONSerialization.data(withJSONObject: ["role": "owner", "suggestions": [row("s", a, "pending")]])
+        let other = try JSONSerialization.data(withJSONObject: ["role": "owner", "suggestions": [row("b", b, "pending")]])
+        let receipt = try JSONSerialization.data(withJSONObject: ["suggestion": row("s", a, "accepted")])
+        let empty = Data(#"{"role":"owner","suggestions":[]}"#.utf8)
+        let viewer = Data(#"{"role":"viewer","suggestions":[]}"#.utf8)
+        let send: @Sendable (OpenClawChatGatewayRequest) async throws -> Data = { request in
+            let key = request.params["sessionKey"]?.stringValue
+            switch (request.method, key) {
+            case ("session.suggestions.resolve", a):
+                #expect(request.params["id"]?.stringValue == "s")
+                #expect(request.params["resolution"]?.stringValue == "edit")
+                await source.accept()
+                await gate.wait()
+                return receipt
+            case ("session.suggestions.list", a):
+                let state = await source.list()
+                guard state.accepted else { return offer }
+                if !state.restored {
+                    if returning == .forbidden {
+                        throw GatewayResponseError(
+                            method: request.method, code: "FORBIDDEN", message: "Not visible", details: nil)
+                    }
+                    if returning == .viewer { return viewer }
+                }
+                return empty
+            case ("session.suggestions.list", b): return other
+            default: throw OutboxSendError()
+            }
+        }
+        func lease(_ user: String, write: Bool) -> OpenClawChatCollaborationRouteLease {
+            .init(routeID: route, methods: ["session.suggestions.resolve", "session.suggestions.list"],
+                  userID: user, hasOperatorWriteAccess: write, isCurrent: { true }, send: send)
+        }
+        let original = lease("manager", write: true)
+        await transport.state.update { $0.collaborationLease = original }
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store, sessionKey: a)
+        @MainActor func visit(_ key: String) async throws {
+            vm.switchSession(to: key)
+            await vm.bootstrapTask?.value
+            await settleComposerDraft(vm)
+            vm.syncSessionSuggestions()
+            await vm.sessionParticipation.suggestionsTask?.value
+            await settleComposerDraft(vm)
+            try #require(vm.sessionKey == key && vm.composerDraftKey == key)
+        }
+        vm.healthOK = true
+        try await visit(a)
+        let suggestion = try #require(vm.sessionParticipation.suggestions.pending.first)
+        vm.input = "Draft A"
+        let edit = Task { await vm.resolveSessionSuggestion(suggestion, resolution: "edit") }
+        await gate.waitUntilStarted()
+        vm.input = "Newer A"
+        try await visit(b)
+        vm.input = "Draft B"
+        await vm.persistComposerDraft()
+        let aBefore = try #require(await store.loadComposerDraft(key: a))
+        let bBefore = try #require(await store.loadComposerDraft(key: b))
+        #expect(aBefore.text == "Newer A" && bBefore.text == "Draft B")
+        await gate.release()
+        _ = await edit.value
+        await settleComposerDraft(vm)
+        #expect(vm.sessionKey == b && vm.input == "Draft B")
+        #expect(vm.sessionParticipation.suggestions.pending.map(\.id) == ["b"])
+        #expect(await store.loadComposerDraft(key: a) == aBefore)
+        #expect(await store.loadComposerDraft(key: b) == bBefore)
+
+        let current = lease(
+            returning == .differentManager ? "another-manager" : "manager", write: returning != .withoutWrite)
+        await transport.state.update { $0.collaborationLease = current }
+        let beforeReturn = await source.returnLists
+        try await visit(a)
+        #expect(await source.returnLists > beforeReturn)
+        if returning == .forbidden { #expect(vm.sessionParticipation.suggestions.role == nil) }
+        if returning == .viewer { #expect(vm.sessionParticipation.suggestions.role == "viewer") }
+        #expect(vm.sessionParticipation.suggestions.pending.isEmpty)
+        let expected = returning == .manager ? "Newer A\n\nProposal" : "Newer A"
+        #expect(vm.input == expected)
+        await vm.persistComposerDraft()
+        let savedA = try #require(await store.loadComposerDraft(key: a))
+        #expect(savedA.text == expected)
+        if returning != .manager { #expect(savedA == aBefore) }
+        #expect(await store.loadComposerDraft(key: b) == bBefore)
+
+        try await visit(b)
+        #expect(vm.input == "Draft B" && vm.sessionParticipation.suggestions.pending.map(\.id) == ["b"])
+        await source.restore()
+        await transport.state.update { $0.collaborationLease = original }
+        let lists = await source.returnLists
+        try await visit(a)
+        #expect(await source.returnLists > lists)
+        #expect(vm.sessionParticipation.suggestions.canResolve && vm.sessionParticipation.suggestions.pending.isEmpty)
+        #expect(vm.input == expected)
+        #expect(await source.edits == 1)
+        vm.detachTransport()
+        await settleComposerDraft(vm)
+        try databases.close()
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let persisted = reopened.store(gatewayID: store.gatewayID)
+        #expect(await persisted.loadComposerDraft(key: a) == savedA)
+        #expect(await persisted.loadComposerDraft(key: b) == bBefore)
     }
 
     @Test func `definitive live-send rejection restores draft without queueing`() async throws {
@@ -2651,7 +3276,9 @@ struct ChatViewModelOutboxTests {
         await transport.state.update { $0.sendGate = retryGate }
         await MainActor.run { vm.retryOutboxMessage(messageID) }
         if retryBeforeReconnect {
-            try await waitForOutboxState { vm.outboxState(for: messageID) == .queued }
+            // The explicit retry is queued durably but must not offer Edit.
+            try await waitForOutboxState { vm.outboxState(for: messageID) == .sending }
+            #expect(await MainActor.run { !vm.canEditOutboxMessage(messageID) })
             #expect(await store.loadCommands().map(\.status) == [.queued])
             await transport.state.update { $0.historyFails = false }
             await transport.goOnline()
@@ -2662,6 +3289,51 @@ struct ChatViewModelOutboxTests {
         await retryFlush.value
         #expect(await store.loadCommands().isEmpty)
         #expect(await transport.state.sentIdempotencyKeys == [command.id])
+    }
+
+    @Test(arguments: [true, false])
+    func `socket loss replays the original outbox command once`(replayLosesSocket: Bool) async throws {
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        let transport = OutboxTestTransport(healthy: false)
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+        await MainActor.run { vm.load() }
+        await vm.bootstrapTask?.value
+        try await waitForOutboxState { vm.hasRestoredOutboxMessages }
+        try await sendWhileOffline(vm, text: "interrupted at the socket")
+        let command = try #require(await store.loadCommands().first)
+        let gate = OutboxTestGate()
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.socketLossesRemaining = replayLosesSocket ? 2 : 1
+            $0.sendGate = gate
+        }
+        await transport.goOnline()
+        await gate.waitUntilStarted()
+        let firstFlush = try #require(await vm.outboxFlushTask)
+        await gate.release()
+        await firstFlush.value
+        #expect(await store.loadCommands().map(\.status) == [.queued])
+        #expect(await transport.state.socketLossKeys == [command.id])
+        #expect(await MainActor.run { !vm.healthOK })
+
+        let secondGate = OutboxTestGate()
+        await transport.state.update { $0.sendGate = secondGate }
+        await transport.goOnline()
+        await secondGate.waitUntilStarted()
+        let secondFlush = try #require(await vm.outboxFlushTask)
+        await secondGate.release()
+        await secondFlush.value
+        if replayLosesSocket {
+            let failed = try #require(await store.loadCommands().first)
+            #expect(failed.status == .failed)
+            #expect(failed.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
+            #expect(await transport.state.socketLossKeys == [command.id, command.id])
+            #expect(await transport.state.sentIdempotencyKeys.isEmpty)
+        } else {
+            #expect(await store.loadCommands().isEmpty)
+            #expect(await transport.state.sentIdempotencyKeys == [command.id])
+        }
     }
 
     @Test func `deleting a queued message removes bubble and durable row`() async throws {
@@ -3157,6 +3829,30 @@ extension ChatViewModelOutboxTests {
         try await waitForOutboxState { vm.outboxState(for: messageID) == nil }
         #expect(await MainActor.run { vm.outboxState(for: messageID) == nil })
         #expect(await userTexts(vm) == ["confirmed during delete"])
+    }
+
+    @Test(arguments: ["main", "other"])
+    @MainActor func `retired receipt leaves the replacement route healthy`(session: String) async {
+        let transport = OutboxTestTransport(healthy: true)
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { vm.detachTransport() }
+        guard case let .available(lease) = await transport.acquireOutboxRouteLease() else {
+            Issue.record("Expected a route for the receipt read")
+            return
+        }
+        let gate = OutboxTestGate()
+        await transport.state.update { $0.historyGate = gate }
+        let receipt = Task {
+            await vm.refreshHistoriesAfterOutboxFlush(
+                targets: [.init(presentationSessionKey: session, deliverySessionKey: session, agentID: nil): ["first"]],
+                routeLease: lease)
+        }
+        await gate.waitUntilStarted()
+        await transport.state.update { $0.routeGeneration += 1 }
+        vm.applyTransportHealth(true)
+        await gate.release()
+        await receipt.value
+        #expect(vm.healthOK)
     }
 
     @Test func `route replacement cannot retarget a claimed command`() async throws {

@@ -8,7 +8,6 @@ import * as contextEngineInit from "../../context-engine/init.js";
 import * as contextEngineRegistry from "../../context-engine/registry.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import * as agentProjectSettings from "../agent-project-settings.js";
-import * as agentSettings from "../agent-settings.js";
 import * as cliBackends from "../cli-backends.js";
 import * as contextEngineMaintenance from "../embedded-agent-runner/context-engine-maintenance.js";
 import { createModelGenerationFixture } from "../embedded-agent-runner/model.generation-scope.test-support.js";
@@ -41,7 +40,6 @@ const installSpies = {
   resolveContextEngine: () => vi.spyOn(contextEngineRegistry, "resolveContextEngine"),
   createPreparedEmbeddedAgentSettingsManager: () =>
     vi.spyOn(agentProjectSettings, "createPreparedEmbeddedAgentSettingsManager"),
-  applyAgentAutoCompactionGuard: () => vi.spyOn(agentSettings, "applyAgentAutoCompactionGuard"),
   shouldPreemptivelyCompactBeforePrompt: () =>
     vi.spyOn(preemptiveCompaction, "shouldPreemptivelyCompactBeforePrompt"),
   resolveLiveToolResultMaxChars: () =>
@@ -122,6 +120,7 @@ export function createPreparedRuntimeLease(input: {
       pluginMetadataSnapshot: prepared.metadataSnapshot,
       pluginRegistry: prepared.pluginRegistry,
     },
+    run: <T>(run: () => T): T => run(),
     [Symbol.asyncDispose]: vi.fn(async () => {}),
   };
 }

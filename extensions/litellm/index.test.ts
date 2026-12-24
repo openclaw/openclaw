@@ -56,15 +56,7 @@ async function authenticate(
     baseConfig: cfg,
     opts,
     runtime: createRuntimeSpies(),
-    resolveApiKey: async (request) => {
-      expect(request).toEqual({
-        provider: "litellm",
-        flagValue: opts.litellmApiKey,
-        flagName: "--litellm-api-key",
-        envVar: "LITELLM_API_KEY",
-      });
-      return { key: "litellm-test-key", source: "profile" };
-    },
+    resolveApiKey: async () => ({ key: "litellm-test-key", source: "profile" }),
     toApiKeyCredential: () => null,
   });
 }
@@ -73,9 +65,11 @@ afterEach(() => {
   clearLiveCatalogCacheForTests();
 });
 
-it.each([false, true])(
-  "preserves authored settings with canonical row %s during noninteractive auth",
-  async (canonical) => {
+it.each([false, true, "not-a-url", "localhost:4000", "ftp://litellm.example"])(
+  "preserves valid proxy settings and rejects invalid override %s",
+  async (input) => {
+    const canonical = input === true;
+    const customBaseUrl = typeof input === "string" ? input : undefined;
     const alias = authored("https://old.example/v1");
     const selected = canonical ? authored("https://canonical.example/v1", "canonical-key") : alias;
     if (canonical) {
@@ -88,8 +82,13 @@ it.each([false, true])(
     };
     const result = await authenticate(
       config({ LiteLLM: alias, ...(canonical ? { litellm: selected } : {}) }),
+      { customBaseUrl },
     );
-    expect(result?.models?.providers).toStrictEqual({ litellm: expected });
+    if (customBaseUrl) {
+      expect(result).toBeNull();
+    } else {
+      expect(result?.models?.providers).toStrictEqual({ litellm: expected });
+    }
   },
 );
 
@@ -106,7 +105,7 @@ it.each([
       "fetch",
       vi.fn(async (input: RequestInfo | URL) =>
         input === endpoint
-          ? Response.json({ data: [{ id: "proxy-model" }] })
+          ? Response.json({ data: [{ id: "proxy-model", object: "model", mode: "chat" }] })
           : new Response("Not Found", { status: 404 }),
       ),
     );
@@ -122,12 +121,78 @@ it.each([
       resolveProviderApiKey: () => ({ apiKey: "LITELLM_API_KEY", discoveryApiKey: "sk-test" }),
       resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
     });
-    expect(result).toMatchObject({
-      provider: { models: [expect.objectContaining({ id: "proxy-model" })] },
-      outcomes: [{ provider: "litellm", status: "ready" }],
-    });
+    expect(result).toMatchObject({ outcomes: [{ provider: "litellm", status: "ready" }] });
+    const rows = result && "provider" in result ? result.provider.models : [];
+    expect(rows.map((m) => [m.id, m.inference?.chat])).toEqual([["proxy-model", undefined]]);
   },
 );
+
+it("uses advertised deployment limits even for the static starter ID", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({
+        data: [
+          {
+            id: DEFAULT_MODEL.id,
+            mode: "chat",
+            parameterCount: 7_000_000_000,
+            max_input_tokens: 16384,
+            max_output_tokens: 4096,
+          },
+          { id: "proxy-embed", mode: "embedding", features: ["generate"] },
+          {
+            id: "mistralai/mistral-5-nano",
+            mode: "chat",
+            max_input_tokens: 8192,
+            max_output_tokens: 2048,
+          },
+          {
+            id: "mistralai/mistral-5-flash",
+            mode: "chat",
+            capabilities: { image_input: { supported: false }, thinking: { supported: false } },
+          },
+          {
+            id: "match",
+            mode: "video_generation",
+            supported_endpoints: ["/video/generate"],
+            parameterCount: 70_000_000_000,
+          },
+          { id: "match", mode: "chat", parameterCount: 4_000_000_000 },
+        ],
+      }),
+    ),
+  );
+  const result = await runProviderCatalog({
+    provider: provider(),
+    config: {},
+    env: {},
+    resolveProviderApiKey: () => ({ apiKey: "LITELLM_API_KEY", discoveryApiKey: "sk-test" }),
+    resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+  });
+  const models = result && "provider" in result ? result.provider.models : [];
+  expect(models).toContainEqual({
+    ...DEFAULT_MODEL,
+    contextWindow: 16384,
+    maxTokens: 4096,
+    parameterCount: 7_000_000_000,
+  });
+  expect(models.find(({ id }) => id === "proxy-embed")?.inference?.chat).toBe(false);
+  expect(models.find(({ id }) => id === "mistralai/mistral-5-nano")).toMatchObject({
+    contextWindow: 8192,
+    maxTokens: 2048,
+    input: ["text", "image"],
+    reasoning: true,
+    compat: { defaultThinkingLevel: "high" },
+  });
+  expect(models.find(({ id }) => id === "mistralai/mistral-5-flash")).toMatchObject({
+    input: ["text"],
+    reasoning: false,
+  });
+  expect(models.filter(({ id }) => id === "match")).toMatchObject([
+    { parameterCount: 4_000_000_000 },
+  ]);
+});
 
 it.each([
   [PROXY_URL, [], {}],

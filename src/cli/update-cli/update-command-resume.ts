@@ -1,4 +1,5 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
+import type { DoctorMaintenanceParams } from "../../commands/doctor-maintenance-types.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -9,8 +10,10 @@ import {
   readControlPlaneUpdateSentinelMeta,
 } from "../../infra/update-control-plane-sentinel.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
-import { writeUpdateRunReportArtifact } from "../../infra/update-failure-report-artifact.js";
-import { resolveUpdateInstallRoot } from "../../infra/update-install-root.js";
+import {
+  resolveUpdateInstallRoot,
+  updateInstallRootsMatch,
+} from "../../infra/update-install-root.js";
 import { createManagedHandoffProcessIdentityReader } from "../../infra/update-managed-service-handoff-process.js";
 import type { HandoffProcessIdentity } from "../../infra/update-managed-service-handoff-schema.js";
 import {
@@ -27,13 +30,19 @@ import {
   createManagedUpdateRequesterContinuationAuthority,
   resolveManagedUpdateRequester,
 } from "../../infra/update-requester-authority.js";
+import {
+  isUpdateRunContinuationCandidate,
+  recordedUpdateRunDrivers,
+} from "../../infra/update-run-activity.js";
 import { recordPostCoreUpdateEvidence } from "../../infra/update-run-interruption.js";
 import { getUpdateRun, recordUpdateRunStep } from "../../infra/update-run-ledger.js";
+import { loadPluginCohortRecovery } from "../../infra/update-run-recovery-store.js";
 import { updateRunStepsFromResultStep } from "../../infra/update-run-step.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { loadInstalledPluginIndexInstallRecords } from "../../plugins/installed-plugin-index-records.js";
 import { readPersistedInstalledPluginIndex } from "../../plugins/installed-plugin-index-store.js";
+import { pluginIndexWriteLeaseOptions } from "../../plugins/plugin-lifecycle-lease-identity.js";
 import { withPluginLifecycleLease } from "../../plugins/plugin-lifecycle-lease.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -46,6 +55,7 @@ import {
   persistValidatedDowngradeConfig,
   readPostCorePreUpdateSourceConfig,
   readUpdateConfigFileSnapshot,
+  withUpdatePluginCohortConfigCapture,
 } from "./update-command-config.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
 import {
@@ -83,8 +93,6 @@ export async function resumePostCoreUpdate(params: ResumePostCoreUpdateParams): 
   try {
     const env = { ...process.env };
     const runId = env[UPDATE_RUN_ID_ENV]?.trim();
-    // Capture before the first await, but identity is required only by legacy
-    // child-owned completion; a modern parent's unchanged path needs no probe.
     let parent: HandoffProcessIdentity | undefined;
     let parentError: unknown;
     if (runId && !params.opts.run) {
@@ -107,8 +115,9 @@ export async function resumePostCoreUpdate(params: ResumePostCoreUpdateParams): 
       );
     }
     let completed: Awaited<ReturnType<typeof resumePostCoreUpdateInternal>>;
-    if (runId && record && isUnfencedUpdateDriver(record.before.version)) {
-      if (!parent) {
+    if (runId && record) {
+      const legacyPackageBridge = isUnfencedUpdateDriver(record.before.version);
+      if (legacyPackageBridge && !parent) {
         throw new UpdateCommandRecoveryPendingError(
           "Legacy package parent identity is unavailable.",
           { cause: parentError },
@@ -121,19 +130,21 @@ export async function resumePostCoreUpdate(params: ResumePostCoreUpdateParams): 
         current.steps.findLast((entry) => entry.step === "post-update verification")?.status ===
           "in_progress";
       const root = resolveUpdateInstallRoot(params.root);
-      const executingRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
+      const executingRoot = legacyPackageBridge
+        ? resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url })
+        : null;
       if (
-        !inPostCore(record) ||
-        !executingRoot ||
-        resolveUpdateInstallRoot(executingRoot) !== root
+        legacyPackageBridge &&
+        (!inPostCore(record) || !executingRoot || !updateInstallRootsMatch(executingRoot, root))
       ) {
         throw new UpdateCommandRecoveryPendingError(
           "Legacy post-core update does not match its running installation.",
         );
       }
-      const meta = await readControlPlaneUpdateSentinelMeta(env);
+      const meta = legacyPackageBridge ? await readControlPlaneUpdateSentinelMeta(env) : undefined;
       const managedHandoff =
-        env.OPENCLAW_UPDATE_RUN_HANDOFF === "1" || Boolean(meta?.handoffId || meta?.root);
+        legacyPackageBridge &&
+        (env.OPENCLAW_UPDATE_RUN_HANDOFF === "1" || Boolean(meta?.handoffId || meta?.root));
       if (
         (meta?.runId && meta.runId !== runId) ||
         (managedHandoff && (!meta?.runId || !meta.handoffId || !meta.root))
@@ -145,10 +156,12 @@ export async function resumePostCoreUpdate(params: ResumePostCoreUpdateParams): 
       if (meta?.handoffId && meta.root) {
         const { assertManagedServiceUpdateHandoffRoot } =
           await import("../../infra/update-managed-service-handoff.js");
+        const sameInstallation = (candidate: string | null) =>
+          candidate && updateInstallRootsMatch(meta.root!, candidate) ? meta.root! : candidate;
         await assertManagedServiceUpdateHandoffRoot({
           expectedRoot: meta.root,
-          root,
-          executingRoot,
+          root: sameInstallation(root)!,
+          executingRoot: sameInstallation(executingRoot),
           postCore: true,
         });
       }
@@ -173,9 +186,19 @@ export async function resumePostCoreUpdate(params: ResumePostCoreUpdateParams): 
               "Legacy post-core update changed during admission.",
             );
           }
-          // Reuse the parent's row without admitting, adopting, or terminalizing another run.
           return await resumePostCoreUpdateInternal({
             ...resumed,
+            ...(legacyPackageBridge &&
+            current &&
+            isUpdateRunContinuationCandidate(current, runId) &&
+            !recordedUpdateRunDrivers(current).length
+              ? {
+                  legacyPostCore: {
+                    createdAtMs: record.createdAtMs,
+                    fence,
+                  },
+                }
+              : {}),
             opts: {
               ...opts,
               run: {
@@ -188,21 +211,19 @@ export async function resumePostCoreUpdate(params: ResumePostCoreUpdateParams): 
             },
           });
         },
-        {
-          legacyPackageParent: parent,
-          // Metadata correlates the shipped handoff, never substitutes for its
-          // unchanged lease row and the captured live package parent's identity.
-          ...(meta?.handoffId && meta.root
-            ? { legacyPackageHandoff: { handoffId: meta.handoffId, root: meta.root } }
-            : {}),
-        },
+        legacyPackageBridge && parent
+          ? {
+              legacyPackageParent: parent,
+              ...(meta?.handoffId && meta.root
+                ? { legacyPackageHandoff: { handoffId: meta.handoffId, root: meta.root } }
+                : {}),
+            }
+          : undefined,
       );
     } else {
       completed = await resumePostCoreUpdateInternal(resumed);
     }
     const { pluginUpdate, result, assertRequesterCurrent } = completed;
-    // Shipped parents may stop this child as soon as this file appears. Publish
-    // only after the executor has joined its Doctor and released native custody.
     assertRequesterCurrent();
     if (process.env[POST_CORE_UPDATE_RESULT_PATH_ENV]) {
       await writePostCorePluginUpdateResultFile(
@@ -214,8 +235,6 @@ export async function resumePostCoreUpdate(params: ResumePostCoreUpdateParams): 
       defaultRuntime.writeJson(result);
     }
   } catch (error) {
-    // Publish only after phase cleanup releases its leases. The parent owns
-    // recovery and triage; inherited TTY output cannot serve as its error record.
     await writePostCoreUpdateFailureFile(
       process.env[POST_CORE_UPDATE_RESULT_PATH_ENV],
       error,
@@ -224,14 +243,16 @@ export async function resumePostCoreUpdate(params: ResumePostCoreUpdateParams): 
     );
     throw error;
   }
-  // A supplied executor belongs to the caller, which must settle it before exit.
   if (!params.opts.run?.executorFence) {
     defaultRuntime.exit(0);
   }
 }
 
 async function resumePostCoreUpdateInternal(
-  params: ResumePostCoreUpdateParams & { parentOwnsCompletion: boolean },
+  params: ResumePostCoreUpdateParams & {
+    parentOwnsCompletion: boolean;
+    legacyPostCore?: DoctorMaintenanceParams["legacyPostCore"];
+  },
 ): Promise<{
   pluginUpdate: PostCorePluginUpdateResult;
   result: UpdateRunResult;
@@ -303,7 +324,6 @@ async function resumePostCoreUpdateInternal(
             return;
           }
           try {
-            // Settled diagnostics survive later failure without claiming candidate completion.
             recordPostCoreUpdateEvidence(runId, { warnings });
           } catch (error) {
             defaultRuntime.error(
@@ -334,14 +354,12 @@ async function resumePostCoreUpdateInternal(
         const { beginDoctorMaintenance } = await import("../../commands/doctor-maintenance.js");
         assertCurrent?.();
         maintenance = await beginDoctorMaintenance({
-          // Parent-owned completion retains native service custody, not state admission.
           root: parentOwnsCompletion ? null : params.root,
           options: { repair: true, nonInteractive: true, json: params.opts.json },
           runtime: { ...defaultRuntime, log: defaultRuntime.error },
           ...(params.opts.run ? { assertCurrent } : {}),
+          legacyPostCore: params.legacyPostCore,
         });
-        // Each fresh Doctor holds its own database fences after admission. Release
-        // this scope before unscoped requester policy reads reopen shared state.
         await maintenance?.releaseState();
         assertCurrent?.();
         await completeSourceUpdateRuntime({
@@ -352,8 +370,6 @@ async function resumePostCoreUpdateInternal(
         });
         assertCurrent?.();
         if (!parentOwnsCompletion) {
-          // Shipped parents expect the child to prepare migration plugins and settle
-          // Doctor before plugin config writes; Doctor owns that preparation and its guards.
           const warning = await runUpdateFinalizationDoctorInFreshProcess({
             ...doctorOptions(),
             phase: "post-plugin",
@@ -391,8 +407,6 @@ async function resumePostCoreUpdateInternal(
           assertCurrent,
         });
         producedPluginUpdate = pluginUpdate;
-        // Shipped parents can stop the child as soon as its result appears.
-        // Their completion stays here, after the producer releases its lease.
         if (!parentOwnsCompletion) {
           const completed = await completePostCorePluginUpdate({
             ...doctorOptions(),
@@ -401,7 +415,6 @@ async function resumePostCoreUpdateInternal(
           pluginUpdate = completed.pluginUpdate;
           recordDoctorWarnings(collectPostCorePluginAdvisories(pluginUpdate));
         }
-        // Only the target process may restamp an unchanged downgrade config.
         const finalSnapshot = await readConfigFileSnapshot({ observe: false });
         assertCurrent?.();
         await persistValidatedDowngradeConfig(finalSnapshot, assertCurrent);
@@ -436,8 +449,6 @@ async function resumePostCoreUpdateInternal(
           }
         : { error };
   }
-  // A legacy parent can terminate this child as soon as its result appears.
-  // Settle child work and restore service custody before publishing either outcome.
   if (maintenance) {
     const owned = maintenance;
     outcome = await settleUpdateDoctorMaintenance(
@@ -474,19 +485,6 @@ async function resumePostCoreUpdateInternal(
         warnings: collectPostCorePluginAdvisories(pluginUpdate),
         doctorLint: pluginUpdate.doctorLint,
       });
-      if (!parentOwnsCompletion && pluginUpdate.doctorLint) {
-        const reportPath = await writeUpdateRunReportArtifact({
-          result,
-          detached: true,
-          report: {
-            markdown:
-              "Post-plugin Doctor diagnostics; update completion is pending with the parent updater.",
-          },
-        });
-        defaultRuntime.error(
-          `Post-plugin Doctor report (update completion pending): ${reportPath}`,
-        );
-      }
     } catch (error) {
       defaultRuntime.error(
         `Post-core update evidence could not be saved: ${formatErrorMessage(error)} Update completion may require Doctor verification.`,
@@ -497,7 +495,6 @@ async function resumePostCoreUpdateInternal(
   return { pluginUpdate, result, assertRequesterCurrent };
 }
 
-/** Shared plugin producer; entry points retain runtime preparation and completion ownership. */
 export async function convergePostCoreUpdatePlugins(params: {
   root: string;
   channel: UpdateChannel;
@@ -506,54 +503,78 @@ export async function convergePostCoreUpdatePlugins(params: {
   timeoutMs: number;
   preUpdateConfig?: PreUpdateConfigRestoreInput;
   parentPluginInstallRecords?: Record<string, PluginInstallRecord>;
-  /** Only an explicitly forwarded update start makes an empty index authoritative. */
   updateStartedAtMs?: number;
   assertCurrent?: () => void;
+  requiresCohort?: boolean;
 }): Promise<{
   pluginUpdate: PostCorePluginUpdateResult;
   configSnapshot: Awaited<ReturnType<typeof readConfigFileSnapshot>>;
 }> {
   const { assertCurrent } = params;
   assertCurrent?.();
-  return await withPluginLifecycleLease({ assertCurrent }, async () => {
-    // Entry points complete runtime artifacts and any legacy pre-convergence
-    // Doctor before capturing config. This phase consumes that committed generation.
-    const preparedConfig = await preparePostCorePluginConfig({
-      requestedChannel: params.requestedChannel,
-      preUpdateConfig: params.preUpdateConfig,
-      suppressFutureVersionWarning: true,
-      observe: false,
-      assertCurrent,
-    });
-    // The updated doctor may have repaired or removed plugin installs before this process resumed.
-    const currentPluginInstallRecords = await loadInstalledPluginIndexInstallRecords();
-    const persistedPluginIndex = params.parentPluginInstallRecords
-      ? await readPersistedInstalledPluginIndex()
-      : null;
-    assertCurrent?.();
-    const currentIndexIsAuthoritative =
-      Object.keys(currentPluginInstallRecords).length > 0 ||
-      Boolean(
-        persistedPluginIndex &&
-        params.updateStartedAtMs !== undefined &&
-        persistedPluginIndex.generatedAtMs >= params.updateStartedAtMs,
-      );
-    const pluginInstallRecords = currentIndexIsAuthoritative
-      ? currentPluginInstallRecords
-      : (params.parentPluginInstallRecords ?? currentPluginInstallRecords);
+  const runlessLegacyParent =
+    !params.opts.run && !process.env[UPDATE_RUN_ID_ENV]?.trim() && !params.requiresCohort;
+  if (
+    (params.requiresCohort || process.env[POST_CORE_UPDATE_ENV] === "1") &&
+    !params.opts.run?.executorFence &&
+    !runlessLegacyParent
+  ) {
+    throw new UpdateCommandRecoveryPendingError(
+      "Plugin cohort convergence requires its live outer update executor.",
+    );
+  }
+  return await withUpdatePluginCohortConfigCapture(params.opts, () =>
+    withPluginLifecycleLease({ assertCurrent, ...pluginIndexWriteLeaseOptions }, async () => {
+      const preparedConfig = await preparePostCorePluginConfig({
+        requestedChannel: params.requestedChannel,
+        preUpdateConfig: params.preUpdateConfig,
+        suppressFutureVersionWarning: true,
+        observe: false,
+        assertCurrent,
+      });
+      const currentPluginInstallRecords = await loadInstalledPluginIndexInstallRecords();
+      const persistedPluginIndex = params.parentPluginInstallRecords
+        ? await readPersistedInstalledPluginIndex()
+        : null;
+      assertCurrent?.();
+      const currentIndexIsAuthoritative =
+        Object.keys(currentPluginInstallRecords).length > 0 ||
+        Boolean(
+          persistedPluginIndex &&
+          params.updateStartedAtMs !== undefined &&
+          persistedPluginIndex.generatedAtMs >= params.updateStartedAtMs,
+        );
+      const pluginInstallRecords = currentIndexIsAuthoritative
+        ? currentPluginInstallRecords
+        : (params.parentPluginInstallRecords ?? currentPluginInstallRecords);
 
-    const pluginUpdate = await updatePluginsAfterCoreUpdate({
-      root: params.root,
-      channel: params.channel,
-      ...preparedConfig,
-      json: params.opts.json,
-      acceptCapabilities: params.opts.acceptCapabilities,
-      timeoutMs: params.timeoutMs,
-      workTimeoutMs: parseUpdateTimeoutMs(params.opts.timeout) ?? null,
-      pluginInstallRecords,
-      assertCurrent,
-    });
-    assertCurrent?.();
-    return { pluginUpdate, configSnapshot: preparedConfig.configSnapshot };
-  });
+      const pluginUpdate = await updatePluginsAfterCoreUpdate({
+        root: params.root,
+        channel: params.channel,
+        ...preparedConfig,
+        json: params.opts.json,
+        acceptCapabilities: params.opts.acceptCapabilities,
+        timeoutMs: params.timeoutMs,
+        workTimeoutMs: parseUpdateTimeoutMs(params.opts.timeout) ?? null,
+        pluginInstallRecords,
+        assertCurrent,
+        ...(params.opts.run?.captureOriginal
+          ? { beforeRecordPublication: params.opts.run.captureOriginal }
+          : {}),
+        ...(params.opts.run?.executorFence &&
+        (params.requiresCohort ||
+          loadPluginCohortRecovery(params.opts.run.runId, { env: params.opts.run.env }))
+          ? {
+              cohort: {
+                runId: params.opts.run.runId,
+                env: params.opts.run.env,
+                fence: params.opts.run.executorFence,
+              },
+            }
+          : {}),
+      });
+      assertCurrent?.();
+      return { pluginUpdate, configSnapshot: preparedConfig.configSnapshot };
+    }),
+  );
 }

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
+import { approveDevicePairing as approveDevicePairingFromSdk } from "../plugin-sdk/device-bootstrap.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { approveDevicePairing } from "./device-pairing-approval.js";
@@ -23,7 +24,7 @@ const requestOperator = (scopes: string[]) => requestPairing({ role: "operator",
 const approveProxy = (
   requestId: string,
   scopes: string[],
-  approvedVia: "trusted-proxy" | "remote-ingress" | "silent" = "trusted-proxy",
+  approvedVia: "trusted-proxy" | "remote-ingress" | "silent",
 ) =>
   approveDevicePairing(
     requestId,
@@ -31,7 +32,7 @@ const approveProxy = (
     baseDir,
   );
 
-async function setupProxyDevice(approvedVia: "trusted-proxy" | "remote-ingress" = "trusted-proxy") {
+async function setupProxyDevice(approvedVia: "trusted-proxy" | "remote-ingress") {
   const initial = await requestOperator(read);
   await approveProxy(initial.request.requestId, read, approvedVia);
 }
@@ -47,6 +48,18 @@ beforeEach(() => {
 afterAll(async () => {
   await closeStateDatabaseForTest();
   await suiteRootTracker.cleanup();
+});
+
+test("keeps token issuer selection private to worker-owned approval flows", async () => {
+  const request = await requestOperator(read);
+  const pluginOptions = {
+    callerScopes: ["operator.admin"],
+    tokenIssuer: { kind: "shared-gateway-auth" as const, generation: "plugin-supplied" },
+  };
+  await expect(
+    approveDevicePairingFromSdk(request.request.requestId, pluginOptions, baseDir),
+  ).resolves.toMatchObject({ status: "approved" });
+  expect((await paired())?.tokens?.operator?.issuer).toBeUndefined();
 });
 
 test.each(["trusted-proxy", "remote-ingress"] as const)(

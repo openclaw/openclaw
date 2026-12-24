@@ -35,21 +35,30 @@ describe("Browser English loading", () => {
       expect(en.browser.annotatePrompt).toBe(annotatePrompt);
       expect(browser.title).toBe(title);
       expect(manager.t("browser.loading")).toBe("Loading page…");
-      expect(errors.screenshotPathMissing).toBe("Browser screenshot did not return a media path.");
+      expect(errors.screenshotPathMissing).toBe(
+        "The browser didn’t say where to find the screenshot.",
+      );
       expect(manager.t("common.health")).toBe("Gesundheit");
       expect(manager.t("browser.downloading")).toBe("Downloading…");
       expect(manager.t("browser.downloadFile")).toBe("Download file");
-      expect(manager.t("browser.navigationBlocked")).toBe(
-        "The current browser navigation rules block this address. Select another tab or enter an allowed address.",
+      expect({
+        blocked: manager.t("browser.navigationBlocked"),
+        unverified: manager.t("browser.navigationCheckFailed"),
+      }).toEqual({
+        blocked:
+          "Browser rules block this address. Select another tab or enter an allowed address.",
+        unverified: "Couldn’t verify this tab’s address. Select Reload to try again.",
+      });
+      expect(manager.t("browser.errors.downloadEmpty")).toBe(
+        "The browser didn’t return the information needed to save the file.",
       );
-      expect(manager.t("browser.errors.downloadEmpty")).toBe("No file returned.");
       expect(
         manager.t("browser.annotatePrompt.introUntitled", { url: "https://example.com" }),
       ).toBe(
         "I annotated the page at https://example.com — the attached screenshot shows my markup.",
       );
       expect(manager.t("browser.errors.downloadFailed", { error: "HTTP 403" })).toBe(
-        "Could not download this file: HTTP 403. Try again, or open it in your browser to save it.",
+        "Couldn’t confirm the file was saved. Try again.\nHTTP 403",
       );
     },
   );

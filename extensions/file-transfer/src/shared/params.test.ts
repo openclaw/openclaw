@@ -1,4 +1,3 @@
-// File Transfer tests cover params plugin behavior.
 import { describe, expect, it } from "vitest";
 import { humanSize, readClampedInt, readGatewayCallOptions } from "./params.js";
 

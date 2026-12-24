@@ -1,5 +1,7 @@
 export * from "./schema/users-background.js";
 export {
+  UsersChannelIdentityParamsSchema,
+  UsersChannelIdentityResultSchema,
   GATEWAY_OWNER_PROFILE_ID,
   GIT_COAUTHOR_PREFERENCE_KEY,
   PR_ATTRIBUTION_PREFERENCE_KEY,
@@ -28,6 +30,8 @@ export {
   UsersLinkAuthProfileResultSchema,
   UsersLinkEmailParamsSchema,
   UsersLinkEmailResultSchema,
+  UsersCreateParamsSchema,
+  UsersCreateResultSchema,
   UsersMergeParamsSchema,
   UsersMergeResultSchema,
   UserChannelIdentitySchema,
@@ -52,6 +56,7 @@ export {
   UsersGitHubAuthorizeCancelParamsSchema,
   UsersGitHubAuthorizeCancelResultSchema,
   UsersGitHubDisconnectParamsSchema,
+  UsersGitHubPublishingPreferenceParamsSchema,
   UsersGitHubDisconnectResultSchema,
   UsersListParamsSchema,
   UsersListResultSchema,

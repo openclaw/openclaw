@@ -1,25 +1,7 @@
-/**
- * Synthetic Knowledge Git owner benchmark (real SQLite and Git; no Gateway).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/knowledge-git-transactions.ts
- *   [--iterations 2000] [--history 2000] [--jobs 10] [--sample]
- *   [--source /absolute/path/to/storage-base.ts]
- *   [--git-source /absolute/path/to/git-history.ts]
- *
- * Run timing and --sample allocation passes separately for each revision, in
- * alternating order. --source may select an adjacent baseline storage-base.ts
- * copy (relative imports must still resolve); otherwise run from each checkout.
- * Each arm creates and removes its own .local fixture. Setup is not measured.
- * Empty flushes see archived jobs/receipts; queued flushes commit 25 x 1 KiB
- * documents per job. Transaction holds include application work between BEGIN
- * and COMMIT, matching the slow-transaction diagnostic. CPU excludes Git child
- * processes; allocation samples include collected objects but exclude native
- * SQLite/Git allocations. This does not measure main-thread Gateway retention.
- */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
@@ -30,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { VaultAccess } from "../../extensions/knowledge/src/access.js";
 import type { GitChange } from "../../extensions/knowledge/src/git-history.js";
+import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -126,9 +109,6 @@ const percentile = (samples: number[], quantile: number) =>
   samples.length
     ? samples.toSorted((a, b) => a - b)[Math.ceil(samples.length * quantile) - 1]!
     : null;
-function sampledBytes(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((sum, child) => sum + sampledBytes(child), 0);
-}
 async function measure(name: string, operations: number, run: () => void) {
   globalThis.gc?.();
   await new Promise<void>((resolve) => {
@@ -197,8 +177,8 @@ async function measure(name: string, operations: number, run: () => void) {
       heapAfter: memoryAfter.heapUsed,
       ...(allocation
         ? {
-            sampledBytes: sampledBytes(allocation.profile.head),
-            sampledBytesPerOperation: sampledBytes(allocation.profile.head) / operations,
+            sampledBytes: sumSampledHeapBytes(allocation.profile.head),
+            sampledBytesPerOperation: sumSampledHeapBytes(allocation.profile.head) / operations,
           }
         : {}),
     }),

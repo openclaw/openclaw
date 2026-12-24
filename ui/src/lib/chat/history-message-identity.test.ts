@@ -1,8 +1,30 @@
 import { expect, it, vi } from "vitest";
 import {
   nativeHistoryMessageIdentity,
+  nativeHistoryMessageSourceId,
+  nativeHistoryMessageSourceIdentity,
   prependUniqueNativeMessages,
 } from "./history-message-identity.ts";
+
+it("keeps roleless source boundaries and imported namespaces", () => {
+  const marker = { type: "compaction", __openclaw: { id: "boundary", seq: 7 } };
+  expect(nativeHistoryMessageSourceId(marker)).toBe("boundary");
+  expect(nativeHistoryMessageSourceIdentity(marker)).toBe("id:boundary");
+  const imported = (cliSessionId: string) => ({
+    role: "assistant",
+    content: "Same imported answer",
+    __openclaw: {
+      id: "boundary",
+      importedFrom: "claude-cli",
+      cliSessionId,
+      externalId: "boundary",
+    },
+  });
+  expect(nativeHistoryMessageSourceIdentity(imported("one"))).not.toBe(
+    nativeHistoryMessageSourceIdentity(imported("two")),
+  );
+  expectPrepend([imported("one")], [imported("two")], [imported("one"), imported("two")]);
+});
 
 function nativeHistoryMessage(seq: number, text = `message ${seq}`) {
   return {
@@ -71,6 +93,5 @@ it.each([0, 50])("bounds prepend serialization with %i overlapping rows", (overl
     serialization.mockRestore();
   }
   expect(merged).toEqual([...older.slice(0, older.length - overlap), ...current]);
-  // The budget scales with the shared boundary, not the accumulated transcript.
   expect(serializedCharacters).toBeLessThanOrEqual((overlap * 2 + 4) * text.length * 1.1);
 });

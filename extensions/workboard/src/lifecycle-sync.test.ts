@@ -1,7 +1,4 @@
-import {
-  createHookRunner,
-  createMockPluginRegistry,
-} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorkboardAutomationNudgeService } from "./automation-nudge.js";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
@@ -15,7 +12,6 @@ import {
 import {
   createWorkboardLifecycleService,
   readWorkboardLifecycleSessions,
-  syncWorkboardAgentEnded,
   syncWorkboardSubagentEnded,
 } from "./lifecycle-sync.js";
 import { createLinkedCard } from "./lifecycle-sync.test-support.js";
@@ -308,6 +304,34 @@ describe("Workboard gateway lifecycle sync", () => {
     });
   });
 
+  it("dispatches a card again after its failed worker ended", async () => {
+    const card = await store.create({ title: "Retry after failure", status: "ready" });
+    const start = async (runId: string) =>
+      (
+        await dispatchAndStartWorkboardCards({
+          store,
+          subagent: { run: async (input) => ({ sessionKey: input.sessionKey, runId }) },
+          options: { maxStarts: 1 },
+        })
+      ).started;
+    await start("run-failed");
+    await syncWorkboardSubagentEnded({
+      store,
+      event: {
+        targetSessionKey: workboardSessionKeyForCard(card),
+        runId: "run-failed",
+        outcome: "error",
+      },
+    });
+    expect((await store.get(card.id))?.status).toBe("blocked");
+
+    await store.move(card.id, "ready", undefined);
+
+    expect(await start("run-retry")).toEqual([
+      expect.objectContaining({ cardId: card.id, runId: "run-retry" }),
+    ]);
+  });
+
   it("settles a running execution without reopening a manually completed card", async () => {
     const sessionKey = "agent:main:done";
     const { card, read, sweep } = await linked({
@@ -335,80 +359,24 @@ describe("Workboard gateway lifecycle sync", () => {
     expect((await read())?.status).toBe("review");
   });
 
-  it("defers incognito failure until its session settles without exposing private content", async () => {
-    const sessionKey = "agent:main:dashboard:incognito-agent-end";
-    const { card, read } = await runningCard(sessionKey);
-    let active = true;
-    const { request, readSessions } = sessionFixture(() => [
-      lifecycleSession(sessionKey, active ? "running" : "failed", card.updatedAt + 1, active),
-    ]);
-    const onMatched = vi.fn();
-
-    const handler = vi.fn(async (...args: unknown[]) =>
-      syncWorkboardAgentEnded({
-        store,
-        event: args[0] as Parameters<typeof syncWorkboardAgentEnded>[0]["event"],
-        context: args[1] as Parameters<typeof syncWorkboardAgentEnded>[0]["context"],
-        readSessions,
-        onMatched,
-        now: card.updatedAt + 1,
-      }),
-    );
-    const runner = createHookRunner(createMockPluginRegistry([{ hookName: "agent_end", handler }]));
-    await runner.runAgentEnd(
-      {
-        messages: [{ role: "user", content: "PRIVATE_INPUT" }],
-        error: "PRIVATE_ERROR",
-        success: false,
-      },
-      { runId: "run-agent", sessionKey },
-    );
-    const vetoed = await read();
-    expect(vetoed).toMatchObject({ status: "running", execution: { status: "running" } });
-    expect(vetoed?.metadata?.failureCount).toBeUndefined();
-    expect(
-      vetoed?.events?.some((event) => event.kind === "moved" && event.toStatus === "blocked"),
-    ).toBe(false);
-    expect(onMatched).not.toHaveBeenCalled();
-    active = false;
-    await sweepService(createWorkboardLifecycleService({ store, readSessions, onMatched }));
-    expect(onMatched).toHaveBeenCalledOnce();
-    expect(request).toHaveBeenCalledWith(
-      "sessions.describe",
-      { key: sessionKey, includeDerivedTitles: false, includeLastMessage: false },
-      { scopes: ["operator.read"] },
-    );
-    await expect(read()).resolves.toMatchObject({
-      status: "blocked",
-      execution: { status: "blocked" },
-    });
-    expect(JSON.stringify(handler.mock.calls)).not.toContain("PRIVATE_");
-  });
-
   it.each([true, false])(
-    "uses an exact event session rather than another agent's suffix (exact=%s)",
+    "requires the event's exact session identity (exact=%s)",
     async (exact) => {
       const sessionKey = "subagent:workboard-ops-card";
       const { card, read } = await runningCard(sessionKey);
-      const alphaKey = `agent:alpha:${sessionKey}`;
-      const updatedAt = exact ? card.updatedAt + 1 : undefined;
-      const sessions = [
-        lifecycleSession(alphaKey, "failed", updatedAt),
-        lifecycleSession(`agent:beta:${sessionKey}`, "running", updatedAt, true),
-      ];
-      const readSessions = vi.fn().mockResolvedValue(lifecycleSnapshot(...sessions));
-      await syncWorkboardAgentEnded({
-        store,
-        event: { runId: "run-agent", success: false },
-        context: { runId: "run-agent", ...(exact ? { sessionKey: alphaKey } : {}) },
-        now: card.updatedAt + 2,
-        readSessions,
+      const service = managedService(async () => lifecycleSnapshot());
+      await service.start(serviceContext());
+      await service.onRunSettled({
+        stream: "lifecycle",
+        runId: "run-agent",
+        seq: 1,
+        ts: card.updatedAt + 1,
+        ...(exact ? { sessionKey: `agent:alpha:${sessionKey}` } : {}),
+        data: { phase: "error", executionSettled: true, error: "PRIVATE_ERROR" },
       });
-      await expect(read()).resolves.toMatchObject(
-        exact
-          ? { status: "blocked", execution: { status: "blocked" }, metadata: { failureCount: 1 } }
-          : { status: "running", execution: { status: "running" } },
-      );
+      const result = await read();
+      expect(result?.status).toBe(exact ? "blocked" : "running");
+      expect(JSON.stringify(result)).not.toContain("PRIVATE_ERROR");
     },
   );
 
@@ -595,25 +563,35 @@ describe("Workboard lifecycle service", () => {
     vi.useFakeTimers();
   });
   afterEach(() => vi.useRealTimers());
-  it("uses the active service reader from prepared hooks across replacement", async () => {
+  it("discards a queued settlement when the service owner is replaced", async () => {
+    const sessionKey = "agent:main:retired-settlement";
+    const card = await createLinkedCard(store, { status: "running", sessionKey });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const list = store.list.bind(store);
+    using read = vi.spyOn(store, "list");
+    read.mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      return list();
+    });
     const original = managedService(async () => lifecycleSnapshot());
-    const readReplacement = vi.fn(async () => lifecycleSnapshot());
-    const replacement = managedService(readReplacement);
-    const preparedReader = vi.fn(async () => lifecycleSnapshot());
-    const prepared = managedService(preparedReader);
-    const readPrepared = () => prepared.readSessions({ sessionKey: "agent:main:card" });
-    const context = serviceContext();
-    await original.start(context);
-    await expect(readPrepared()).resolves.toEqual(lifecycleSnapshot());
+    const replacement = managedService(async () => lifecycleSnapshot());
+    await original.start(serviceContext());
+    const pending = original.onRunSettled({
+      sessionKey,
+      runId: "run-agent",
+      stream: "lifecycle",
+      seq: 1,
+      ts: card.updatedAt + 1,
+      data: { phase: "end", executionSettled: true },
+    });
+    await entered.promise;
     original.stop();
-    await replacement.start(context);
-    original.stop();
-    await expect(readPrepared()).resolves.toEqual(lifecycleSnapshot());
-    expect(readReplacement).toHaveBeenCalledOnce();
-    expect(preparedReader).not.toHaveBeenCalled();
-    replacement.stop();
-    await expect(readPrepared()).resolves.toEqual({ sessions: [], complete: false });
-    expect(readReplacement).toHaveBeenCalledOnce();
+    await replacement.start(serviceContext());
+    release.resolve();
+    await pending;
+    expect((await store.get(card.id))?.status).toBe("running");
   });
 
   it.each(["interval", "plugin reload"] as const)(
@@ -651,7 +629,6 @@ describe("Workboard lifecycle service", () => {
           original.stop();
           await replacement.start(context);
         } else {
-          // The interval is armed only after the admitted sweep settles.
           await vi.advanceTimersByTimeAsync(60_000);
         }
         expect(runOperation).toHaveBeenCalled();
@@ -718,8 +695,6 @@ describe("Workboard lifecycle session discovery", () => {
   });
 
   it("treats a full legacy lookup page as possibly ambiguous", async () => {
-    // Keep a full page conservative even when a mock or older peer omits pagination
-    // metadata, or absent sessions could be marked missing.
     const request = vi.fn().mockResolvedValue({
       sessions: Array.from({ length: 2 }, (_, index) => ({
         key: `agent:main:dashboard:${index}`,
@@ -733,6 +708,43 @@ describe("Workboard lifecycle session discovery", () => {
     );
     expect(snapshot.complete).toBe(false);
     expect(snapshot.sessions).toHaveLength(2);
+  });
+});
+
+it("keeps a live worker start pending across an empty recovery sweep", async () => {
+  resetStore();
+  const card = await store.create({
+    title: "Slow worker admission",
+    status: "ready",
+    workspaceAccess: { unrestricted: true },
+  });
+  const requested = Promise.withResolvers<void>();
+  const accepted = Promise.withResolvers<{ runId: string }>();
+  const dispatch = dispatchAndStartWorkboardCards({
+    store,
+    subagent: {
+      run: () => {
+        requested.resolve();
+        return accepted.promise;
+      },
+    },
+    options: { maxStarts: 1 },
+  });
+  try {
+    await requested.promise;
+    await runSessionSweep({ sessions: [] });
+    await expect(store.get(card.id)).resolves.toMatchObject({
+      status: "running",
+      metadata: { automation: { launch: { phase: "prepared" } } },
+    });
+  } finally {
+    accepted.resolve({ runId: "accepted-run" });
+    await dispatch;
+  }
+  await expect(store.get(card.id)).resolves.toMatchObject({
+    status: "running",
+    runId: "accepted-run",
+    metadata: { attempts: [{ status: "running", runId: "accepted-run" }] },
   });
 });
 
@@ -877,4 +889,150 @@ describe("Workboard prepared launch restart recovery", () => {
       });
     },
   );
+});
+
+describe("Workboard lifecycle scoped reads", () => {
+  beforeEach(resetStore);
+
+  it("lists only cards linked to the requested session", async () => {
+    const linkedCard = await createLinkedCard(store, { sessionKey: "agent:main:linked" });
+    await store.create({
+      title: "Other session",
+      status: "ready",
+      sessionKey: "agent:main:other",
+    });
+
+    const cards = await store.list({ sessionKey: "agent:main:linked" });
+
+    expect(cards.map((card) => card.id)).toEqual([linkedCard.id]);
+  });
+
+  it("matches a lifecycle event by a bare subagent session suffix", async () => {
+    const linkedCard = await createLinkedCard(store, {
+      sessionKey: "subagent:workboard-suffix",
+    });
+
+    const cards = await store.list({ sessionKey: "agent:alpha:subagent:workboard-suffix" });
+
+    expect(cards.map((card) => card.id)).toEqual([linkedCard.id]);
+  });
+
+  it("matches an execution-only session by its bare suffix", async () => {
+    const linkedCard = await createLinkedCard(store, {
+      execution: execution("subagent:workboard-exec", "run-exec"),
+    });
+
+    const cards = await store.list({ sessionKey: "agent:alpha:subagent:workboard-exec" });
+
+    expect(cards.map((card) => card.id)).toEqual([linkedCard.id]);
+  });
+
+  it("retains an archived worktree with an outstanding cleanup obligation", async () => {
+    const card = await store.create({
+      title: "Archived worktree",
+      status: "done",
+      workspace: {
+        kind: "worktree",
+        path: "/tmp/managed-worktree",
+        sourcePath: "/tmp/source-worktree",
+        sourceBranch: "main",
+      },
+    });
+    await store.archive(card.id, true);
+
+    const candidateIds = (await store.list({ lifecycle: true })).map((entry) => entry.id);
+
+    expect(candidateIds).toContain(card.id);
+  });
+
+  it("excludes a worktree whose cleanup obligation is already discharged", async () => {
+    const card = await store.create({
+      title: "Discharged worktree",
+      status: "done",
+      workspace: {
+        kind: "worktree",
+        path: "/tmp/managed-worktree",
+        sourcePath: "/tmp/source-worktree",
+        sourceBranch: "main",
+      },
+    });
+    await store.update(card.id, {
+      workspace: { kind: "worktree", path: "/tmp/source-worktree" },
+    });
+
+    const candidateIds = (await store.list({ lifecycle: true })).map((entry) => entry.id);
+
+    expect(candidateIds).not.toContain(card.id);
+  });
+
+  it("preserves board filtering for lifecycle candidate reads", async () => {
+    const ops = await store.create({ title: "Ops active", status: "running", boardId: "ops" });
+    await store.create({ title: "Default active", status: "running", boardId: "default" });
+
+    const ids = (await store.list({ boardId: "ops", lifecycle: true })).map((card) => card.id);
+
+    expect(ids).toEqual([ops.id]);
+  });
+
+  it("preserves board filtering for lifecycle event reads", async () => {
+    const sessionKey = "agent:main:shared-board";
+    const ops = await createLinkedCard(store, { boardId: "ops", sessionKey });
+    await createLinkedCard(store, { boardId: "default", sessionKey });
+
+    const ids = (await store.list({ boardId: "ops", sessionKey })).map((card) => card.id);
+
+    expect(ids).toEqual([ops.id]);
+  });
+
+  it("does not hydrate provisional history from another session", async () => {
+    const { store: isolated, dbPath } = createWorkboardSqliteTestHarness();
+    try {
+      const activeKey = "agent:main:active";
+      const historyKey = "agent:main:history";
+      const active = await isolated.create({
+        title: "Active provisional card",
+        status: "running",
+        sessionKey: activeKey,
+      });
+      const history = await isolated.create({
+        title: "Settled provisional history",
+        status: "done",
+        sessionKey: historyKey,
+      });
+      const activeRunId = `workboard:${active.id}:active`;
+      await isolated.update(active.id, { runId: activeRunId });
+      await isolated.update(history.id, { runId: `workboard:${history.id}:history` });
+      const db = new DatabaseSync(dbPath);
+      db.prepare(
+        "INSERT INTO workboard_card_comments (id, card_id, ordinal, body, created_at) VALUES (?, ?, 0, '', ?)",
+      ).run("empty-provisional-history", history.id, Date.now());
+      db.close();
+
+      const cards = await isolated.list({ sessionKey: activeKey, runId: activeRunId });
+
+      expect(cards.map((card) => card.id)).toEqual([active.id]);
+    } finally {
+      await isolated.close();
+    }
+  });
+
+  it("does not decode child rows of settled history", async () => {
+    const { store: isolated, dbPath } = createWorkboardSqliteTestHarness();
+    try {
+      const active = await isolated.create({ title: "Active card", status: "running" });
+      const history = await isolated.create({ title: "Settled history", status: "done" });
+      const db = new DatabaseSync(dbPath);
+      // Full hydration would reject this empty required body; a bounded read never sees it.
+      db.prepare(
+        "INSERT INTO workboard_card_comments (id, card_id, ordinal, body, created_at) VALUES (?, ?, 0, '', ?)",
+      ).run("empty-history-body", history.id, Date.now());
+      db.close();
+
+      const candidates = await isolated.list({ lifecycle: true });
+
+      expect(candidates.map((card) => card.id)).toEqual([active.id]);
+    } finally {
+      await isolated.close();
+    }
+  });
 });

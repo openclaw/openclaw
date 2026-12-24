@@ -18,6 +18,7 @@ import {
   setMemorySourceCounts,
   setMemoryStatusDirty,
 } from "./memory-tool-manager.test-mocks.js";
+import { createMemoryEmbeddingOperationError } from "./memory/manager-embedding-errors.js";
 import { testing as memoryToolsTesting } from "./tools.js";
 import {
   createMemorySearchToolOrThrow,
@@ -147,26 +148,104 @@ describe("memory_search unavailable payloads", () => {
     expectUnavailableMemorySearchDetails(result.details, expected);
   });
 
-  it.each(["memory_search timed out after 30s", "SQLite read-only worker scope closed"])(
-    "does not classify provider errors by wording: %s",
-    async (error) => {
-      const searchImpl = mockSearch(async () => {
-        throw new Error(error);
+  it.each([
+    {
+      label: "structured errorCode",
+      cause: Object.assign(new Error("openai embeddings failed (429): account is not active"), {
+        status: 429,
+        errorCode: "billing_not_active",
+      }),
+    },
+    {
+      label: "structured errorType alongside a generic errorCode",
+      cause: Object.assign(new Error("openai embeddings failed (429): account is not active"), {
+        status: 429,
+        errorCode: "rate_limit_error",
+        errorType: "billing_not_active",
+      }),
+    },
+  ])(
+    "reports inactive billing through the query error wrapper when $label is billing_not_active",
+    async ({ cause }) => {
+      mockSearch(async () => {
+        throw createMemoryEmbeddingOperationError({
+          operation: "query",
+          providerId: "openai",
+          cause,
+        });
       });
 
-      const tool = createMemorySearchToolOrThrow();
-      const result = await executeSearch(tool);
-      expect(result.details).not.toHaveProperty("timedOut");
+      const result = await executeSearch();
       expectUnavailableMemorySearchDetails(result.details, {
-        error,
-        warning: "Memory search is unavailable due to an embedding/provider error.",
-        action: "Check embedding provider configuration and retry memory_search.",
+        error: cause.message,
+        warning: "The embedding provider account has inactive billing.",
+        action: "Restore billing on the current provider or use keyword-only memory search.",
       });
-      const cooldownResult = await executeSearch(tool, { query: "hello again" });
-      expect(cooldownResult.details).toEqual(result.details);
-      expect(searchImpl).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("does not report inactive billing when billing_not_active appears only in the error message", async () => {
+    const error =
+      "openai-compatible embeddings failed (model: billing_not_active, batch size: 1): HTTP 503";
+    mockSearch(async () => {
+      throw createMemoryEmbeddingOperationError({
+        operation: "query",
+        providerId: "openai-compatible",
+        cause: Object.assign(new Error(error), { status: 503 }),
+      });
+    });
+
+    const result = await executeSearch();
+    expectUnavailableMemorySearchDetails(result.details, {
+      error,
+      warning: "Memory search is unavailable due to an embedding/provider error.",
+      action: "Check embedding provider configuration and retry memory_search.",
+    });
+  });
+
+  it("does not promote arbitrary remote provider error codes into local storage recovery diagnostics", async () => {
+    const error = "openai-compatible embeddings failed (503): service unavailable";
+    mockSearch(async () => {
+      throw createMemoryEmbeddingOperationError({
+        operation: "query",
+        providerId: "openai-compatible",
+        cause: Object.assign(new Error(error), {
+          status: 503,
+          errorCode: "SQLITE_READONLY_WORKER_SCOPE_CLOSED",
+        }),
+      });
+    });
+
+    const result = await executeSearch();
+    expectUnavailableMemorySearchDetails(result.details, {
+      error,
+      warning: "Memory search is unavailable due to an embedding/provider error.",
+      action: "Check embedding provider configuration and retry memory_search.",
+    });
+  });
+
+  it.each([
+    "memory_search timed out after 30s",
+    "SQLite read-only worker scope closed",
+    "Ollama embedding provider unavailable: could not read http://localhost:42910/api/tags: HTTP 503",
+    "Ollama embedding provider unavailable: could not read http://localhost:11434/api/tags: HTTP 429",
+  ])("does not classify provider errors by wording: %s", async (error) => {
+    const searchImpl = mockSearch(async () => {
+      throw new Error(error);
+    });
+
+    const tool = createMemorySearchToolOrThrow();
+    const result = await executeSearch(tool);
+    expect(result.details).not.toHaveProperty("timedOut");
+    expectUnavailableMemorySearchDetails(result.details, {
+      error,
+      warning: "Memory search is unavailable due to an embedding/provider error.",
+      action: "Check embedding provider configuration and retry memory_search.",
+    });
+    vi.setSystemTime(Date.now() + 120_000);
+    expect((await executeSearch(tool, { query: "hello again" })).details).toEqual(result.details);
+    expect(searchImpl).toHaveBeenCalledTimes(1);
+  });
 
   it.each(["initialization", "search"] as const)(
     "classifies a closed storage scope by code during %s",
@@ -192,7 +271,7 @@ describe("memory_search unavailable payloads", () => {
     },
   );
 
-  it("returns unavailable metadata when memory search does not settle", async () => {
+  it("allows an immediate retry after aborting a search at its deadline", async () => {
     vi.useFakeTimers();
     let searchSignal: AbortSignal | undefined;
     const searchImpl = mockSearch(async (opts) => {
@@ -218,20 +297,14 @@ describe("memory_search unavailable payloads", () => {
       timeoutMs: 30_000,
       warning: "Memory search did not finish within its time limit.",
       action:
-        "Retry memory_search after a short wait: a memory-corpus timeout pauses retries for up to a minute. If memory-corpus timeouts persist, run: openclaw memory status --deep --agent main, and rebuild with openclaw memory index --force --agent main only if it reports the index dirty or incomplete",
+        "Retry memory_search. If memory-corpus timeouts persist, run: openclaw memory status --deep --agent main, and rebuild with openclaw memory index --force --agent main only if it reports the index dirty or incomplete",
     });
     expect(searchSignal?.aborted).toBe(true);
-    const cooldownResult = await executeSearch(tool, { query: "hello again" });
-    expect(cooldownResult.details).toEqual(result.details);
-    expect(searchImpl).toHaveBeenCalledTimes(1);
-    searchImpl.mockResolvedValue([]);
-    await vi.advanceTimersByTimeAsync(59_999);
-    const pausedResult = await executeSearch(tool, { query: "hello again" });
-    expect(pausedResult.details).toEqual(cooldownResult.details);
-    expect(searchImpl).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
+    searchImpl.mockResolvedValue([hit("MEMORY.md", "memory", "retry succeeded")]);
     const retryResult = await executeSearch(tool, { query: "hello again" });
-    expect(retryResult.details).toMatchObject({ results: [] });
+    expect(retryResult.details).toMatchObject({
+      results: [{ path: "MEMORY.md" }],
+    });
     expect(retryResult.details).not.toHaveProperty("unavailable");
     expect(searchImpl).toHaveBeenCalledTimes(2);
   });
@@ -344,8 +417,8 @@ describe("memory_search corpus labels", () => {
 
     const result = await executeSearch(tool, { corpus: "sessions" });
     expect(result.details).toMatchObject({
-      error: "Session transcript search is not enabled.",
-      warning: "Session transcript search is unavailable for this agent.",
+      error: "Chat history search is not enabled.",
+      warning: "Chat history search is unavailable for this agent.",
       action: expect.stringContaining(
         "If an exact session-history capability is available for this run",
       ),

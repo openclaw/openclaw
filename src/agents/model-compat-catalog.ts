@@ -1,7 +1,9 @@
 import { normalizeLowercaseStringOrEmpty as normalizeApi } from "@openclaw/normalization-core/string-coerce";
-import type { ModelCompatConfig } from "../config/types.models.js";
+import { snapshotReaderSlot } from "../plugins/plugin-metadata-snapshot-readers.js";
+import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
+import { matchesPluginProviderEndpoint } from "../plugins/provider-endpoint-match.js";
 
-type ModelTransportRoute = {
+export type ModelTransportRoute = {
   api?: unknown;
   baseUrl?: unknown;
 };
@@ -38,7 +40,7 @@ function normalizeBaseUrl(value: unknown, api: string): string {
     : "";
 }
 
-export function modelTransportRoutesMatch(
+export function modelTransportRoutesPhysicallyMatch(
   catalogRoute: ModelTransportRoute,
   configuredRoute: ModelTransportRoute,
 ): boolean {
@@ -51,14 +53,55 @@ export function modelTransportRoutesMatch(
   );
 }
 
-/** Returns one unambiguous physical catalog route for destructive config cleanup. */
+export function modelTransportRoutesMatch(
+  catalogRoute: ModelTransportRoute,
+  configuredRoute: ModelTransportRoute,
+  capturedOwners?: PluginMetadataSnapshotOwnerMaps,
+): boolean {
+  if (modelTransportRoutesPhysicallyMatch(catalogRoute, configuredRoute)) {
+    return true;
+  }
+  const api = normalizeApi(catalogRoute.api);
+  if ((normalizeApi(configuredRoute.api) || api) !== api) {
+    return false;
+  }
+  const catalogBaseUrl = normalizeBaseUrl(catalogRoute.baseUrl, api);
+  const configuredBaseUrl = normalizeBaseUrl(configuredRoute.baseUrl, api);
+  if (!catalogBaseUrl || !configuredBaseUrl) {
+    return false;
+  }
+  // A captured catalog can disagree with the active generation, including having
+  // no endpoint declarations at all. Never borrow another generation’s routes.
+  const owners =
+    capturedOwners ??
+    (
+      snapshotReaderSlot.getCurrentPluginMetadataSnapshot?.({
+        allowWorkspaceScopedSnapshot: true,
+      }) ?? snapshotReaderSlot.loadPluginMetadataSnapshot?.({ config: {} })
+    )?.owners;
+  const endpoints = owners?.providerEndpoints ?? [];
+  const endpointClass = (baseUrl: string) => {
+    const host = URL.parse(baseUrl)?.hostname.toLowerCase() ?? "";
+    const normalizedBaseUrl = baseUrl.toLowerCase();
+    return endpoints.find((endpoint) =>
+      matchesPluginProviderEndpoint(endpoint, { host, normalizedBaseUrl }),
+    )?.endpointClass;
+  };
+  const catalogClass = endpointClass(catalogBaseUrl);
+  return (
+    catalogClass !== undefined &&
+    catalogClass !== "custom" &&
+    endpointClass(configuredBaseUrl) === catalogClass
+  );
+}
+
 export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
   catalogRoutes: readonly T[] | undefined,
   configuredRoute: ModelTransportRoute,
 ): T | undefined {
   let match: T | undefined;
   for (const route of catalogRoutes ?? []) {
-    if (!modelTransportRoutesMatch(route, configuredRoute)) {
+    if (!modelTransportRoutesPhysicallyMatch(route, configuredRoute)) {
       continue;
     }
     if (match) {
@@ -67,45 +110,4 @@ export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
     match = route;
   }
   return match;
-}
-
-/** Catalogs own route defaults; operator reasoning declarations take precedence. */
-export function resolveCatalogOwnedModelCompat(params: {
-  catalogRoute?: ModelTransportRoute;
-  catalogCompat?: ModelCompatConfig;
-  configuredRoute?: ModelTransportRoute;
-  configuredCompat?: ModelCompatConfig;
-}): ModelCompatConfig | undefined {
-  if (
-    !params.catalogRoute ||
-    !modelTransportRoutesMatch(params.catalogRoute, params.configuredRoute ?? {})
-  ) {
-    return params.configuredCompat;
-  }
-  const configured = params.configuredCompat;
-  const efforts = configured?.supportedReasoningEfforts;
-  if (
-    efforts === undefined &&
-    configured?.supportsReasoningEffort === undefined &&
-    configured?.reasoningEffortMap === undefined
-  ) {
-    return params.catalogCompat;
-  }
-  return {
-    ...params.catalogCompat,
-    ...(efforts !== undefined
-      ? { supportedReasoningEfforts: efforts, supportsReasoningEffort: efforts.length > 0 }
-      : configured?.supportsReasoningEffort !== false &&
-          (Object.keys(configured?.reasoningEffortMap ?? {}).length > 0 ||
-            (configured?.supportsReasoningEffort === true &&
-              params.catalogCompat?.supportedReasoningEfforts?.length === 0))
-        ? { supportedReasoningEfforts: undefined, supportsReasoningEffort: true }
-        : {}),
-    ...(configured?.supportsReasoningEffort !== undefined
-      ? { supportsReasoningEffort: configured.supportsReasoningEffort }
-      : {}),
-    ...(configured?.reasoningEffortMap !== undefined
-      ? { reasoningEffortMap: configured.reasoningEffortMap }
-      : {}),
-  };
 }

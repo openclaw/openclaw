@@ -1,8 +1,6 @@
 import type { GatewayProtocolRequestOptions } from "@openclaw/gateway-client/browser";
-import type {
-  SessionsSetInvolvementParams,
-  SessionsListParams,
-} from "../../../../packages/gateway-protocol/src/index.js";
+import type { SessionsListParams } from "../../../../packages/gateway-protocol/src/index.js";
+import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../../packages/gateway-protocol/src/server-capabilities.ts";
 import {
   expandSessionRowFacts,
   SESSION_ROWS_DELTA_PREFIX,
@@ -10,28 +8,28 @@ import {
 import { SESSION_ARCHIVE_REQUEST_OPTIONS } from "../../../../src/shared/session-archive-timeout.ts";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../../src/shared/session-list-limits.ts";
 import type { SessionsListResult, SessionsPatchResult } from "../../api/types.ts";
+import { isGatewayCapabilityAdvertised } from "../gateway-methods.ts";
 import type { SessionPatch } from "./patch.ts";
 import { appendSessionResults } from "./reconcile.ts";
 import type {
+  SessionGateway,
   SessionListOptions,
   SessionRequestClient,
   SessionResetOptions,
 } from "./session-types.ts";
 
-/** Personal list choices share one RPC contract across all session menus. */
-export async function requestSessionInvolvement(
-  client: SessionRequestClient,
-  params: SessionsSetInvolvementParams,
-): Promise<void> {
-  await client.request("sessions.setInvolvement", params);
-}
-
-/** Gateway rosters omit recency so Chat and Settings agree, and carry the shared
- *  sidebar page size: a roster smaller than the store empties whole categories
- *  whose newest session falls outside the page, so the remainder is reachable
- *  through the list's Load more control rather than lost. */
 export const DEFAULT_SESSION_LIST_QUERY = {
   limit: SIDEBAR_SESSION_ROSTER_LIMIT,
+} as const satisfies SessionListOptions;
+
+export const SESSION_SEARCH_SCOPE = {
+  includeGlobal: false,
+  includeUnknown: false,
+  configuredAgentsOnly: true,
+  excludeSubagents: true,
+  excludeCron: true,
+  excludeSystem: true,
+  excludeDock: true,
 } as const satisfies SessionListOptions;
 
 export function dashboardSessionListQuery(agentId?: string | null): SessionListOptions {
@@ -47,23 +45,6 @@ export function dashboardSessionListQuery(agentId?: string | null): SessionListO
   };
 }
 
-/** Progress cards resolve an explicit cross-session target independently of
- *  dashboard gallery membership: the Gateway filters hasBoard against each
- *  session's own board inventory, so a running target without its own board
- *  would disappear from a gallery-filtered roster and render as paused. */
-export function sessionProgressTargetQuery(agentId?: string | null): SessionListOptions {
-  const normalizedAgentId = agentId?.trim();
-  return {
-    ...DEFAULT_SESSION_LIST_QUERY,
-    source: "dashboard",
-    excludeDock: false,
-    archivedFilter: "all",
-    ...(normalizedAgentId ? { agentId: normalizedAgentId } : {}),
-  };
-}
-
-/** Starting page size for the Sessions page's explicit, user-editable limit
- *  field, kept separate from the roster page so tuning one never moves the other. */
 export const SESSIONS_PAGE_DEFAULT_LIMIT = 50;
 
 export function buildSessionRequestParams(
@@ -76,6 +57,10 @@ export function buildSessionRequestParams(
     key: normalizedKey,
     ...(normalizedAgentId ? { agentId: normalizedAgentId } : {}),
   };
+}
+
+export function supportsWorkerKeyFilter(snapshot: SessionGateway["snapshot"]): boolean {
+  return isGatewayCapabilityAdvertised(snapshot, SESSION_LIST_EXCLUDE_SUBAGENT_KEYS) === true;
 }
 
 export function buildSessionListParams(options: SessionListOptions = {}): SessionsListParams {
@@ -97,7 +82,9 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
     "includeUnknown",
     "configuredAgentsOnly",
     "excludeSubagents",
+    "excludeSubagentKeys",
     "excludeCron",
+    "excludeCronKeys",
     "excludeSystem",
     "hasBoard",
   ] as const) {
@@ -106,11 +93,15 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
     }
   }
   for (const key of [
+    "sidebarChildren",
     "includeDerivedTitles",
     "includeLastMessage",
     "includeOwnerSessionCounts",
+    "unreadAgentsOnly",
+    "includeAgentActivity",
     "ownerFirst",
     "involvingMe",
+    "searchTitlesOnly",
   ] as const) {
     if (options[key] === true) {
       params[key] = true;
@@ -120,6 +111,8 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
     params.archived = true;
   } else if (options.archivedFilter === "all") {
     params.archived = "all";
+  } else if (options.archivedFilter === "snoozed") {
+    params.snoozedOnly = true;
   }
   const activeMinutes =
     options.archivedFilter === "archived" || options.archivedFilter === "all"
@@ -130,11 +123,21 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
   if (activeMinutes > 0) {
     params.activeMinutes = activeMinutes;
   }
-  for (const key of ["agentId", "spawnedBy", "search", "ownerId"] as const) {
+  for (const key of [
+    "agentId",
+    "spawnedBy",
+    "search",
+    "ownerId",
+    "group",
+    "environmentId",
+  ] as const) {
     const value = options[key]?.trim();
     if (value) {
       params[key] = value;
     }
+  }
+  if (options.subagentView) {
+    params.subagentView = options.subagentView;
   }
   if (options.boardFace) {
     params.boardFace = options.boardFace;
@@ -160,39 +163,49 @@ export function normalizeManagedSessionListQuery(
   });
 }
 
-export function sessionListQueryKey(options: SessionListOptions): string {
-  const { source: _source, ...query } = normalizeManagedSessionListQuery(options);
+export function sessionListRequestKey(
+  params: Readonly<SessionsListParams & { pageSize?: number }>,
+): string {
+  const { source: _source, ...query } = params;
   return JSON.stringify(query);
 }
 
-export async function requestSessionList(
-  client: SessionRequestClient,
-  options: SessionListOptions,
-  isCurrent: () => boolean,
-): Promise<SessionsListResult | null> {
-  return requestSessionListParams(client, buildSessionListParams(options), isCurrent);
+export function sessionListQueryKey(options: SessionListOptions): string {
+  const key = sessionListRequestKey(normalizeManagedSessionListQuery(options));
+  return options.backgroundOnly ? `background:${key}` : key;
 }
 
-// Keep raw wire rows separate from locally reconciled/optimistic presentation.
-// Gateway publication identities retire them; eviction or a new client simply reads full rows.
 const sessionWireRows = new WeakMap<
   SessionRequestClient,
   Map<string, { revision: string; sessions: SessionsListResult["sessions"] }>
 >();
 
+export type SessionWindowExpiry = { at: number; sampledAt: number };
+
 export async function requestSessionListParams(
+  ...args: Parameters<typeof requestSessionListWindow>
+): Promise<SessionsListResult | null> {
+  return (await requestSessionListWindow(...args))?.result ?? null;
+}
+
+export async function requestSessionListWindow(
   client: SessionRequestClient,
   query: Readonly<SessionsListParams & { pageSize?: number }>,
   isCurrent: () => boolean,
   options?: GatewayProtocolRequestOptions,
-): Promise<SessionsListResult | null> {
+): Promise<{ result: SessionsListResult; expiry?: SessionWindowExpiry } | null> {
   const { pageSize, ...params } = query;
+  let earliestExpiry = Infinity;
+  let sampledAt = -Infinity;
+  const window = (result: SessionsListResult | null) =>
+    result && {
+      result,
+      ...(earliestExpiry !== Infinity ? { expiry: { at: earliestExpiry, sampledAt } } : {}),
+    };
   const read = async (request: SessionsListParams) => {
-    const { source: _source, ...membership } = request;
-    const key = JSON.stringify(membership);
-    const cache = sessionWireRows.get(client);
+    const key = sessionListRequestKey(request);
     const conditional = request.rowMode !== undefined;
-    const previous = conditional ? cache?.get(key) : undefined;
+    const previous = conditional ? sessionWireRows.get(client)?.get(key) : undefined;
     const result = await client.request<SessionsListResult | undefined>(
       "sessions.list",
       {
@@ -229,7 +242,7 @@ export async function requestSessionListParams(
       });
     }
     if (conditional && result.rowsRevision) {
-      const retained = cache ?? new Map();
+      const retained = sessionWireRows.get(client) ?? new Map();
       retained.delete(key);
       retained.set(key, { revision: result.rowsRevision, sessions });
       if (retained.size > 16) {
@@ -237,13 +250,18 @@ export async function requestSessionListParams(
       }
       sessionWireRows.set(client, retained);
     }
+    if (Number.isSafeInteger(list.ts)) {
+      sampledAt = Math.max(sampledAt, list.ts);
+      const at = list.activityExpiresAt;
+      if (at !== undefined && Number.isSafeInteger(at) && at >= list.ts) {
+        earliestExpiry = Math.min(earliestExpiry, at);
+      }
+    }
     return { ...list, sessions };
   };
   if (!pageSize || !params.limit || params.limit <= pageSize) {
-    return read(params);
+    return window(await read(params));
   }
-  // The Gateway enriches only a bounded prefix per response. Page the requested
-  // window here so initial loads and retained-window refreshes keep the same fields.
   let result: SessionsListResult | null = null;
   let offset = params.offset ?? 0;
   for (let remaining = params.limit; remaining > 0; remaining -= pageSize) {
@@ -252,6 +270,10 @@ export async function requestSessionListParams(
     }
     const page = await read({
       ...params,
+      ...(params.includeAgentActivity &&
+      (remaining > pageSize || (!params.offset && (result?.totalCount ?? Infinity) <= params.limit))
+        ? { includeAgentActivity: undefined }
+        : {}),
       limit: Math.min(remaining, pageSize),
       ...(offset > 0 ? { offset } : {}),
     });
@@ -268,7 +290,14 @@ export async function requestSessionListParams(
     }
     offset = nextOffset;
   }
-  return result;
+  if (result && earliestExpiry !== Infinity) {
+    result = {
+      ...result,
+      ts: sampledAt,
+      activityExpiresAt: earliestExpiry >= sampledAt ? earliestExpiry : undefined,
+    };
+  }
+  return window(result);
 }
 
 export function requestSessionPatch(

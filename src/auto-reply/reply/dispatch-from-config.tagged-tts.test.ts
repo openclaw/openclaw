@@ -1,9 +1,9 @@
-// Register dispatch fixtures before loading the real speech decision owner.
 // oxfmt-ignore
 import { ttsMocks } from "./dispatch-from-config.shared.test-harness.js";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import * as ttsConfig from "../../tts/tts-config.js";
 import { maybeApplyTtsToPayloadCore } from "../../tts/tts-payload.js";
 import * as ttsProviderResolution from "../../tts/tts-provider-resolution.js";
@@ -37,7 +37,6 @@ beforeEach(() => {
     },
   });
   vi.stubEnv("OPENCLAW_TTS_PREFS", path.join(tempDirs.make("tagged-tts-"), "prefs.json"));
-  ttsMocks.state.statusSnapshot.autoMode = "tagged";
   ttsMocks.resolveTtsConfig.mockImplementation((cfg) => ({ mode: cfg.tts?.mode ?? "final" }));
   ttsMocks.maybeApplyTtsToPayload.mockImplementation((params) =>
     maybeApplyTtsToPayloadCore(
@@ -53,10 +52,7 @@ beforeEach(() => {
     provider: "openai",
   });
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each([
   { channel: "telegram", mode: "final", canonical: false },
@@ -113,8 +109,7 @@ it.each([
 it.each([true, false])(
   "does not replay all-mode block speech (directive parsing: %s)",
   async (enabled) => {
-    ttsMocks.state.statusSnapshot.autoMode = "always";
-    vi.spyOn(ttsConfig, "shouldCleanTtsDirectiveText").mockReturnValue(enabled);
+    vi.spyOn(ttsConfig, "shouldCleanTtsDirectiveText").mockResolvedValue(enabled);
     await dispatchReplyFromConfig({
       ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
       cfg: { tts: { auto: "always", mode: "all", modelOverrides: { enabled } } },

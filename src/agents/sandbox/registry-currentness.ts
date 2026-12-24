@@ -36,7 +36,6 @@ sandboxRegistryPublication.subscribeFacts((change) => {
     }
     return;
   }
-  // No-op settlement carries no row change to supersede an in-flight read.
   if (change.facts.size === 0) {
     return;
   }
@@ -64,7 +63,6 @@ registerOpenClawStateDatabaseAsyncResource({
   },
 });
 
-/** Retain read facts for synchronous checks at provider and workspace effects. */
 export function captureSandboxRegistryFacts(context: OpenClawStateWorkerContext) {
   const facts = factsFor(context.admission.identity.key);
   const revision = facts.revision;
@@ -72,7 +70,6 @@ export function captureSandboxRegistryFacts(context: OpenClawStateWorkerContext)
     const current = factsFor(context.admission.identity.key);
     for (const entry of entries) {
       const key = keyFor(kind, entry.containerName);
-      // A committed receipt wins over a read that was already in flight.
       if (current === facts && facts.revision === revision) {
         current.entries.set(key, structuredClone(entry));
       }
@@ -91,12 +88,11 @@ function currentFact(
   return databases.get(admission.identity.key)?.entries.get(keyFor(kind, entry.containerName));
 }
 
-/** Cleanup also accepts an already-removing allocation, but never a different generation. */
-export async function assertSandboxRegistryRetirementCurrent(
+export function assertSandboxRegistryRetirementCurrent(
   kind: Kind,
   entry: Entry,
   options: { path?: string; env?: NodeJS.ProcessEnv } = {},
-): Promise<void> {
+): void {
   const current = currentFact(entry, kind, options);
   if (!current || !sameSandboxRegistryGeneration(current, entry)) {
     throw new Error("Sandbox runtime generation changed during retirement");

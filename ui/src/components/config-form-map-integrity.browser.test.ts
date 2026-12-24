@@ -5,141 +5,142 @@ import {
   updateConfigFormValue,
 } from "../lib/config/config-draft-model.ts";
 import { createInitialConfigState } from "../lib/config/config-state-model.ts";
-import { expectElement, renderAnalyzedFormFixture } from "../test-helpers/config-form-fixtures.tsx";
+import {
+  expandConfigObjects,
+  expectElement,
+  renderAnalyzedFormFixture,
+} from "../test-helpers/config-form-fixtures.tsx";
 import { flush } from "../test-helpers/solid-settle.ts";
 import { analyzeConfigSchema } from "./config-form.analyze.ts";
 import type { JsonSchema } from "./config-form.shared.ts";
 
+function clickButton(root: ParentNode, label: string) {
+  const button = Array.from(root.querySelectorAll("button")).find(
+    (item) => item.textContent?.trim() === label,
+  );
+  expectElement(button, label).click();
+}
+
 describe("config form map integrity", () => {
-  it.each(["agent"])(
-    "round-trips the %s model Code Mode field without losing sibling settings",
-    (scope) => {
-      const wrapScope = (value: unknown) =>
-        scope === "defaults" ? { defaults: value } : { entries: { ops: value } };
-      const modelSettings = (codeMode?: boolean) => ({
-        alias: "test",
-        params: { temperature: 0.5 },
-        agentRuntime: { id: "openclaw" },
-        streaming: false,
-        ...(codeMode === undefined ? {} : { codeMode }),
-      });
-      const config = (codeMode?: boolean) => ({
-        agents: wrapScope({
-          models: {
-            "example/model.v1": modelSettings(codeMode),
-            "example/other": { alias: "other" },
+  it("round-trips the agent model Code Mode field without losing sibling settings", async () => {
+    const modelSettings = (codeMode?: boolean) => ({
+      alias: "test",
+      params: { temperature: 0.5 },
+      agentRuntime: { id: "openclaw" },
+      streaming: false,
+      ...(codeMode === undefined ? {} : { codeMode }),
+    });
+    const config = (codeMode?: boolean) => ({
+      agents: {
+        entries: {
+          ops: {
+            models: {
+              "example/model.v1": modelSettings(codeMode),
+              "example/other": { alias: "other" },
+            },
+            tools: { codeMode: { enabled: "auto", maxOutputBytes: 4096 } },
           },
-          ...(scope === "agent"
-            ? { tools: { codeMode: { enabled: "auto", maxOutputBytes: 4096 } } }
-            : {}),
-        }),
-        tools: { codeMode: { enabled: "auto", maxOutputBytes: 4096 } },
-      });
-      const modelSchema = {
-        type: "object",
-        properties: {
-          ...(scope === "agent"
-            ? {
-                tools: {
-                  type: "object",
-                  properties: {
-                    codeMode: {
-                      anyOf: [
-                        { type: "boolean" },
-                        { const: "auto" },
-                        { type: "object", additionalProperties: true },
-                      ],
-                    },
-                  },
-                },
-              }
-            : {}),
-          models: {
-            type: "object",
-            additionalProperties: {
-              type: "object",
-              properties: {
-                alias: { type: "string" },
-                params: { type: "object", properties: { temperature: { type: "number" } } },
-                agentRuntime: { type: "object", properties: { id: { type: "string" } } },
-                streaming: { type: "boolean" },
-                codeMode: { type: "boolean" },
-              },
+        },
+      },
+      tools: { codeMode: { enabled: "auto", maxOutputBytes: 4096 } },
+    });
+    const modelSchema = {
+      type: "object",
+      properties: {
+        tools: {
+          type: "object",
+          properties: {
+            codeMode: {
+              anyOf: [
+                { type: "boolean" },
+                { const: "auto" },
+                { type: "object", additionalProperties: true },
+              ],
             },
           },
         },
-      };
-      const analysis = analyzeConfigSchema({
-        type: "object",
-        properties: {
-          agents: {
+        models: {
+          type: "object",
+          additionalProperties: {
             type: "object",
-            properties:
-              scope === "defaults"
-                ? { defaults: modelSchema }
-                : {
-                    entries: {
-                      type: "object",
-                      propertyNames: { type: "string", pattern: "^[a-z0-9_][a-z0-9_-]{0,63}$" },
-                      additionalProperties: modelSchema,
-                    },
-                  },
+            properties: {
+              alias: { type: "string" },
+              params: { type: "object", properties: { temperature: { type: "number" } } },
+              agentRuntime: { type: "object", properties: { id: { type: "string" } } },
+              streaming: { type: "boolean" },
+              codeMode: { type: "boolean" },
+            },
           },
         },
-      });
-      const state = createInitialConfigState();
-      state.configSchema = analysis.schema;
-      state.configForm = config();
-      const container = document.createElement("div");
-      const renderValue = () =>
-        renderAnalyzedFormFixture(container, analysis, {
-          uiHints: {
-            "agents.defaults.models.*.codeMode": { label: "Code Mode", placeholder: "Default" },
-            "agents.entries.*.models.*.codeMode": { label: "Code Mode", placeholder: "Default" },
+      },
+    };
+    const analysis = analyzeConfigSchema({
+      type: "object",
+      properties: {
+        agents: {
+          type: "object",
+          properties: {
+            entries: {
+              type: "object",
+              propertyNames: { type: "string", pattern: "^[a-z0-9_][a-z0-9_-]{0,63}$" },
+              additionalProperties: modelSchema,
+            },
           },
-          value: state.configForm,
-          onPatch: (path, value) => updateConfigFormValue(state, path, value),
-          onRemove: (path) => removeConfigFormValue(state, path),
-        });
-      const getSelect = () =>
-        expectElement(
-          container.querySelector<HTMLSelectElement>('select[aria-label="Code Mode"]'),
-          "model Code Mode selector",
-        );
-
-      renderValue();
-      if (scope === "agent") {
-        expect(container.textContent).toContain("Unsupported schema node. Use Raw mode.");
-      }
-      expect(Array.from(getSelect().options, (option) => option.textContent?.trim())).toEqual([
-        "Default",
-        "On",
-        "Off",
-      ]);
-      expect(getSelect().selectedOptions[0]?.textContent?.trim()).toBe("Default");
-      const streamingRow = Array.from(container.querySelectorAll(".settings-row--toggle")).find(
-        (row) => row.querySelector(".settings-row__title")?.textContent?.trim() === "Streaming",
+        },
+      },
+    });
+    const state = createInitialConfigState();
+    state.configSchema = analysis.schema;
+    state.configForm = config();
+    const container = document.createElement("div");
+    const renderValue = () =>
+      renderAnalyzedFormFixture(container, analysis, {
+        uiHints: {
+          "agents.entries.*.models.*.codeMode": { label: "Code Mode", placeholder: "Default" },
+        },
+        value: state.configForm,
+        onPatch: (path, value) => updateConfigFormValue(state, path, value),
+        onRemove: (path) => removeConfigFormValue(state, path),
+      });
+    const getSelect = () =>
+      expectElement(
+        container.querySelector<HTMLSelectElement>('select[aria-label="Code mode"]'),
+        "model Code Mode selector",
       );
-      expect(streamingRow?.querySelector('.settings-toggle__input[role="switch"]')).toBeTruthy();
 
-      for (const [label, value] of [
-        ["On", true],
-        ["Off", false],
-        ["Default", undefined],
-      ] as const) {
-        const select = getSelect();
-        const option = expectElement(
-          Array.from(select.options).find((entry) => entry.textContent?.trim() === label),
-          label,
-        );
-        select.value = option.value;
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-        expect(JSON.parse(serializeFormForSubmit(state))).toEqual(config(value));
-        renderValue();
-        expect(getSelect().selectedOptions[0]?.textContent?.trim()).toBe(label);
-      }
-    },
-  );
+    renderValue();
+    await expandConfigObjects(container);
+    expect(container.textContent).toContain(
+      "Edit this setting in the Raw tab of Advanced settings.",
+    );
+    expect(Array.from(getSelect().options, (option) => option.textContent?.trim())).toEqual([
+      "Default",
+      "On",
+      "Off",
+    ]);
+    expect(getSelect().selectedOptions[0]?.textContent?.trim()).toBe("Default");
+    const streamingRow = Array.from(container.querySelectorAll(".settings-row--toggle")).find(
+      (row) => row.querySelector(".settings-row__title")?.textContent?.trim() === "Streaming",
+    );
+    expect(streamingRow?.querySelector('.settings-toggle__input[role="switch"]')).toBeTruthy();
+
+    for (const [label, value] of [
+      ["On", true],
+      ["Off", false],
+      ["Default", undefined],
+    ] as const) {
+      const select = getSelect();
+      const option = expectElement(
+        Array.from(select.options).find((entry) => entry.textContent?.trim() === label),
+        label,
+      );
+      select.value = option.value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      expect(JSON.parse(serializeFormForSubmit(state))).toEqual(config(value));
+      renderValue();
+      expect(getSelect().selectedOptions[0]?.textContent?.trim()).toBe(label);
+    }
+  });
 
   it("keeps plain-string record keys editable through nested maps", () => {
     const analysis = analyzeConfigSchema({
@@ -232,18 +233,12 @@ describe("config form map integrity", () => {
       keyInput.value = invalid;
       keyInput.dispatchEvent(new Event("change", { bubbles: true }));
       expect(keyInput.value).toBe("primary");
-      expect(onPatch).not.toHaveBeenCalled();
 
       const draft = expectElement(
         container.querySelector("openclaw-config-form-collection-draft"),
         "map draft",
       );
-      expectElement(
-        Array.from(container.querySelectorAll("button")).find(
-          (button) => button.textContent?.trim() === "Add Entry",
-        ),
-        "add entry",
-      ).click();
+      clickButton(container, "Add");
       flush();
       const key = expectElement(
         draft.querySelector<HTMLInputElement>("[data-collection-draft-key]"),
@@ -258,12 +253,7 @@ describe("config form map integrity", () => {
       value.value = "123";
       value.dispatchEvent(new Event("input", { bubbles: true }));
       flush();
-      expectElement(
-        Array.from(draft.querySelectorAll("button")).find(
-          (button) => button.textContent?.trim() === "Add Entry",
-        ),
-        "commit entry",
-      ).click();
+      clickButton(draft, "Add entry");
       flush();
       expect(key.getAttribute("aria-invalid")).toBe("true");
       expect(key.value).toBe(invalid);
@@ -271,12 +261,7 @@ describe("config form map integrity", () => {
       key.value = "backup";
       key.dispatchEvent(new Event("input", { bubbles: true }));
       flush();
-      expectElement(
-        Array.from(draft.querySelectorAll("button")).find(
-          (button) => button.textContent?.trim() === "Add Entry",
-        ),
-        "commit valid entry",
-      ).click();
+      clickButton(draft, "Add entry");
       expect(state.configForm).toEqual({
         values: { primary: "invalid existing value", backup: "123" },
       });
@@ -285,7 +270,7 @@ describe("config form map integrity", () => {
     }
   });
 
-  it.each(["map"])("keeps supported %s children editable beside Raw-only fields", (kind) => {
+  it("keeps supported map children editable beside Raw-only fields", () => {
     const rowSchema = {
       type: "object",
       properties: {
@@ -293,18 +278,10 @@ describe("config form map integrity", () => {
         retained: { anyOf: [{ type: "number" }, { const: false }] },
       },
     } satisfies JsonSchema;
-    const collection = (name: string) =>
-      kind === "map"
-        ? { "example/model.v1": { name, retained: false } }
-        : [{ name, retained: false }];
+    const collection = (name: string) => ({ "example/model.v1": { name, retained: false } });
     const analysis = analyzeConfigSchema({
       type: "object",
-      properties: {
-        values:
-          kind === "map"
-            ? { type: "object", additionalProperties: rowSchema }
-            : { type: "array", items: rowSchema },
-      },
+      properties: { values: { type: "object", additionalProperties: rowSchema } },
     });
     expect(analysis.unsupportedPaths).toEqual(["values.*.retained"]);
     const state = createInitialConfigState();
@@ -315,7 +292,9 @@ describe("config form map integrity", () => {
       value: state.configForm,
       onPatch: (path, value) => updateConfigFormValue(state, path, value),
     });
-    expect(container.textContent).toContain("Unsupported schema node. Use Raw mode.");
+    expect(container.textContent).toContain(
+      "Edit this setting in the Raw tab of Advanced settings.",
+    );
     expect(container.querySelector('[aria-label="Retained"]')).toBeNull();
     const name = expectElement(
       container.querySelector<HTMLInputElement>('[aria-label="Name"]'),

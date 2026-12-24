@@ -51,7 +51,6 @@ function expectPresence(findings: SecurityAuditFinding[], checkId: string, prese
 }
 
 describe("security audit exec surface findings", () => {
-  // Redirect every home source so approvals never touch the real host state.
   const tempDirs = useAutoCleanupTempDirTracker(afterAll);
   let envSnapshot: ReturnType<typeof captureEnv> | undefined;
 
@@ -96,6 +95,25 @@ describe("security audit exec surface findings", () => {
     );
   });
 
+  it.each([false, true])(
+    "audits path-only Git rules with strictInlineEval=%s",
+    async (strictInlineEval) => {
+      saveExecApprovals({
+        version: 1,
+        agents: { ops: { allowlist: [{ pattern: "/usr/bin/git" }] } },
+      });
+
+      expectPresence(
+        await collectSecurityAuditFindings({
+          agents: { entries: { ops: {} } },
+          tools: { exec: { strictInlineEval } },
+        }),
+        "tools.exec.allowlist_interpreter_without_strict_inline_eval",
+        !strictInlineEval,
+      );
+    },
+  );
+
   it.each([
     [{ discord: { groupPolicy: "open" } }, { mode: "allowlist", host: "gateway" }, "warn"],
     [{ slack: { dmPolicy: "open" } }, { mode: "full" }, "critical"],
@@ -107,8 +125,6 @@ describe("security audit exec surface findings", () => {
     }
   });
 
-  // #183541: the audit must judge host exec the way the runtime runs it. An
-  // unsandboxed agent with unset security runs security=full, ask=off.
   const defaultFullAgents = (
     researcher?: { tools: { exec: { ask: "off" } } },
     sandbox?: { mode: "non-main" | "all" },
@@ -130,6 +146,44 @@ describe("security audit exec surface findings", () => {
     expect(findings.some((f) => f.checkId === "security.exposure.open_channels_with_exec")).toBe(
       false,
     );
+  });
+
+  it.each([
+    ["global legacy policy", { tools: { exec: { security: "full", ask: "off" } } }, true],
+    [
+      "agent legacy override",
+      {
+        tools: { exec: { mode: "ask" } },
+        agents: { entries: { worker: { tools: { exec: { security: "full", ask: "off" } } } } },
+      },
+      true,
+    ],
+    ["partial legacy policy", { tools: { exec: { ask: "off" } } }, true],
+    [
+      "modern policy with an unrelated legacy agent",
+      {
+        tools: { exec: { mode: "full" } },
+        agents: {
+          entries: {
+            main: {},
+            restricted: { tools: { exec: { security: "deny", ask: "off" } } },
+          },
+        },
+      },
+      false,
+    ],
+  ] as const)("gives actionable full-trust remediation for %s", async (_name, cfg, legacy) => {
+    const finding = requireFinding(
+      await collectSecurityAuditFindings(cfg),
+      "tools.exec.security_full_configured",
+      { severity: "warn" },
+    );
+    expect(finding.remediation).toContain('tools.exec.mode="ask" or "allowlist"');
+    if (legacy) {
+      expect(finding.remediation).toMatch(/openclaw doctor --fix.*migrate.*then/i);
+    } else {
+      expect(finding.remediation).not.toContain("doctor --fix");
+    }
   });
 
   it.each([undefined, { mode: "non-main" }] as const)(
@@ -214,6 +268,7 @@ describe("security audit exec surface findings", () => {
           extensions: ["./index.js"],
           channel: {
             id: "audit-fixture",
+            aliases: ["audit-alias"],
             doctorCapabilities: { dmAllowFromMode: "nestedOnly" },
           },
         },
@@ -223,7 +278,26 @@ describe("security audit exec surface findings", () => {
       path.join(pluginDir, "openclaw.plugin.json"),
       JSON.stringify({
         id: "audit-fixture",
-        channels: ["audit-fixture"],
+        channels: ["audit-fixture", "audit-alias"],
+        channelConfigs: {
+          "audit-fixture": {
+            schema: {
+              type: "object",
+              $defs: { group: { properties: { groupPolicy: { type: "string" } } } },
+              properties: {
+                accounts: {
+                  additionalProperties: {
+                    properties: {
+                      groups: {
+                        additionalProperties: { $ref: "#/$defs/group" },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
         contracts: { tools: ["audit_fixture_tool"] },
         configSchema: { type: "object", additionalProperties: false, properties: {} },
       }),
@@ -254,6 +328,7 @@ describe("security audit exec surface findings", () => {
           dm: { policy: "open" },
           accounts: { work: { groups: { room: { groupPolicy: "open" } } } },
         },
+        "audit-alias": { dmPolicy: "disabled", dm: { policy: "open" } },
         "top-policy-fixture": { dmPolicy: "disabled", dm: { policy: "open" } },
       },
       tools: { exec: { mode: "full" } },
@@ -261,6 +336,7 @@ describe("security audit exec surface findings", () => {
     const openPaths = [
       "channels.audit-fixture.accounts.work.groups.room.groupPolicy",
       "channels.audit-fixture.dm.policy",
+      "channels.audit-alias.dm.policy",
     ];
     for (const checkId of [
       "security.exposure.open_channels_with_exec",
@@ -275,7 +351,7 @@ describe("security audit exec surface findings", () => {
       expect(finding?.detail, checkId).not.toContain("channels.top-policy-fixture.dm.policy");
     }
     expect(findings.find((entry) => entry.checkId === "summary.attack_surface")?.detail).toContain(
-      "groups: open=1, allowlist=0\ndirect messages: open=1",
+      "groups: open=1, allowlist=0\ndirect messages: open=2",
     );
   });
 
@@ -307,7 +383,7 @@ describe("security audit exec surface findings", () => {
     const report = await auditConfig(mcporterConfig(), stateDir);
     const checkIds = report.findings.map((finding) => finding.checkId);
     expect(checkIds).not.toContain("tools.exec.agent_skill_mcp_boundary_drift");
-    expect(checkIds).toContain("tools.exec.mcporter_registry_inspection_incomplete");
+    return requireFinding(report.findings, "tools.exec.mcporter_registry_inspection_incomplete");
   }
   function auditConfig(config: OpenClawConfig, stateDir?: string) {
     return runSecurityAuditCore({
@@ -374,9 +450,12 @@ describe("security audit exec surface findings", () => {
   it("warns when an oversized symlinked global mcporter registry cannot be inspected", async () => {
     const { stateDir, registry } = await registryFixture();
     const targetPath = path.join(stateDir, "real-mcporter.json");
-    await fs.writeFile(targetPath, Buffer.alloc(16 * 1024 * 1024 + 1, 0x20));
+    await fs.writeFile(targetPath, "");
+    await fs.truncate(targetPath, 16 * 1024 * 1024 + 1);
     await fs.symlink(targetPath, registry);
-    await expectIncompleteRegistry(stateDir);
+    expect((await expectIncompleteRegistry(stateDir)).detail).toContain(
+      "larger than the 16 MiB audit cap",
+    );
   });
 
   it("audits inherited defaults independently of an agent override", async () => {
@@ -425,6 +504,20 @@ describe("security audit exec surface findings", () => {
     expect(report.suppressedFindings).toEqual([dangerousDetail(gmailFlag)]);
     expect(report.findings).toContainEqual(
       dangerousDetail("tools.exec.applyPatch.workspaceOnly=false"),
+    );
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({ checkId: "security.audit.suppressions.active" }),
+    );
+  });
+
+  it("does not report configured suppressions as a dangerous flag", async () => {
+    const report = await auditConfig({
+      agents: { entries: { main: {} } },
+      security: { audit: { suppressions: [{ checkId: "plugins.code_safety" }] } },
+    });
+
+    expect(report.findings).not.toContainEqual(
+      expect.objectContaining({ checkId: "config.insecure_or_dangerous_flags" }),
     );
     expect(report.findings).toContainEqual(
       expect.objectContaining({ checkId: "security.audit.suppressions.active" }),

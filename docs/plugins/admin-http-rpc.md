@@ -9,18 +9,11 @@ title: "Admin HTTP RPC plugin"
 
 The bundled `admin-http-rpc` plugin exposes an allowlisted set of Gateway control-plane methods over HTTP, for trusted host automation that cannot keep a Gateway WebSocket connection open.
 
-It ships with OpenClaw but is disabled by default; when disabled, the route is not registered. When enabled, it adds `POST /api/v1/admin/rpc` on the same listener as the Gateway (`http://<gateway-host>:<port>/api/v1/admin/rpc`).
+It is disabled by default. When enabled, it adds `POST /api/v1/admin/rpc` on the Gateway's listener (`http://<gateway-host>:<port>/api/v1/admin/rpc`). When disabled, the route returns `404`.
 
-Enable it only for private host tooling, tailnet automation, or a trusted internal ingress. Never expose this route directly to the public internet.
-
-## Before you enable it
-
-Admin HTTP RPC is a full operator control-plane surface: any caller that passes Gateway HTTP auth can invoke the allowlisted methods below. Enable it only when all of these are true:
-
-- The caller is trusted to operate the Gateway.
-- The caller cannot use the WebSocket RPC client.
-- The route is reachable only on loopback, a tailnet, or a private authenticated ingress.
-- You have reviewed the allowed methods and they match the automation you plan to run.
+<Warning>
+Treat this route as full operator access. Any caller that passes Gateway HTTP auth can use the methods below, within its credential's scopes. Keep it on loopback, a tailnet, or a private authenticated ingress, never on the public internet. Use separate Gateways when callers cross trust boundaries.
+</Warning>
 
 For OpenClaw clients and interactive tools that can keep a Gateway WebSocket connection open, use WebSocket RPC instead.
 
@@ -47,10 +40,7 @@ Enable the bundled plugin:
   </Tab>
 </Tabs>
 
-Enablement applies to a running Gateway automatically. If it is offline, start
-it to register the route. With the default hybrid reload mode, plugin config and
-load-path changes also apply automatically. After source or manifest edits, run
-`openclaw plugins reload admin-http-rpc`. See
+A running Gateway applies this automatically. See
 [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
 
 Disable it when you no longer need the HTTP surface:
@@ -82,30 +72,22 @@ A successful response has `ok: true`:
 }
 ```
 
-When the plugin is disabled, the route returns `404` because it is not registered.
-
 ## Authentication
 
-The plugin route uses Gateway HTTP auth.
+The route uses Gateway HTTP auth:
 
-Common authentication paths:
-
-- shared-secret auth (`gateway.auth.mode="token"` or `"password"`): `Authorization: Bearer <token-or-password>`
-- trusted identity-bearing HTTP auth (`gateway.auth.mode="trusted-proxy"`): route through the configured identity-aware proxy and let it inject the required identity headers
-- private-ingress open auth (`gateway.auth.mode="none"`): no auth header required
+| `gateway.auth.mode`   | Send                                        | Access                                                                                                      |
+| --------------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `token` or `password` | `Authorization: Bearer <token-or-password>` | Full operator access. `x-openclaw-scopes` is ignored                                                        |
+| `token` or `password` | `Authorization: Bearer <device-token>`      | That device token's scopes. Without `operator.admin`, pairing management covers only the device's own entry |
+| `trusted-proxy`       | The identity headers your proxy adds        | `x-openclaw-scopes` is honored when present                                                                 |
+| `none`                | Nothing                                     | **Unauthenticated.** Use only behind a private ingress you fully trust                                      |
 
 ## Security model
 
-Treat this plugin as a full Gateway operator surface.
+Requests use the same handlers and scope checks as WebSocket RPC. The manifest contract `contracts.gatewayMethodDispatch: ["authenticated-request"]` lets the route call Gateway methods. It is not a sandbox: trusted plugins run in the Gateway process.
 
-- Enabling the plugin intentionally offers access to the allowlisted admin RPC methods at `/api/v1/admin/rpc`.
-- The plugin declares the reserved `contracts.gatewayMethodDispatch: ["authenticated-request"]` manifest contract, which is what lets its Gateway-authenticated HTTP route dispatch control-plane methods in process. This is not a sandbox: the contract prevents accidental use of reserved SDK helpers, but trusted plugins still run in the Gateway process.
-- Shared-secret bearer auth (`token`/`password` modes) proves possession of the gateway operator secret; narrower `x-openclaw-scopes` headers are ignored on that path and normal full operator defaults are restored.
-- Trusted identity-bearing HTTP auth (`trusted-proxy` mode) honors `x-openclaw-scopes` when present.
-- `gateway.auth.mode="none"` means this route is unauthenticated if the plugin is enabled. Use that only behind a private ingress you fully trust.
-- Requests dispatch through the same Gateway method handlers and scope checks as WebSocket RPC, after the plugin route auth passes.
-- The route remains reachable during a prepared suspension lease. Bounded request validation and the local `commands.list` discovery response remain available. Of the methods dispatched into the Gateway, `gateway.suspend.prepare`, `gateway.suspend.status`, `gateway.suspend.resume`, and an exact targeted non-safe `gateway.restart.request` may run while admission is closed; safe, untargeted, and other allowlisted methods return the normal retryable Gateway `UNAVAILABLE` response.
-- Keep this route on loopback, tailnet, or a private trusted ingress. Do not expose it directly to the public internet. Use separate gateways when callers cross trust boundaries.
+While the Gateway is suspended, only `commands.list`, `gateway.suspend.prepare`, `gateway.suspend.status`, `gateway.suspend.resume`, and an exact targeted non-safe `gateway.restart.request` work. Other methods return a retryable `UNAVAILABLE`.
 
 ## Request
 
@@ -183,13 +165,11 @@ HTTP status follows the error code:
 - nodes: `node.list`, `node.describe`, `node.pair.list`, `node.pair.approve`, `node.pair.reject`, `node.pair.remove`, `node.rename`
 - diagnostics: `doctor.memory.status`, `update.status`
 
-Other Gateway methods are blocked until they are intentionally added.
+Other Gateway methods are blocked.
 
 ## WebSocket comparison
 
-The normal Gateway WebSocket RPC path remains the preferred control-plane API for OpenClaw clients. Use admin HTTP RPC only for host tooling that needs a request/response HTTP surface.
-
-Shared-token WebSocket clients without a trusted device identity cannot self-declare admin scopes during connect. Admin HTTP RPC deliberately follows the existing trusted HTTP operator model: when the plugin is enabled, shared-secret bearer auth is treated as full operator access for this admin surface.
+Use WebSocket RPC for OpenClaw clients and tools that can keep a connection open. A shared-token WebSocket client without a trusted device identity cannot claim admin scopes, but the same token over this route gets full operator access.
 
 ## Troubleshooting
 

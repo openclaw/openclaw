@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BOUNDED_CONTEXT_NOTICE } from "../../../../src/context-engine/transcript-byte-limit.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { historyBudget } from "./chat-host.test-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import {
@@ -15,10 +18,8 @@ import {
   renderedTranscript,
 } from "./chat-state.test-support.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
+import { cacheChatSessionSnapshot, readChatMessagesFromCache } from "./session-message-cache.ts";
 
-const historyBudget = { limit: 80, maxBytes: 256 * 1024, toolResultMaxChars: 2_000 };
-
-// Keep history ordering/count assertions independent of auxiliary post-run auth reads.
 function withAuthStatus(request: GatewayRequestHandler): GatewayRequestHandler {
   return (method, ...args) =>
     method === "models.authStatus"
@@ -68,11 +69,7 @@ describe("terminal reply recovery", () => {
     return () =>
       handlePageGatewayEvent(
         state,
-        {
-          type: "event",
-          event: "chat",
-          payload: { sessionKey: state.sessionKey, ...payload },
-        },
+        gatewayEventFrame("chat", { sessionKey: state.sessionKey, ...payload }),
         () => presented,
       );
   }
@@ -99,7 +96,59 @@ describe("terminal reply recovery", () => {
     return { prompt, persistedReply, request, state };
   }
 
+  it("hashes a delivered reply once without requesting recovery", () => {
+    const runId = "delivered-final";
+    const { state, request } = fixture(runId, "Finish", []);
+    const encode = vi.spyOn(TextEncoder.prototype, "encode");
+    event(state, { runId, state: "final", message: assistant("Done") })();
+    expect(encode.mock.calls.filter(([text]) => text === JSON.stringify("Done"))).toHaveLength(1);
+    expect(request).not.toHaveBeenCalled();
+    expect(renderedTranscript(state)).toEqual(
+      transcript(["user", "Finish"], ["assistant", "Done"]),
+    );
+  });
+
   it.each([
+    [
+      "media",
+      { role: "assistant", content: [{ type: "image", url: "data:image/png;base64,aW1hZ2U=" }] },
+    ],
+    ["silent text", assistant("NO_REPLY")],
+  ] as const)("does not recover a replayed %s final", (_kind, message) => {
+    const runId = "replayed-final";
+    const { state, request } = fixture(runId, "Finish", []);
+    const finish = event(state, { runId, state: "final", message });
+    finish();
+    finish();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "checks notice-only reply recovery with persisted ID: %s",
+    async (persisted) => {
+      const runId = "notice-final";
+      const { request, state, persistedReply } = fixture(
+        runId,
+        "Finish",
+        assistant("Done").content,
+      );
+      const content = [
+        { type: "text", text: "Status", openclawStatusNotice: true },
+        { type: "thinking", thinking: "Pending" },
+      ];
+      const message = persisted ? reply(runId, content) : { role: "assistant", content };
+      event(state, { runId, state: "final", message })();
+      if (persisted) {
+        expect(request).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => expect(state.chatMessages).toContainEqual(persistedReply));
+        expect(request).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it.each([
+    ["whitespace", assistant("   "), true],
     ["omitted", undefined, true],
     ["null", null, true],
     ["retired while idle", retired("Saved reply"), false],
@@ -132,7 +181,7 @@ describe("terminal reply recovery", () => {
           {
             sessionKey: state.sessionKey,
             knownState: {},
-            ...historyBudget,
+            ...historyBudget(80),
           },
           { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
         ),
@@ -148,6 +197,166 @@ describe("terminal reply recovery", () => {
       request.mockClear();
       emitGatewayEvent(state, "chat", terminal);
       expect(request).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a late bounded notice separate without reloading an already delivered answer", () => {
+    const runId = "streamed-turn";
+    const { state, request } = fixture(runId, "Finish", []);
+    event(state, { runId, state: "final", message: assistant("Done") })();
+    const notice = { type: "text", text: BOUNDED_CONTEXT_NOTICE, openclawStatusNotice: true };
+    event(state, { runId, state: "final", message: { role: "assistant", content: [notice] } })();
+    emitGatewayEvent(state, "agent", {
+      sessionKey: state.sessionKey,
+      runId,
+      seq: 2,
+      ts: Date.now(),
+      stream: "compaction",
+      data: { phase: "context_bounded", message: notice.text },
+    });
+    expect(state.guardianNotices).toMatchObject([
+      { runId, source: "webchat", message: notice.text },
+    ]);
+    expect(renderedTranscript(state)).toEqual(
+      transcript(["user", "Finish"], ["assistant", "Done"]),
+    );
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { presented: true, terminal: "error" },
+    { presented: false, terminal: "error" },
+    { presented: true, terminal: "aborted" },
+    { presented: false, terminal: "aborted" },
+  ])("keeps delivered notices through terminal replay: %o", ({ presented, terminal }) => {
+    const runId = "replayed-notice";
+    const { state } = fixture(runId, "Finish", []);
+    event(state, { runId, state: "final", message: assistant("Done") }, presented)();
+    const notice = { type: "text", text: BOUNDED_CONTEXT_NOTICE, openclawStatusNotice: true };
+    const finish = (timestamp: number) =>
+      event(
+        state,
+        { runId, state: "final", message: { role: "assistant", content: [notice], timestamp } },
+        presented,
+      )();
+    finish(1);
+    const delivered = state.guardianNotices?.[0];
+    expect(delivered).toMatchObject({ runId, source: "webchat", timestamp: 1 });
+    finish(2);
+    for (const webchatNotice of [false, true]) {
+      handlePageGatewayEvent(
+        state,
+        gatewayEventFrame("agent", {
+          sessionKey: state.sessionKey,
+          runId,
+          seq: webchatNotice ? 3 : 2,
+          ts: 3,
+          stream: "compaction",
+          data: { phase: "context_bounded", message: notice.text, webchatNotice },
+        }),
+        () => presented,
+      );
+    }
+    event(state, { runId, state: terminal, errorMessage: "Late terminal replay" }, presented)();
+    expect(state.guardianNotices).toHaveLength(1);
+    expect(state.guardianNotices?.[0]).toBe(delivered);
+    expect(state.pendingHistoryNotice ?? null).toBeNull();
+    expect(renderedTranscript(state)).toEqual(
+      transcript(["user", "Finish"], ["assistant", "Done"]),
+    );
+  });
+
+  it.each([false, true])(
+    "retains a background warning in its own cache (combined=%s)",
+    (combined) => {
+      const runId = "background-notice";
+      const cache = new Map();
+      const { state } = fixture("foreground-run", "Stay here", [], {
+        chatMessagesBySession: cache,
+      });
+      const target = { sessionKey: "agent:main:background" };
+      cacheChatSessionSnapshot(cache, state, target, {
+        messages: [],
+        pagination: { hasMore: false, completeSnapshot: true },
+        sessionId: "background-session",
+      });
+      const notice = { type: "text", text: BOUNDED_CONTEXT_NOTICE, openclawStatusNotice: true };
+      const frame = gatewayEventFrame("chat", {
+        ...target,
+        runId,
+        state: "final",
+        message: {
+          role: "assistant",
+          content: combined ? [...assistant("Background answer").content, notice] : [notice],
+        },
+      });
+      const finish = () => handlePageGatewayEvent(state, frame);
+      finish();
+      finish();
+      const cached = readChatMessagesFromCache(cache, state, target);
+      expect(cached).toHaveLength(1);
+      expect(JSON.stringify(cached)).toContain(BOUNDED_CONTEXT_NOTICE);
+      if (combined) {
+        expect(JSON.stringify(cached)).toContain("Background answer");
+      }
+      expect(state.guardianNotices ?? []).toHaveLength(0);
+      expect(renderedTranscript(state)).toEqual(transcript(["user", "Stay here"]));
+    },
+  );
+
+  it("leaves quoted notice text alone and ignores another session's warning", () => {
+    const runId = "quote-turn";
+    const { state } = fixture(runId, "Quote", []);
+    const message = assistant(BOUNDED_CONTEXT_NOTICE);
+    event(state, {
+      sessionKey: "agent:main:other",
+      runId: "other",
+      state: "final",
+      message: {
+        role: "assistant",
+        content: [{ ...message.content[0], openclawStatusNotice: true }],
+      },
+    })();
+    event(state, { runId, state: "final", message })();
+    expect(state.guardianNotices ?? []).toHaveLength(0);
+    expect(renderedTranscript(state)).toEqual(
+      transcript(["user", "Quote"], ["assistant", BOUNDED_CONTEXT_NOTICE]),
+    );
+  });
+
+  it.each(["late", "combined", "queued"])(
+    "keeps the answer and one bounded notice (%s)",
+    async (order) => {
+      const runId = "bounded-turn";
+      const answer = assistant("Done");
+      const { state, persistedReply } = fixture(runId, "Finish", answer.content);
+      const notice = { type: "text", text: BOUNDED_CONTEXT_NOTICE, openclawStatusNotice: true };
+      if (order === "late") {
+        event(state, { runId, state: "final" })();
+        await vi.waitFor(() => expect(state.chatMessages).toContainEqual(persistedReply));
+      }
+      if (order === "queued") {
+        event(state, { runId, state: "delta", replace: true, message: assistant(notice.text) })();
+      }
+      const finish = event(state, {
+        runId,
+        state: "final",
+        message: {
+          role: "assistant",
+          content: order === "combined" ? [notice, ...answer.content] : [notice],
+          text: order === "combined" ? notice.text + "\nDone" : notice.text,
+        },
+      });
+      finish();
+      if (order === "queued") {
+        await vi.waitFor(() => expect(state.chatMessages).toContainEqual(persistedReply));
+      }
+      finish();
+      expect(state.guardianNotices).toMatchObject([{ runId, message: notice.text }]);
+      expect(renderedTranscript(state)).toEqual(
+        transcript(["user", "Finish"], ["assistant", "Done"]),
+      );
+      expect(state.chatRunId).toBeNull();
     },
   );
 
@@ -177,7 +386,7 @@ describe("terminal reply recovery", () => {
       fail();
       await vi.advanceTimersByTimeAsync(0);
       expect(request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
-      expect(state.chatRunError).toMatchObject({ runId, summary: "Error: Storage is unavailable" });
+      expect(state.chatRunError).toMatchObject({ runId, summary: "Storage is unavailable" });
       fail();
       await vi.advanceTimersByTimeAsync(5_000);
       expect(request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);

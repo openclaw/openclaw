@@ -12,31 +12,36 @@ import { withTimeout } from "openclaw/plugin-sdk/security-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { createIrcIngressMonitor } from "./irc-ingress.js";
+import { ircPlugin } from "./channel.js";
 import { onIrcTestLine, startIrcTestServer } from "./irc-server.test-support.js";
 import { monitorIrcProvider } from "./monitor.js";
-import { setIrcRuntime } from "./runtime.js";
+import { getIrcRuntime, setIrcRuntime } from "./runtime.js";
 import type { CoreConfig } from "./types.js";
 
-type IrcIngressQueue = NonNullable<Parameters<typeof createIrcIngressMonitor>[0]["queue"]>;
-type IrcIngressPayload = Parameters<IrcIngressQueue["enqueue"]>[1];
+type IrcIngressQueue = ReturnType<typeof createChannelIngressQueueForTests>;
 
 type IrcResources = {
   server: <T extends { close(): Promise<void> }>(pending: Promise<T>) => Promise<T>;
   monitor: typeof monitorIrcProvider;
+  queue: (accountId: string) => IrcIngressQueue;
 };
 
 async function withIngressQueue<T>(
-  fn: (queue: IrcIngressQueue, stateDir: string, resources: IrcResources) => Promise<T>,
+  fn: (queue: IrcIngressQueue, resources: IrcResources) => Promise<T>,
   accountId = "default",
 ): Promise<T> {
   const created = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-irc-monitor-"));
   const stateDir = await fs.realpath(created);
-  const queue = createChannelIngressQueueForTests<IrcIngressPayload>({
-    channelId: "irc",
-    accountId,
-    stateDir,
-  });
+  const queues = new Map<string, IrcIngressQueue>();
+  const openQueue = (id: string) => {
+    let queue = queues.get(id);
+    if (!queue) {
+      queue = createChannelIngressQueueForTests({ channelId: "irc", accountId: id, stateDir });
+      queues.set(id, queue);
+    }
+    return queue;
+  };
+  const queue = openQueue(accountId);
   const complete = queue.complete.bind(queue);
   const cleanup: Array<() => Promise<void>> = [];
   const track = async <R>(pending: Promise<R>, dispose: (value: R) => Promise<void>) => {
@@ -45,9 +50,15 @@ async function withIngressQueue<T>(
     return value;
   };
   try {
-    return await fn(queue, stateDir, {
+    return await fn(queue, {
       server: (pending) => track(pending, (server) => server.close()),
-      monitor: (options) => track(monitorIrcProvider(options), (monitor) => monitor.stop()),
+      monitor: (options) => {
+        vi.mocked(getIrcRuntime().state.openChannelIngressQueue).mockImplementation(
+          ({ accountId: id = "default" } = {}) => openQueue(id),
+        );
+        return track(monitorIrcProvider(options), (monitor) => monitor.stop());
+      },
+      queue: openQueue,
     });
   } finally {
     for (const dispose of cleanup.toReversed()) {
@@ -63,7 +74,6 @@ async function withIngressQueue<T>(
 function observeIngressCompletion(queue: IrcIngressQueue): Promise<string> {
   const completed = createDeferred<string>();
   const complete = queue.complete.bind(queue);
-  // An empty pending list also hides active claims; observe the real terminal write.
   queue.complete = async (idOrClaim, ...args) => {
     const result = await complete(idOrClaim, ...args);
     if (result) {
@@ -198,7 +208,6 @@ function installMonitorRuntime(debug = vi.fn(), verbose = false) {
   });
   vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher).mockImplementation(
     async ({ replyOptions }) => {
-      // Let the real ingress lifecycle complete the claim at reply-lane adoption.
       await replyOptions?.turnAdoptionLifecycle?.onAdopted();
       return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
     },
@@ -231,7 +240,7 @@ function installPairingMonitorRuntime(
 
 describe("IRC automatic reply outcomes", () => {
   it("reports sanitized-empty replies without recording outbound delivery", async ({ signal }) => {
-    await withIngressQueue(async (ingressQueue, _stateDir, resources) => {
+    await withIngressQueue(async (ingressQueue, resources) => {
       const completed = observeIngressCompletion(ingressQueue);
       const core = createPluginRuntimeMock();
       vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher).mockImplementation(
@@ -251,7 +260,6 @@ describe("IRC automatic reply outcomes", () => {
 
       await resources.monitor({
         config: monitorConfig(server.port, "bot", { dmPolicy: "open", allowFrom: ["*"] }),
-        ingressQueue,
         runtime,
         statusSink,
       });
@@ -291,10 +299,8 @@ describe("IRC configured-unavailable credential connection boundaries", () => {
     } as unknown as CoreConfig;
 
     try {
-      await withIngressQueue(async (ingressQueue, _stateDir, resources) => {
-        await expect(resources.monitor({ config, ingressQueue })).rejects.toThrow(
-          /configured but unavailable/i,
-        );
+      await withIngressQueue(async (_queue, resources) => {
+        await expect(resources.monitor({ config })).rejects.toThrow(/configured but unavailable/i);
       });
       expect(connectSpy).not.toHaveBeenCalled();
     } finally {
@@ -309,12 +315,8 @@ describe("irc monitor reconnect", () => {
   }) => {
     const core = installMonitorRuntime();
     const dispatch = vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher);
-    await withIngressQueue(async (alphaQueue, stateDir, resources) => {
-      const betaQueue = createChannelIngressQueueForTests<IrcIngressPayload>({
-        channelId: "irc",
-        accountId: "beta",
-        stateDir,
-      });
+    await withIngressQueue(async (alphaQueue, resources) => {
+      const betaQueue = resources.queue("beta");
       const sockets = new Map<string, net.Socket>();
       let connections = 0;
       const server = await resources.server(
@@ -352,11 +354,10 @@ describe("irc monitor reconnect", () => {
         await releaseAdmission.promise;
         return result;
       };
-      const start = (accountId: string, ingressQueue: IrcIngressQueue) =>
-        resources.monitor({ accountId, config, ingressQueue });
+      const start = (accountId: string) => resources.monitor({ accountId, config });
       try {
-        const alpha = await start("alpha", alphaQueue);
-        await start("beta", betaQueue);
+        const alpha = await start("alpha");
+        await start("beta");
         const betaSocket = sockets.get("qa-beta");
         expect(betaSocket).toBeDefined();
         sockets.get("qa-alpha")?.write(":alice!ident@example.org PRIVMSG #alpha :recover me\r\n");
@@ -377,7 +378,7 @@ describe("irc monitor reconnect", () => {
         const pending = await alphaQueue.listPending({ limit: "all" });
         expect(pending).toHaveLength(1);
         const recovered = observeIngressCompletion(alphaQueue);
-        await start("alpha", alphaQueue);
+        await start("alpha");
         expect(await withinTest(recovered, signal)).toBe(pending[0]?.id);
         expect(dispatch.mock.calls.map(([{ ctx }]) => ctx.AccountId)).toEqual(["beta", "alpha"]);
         expect(dispatch.mock.calls[1]?.[0].ctx).toMatchObject({
@@ -414,13 +415,11 @@ describe("irc monitor reconnect", () => {
   ])(
     "reports disconnected status and recovers after $failure",
     async ({ loginError, error, silent }, { signal }) => {
-      vi.useFakeTimers({
-        toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
-      });
+      vi.useFakeTimers();
       onTestFinished(() => {
         vi.useRealTimers();
       });
-      await withIngressQueue(async (ingressQueue, _stateDir, resources) => {
+      await withIngressQueue(async (_queue, resources) => {
         installMonitorRuntime();
         const disconnected = createDeferred<void>();
         const failedReconnect = createDeferred<void>();
@@ -445,7 +444,7 @@ describe("irc monitor reconnect", () => {
         const server = await resources.server(startMonitorServer({ failSecond: true, loginError }));
         const config = monitorConfig(server.port, "bot", { channels: ["#openclaw"] });
 
-        const monitor = await resources.monitor({ config, ingressQueue, statusSink });
+        const monitor = await resources.monitor({ config, statusSink });
         await withinTest(server.joined, signal);
         if (silent) {
           await vi.advanceTimersByTimeAsync(240_000);
@@ -483,7 +482,7 @@ describe("irc monitor reconnect", () => {
   );
 
   it("does not send a delayed private reply through the reconnected client", async () => {
-    await withIngressQueue(async (ingressQueue, _stateDir, resources) => {
+    await withIngressQueue(async (ingressQueue, resources) => {
       const pairingStarted = createDeferred<void>();
       const pairingResult = createDeferred<{ code: string; created: boolean }>();
       const completed = observeIngressCompletion(ingressQueue);
@@ -499,7 +498,6 @@ describe("irc monitor reconnect", () => {
       try {
         const monitor = await resources.monitor({
           config: monitorConfig(server.port, "receipt-bot", { dmPolicy: "pairing" }),
-          ingressQueue,
           statusSink,
         });
         server.sendInbound();
@@ -514,8 +512,6 @@ describe("irc monitor reconnect", () => {
         expect(completedId).toBe(enqueueSpy.mock.calls[0]?.[0]);
         expect(await ingressQueue.listPending({ limit: "all" })).toEqual([]);
         expect(await ingressQueue.listClaims()).toEqual([]);
-        // Let the delayed send finish before shutdown can suppress it.
-        // Peer-observed QUIT follows any reply bytes queued on the replacement socket.
         await monitor.stop();
         await withTimeout(server.replacementQuitReceived, 3000, "replacement IRC QUIT");
         expect(
@@ -534,8 +530,39 @@ describe("irc monitor reconnect", () => {
 });
 
 describe("irc monitor inbound target", () => {
+  it.for(["allowlist", "open"] as const)(
+    "honors an empty channel sender list over wildcard and account senders with %s group policy",
+    async (groupPolicy, { signal }) => {
+      await withIngressQueue(async (ingressQueue, resources) => {
+        const core = installMonitorRuntime();
+        const dispatch = vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher);
+        const server = await resources.server(startMonitorServer());
+        await resources.monitor({
+          config: monitorConfig(server.port, "bot", {
+            groupPolicy,
+            groupAllowFrom: ["*"],
+            groups: {
+              "*": { allowFrom: ["*"], requireMention: false },
+              "#ops": { allowFrom: [], requireMention: false },
+            },
+          }),
+        });
+
+        const denied = observeIngressCompletion(ingressQueue);
+        server.sendInbound("#ops");
+        await withinTest(denied, signal);
+        expect(dispatch).not.toHaveBeenCalled();
+
+        const allowed = observeIngressCompletion(ingressQueue);
+        server.sendInbound("#other");
+        await withinTest(allowed, signal);
+        expect(dispatch).toHaveBeenCalledOnce();
+      });
+    },
+  );
+
   it("maps a channel with a colonless body through the monitor boundary", async () => {
-    await withIngressQueue(async (ingressQueue, _stateDir, resources) => {
+    await withIngressQueue(async (ingressQueue, resources) => {
       const debug = vi.fn();
       const core = installMonitorRuntime(debug, true);
       const dispatch = vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher);
@@ -545,7 +572,6 @@ describe("irc monitor inbound target", () => {
 
       await resources.monitor({
         config: monitorConfig(server.port, "bot", openInboundConfig),
-        ingressQueue,
       });
       server.sendNotice("#openclaw", noticeText);
       server.sendInbound("#openclaw", true);
@@ -566,6 +592,50 @@ describe("irc monitor inbound target", () => {
       const diagnostics = JSON.stringify(debug.mock.calls);
       expect(diagnostics).not.toContain("hello");
       expect(diagnostics).not.toContain(noticeText);
+    });
+  });
+
+  it("applies per-sender tool limits to turns that arrive through the monitor", async ({
+    signal,
+  }) => {
+    await withIngressQueue(async (ingressQueue, resources) => {
+      const core = installMonitorRuntime();
+      const dispatch = vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher);
+      const server = await resources.server(startMonitorServer());
+      const config = monitorConfig(server.port, "bot", {
+        ...openInboundConfig,
+        groups: {
+          "#openclaw": {
+            requireMention: false,
+            tools: { deny: ["browser"] },
+            toolsBySender: {
+              "*": { deny: ["canary__*"] },
+              "id:owner!ident@example.org": { deny: ["gateway"] },
+            },
+          },
+        },
+      });
+      await resources.monitor({ config });
+
+      const policies: Record<string, unknown> = {};
+      for (const nick of ["member", "owner"]) {
+        const completed = observeIngressCompletion(ingressQueue);
+        server.sendInbound("#openclaw", false, nick);
+        await withinTest(completed, signal);
+        const ctx = dispatch.mock.calls.at(-1)?.[0].ctx;
+        expect(ctx).toMatchObject({ SenderName: nick, SenderId: `${nick}!ident@example.org` });
+        policies[nick] = ircPlugin.groups?.resolveToolPolicy?.({
+          cfg: config as never,
+          groupId: ctx?.GroupSubject,
+          senderId: ctx?.SenderId,
+          senderName: ctx?.SenderName,
+        });
+      }
+
+      expect(policies).toEqual({
+        member: { deny: ["canary__*"] },
+        owner: { deny: ["gateway"] },
+      });
     });
   });
 
@@ -591,7 +661,7 @@ describe("irc monitor inbound target", () => {
       },
     ],
   ] as const)("%s", async (_title, { eventId, rawLine, laneKey, nick, completionLabel }) => {
-    await withIngressQueue(async (ingressQueue, _stateDir, resources) => {
+    await withIngressQueue(async (ingressQueue, resources) => {
       const core = installMonitorRuntime();
       const receivedAt = Date.now();
       await ingressQueue.enqueue(
@@ -611,7 +681,6 @@ describe("irc monitor inbound target", () => {
 
       await resources.monitor({
         config: monitorConfig(server.port, nick, openInboundConfig),
-        ingressQueue,
       });
       expect(await withTimeout(completed, 3000, completionLabel)).toBe(eventId);
       expect(await ingressQueue.listPending({ limit: "all" })).toEqual([]);
@@ -621,7 +690,7 @@ describe("irc monitor inbound target", () => {
   });
 
   it("does not record receipt-time self echoes as inbound activity", async () => {
-    await withIngressQueue(async (ingressQueue, _stateDir, resources) => {
+    await withIngressQueue(async (ingressQueue, resources) => {
       const core = installMonitorRuntime();
       const server = await resources.server(startMonitorServer());
       const enqueueSpy = vi.spyOn(ingressQueue, "enqueue");
@@ -629,7 +698,6 @@ describe("irc monitor inbound target", () => {
       try {
         const monitor = await resources.monitor({
           config: monitorConfig(server.port, "bot", openInboundConfig),
-          ingressQueue,
         });
         server.sendInbound("#openclaw", false, "bot");
         const completedId = await withTimeout(completed, 3000, "receipt-time self echo completion");

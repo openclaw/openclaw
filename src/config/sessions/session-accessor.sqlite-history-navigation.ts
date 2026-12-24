@@ -1,16 +1,12 @@
 import { toUSVString } from "node:util";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql, type Expression, type RawBuilder, type SqlBool } from "kysely";
 import {
   jsonNativeFieldsValid,
-  jsonObjectFieldsForScan,
   jsonObjectStringEntries,
-  jsonScannedValue,
 } from "../../infra/database-engine/json-values.js";
 import { engineStringPosition } from "../../infra/database-engine/scalar.js";
 import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
-import { scanJsonObjectFields } from "../../state/json-predicate-fields.js";
 import type {
   UnindexedActiveTranscriptNavigation,
   UnindexedTranscriptNavigation,
@@ -19,68 +15,33 @@ import {
   getActiveTranscriptKysely,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
+import {
+  projectTranscriptNavigationForReadSql,
+  readTranscriptNavigation,
+} from "./session-transcript-navigation.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { transcriptEventNavigationSql, transcriptPredicateSql } from "./transcript-payload.js";
 
-const navigationFields = {
-  type: true,
-  id: true,
-  parentId: true,
-  targetId: true,
-  appendParentId: true,
-  appendMode: true,
-  firstKeptEntryId: true,
-  customType: true,
-  display: true,
-} as const;
-
-function parseNavigation(eventJson: string): Record<string, unknown> | undefined {
-  const selected = Object.keys(navigationFields);
-  const fields = scanJsonObjectFields(eventJson, selected);
-  if (!fields.valid || fields.maximumDepth > 1000 || !eventJson.trimStart().startsWith("{")) {
-    const parsed: unknown = JSON.parse(eventJson);
-    if (!isRecord(parsed)) {
-      return undefined;
-    }
-    // Invalid and SQLite-overdepth rows retain the original JSON.parse fallback.
-    return Object.fromEntries(selected.map((key) => [key, parsed[key]]));
-  }
-  const navigation: Record<string, unknown> = {};
-  for (const key of selected) {
-    const token = fields.last.get(key);
-    // Native projection decoded scalar strings, while nested values stayed JSON.
-    const value: unknown =
-      token?.kind === "string"
-        ? jsonScannedValue(token)
-        : token
-          ? JSON.parse(token.text)
-          : undefined;
-    navigation[key] = value;
-  }
-  return navigation;
-}
+const NAVIGATION_READ_BATCH_SIZE = 128;
 
 function navigationCandidatesSql(
   database: EngineConnection,
   identitySeq: Expression<number | null>,
   event: Expression<string>,
   navigationValid: Expression<number>,
-  eventIds: readonly string[],
+  eventIds: readonly string[] | undefined,
 ): RawBuilder<SqlBool> {
   const member =
     /* kysely-allow-raw: fixed member alias in the candidate enumeration below. */ sql.ref<string>(
       "member.value",
     );
   const match =
-    eventIds.length > 32
+    eventIds === undefined || eventIds.length > 32
       ? /* kysely-allow-raw: keep the member guard; callers filter large sets without a quadratic scan. */ sql<SqlBool>`true`
       : /* kysely-allow-raw: bound substrings only narrow candidates before exact JavaScript matching. */ sql<SqlBool>`(${sql.join(
           eventIds.map((id) => sql`${engineStringPosition(database, member, sql.val(id))} > 0`),
           sql` OR `,
         )})`;
-  // Admit any duplicate root member; JavaScript applies last-key and full trim semantics.
-  // Invalid and SQLite-overdepth rows still reach the existing JSON.parse fallback.
-  // Fence JSON behind the anti-join so indexed payloads are never parsed just to reject them.
   return /* kysely-allow-raw: decoded members only narrow unindexed candidates; JavaScript owns exact matching. */ sql<SqlBool>`CASE WHEN ${identitySeq} IS NOT NULL THEN false
     WHEN ${navigationValid} = 1 AND ${jsonNativeFieldsValid(database, event)} THEN EXISTS (
       SELECT 1 FROM ${jsonObjectStringEntries(database, event)} AS member
@@ -88,10 +49,12 @@ function navigationCandidatesSql(
     ) ELSE true END`;
 }
 
+export function canFilterTranscriptEventId(id: string): boolean {
+  return toUSVString(id) === id && !id.includes("\0");
+}
+
 function canFilterEventIds(eventIds: readonly string[] | undefined): eventIds is readonly string[] {
-  return (
-    eventIds !== undefined && eventIds.every((id) => toUSVString(id) === id && !id.includes("\0"))
-  );
+  return eventIds !== undefined && eventIds.every(canFilterTranscriptEventId);
 }
 
 function unindexedNavigationQuery(
@@ -109,39 +72,51 @@ function unindexedNavigationQuery(
     .select([
       "event.seq as event_seq",
       /* kysely-allow-raw: stored validity preserves the raw overdepth/invalid parser fallback. */
-      sql<string>`CASE WHEN event.navigation_valid = 1 THEN ${jsonObjectFieldsForScan(
-        projection.database.db,
-        event,
-        navigationFields,
-      )} ELSE ${event} END`.as("event_json"),
+      sql<string>`CASE WHEN event.navigation_valid = 1 THEN ${projectTranscriptNavigationForReadSql(projection.database.db, event)} ELSE ${event} END`.as(
+        "event_json",
+      ),
       /* kysely-allow-raw: preserve original event byte costs while reading navigation only. */
       sql<number>`${transcriptEventReadBytesSql("event")} + 1`.as("serialized_bytes"),
     ])
     .where("event.session_id", "=", projection.resolved.sessionId)
     .where("identity.seq", "is", null)
-    .$if(canFilterEventIds(eventIds), (filtered) =>
+    .$if(eventIds !== undefined, (filtered) =>
       filtered.where((eb) =>
         navigationCandidatesSql(
           projection.database.db,
           eb.ref("identity.seq"),
           event,
           eb.ref("event.navigation_valid"),
-          eventIds!,
+          canFilterEventIds(eventIds) ? eventIds : undefined,
         ),
       ),
     );
 }
 
-function* navigationRows<Row extends { event_json: string }>(rows: Iterable<Row>) {
-  for (const { event_json, ...row } of rows) {
-    const event = parseNavigation(event_json);
-    if (event) {
-      yield { ...row, event };
+function* navigationRows<Row extends { event_json: string }>(
+  readPage: (after: number | undefined) => Iterable<Row>,
+  position: (row: Row) => number,
+) {
+  // PostgreSQL buffers each query. Batch within the caller's admitted snapshot,
+  // advancing past database rows even when the navigation parser skips them.
+  let after: number | undefined;
+  for (;;) {
+    let count = 0;
+    for (const row of readPage(after)) {
+      after = position(row);
+      count++;
+      const { event_json, ...metadata } = row;
+      const event = readTranscriptNavigation(event_json);
+      if (event) {
+        yield { ...metadata, event };
+      }
+    }
+    if (count < NAVIGATION_READ_BATCH_SIZE) {
+      return;
     }
   }
 }
 
-/** Exact legacy handoffs retained raw rows without creating identity ownership. */
 export function* iterateUnindexedTranscriptNavigation(
   projection: CurrentTranscriptProjection,
   options: {
@@ -157,14 +132,25 @@ export function* iterateUnindexedTranscriptNavigation(
   const query = unindexedNavigationQuery(projection, options.eventIds)
     .$if(options.controlsOnly === true, (filtered) =>
       filtered.where((eb) =>
-        eb.or([
-          eb(transcriptPredicateSql(projection.database.db, "navigation_valid", "event"), "=", 0),
-          eb(
-            transcriptPredicateSql(projection.database.db, "navigation_last_type", "event"),
-            "in",
-            ["reset", "compaction", "custom_message"],
-          ),
-        ]),
+        eb
+          .case()
+          .when("identity.seq", "is not", null)
+          .then(false)
+          .else(
+            eb.or([
+              eb(
+                transcriptPredicateSql(projection.database.db, "navigation_valid", "event"),
+                "=",
+                0,
+              ),
+              eb(
+                transcriptPredicateSql(projection.database.db, "navigation_last_type", "event"),
+                "in",
+                ["reset", "compaction", "custom_message"],
+              ),
+            ]),
+          )
+          .end(),
       ),
     )
     .where("event.seq", "<=", options.maxRawSeq ?? projection.state.indexedSeq)
@@ -172,7 +158,16 @@ export function* iterateUnindexedTranscriptNavigation(
       filtered.where("event.seq", ">", options.afterRawSeq!),
     )
     .orderBy("event.seq", "asc");
-  yield* navigationRows(iterateSqliteQuerySync(projection.database.db, query));
+  yield* navigationRows(
+    (after) =>
+      iterateSqliteQuerySync(
+        projection.database.db,
+        query
+          .$if(after !== undefined, (page) => page.where("event.seq", ">", after!))
+          .limit(NAVIGATION_READ_BATCH_SIZE),
+      ),
+    (row) => row.event_seq,
+  );
 }
 
 export function* iterateUnindexedActiveTranscriptNavigation(
@@ -199,10 +194,20 @@ export function* iterateUnindexedActiveTranscriptNavigation(
       filtered.where("active.active_position", "<", options.beforeActivePosition!),
     )
     .orderBy("active.active_position", options.first ? "asc" : "desc");
-  yield* navigationRows(iterateSqliteQuerySync(projection.database.db, query));
+  yield* navigationRows(
+    (after) =>
+      iterateSqliteQuerySync(
+        projection.database.db,
+        query
+          .$if(after !== undefined, (page) =>
+            page.where("active.active_position", options.first ? ">" : "<", after!),
+          )
+          .limit(NAVIGATION_READ_BATCH_SIZE),
+      ),
+    (row) => row.active_position,
+  );
 }
 
-/** Resolve display navigation without assigning identity or idempotency ownership. */
 export function findUnindexedActiveTranscriptEntry(
   projection: CurrentTranscriptProjection,
   eventId: string,

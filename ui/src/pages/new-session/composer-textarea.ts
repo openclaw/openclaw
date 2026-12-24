@@ -1,5 +1,10 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { buildFallbackSlashCommands, replaceSlashCommands } from "../../lib/chat/commands.ts";
 import type { HumanMentionInput } from "../../lib/chat/human-mentions.ts";
+import {
+  invalidateSessionSlashCommands,
+  refreshSlashCommands,
+} from "../../lib/chat/slash-command-catalog.ts";
 import {
   disconnectTextareaOverflowObserver,
   observeTextareaOverflow,
@@ -14,15 +19,16 @@ import { createDirectDictationTextarea } from "../chat/composer-direct-dictation
 
 export type NewSessionComposerTextarea = ReturnType<typeof createNewSessionComposerTextarea>;
 
-/** Caret and menu mutations stay synchronous for dictation and keyboard handlers. */
+type SkillCommandScope = { agentId: string; draftOwnerKey: string; commandProjectId?: string };
+
 export function createNewSessionComposerTextarea() {
   let textarea: HTMLTextAreaElement | null = null;
   let skillCommandClient: GatewayBrowserClient | null = null;
   let skillCommandAgentId = "";
   let skillCommandDraftOwnerKey = "";
+  let skillCommandProjectId = "";
   const control = {
     ...createDirectDictationTextarea(() => textarea),
-    // An opening gets one cast; typing and async picker updates never reroll it.
     critterVisit: Math.random(),
     skillMenu: createSkillMenu(),
     slashMenu: createSlashMenu(),
@@ -46,39 +52,56 @@ export function createNewSessionComposerTextarea() {
       }
     },
     syncDraft(message: string) {
-      // Programmatic restores need a measurement after the controlled value commits.
       if (textarea?.isConnected && textarea.value !== message) {
         scheduleTextareaHeightAdjustment(textarea);
       }
     },
     getTextarea: () => textarea,
-    syncSkillCommandOwner(
-      client: GatewayBrowserClient | null,
-      agentId: string,
-      draftOwnerKey: string,
-    ) {
-      const normalizedAgentId = agentId.trim();
-      if (control.ownsSkillCommands(client, normalizedAgentId, draftOwnerKey)) {
+    syncSkillCommandOwner(client: GatewayBrowserClient | null, scope: SkillCommandScope) {
+      if (control.ownsSkillCommands(client, scope)) {
         return;
       }
-      // Route, agent, or Gateway replacement retires prior async menu results.
+      if (
+        client &&
+        (skillCommandClient !== client ||
+          skillCommandAgentId !== scope.agentId.trim() ||
+          skillCommandDraftOwnerKey !== scope.draftOwnerKey)
+      ) {
+        invalidateSessionSlashCommands(client, { agentId: scope.agentId.trim() || undefined });
+      }
       skillCommandClient = client;
-      skillCommandAgentId = normalizedAgentId;
-      skillCommandDraftOwnerKey = draftOwnerKey;
+      skillCommandAgentId = scope.agentId.trim();
+      skillCommandDraftOwnerKey = scope.draftOwnerKey;
+      skillCommandProjectId = scope.commandProjectId?.trim() ?? "";
+      if (client) {
+        replaceSlashCommands(buildFallbackSlashCommands());
+      }
       control.emojiMenu.close();
       control.skillMenu.reset();
+      control.slashMenu.dispose();
       control.slashMenu.reset();
     },
-    ownsSkillCommands(
-      client: GatewayBrowserClient | null,
-      agentId: string,
-      draftOwnerKey: string,
-    ): boolean {
+    ownsSkillCommands(client: GatewayBrowserClient | null, scope: SkillCommandScope): boolean {
       return (
         skillCommandClient === client &&
-        skillCommandAgentId === agentId.trim() &&
-        skillCommandDraftOwnerKey === draftOwnerKey
+        skillCommandAgentId === scope.agentId.trim() &&
+        skillCommandDraftOwnerKey === scope.draftOwnerKey &&
+        skillCommandProjectId === (scope.commandProjectId?.trim() ?? "")
       );
+    },
+    refreshSkillCommands(client: GatewayBrowserClient) {
+      const scope = {
+        agentId: skillCommandAgentId,
+        draftOwnerKey: skillCommandDraftOwnerKey,
+        commandProjectId: skillCommandProjectId,
+      };
+      return refreshSlashCommands({
+        client,
+        agentId: scope.agentId,
+        projectId: scope.commandProjectId,
+        sessionSkillScope: scope.draftOwnerKey,
+        shouldApply: () => control.ownsSkillCommands(client, scope),
+      });
     },
     disconnect() {
       control.skillMenu.dispose();
@@ -89,6 +112,7 @@ export function createNewSessionComposerTextarea() {
       skillCommandClient = null;
       skillCommandAgentId = "";
       skillCommandDraftOwnerKey = "";
+      skillCommandProjectId = "";
       control.capabilityMenuOpen = false;
       control.capabilityMenuView = "root";
       control.ref();

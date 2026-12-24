@@ -1,13 +1,18 @@
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { installSessionToolResultGuard } from "../../agents/session-tool-result-guard.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
+  appendSessionTranscriptReport,
   appendTranscriptMessage,
+  loadSessionEntry,
+  readActiveTranscriptEntryAnchor,
   replaceSessionEntry,
+  type SessionTranscriptRuntimeScope,
 } from "../../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { amendSessionFailureNotice } from "../../config/sessions/session-run-failure-notice.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import * as nestedActivity from "../../sessions/nested-tool-activity.js";
 import { recordGatewaySessionRunFailure } from "../../sessions/session-run-error.js";
@@ -20,6 +25,7 @@ import { resolveCurrentUserProfileDisplay } from "../current-user-profile-displa
 import { readChatHistoryMessageId } from "../session-history-tail.js";
 import * as anchorReader from "../session-transcript-readers.js";
 import { readSessionMessagesAsync } from "../session-transcript-readers.js";
+import { readChatHistoryPage } from "./chat-history-pages.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -76,12 +82,17 @@ type PageOptions = Partial<
 async function withTranscript(
   messages: Array<[id: string, message: Record<string, unknown>]>,
   use: (fixture: {
+    scope: SessionTranscriptRuntimeScope;
     append: (id: string, message: Record<string, unknown>) => Promise<unknown>;
     read: (options?: PageOptions) => ReturnType<typeof readChatHistoryPageKernel>;
+    readPage: () => ReturnType<typeof readChatHistoryPage>;
     raw: () => ReturnType<typeof readSessionMessagesAsync>;
     fail: (runId: string) => Promise<void>;
   }) => Promise<void>,
-  entryOptions: Pick<InternalSessionEntry, "sessionStartedAt" | "lifecycleRunId"> = {},
+  entryOptions: Pick<
+    InternalSessionEntry,
+    "sessionStartedAt" | "lifecycleRunId" | "lastRunId" | "status"
+  > = {},
 ) {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     await captureRuntimeConfigAsyncReader()();
@@ -106,27 +117,31 @@ async function withTranscript(
         message,
       })),
     ]);
+    const pageParams = (options: PageOptions = {}) => ({
+      entry,
+      provider: "openai",
+      sessionId: scope.sessionId,
+      storePath: scope.storePath,
+      sessionAgentId: scope.agentId,
+      canonicalKey: scope.sessionKey,
+      max: 1,
+      maxHistoryBytes: 100_000,
+      effectiveMaxChars: 10_000,
+      ignoreCliSessionImports: true,
+      offset: undefined,
+      messageId: undefined,
+      ...options,
+    });
     await use({
+      scope,
       append: (id, message) => appendTranscriptMessage(scope, { eventId: id, message }),
       read: (options = {}) =>
-        readChatHistoryPageKernel(
-          {
-            entry,
-            provider: "openai",
-            sessionId: scope.sessionId,
-            storePath: scope.storePath,
-            sessionAgentId: scope.agentId,
-            canonicalKey: scope.sessionKey,
-            max: 1,
-            maxHistoryBytes: 100_000,
-            effectiveMaxChars: 10_000,
-            ignoreCliSessionImports: true,
-            offset: undefined,
-            messageId: undefined,
-            ...options,
-          },
-          { readers: anchorReader, resolveCurrentUserProfileDisplay },
-        ),
+        readChatHistoryPageKernel(pageParams(options), {
+          readers: anchorReader,
+          resolveCurrentUserProfileDisplay,
+        }),
+      readPage: () =>
+        readChatHistoryPage({ ...pageParams({ max: 20 }), entry: loadSessionEntry(scope) }),
       raw: () => readSessionMessagesAsync(scope, { mode: "full", reason: "recovery immutability" }),
       fail: async (runId) => {
         entry.lifecycleRunId = undefined;
@@ -136,7 +151,15 @@ async function withTranscript(
         await recordGatewaySessionRunFailure({
           target: scope,
           runId,
-          error: "All model attempts failed",
+          error: "429 rate limit exceeded for private-provider-request",
+          notice: "⚠️ The AI service needs a short break. Please try again in a few minutes.",
+          errorObservation: {
+            provider: "openai",
+            model: "test-model",
+            failoverReason: "rate_limit",
+            rateLimitResetAt: 1_800_000_000_000,
+            providerErrorMessagePreview: "private-provider-request",
+          },
         });
       },
     });
@@ -144,6 +167,128 @@ async function withTranscript(
 }
 
 describe("historical page recovery context", () => {
+  it.each([
+    ["server_error", "retry"],
+    ["model_not_found", "choose_model"],
+  ])(
+    "keeps the projected %s recovery after a persisted notice rewrite",
+    async (reason, recovery) => {
+      const runId = "plugin-failure";
+      const partial = {
+        role: "assistant",
+        content: [{ type: "text", text: "Useful partial output" }],
+      };
+      const privateDiagnostic = "Fixture upstream diagnostic: not public.";
+      const oldText = "The model provider could not complete this request.";
+      const title = "Please try this request again later.";
+      const cause = { provider: "openai", failoverReason: reason };
+      await withTranscript(
+        [
+          ["input", user],
+          ["partial", partial],
+        ],
+        async ({ scope, readPage }) => {
+          await recordGatewaySessionRunFailure({
+            target: scope,
+            runId,
+            error: privateDiagnostic,
+            notice: oldText,
+            errorObservation: cause,
+          });
+          const input = readActiveTranscriptEntryAnchor({ ...scope, entryId: "input" });
+          assert(input);
+          await expect(
+            amendSessionFailureNotice(
+              input,
+              { runId, sessionId: scope.sessionId },
+              { runId, notice: title },
+              () => {},
+            ),
+          ).resolves.toBe(title);
+          expect(loadSessionEntry(scope)).toMatchObject({ status: "failed", lastRunError: title });
+          const { messages } = await readPage();
+          expect(messages).toMatchObject([
+            user,
+            partial,
+            {
+              role: "custom",
+              customType: "run-failed-before-reply",
+              content: title,
+              openclawRunError: {
+                runId,
+                summary: title,
+                summaryAsTitle: true,
+                cause,
+                presentation: { title, recoveries: [recovery] },
+              },
+            },
+          ]);
+          expect(JSON.stringify(messages)).not.toContain(privateDiagnostic);
+          expect(JSON.stringify(messages)).not.toContain(oldText);
+        },
+        { status: "failed", lastRunId: runId },
+      );
+    },
+  );
+
+  it.each([
+    ["legacy", "OpenClaw couldn't check your sign-in.", "MCP_AUTHORIZATION_UNAVAILABLE"],
+    ["legacy", "Another sign-in is still in progress.", "refresh_contention"],
+    ["current", "OpenClaw couldn't check your sign-in.", "MCP_AUTHORIZATION_UNAVAILABLE"],
+    ["current", "Another sign-in is still in progress.", "refresh_contention"],
+  ])("projects %s temporary sign-in guidance for %s", async (mode, title, code) => {
+    const runId = "saved-auth-failure";
+    const description = "Wait a moment, then try again.";
+    const summary = title + " " + description;
+    const privateDiagnostic = "FIXTURE_PRIVATE";
+    await withTranscript([["question", user]], async ({ scope, readPage }) => {
+      if (mode === "legacy") {
+        await expect(
+          appendSessionTranscriptReport(scope, {
+            kind: "custom",
+            customTypes: ["run-failed-before-reply"],
+            selectReport: () => ({
+              customType: "run-failed-before-reply",
+              content: summary,
+              display: true,
+              excludeFromContext: true,
+              details: {
+                runId,
+                error: privateDiagnostic,
+                summaryAsTitle: true,
+                cause: { provider: "openai" },
+              },
+            }),
+          }),
+        ).resolves.toMatchObject({ ok: true });
+      } else {
+        await recordGatewaySessionRunFailure({
+          target: scope,
+          runId,
+          error: privateDiagnostic,
+          errorObservation: { provider: "openai", providerErrorCode: code, failoverReason: "auth" },
+        });
+      }
+      const { messages } = await readPage();
+      expect(messages).toMatchObject([
+        user,
+        {
+          role: "custom",
+          customType: "run-failed-before-reply",
+          content: summary,
+          openclawRunError: {
+            runId,
+            summary,
+            summaryAsTitle: true,
+            presentation: { title, description, recoveries: ["retry"] },
+          },
+        },
+      ]);
+      expect(readRunFailureNotice(messages[1])?.cause).toEqual({ provider: "openai" });
+      expect(JSON.stringify(messages)).not.toContain(privateDiagnostic);
+    });
+  });
+
   it("hides active attempt diagnostics on reload and publishes one persisted final notice", async () => {
     const partial = { ...failed, content: [{ type: "text", text: "Useful partial output" }] };
     await withTranscript(
@@ -156,21 +301,30 @@ describe("historical page recovery context", () => {
         const before = await raw();
         const active = await read({ max: 20, offset: 0 });
         expect(active.messages.map(readChatHistoryMessageId)).toEqual(["user", "partial"]);
-        expect(active.messages.some(readRunFailureNotice)).toBe(false);
+        expect(active.messages.some((message) => readRunFailureNotice(message))).toBe(false);
         expect(active.messages[1]).toMatchObject({ content: partial.content });
         expect(active.messages[1]).not.toHaveProperty("stopReason");
         await fail("recovered-run");
         await fail("recovered-run");
         const settled = await read({ max: 20, offset: 0 });
-        expect(settled.messages.map(readRunFailureNotice).filter(Boolean)).toEqual([
+        expect(
+          settled.messages.map((message) => readRunFailureNotice(message)).filter(Boolean),
+        ).toMatchObject([
           {
             runId: "recovered-run",
-            summary: "Your request couldn't be completed: All model attempts failed",
+            summary: "⚠️ The AI service needs a short break. Please try again in a few minutes.",
+            cause: {
+              provider: "openai",
+              model: "test-model",
+              failoverReason: "rate_limit",
+              rateLimitResetAt: 1_800_000_000_000,
+            },
           },
         ]);
         expect(settled.messages[1]).toMatchObject({ content: partial.content });
+        expect(JSON.stringify(settled.messages)).not.toContain("private-provider-request");
         const older = await read({ max: 2, offset: 1 });
-        expect(older.messages.some(readRunFailureNotice)).toBe(false);
+        expect(older.messages.some((message) => readRunFailureNotice(message))).toBe(false);
         expect(older.messages).toContainEqual(
           expect.objectContaining({ content: partial.content }),
         );
@@ -446,6 +600,40 @@ describe("historical page recovery context", () => {
           }
         }
         expect(await raw()).toEqual(original);
+      },
+    );
+  });
+
+  it("keeps activity when a large result puts delivery beyond the history budget", async () => {
+    await withTranscript(
+      [
+        ["reply", { ...answer, provider: "openclaw", model: "delivery-mirror" }],
+        ["large", toolResult("read", "read", "x".repeat(4096))],
+        ["call", { ...answer, stopReason: "toolUse", content: "Checking the notes." }],
+        ["end", { ...answer, content: "NO_REPLY" }],
+      ],
+      async ({ read }) => {
+        const page = await read({ offset: 1, maxHistoryBytes: 1024 });
+        expect(page.messages.map(readChatHistoryMessageId)).toEqual(["call"]);
+        expect(page.messages[0]).not.toHaveProperty("__openclaw.silentTurnActivity");
+      },
+    );
+  });
+
+  it("retires nested activity across a steer when the same run finishes silently", async () => {
+    const steer = { ...user, __openclaw: { steerTargetRunId: "run" } };
+    const end = { ...answer, content: "NO_REPLY", __openclaw: { runId: "run" } };
+    await withTranscript(
+      [
+        ["user", user],
+        ["command", nested({ result: { content: [] } })],
+        ["steer", steer],
+        ["end", end],
+      ],
+      async ({ read }) => {
+        const hidden = { __openclaw: { id: "command", silentTurnActivity: true } };
+        expect((await read({ offset: 2 })).messages).toMatchObject([hidden]);
+        expect((await read({ max: 3 })).messages).toMatchObject([user, hidden, steer]);
       },
     );
   });

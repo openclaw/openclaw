@@ -1,4 +1,3 @@
-// End-to-end embedded-agent runner tests with mocked model/runtime seams.
 import path from "node:path";
 import "./test-helpers/fast-coding-tools.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -32,7 +31,6 @@ const loggerWarnMock = vi.fn();
 let refreshRuntimeAuthOnFirstPromptError = false;
 let setRuntimeConfigSnapshot: typeof import("../config/config.js").setRuntimeConfigSnapshot;
 
-// Fast harness attempts own responses; reaching provider inference is a fixture bug.
 vi.mock("openclaw/plugin-sdk/llm", async () => {
   const unexpectedInference = () => {
     throw new Error("Unexpected provider inference outside the mocked embedded attempt");
@@ -46,8 +44,6 @@ vi.mock("openclaw/plugin-sdk/llm", async () => {
 });
 
 const installRunEmbeddedMocks = () => {
-  // Install only the runtime seams needed by runner orchestration so tests avoid
-  // loading real providers, MCP runtimes, or gateway side effects.
   installScriptedRunnerMocks({
     hookRunner: "full",
     pluginRegistry: preparedPluginRegistry,
@@ -99,6 +95,7 @@ const installRunEmbeddedMocks = () => {
     return {
       ...actual,
       createEmbeddedRunAuthController: () => ({
+        close: vi.fn(),
         advanceAuthProfile: vi.fn(async () => false),
         initializeAuthProfile: vi.fn(async () => undefined),
         maybeRefreshRuntimeAuthForAuthError: vi.fn(async (_errorText: string, runtimeAuthRetry) => {

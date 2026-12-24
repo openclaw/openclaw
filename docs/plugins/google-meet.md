@@ -7,14 +7,13 @@ read_when:
 title: "Google Meet plugin"
 ---
 
-The `google-meet` plugin joins explicit Meet URLs on behalf of an OpenClaw agent. It is deliberately narrow:
+The `google-meet` plugin joins Meet calls for an OpenClaw agent.
 
-- It only joins `https://meet.google.com/...` URLs; it never dials into a meeting from a phone number it discovers itself.
-- `googlemeet create` can mint a new Meet URL through the Google Meet API (or a browser fallback) and join it by default.
+- It only joins explicit `https://meet.google.com/...` URLs.
+- `googlemeet create` can create a new Meet URL through the Google Meet API (or a browser fallback) and join it by default.
 - Chrome participation uses a signed-in Chrome profile, optionally on a paired node. Twilio participation dials a phone number plus PIN/DTMF through the [Voice call plugin](/plugins/voice-call); it cannot dial a Meet URL directly.
 - `mode: "agent"` (default) transcribes participant speech with a realtime provider, routes it to the configured OpenClaw agent, and speaks the answer with regular OpenClaw TTS. `mode: "bidi"` uses realtime voice, including GPT-Live with native OpenClaw agent delegation. `mode: "transcribe"` joins observe-only with no talk-back.
-- There is no automatic consent announcement when the plugin joins a call.
-- The CLI command is `googlemeet`; `meet` is reserved for broader agent teleconference workflows.
+- There is no automatic consent announcement when the plugin joins a call. Tell participants yourself.
 
 ## Quick start
 
@@ -52,21 +51,10 @@ command -v pactl pacat parec
 
 OpenClaw provisions an `OpenClaw Meeting Audio` null sink and matching source in that desktop user's audio session. Run the Gateway or paired node as the same user that runs Chrome.
 
-The plugin is enabled by default after installation. Add an entry only to customize it:
-
-```json5
-{
-  plugins: {
-    entries: {
-      "google-meet": {
-        config: {},
-      },
-    },
-  },
-}
-```
-
-Run `openclaw plugins disable google-meet` if you do not want the plugin active.
+Installing the plugin enables it. In a source checkout or custom distribution, or for
+`openclaw agent --local`, run `openclaw plugins enable google-meet`. See
+[Enable bundled meeting plugins](/plugins/meeting-plugins#enable-bundled-meeting-plugins).
+For settings, see [Google Meet configuration](/plugins/google-meet/config).
 
 Check setup, then join:
 
@@ -75,16 +63,10 @@ openclaw googlemeet setup
 openclaw googlemeet join https://meet.google.com/abc-defg-hij
 ```
 
-`setup` output is agent-readable and mode/transport-aware: it reports Chrome profile, node pinning, and, for realtime Chrome joins, the native virtual-audio backend and delayed-intro check. Observe-only joins skip realtime prerequisites:
+`setup` checks what the selected transport and mode need. Fix every `ok: false` check before an agent joins. Use `--transport chrome|chrome-node|twilio` and `--mode` to check a specific combination, and `--json` for machine-readable output:
 
 ```bash
 openclaw googlemeet setup --transport chrome-node --mode transcribe
-```
-
-When Twilio delegation is configured, `setup` also reports whether `voice-call`, Twilio credentials, and public webhook exposure are ready. Treat any `ok: false` check as a blocker for that transport/mode before an agent joins. Use `--json` for machine-readable output, and `--transport chrome|chrome-node|twilio` to preflight a specific transport ahead of time:
-
-```bash
-openclaw googlemeet setup --transport twilio
 ```
 
 Or let an agent join through the `google_meet` tool:
@@ -109,10 +91,10 @@ openclaw googlemeet create --no-join
 
 `create` has two paths, reported in the result's `source` field:
 
-- **`api`**: used when Google Meet OAuth credentials are configured. Uses the API directly; does not depend on browser UI state.
-- **`browser`**: used without OAuth credentials. OpenClaw opens `https://meet.google.com/new` on the pinned Chrome node and waits for Google to redirect to a real meeting-code URL; the OpenClaw Chrome profile on that node must already be signed in to Google. Join and create both reuse an existing Meet tab (or an in-progress `.../new` / Google account prompt tab) before opening a new one; tab matching ignores harmless query strings like `authuser`.
+- **`api`**: used when Google Meet OAuth credentials are configured.
+- **`browser`**: used without OAuth credentials. OpenClaw opens `https://meet.google.com/new` on the pinned Chrome node. The OpenClaw Chrome profile on that node must already be signed in to Google.
 
-`create` joins by default and returns `joined: true` plus the join session. Pass `--no-join` (CLI) or `"join": false` (tool) to mint the URL only.
+`create` joins by default. Pass `--no-join` (CLI) or `"join": false` (tool) to create only the URL.
 
 For API-created rooms, set an explicit access policy instead of inheriting the Google account default:
 
@@ -126,27 +108,24 @@ openclaw googlemeet create --access-type OPEN --transport chrome-node --mode age
 | `TRUSTED`       | Host org's trusted users, invited external users, and dial-in users |
 | `RESTRICTED`    | Invitees only                                                       |
 
-This only applies to API-created rooms, so OAuth must be configured. If you authorized OpenClaw before access-type control shipped in 2026.5.2, rerun `openclaw googlemeet auth login --json` after adding the `meetings.space.settings` scope to your OAuth consent screen.
+This requires OAuth with the `meetings.space.settings` scope. If your refresh token does not have it, add the scope to your OAuth consent screen and rerun `openclaw googlemeet auth login --json`.
 
 If the browser fallback hits a Google login or Meet permission blocker, the tool returns `manualAction: { reason, message }` with the `browser.nodeId`/`browser.targetId`/`browserUrl`. Report that message and stop opening new Meet tabs until the operator finishes the browser step.
 
 ### Observe-only join
 
-Set `"mode": "transcribe"` to skip the duplex realtime bridge (no virtual-audio requirement, no talk-back). Transcribe-mode Chrome joins also skip OpenClaw's microphone/camera permission grant and the Meet **Use microphone** path; if Meet shows the audio-choice interstitial, automation tries **Continue without microphone** first. Managed Chrome transports install a best-effort Meet caption observer in every mode so durable notes are available without changing the live agent-consult path. `googlemeet status --json` and `googlemeet doctor` report `captioning`, `captionsEnabledAttempted`, `transcriptLines`, `lastCaptionAt`, `lastCaptionSpeaker`, `lastCaptionText`, and a `recentTranscript` tail.
+Set `"mode": "transcribe"` to listen without talking. This mode needs no virtual audio and does not use the microphone or camera. OpenClaw reads Meet's captions on a best-effort basis in every Chrome mode. `googlemeet status --json` and `googlemeet doctor` report `captioning`, `captionsEnabledAttempted`, `transcriptLines`, `lastCaptionAt`, `lastCaptionSpeaker`, `lastCaptionText`, and a `recentTranscript` tail.
 
-For the bounded session transcript, read the exact tracked Meet tab:
+To read the session transcript:
 
 ```bash
 openclaw googlemeet transcript <session-id>
 openclaw googlemeet transcript <session-id> --since <next-index> --json
 ```
 
-The observer keeps at most 2,000 completed caption lines in the Meet page. Visible progressive text stays in the status health tail until the caption row completes, so saving `nextIndex` cannot skip a later text expansion; leaving finalizes visible rows before the snapshot. `droppedLines` reports lines lost from the head when the cap is exceeded. The bounded `googlemeet transcript` tail still keeps only the four most recently ended sessions and resets with the Gateway. Separately, OpenClaw appends completed caption rows to the shared state database throughout the meeting and writes a derived summary on leave. Use [`openclaw transcripts`](/cli/transcripts) to inspect or export those durable notes.
+The transcript holds at most 2,000 caption lines; `droppedLines` counts older lines that were lost. It is kept for the four most recently ended sessions and is lost when the Gateway restarts.
 
-Automatic notes are enabled by default. Set `transcripts.enabled: false` to
-disable durable notes globally; explicit `transcribe` mode still exposes only
-its bounded live tail. Twilio joins do not have the browser caption stream and
-are not captured by this path.
+OpenClaw also saves the captions and a summary permanently. Use [`openclaw transcripts`](/cli/transcripts) to read or export them, or set `transcripts.enabled: false` to turn them off. Twilio joins have no captions and are not saved.
 
 For a yes/no listen check:
 
@@ -160,30 +139,25 @@ It joins in transcribe mode, waits for fresh caption/transcript movement, and re
 
 ## Audio bridge architecture
 
-Google Meet's official media API is receive-oriented, so speaking into a call still needs a participant path. This plugin keeps that boundary visible: Chrome handles browser participation and local audio routing; Twilio handles phone dial-in participation.
+Chrome talk-back needs a supported virtual-audio device. By default, OpenClaw captures participant audio from the browser, plays assistant audio into the virtual microphone, and keeps meeting audio from being sent back into the call. You can replace parts of this path with your own commands:
 
-Chrome talk-back modes need a supported native virtual-audio backend plus either:
+| Setting                                                    | Use                                                                                                                             |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `chrome.audioInputCommand` and `chrome.audioOutputCommand` | Your own capture and playback commands. The default format is 24 kHz PCM16. Not supported with GPT-Live.                        |
+| `chrome.audioBridgeCommand`                                | An external program that handles all local audio. It must exit after it starts or checks its daemon. Only valid in `bidi` mode. |
+| `chrome.bargeInInputCommand`                               | A separate local microphone used to detect interruptions. Not used by GPT-Live, which handles interruptions itself.             |
 
-- `chrome.audioInputCommand` plus `chrome.audioOutputCommand`: with generated native commands, OpenClaw captures participant audio from browser playback, injects assistant audio into the virtual microphone, and uses native input to verify that injection. An explicitly configured input command keeps supplying participant audio to the provider, preserving custom capture/filter/mixer setups. `agent` mode uses realtime transcription plus regular TTS; `bidi` mode uses the realtime voice provider. The default path is 24 kHz PCM16 with `chrome.audioBufferBytes: 4096`; 8 kHz G.711 mu-law remains available for legacy command pairs.
-- `chrome.audioBridgeCommand`: an external bridge command owns the whole local audio path and must exit after starting or validating its daemon. Valid only for `bidi`, because `agent` mode needs direct command-pair access for TTS.
+These commands run on your computer. Use a trusted path or argument list.
 
-The default browser bridge keeps participant playback off the virtual microphone, so received meeting audio is not sent back into the call. Isolated participant input remains available during assistant speech. Google Meet, Microsoft Teams, and Zoom use this same meeting engine; provider selection, delegation, and interruption policy also share the realtime voice runtime used by Discord and Talk.
-
-GPT-Live owns interruptions and plays continuous audio without waiting for response-completion events. It requires the managed isolated browser input: remove an explicit `chrome.audioInputCommand` when selecting Live. Custom input commands cannot establish that isolation and are rejected for Live instead of silently replaced. Live does not use `chrome.bargeInInputCommand`. That optional separate local-microphone command remains available for providers that support host-driven interruption on the Gateway-hosted command-pair bridge. Like the other audio commands, it is an operator-configured local command: use an explicit trusted command path or argument list.
-
-`googlemeet speak` triggers the active talk-back audio bridge for a Chrome session; `googlemeet leave` stops it (and, for Twilio sessions delegated through Voice Call, hangs up the underlying call). Use `googlemeet end-active-conference` to also close the active Google Meet conference for an API-managed space.
+`googlemeet speak` makes the agent speak in a Chrome session. `googlemeet leave` ends the session and hangs up a Twilio call. `googlemeet end-active-conference` also closes the conference for an API-managed space.
 
 ### Realtime session health
 
-During talk-back sessions, `google_meet` status reports Chrome/audio bridge health: `inCall`, `manualAction`, `providerConnected`, `realtimeReady`, `audioInputActive`, `audioOutputActive`, last input/output timestamps, byte counters, and bridge-closed state. Managed Chrome sessions only speak the intro/test phrase after health reports `inCall: true`; otherwise `speechReady: false` and the speech attempt is blocked rather than silently no-opping.
+During talk-back sessions, `google_meet` status reports Chrome/audio bridge health: `inCall`, `manualAction`, `providerConnected`, `realtimeReady`, `audioInputActive`, `audioOutputActive`, last input/output timestamps, byte counters, and bridge-closed state. OpenClaw speaks only after `inCall: true`; until then `speechReady` is `false`. See the [status fields](/plugins/google-meet/tool-and-modes#tool).
 
-Local Chrome and paired Chrome nodes use the same input-source selection. Generated commands use isolated browser capture and native injection; explicit input commands keep their configured capture path and existing echo protection. If managed browser playback cannot be captured, the bridge fails clearly instead of sending mixed loopback audio to Live. A room with no participant audio yet is idle, not a capture failure.
+<a id="where-each-section-moved" />
 
-## Where each section moved
-
-Every section of the single-page version now lives on this page or on one of
-the five child pages below. The anchors from the single-page version still
-resolve here.
+## More Google Meet pages
 
 ### Google Meet transports and hosts
 

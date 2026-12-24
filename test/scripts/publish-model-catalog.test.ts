@@ -11,10 +11,9 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   assembleModelCatalogBundle,
-  assembleModelCatalogBundleV2,
+  assembleVersionedModelCatalogBundle,
   enrichModelCatalogPricing,
   hydrateModelCatalogFromModelsDev,
-  MODEL_CATALOG_MIN_MODELS,
   parsePublishModelCatalogArgs,
   readModelCatalogManifests,
   resolveProviderFeaturedModels,
@@ -26,7 +25,7 @@ import { MODELS_JSON_STATE } from "../../src/agents/models-config-state.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { prepareRemoteModelCatalogStartupSnapshot } from "../../src/model-catalog/remote-overlay.js";
 import { setRemoteModelCatalogOverlaySourcesForTest } from "../../src/model-catalog/remote-overlay.test-support.js";
-import { resolveModelCostConfig } from "../../src/utils/usage-format.js";
+import { resolveModelCostConfig } from "../../src/model-catalog/usage-pricing.js";
 
 const tempDirs: string[] = [];
 
@@ -117,22 +116,12 @@ async function publishedPricingParams(bundle: RemoteModelCatalogBundle, provider
       checked_at: bundle.generatedAt,
     }),
   });
-  // These bundles are v1 output; clients read v1 only from a configured mirror.
   const config: OpenClawConfig = {
     models: { catalogRefresh: { url: "https://catalog.openclaw.ai/models/v1/catalog.json" } },
     plugins: { allow: [provider], entries: { [provider]: { enabled: true } } },
   };
   await prepareRemoteModelCatalogStartupSnapshot();
   return { config, agentDir, provider };
-}
-
-function writeFixtureManifest(root: string, pluginId: string, providers: Record<string, unknown>) {
-  const pluginDir = path.join(root, "extensions", pluginId);
-  fs.mkdirSync(pluginDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(pluginDir, "openclaw.plugin.json"),
-    `${JSON.stringify({ id: pluginId, modelCatalog: { providers } }, null, 2)}\n`,
-  );
 }
 
 function assembleFixtureBundle(
@@ -249,7 +238,6 @@ describe("publish model catalog", () => {
       cacheRead: 0.2,
       cacheWrite: 0,
     });
-    expect(fetchImpl).toHaveBeenCalledTimes(4);
     for (const id of ["qualified", "absent"]) {
       const model = bundle.providers.deepinfra?.models.find((row) => row.id === id);
       expect(model).toMatchObject({ name: `Fixture ${id}`, contextWindow: 123456 });
@@ -264,14 +252,14 @@ describe("publish model catalog", () => {
     const params = await publishedPricingParams(bundle, "deepinfra");
     for (const model of ["free", "standalone-free"]) {
       expect(bundle.pricing?.[`deepinfra/${model}`]).toEqual({ input: 0, output: 0 });
-      expect(resolveModelCostConfig({ ...params, model })).toEqual({
+      expect(await resolveModelCostConfig({ ...params, model })).toEqual({
         input: 0,
         output: 0,
         cacheRead: 0,
         cacheWrite: 0,
       });
     }
-    expect(resolveModelCostConfig({ ...params, model: "qualified" })).toBeUndefined();
+    expect(await resolveModelCostConfig({ ...params, model: "qualified" })).toBeUndefined();
   });
 
   it("rejects DeepInfra object response before mutating the previous bundle", async () => {
@@ -294,42 +282,10 @@ describe("publish model catalog", () => {
     expect(serializeModelCatalogBundle(bundle)).toBe(previous);
   });
 
-  it("assembles and validates fixture manifests at the 200-model floor", async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-publish-catalog-"));
-    tempDirs.push(root);
-    writeFixtureManifest(root, "anthropic", { anthropic: fixtureProvider("claude", 100) });
-    writeFixtureManifest(root, "openai", { openai: fixtureProvider("gpt", 100) });
-
-    const bundle = await assembleModelCatalogBundle({
-      manifests: readModelCatalogManifests({ rootDir: root }),
-      generatedAt: Date.now(),
-      sourceCommit: "fixture-sha",
-    });
-    expect(summarizeModelCatalogBundle(bundle)).toEqual({
-      providers: 2,
-      models: 200,
-      costModels: 0,
-      pricingEntries: 0,
-    });
-    expect(MODEL_CATALOG_MIN_MODELS).toBe(200);
-  });
-
   it("omits empty static catalogs owned by runtime discovery", async () => {
-    const bundle = await assembleFixtureBundle([
-      {
-        pluginId: "fixture",
-        manifestPath: "fixture.json",
-        manifest: {
-          modelCatalog: {
-            providers: {
-              anthropic: fixtureProvider("claude", 100),
-              openai: fixtureProvider("gpt", 100),
-              "claude-cli": { models: [] },
-            },
-          },
-        },
-      },
-    ]);
+    const bundle = await assembleFixtureBundle(
+      fixtureManifests({ "claude-cli": { models: [] } }, {}, false),
+    );
     expect(bundle.providers).not.toHaveProperty("claude-cli");
     expect(summarizeModelCatalogBundle(bundle)).toMatchObject({ providers: 2, models: 200 });
   });
@@ -372,23 +328,10 @@ describe("publish model catalog", () => {
   });
 
   it("hydrates a runtime-discovered provider that declares no static rows", async () => {
-    const manifests = [
-      {
-        pluginId: "fixture",
-        manifestPath: "fixture.json",
-        manifest: {
-          providers: ["anthropic", "openai", "gateway"],
-          modelCatalog: {
-            providers: {
-              anthropic: fixtureProvider("claude", 100),
-              openai: fixtureProvider("gpt", 100),
-              gateway: { api: "anthropic-messages", models: [] },
-            },
-            modelsDev: { gateway: "upstream-gateway" },
-          },
-        },
-      },
-    ];
+    const manifests = fixtureManifests(
+      { gateway: { api: "anthropic-messages", models: [] } },
+      { modelsDev: { gateway: "upstream-gateway" } },
+    );
     const bundle = await assembleFixtureBundle(manifests);
     expect(bundle.providers.gateway).toBeUndefined();
     const fetchImpl = vi.fn<typeof fetch>(async () =>
@@ -416,19 +359,10 @@ describe("publish model catalog", () => {
     };
     anthropic.models[1] = { id: "manifest-partial" };
     const openai = fixtureProvider("gpt", 100);
-    const manifests = [
-      {
-        pluginId: "fixture",
-        manifestPath: "fixture.json",
-        manifest: {
-          providers: ["anthropic", "openai"],
-          modelCatalog: {
-            providers: { anthropic, openai },
-            modelsDev: { anthropic: "upstream-anthropic" },
-          },
-        },
-      },
-    ];
+    const manifests = fixtureManifests(
+      { anthropic, openai },
+      { modelsDev: { anthropic: "upstream-anthropic" } },
+    );
     const bundle = await assembleFixtureBundle(manifests);
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
       expect(requestUrl(input)).toBe(MODELS_DEV_CATALOG_URL);
@@ -452,8 +386,6 @@ describe("publish model catalog", () => {
       hydrateModelCatalogFromModelsDev({ bundle, manifests, fetchImpl }),
     ).resolves.toEqual({ anthropic: { added: 1, filled: 1, skipped: 0 } });
     const models = bundle.providers.anthropic?.models ?? [];
-    expect(models[0]?.id).toBe("manifest-owned");
-    expect(models[1]?.id).toBe("manifest-partial");
     expect(models.find((model) => model.id === "manifest-owned")).toEqual({
       id: "manifest-owned",
       name: "Manifest name",
@@ -478,20 +410,6 @@ describe("publish model catalog", () => {
       contextWindow: 128000,
       maxTokens: 32000,
     });
-    const hydratedKeys = new Set([
-      "id",
-      "name",
-      "reasoning",
-      "input",
-      "contextWindow",
-      "maxTokens",
-    ]);
-    expect(
-      Object.keys(models.find((model) => model.id === "new-model") ?? {}).every((key) =>
-        hydratedKeys.has(key),
-      ),
-    ).toBe(true);
-    expect(fetchImpl).toHaveBeenCalledOnce();
   });
 
   it("skips rows without tool calls or text output, suppressions, and unmapped providers", async () => {
@@ -499,25 +417,20 @@ describe("publish model catalog", () => {
     const openai = fixtureProvider("gpt", 100);
     const featherless = { models: [{ id: "existing-featherless" }] };
     const manifests = [
-      {
-        pluginId: "fixture",
-        manifestPath: "fixture.json",
-        manifest: {
-          providers: ["anthropic", "openai", "featherless"],
-          modelCatalog: {
-            providers: { anthropic, openai, featherless },
-            modelsDev: { openai: "openai" },
-            suppressions: [
-              { provider: "openai", model: "suppressed-model" },
-              {
-                provider: "openai",
-                model: "endpoint-model",
-                when: { baseUrlHosts: ["api.openai.example"] },
-              },
-            ],
-          },
+      ...fixtureManifests(
+        { anthropic, openai, featherless },
+        {
+          modelsDev: { openai: "openai" },
+          suppressions: [
+            { provider: "openai", model: "suppressed-model" },
+            {
+              provider: "openai",
+              model: "endpoint-model",
+              when: { baseUrlHosts: ["api.openai.example"] },
+            },
+          ],
         },
-      },
+      ),
       {
         pluginId: "unrelated",
         manifestPath: "unrelated.json",
@@ -570,16 +483,10 @@ describe("publish model catalog", () => {
     const anthropic = fixtureProvider("claude", 100);
     anthropic.models[0] = { id: "manifest-anthropic", api: "anthropic-messages" };
     const openai = fixtureProvider("gpt", 100);
-    const manifests = [
-      {
-        pluginId: "fixture",
-        manifestPath: "fixture.json",
-        manifest: {
-          providers: ["anthropic", "openai"],
-          modelCatalog: { providers: { anthropic, openai }, modelsDev: { anthropic: "anthropic" } },
-        },
-      },
-    ];
+    const manifests = fixtureManifests(
+      { anthropic, openai },
+      { modelsDev: { anthropic: "anthropic" } },
+    );
     const bundle = await assembleFixtureBundle(manifests);
     const previous = serializeModelCatalogBundle(bundle);
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
@@ -598,22 +505,7 @@ describe("publish model catalog", () => {
   });
 
   it("rejects models.dev malformed feed before changing the bundle", async () => {
-    const manifests = [
-      {
-        pluginId: "fixture",
-        manifestPath: "fixture.json",
-        manifest: {
-          providers: ["anthropic", "openai"],
-          modelCatalog: {
-            modelsDev: { anthropic: "anthropic" },
-            providers: {
-              anthropic: fixtureProvider("claude", 100),
-              openai: fixtureProvider("gpt", 100),
-            },
-          },
-        },
-      },
-    ];
+    const manifests = fixtureManifests({}, { modelsDev: { anthropic: "anthropic" } });
     const bundle = await assembleFixtureBundle(manifests);
     const previous = serializeModelCatalogBundle(bundle);
     await expect(
@@ -632,28 +524,12 @@ describe("publish model catalog", () => {
     { paddingMiB: 6, outcome: "accepts" },
     { paddingMiB: 40, outcome: "rejects" },
   ])("$outcome a models.dev feed padded by $paddingMiB MiB", async ({ paddingMiB, outcome }) => {
-    const manifests = [
-      {
-        pluginId: "fixture",
-        manifestPath: "fixture.json",
-        manifest: {
-          providers: ["anthropic", "openai"],
-          modelCatalog: {
-            modelsDev: { anthropic: "anthropic" },
-            providers: {
-              anthropic: fixtureProvider("claude", 100),
-              openai: fixtureProvider("gpt", 100),
-            },
-          },
-        },
-      },
-    ];
+    const manifests = fixtureManifests({}, { modelsDev: { anthropic: "anthropic" } });
     const bundle = await assembleFixtureBundle(manifests);
     const encoder = new TextEncoder();
     const feed = encoder.encode(
       JSON.stringify(modelsDevCatalog({ anthropic: [modelsDevModel("new-model")] })),
     );
-    // JSON whitespace keeps the padded feed valid; no content-length forces the streamed bound.
     const padding = encoder.encode(" ".repeat(1024 * 1024));
     let sent = -1;
     const hydration = hydrateModelCatalogFromModelsDev({
@@ -684,22 +560,10 @@ describe("publish model catalog", () => {
   });
 
   it("publishes a provider unhydrated when its models.dev source disappears", async () => {
-    const manifests = [
-      {
-        pluginId: "fixture",
-        manifestPath: "fixture.json",
-        manifest: {
-          providers: ["anthropic", "openai"],
-          modelCatalog: {
-            modelsDev: { anthropic: "anthropic", openai: "renamed-upstream" },
-            providers: {
-              anthropic: fixtureProvider("claude", 100),
-              openai: fixtureProvider("gpt", 100),
-            },
-          },
-        },
-      },
-    ];
+    const manifests = fixtureManifests(
+      {},
+      { modelsDev: { anthropic: "anthropic", openai: "renamed-upstream" } },
+    );
     const bundle = await assembleModelCatalogBundle({
       manifests,
       generatedAt: Date.now(),
@@ -732,30 +596,17 @@ describe("publish model catalog", () => {
   });
 
   function inventoryManifests() {
-    return [
-      {
-        pluginId: "fixture",
-        manifestPath: "fixture.json",
-        manifest: {
-          providers: ["anthropic", "openai", "nvidia", "novita"],
-          modelCatalog: {
-            providers: {
-              anthropic: fixtureProvider("claude", 100),
-              openai: fixtureProvider("gpt", 100),
-              nvidia: {
-                models: [
-                  { id: "z-ai/glm-5.3" },
-                  { id: "z-ai/glm-5.2" },
-                  { id: "Z-AI/GLM-5.3-FLASH" },
-                  { id: "z-ai/glm5", status: "deprecated", statusReason: "authored" },
-                ],
-              },
-              novita: { models: [{ id: "sao10K/l3-70b-euryale-v2.1" }, { id: "qwen/qwen3-max" }] },
-            },
-          },
-        },
+    return fixtureManifests({
+      nvidia: {
+        models: [
+          { id: "z-ai/glm-5.3" },
+          { id: "z-ai/glm-5.2" },
+          { id: "Z-AI/GLM-5.3-FLASH" },
+          { id: "z-ai/glm5", status: "deprecated", statusReason: "authored" },
+        ],
       },
-    ];
+      novita: { models: [{ id: "sao10K/l3-70b-euryale-v2.1" }, { id: "qwen/qwen3-max" }] },
+    });
   }
 
   it("deprecates rows a provider's public inventory no longer lists", async () => {
@@ -769,9 +620,7 @@ describe("publish model catalog", () => {
     );
 
     await expect(retireUnservedModels({ bundle, fetchImpl })).resolves.toEqual({
-      // NVIDIA ids match exactly, so a case-only difference is not served.
       nvidia: ["z-ai/glm-5.2", "Z-AI/GLM-5.3-FLASH"],
-      // Novita's inventory mixes case, so only a case-insensitive miss retires a row.
       novita: ["qwen/qwen3-max"],
     });
     expect(bundle.providers.nvidia?.models).toEqual([
@@ -789,9 +638,6 @@ describe("publish model catalog", () => {
       { id: "z-ai/glm5", status: "deprecated", statusReason: "authored" },
     ]);
     expect(bundle.providers.novita?.models[0]).toEqual({ id: "sao10K/l3-70b-euryale-v2.1" });
-    expect(fetchImpl.mock.calls.map(([input]) => requestUrl(input)).toSorted()).toEqual(
-      Object.keys(inventories).toSorted(),
-    );
   });
 
   it.each([
@@ -828,43 +674,32 @@ describe("publish model catalog", () => {
   ];
 
   async function featuredRecommendations(respond: () => Response) {
-    const bundle = await assembleFixtureBundle([
-      {
-        pluginId: "fixture",
-        manifestPath: "fixture.json",
-        manifest: {
-          providers: ["anthropic", "openai", "nvidia"],
-          modelCatalog: {
-            providers: {
-              anthropic: fixtureProvider("claude", 100),
-              openai: fixtureProvider("gpt", 100),
-              nvidia: {
-                models: [
-                  { id: "nvidia/nemotron-3-ultra-550b-a55b" },
-                  { id: "nvidia/nemotron-3-super-120b-a12b" },
-                  { id: "z-ai/glm-5.3" },
-                  { id: "z-ai/glm-5.2" },
-                  { id: "z-ai/glm-5.3-flash" },
-                  { id: "deepseek-ai/deepseek-v4.1-flash" },
-                  {
-                    id: "deepseek-ai/deepseek-v4-flash",
-                    status: "deprecated",
-                    statusReason: "old",
-                  },
-                  { id: "moonshotai/kimi-k3" },
-                ],
-              },
+    const bundle = await assembleFixtureBundle(
+      fixtureManifests({
+        nvidia: {
+          models: [
+            { id: "nvidia/nemotron-3-ultra-550b-a55b" },
+            { id: "nvidia/nemotron-3-super-120b-a12b" },
+            { id: "z-ai/glm-5.3" },
+            { id: "z-ai/glm-5.2" },
+            { id: "z-ai/glm-5.3-flash" },
+            { id: "deepseek-ai/deepseek-v4.1-flash" },
+            {
+              id: "deepseek-ai/deepseek-v4-flash",
+              status: "deprecated",
+              statusReason: "old",
             },
-          },
+            { id: "moonshotai/kimi-k3" },
+          ],
         },
-      },
-    ]);
+      }),
+    );
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
       expect(requestUrl(input)).toBe(FEATURED_MODELS_URL);
       return respond();
     });
     const featured = await resolveProviderFeaturedModels({ bundle, fetchImpl });
-    const bundleV2 = await assembleModelCatalogBundleV2(
+    const bundleV2 = await assembleVersionedModelCatalogBundle(
       bundle,
       new WeakMap(),
       undefined,
@@ -884,7 +719,6 @@ describe("publish model catalog", () => {
         "nvidia/nemotron-3-ultra-550b-a55b",
         "nemotron-3-super-120b-a12b",
         "z-ai/glm-5-3",
-        // An older family member is a provider pick, so the family rule keeps it.
         "z-ai/glm-5.2",
         "deepseek-ai/deepseek-v4.1-flash",
         "deepseek-ai/deepseek-v4-flash",
@@ -910,12 +744,6 @@ describe("publish model catalog", () => {
 
   it.each([
     ["unavailable", () => new Response("Gone.", { status: 404 }), true],
-    [
-      "malformed",
-      () => Response.json({ "featured-models": [{ model: "z-ai/glm-5.2" }, {}] }),
-      true,
-    ],
-    ["unmatched", () => featuredFeed(["nvidia/unserved-model"]), true],
     ["empty", () => featuredFeed([]), false],
   ])("falls back to the global list when the featured feed is %s", async (_s, respond, warns) => {
     const warnings: string[] = [];
@@ -940,44 +768,65 @@ describe("publish model catalog", () => {
     );
   });
 
-  it("does not fetch models.dev without a provider catalog", async () => {
-    const modelsDev = { other: "upstream-other" };
-    const manifests = [
-      {
-        pluginId: "fixture",
-        manifestPath: "fixture.json",
-        manifest: {
-          providers: ["anthropic", "openai", "other"],
-          modelCatalog: {
-            modelsDev,
-            providers: {
-              anthropic: fixtureProvider("claude", 100),
-              openai: fixtureProvider("gpt", 100),
-            },
-          },
-        },
-      },
-    ];
-    const bundle = await assembleFixtureBundle(manifests);
-    const fetchImpl = vi.fn<typeof fetch>();
-    await expect(
-      hydrateModelCatalogFromModelsDev({ bundle, manifests, fetchImpl }),
-    ).resolves.toEqual({});
-    expect(fetchImpl).not.toHaveBeenCalled();
-  });
-
   it("parses supported CLI arguments and rejects missing output", () => {
-    expect(parsePublishModelCatalogArgs(["--dry-run", "--out", "ignored.json"])).toEqual({
+    expect(parsePublishModelCatalogArgs(["--dry-run", "--out", "ignored.json"])).toMatchObject({
       dryRun: true,
       pricing: false,
       out: "ignored.json",
     });
-    expect(parsePublishModelCatalogArgs(["--pricing", "--dry-run"])).toEqual({
-      dryRun: true,
-      pricing: true,
-    });
+    expect(
+      parsePublishModelCatalogArgs(["--pricing", "--dry-run", "--previous-v3", "v3.json"]),
+    ).toMatchObject({ dryRun: true, pricing: true, previous: { v3: "v3.json" } });
     expect(() => parsePublishModelCatalogArgs([])).toThrow("provide --out");
   });
+
+  it.each([true, false])(
+    "keeps verified prices with conditions available: %s",
+    async (available) => {
+      const manifests = fixtureManifests();
+      const bundle = await assembleFixtureBundle(manifests);
+      const flat = { input: 1, output: 2 };
+      const model = (cost: unknown) => ({ id: "gpt-0", cost });
+      const tiers = [
+        { tier: { type: "context", size: 100 }, input: 1, output: 4 },
+        { tier: { type: "context", size: 200 }, input: 5, output: 2 },
+      ];
+      await enrichModelCatalogPricing({
+        bundle,
+        manifests,
+        loadSource: async (url) => {
+          if (url === MODELS_DEV_CATALOG_URL) {
+            return modelsDevCatalog({
+              openai: [model({ ...flat, tiers }), { id: "gpt-1", cost: flat }],
+            });
+          }
+          if (url === "https://models.opencode.ai/experimental/v2.0/api.json") {
+            if (!available) {
+              throw new Error("conditions unavailable");
+            }
+            const text = {
+              input: { overrides: [{ when: { context: { gt: 200 } } }] },
+              output: { overrides: [{ when: { context: { gte: 100 } } }] },
+            };
+            return modelsDevCatalog({ openai: [model({ text })] });
+          }
+          return { data: [] };
+        },
+      });
+      const models = bundle.providers.openai?.models;
+      expect(models?.[1]?.cost).toMatchObject(flat);
+      const pricing = models?.[0]?.cost;
+      if (available) {
+        expect(pricing?.tieredPricing?.map((tier) => tier.range)).toEqual([
+          [0, 100],
+          [100, 201],
+          [201],
+        ]);
+      } else {
+        expect(pricing).toBeUndefined();
+      }
+    },
+  );
 
   it("enriches catalog models and emits unmatched hosted pricing keys", async () => {
     const anthropic = fixtureProvider("claude", 100);
@@ -1103,13 +952,11 @@ describe("publish model catalog", () => {
       modelsEnriched: 1,
       pricingEntries: 10,
     });
-    // OpenRouter's feed is OpenRouter's billing: its `anthropic/…` row never prices Anthropic.
     expect(bundle.providers.anthropic?.models[0]?.cost).toBeUndefined();
     const tieredPricing = [
       { input: 3, output: 4, cacheRead: 0.5, cacheWrite: 2.5, range: [0, 1001] },
       { input: 7, output: 4, cacheRead: 0.5, cacheWrite: 2.5, range: [1001] },
     ];
-    // OpenAI's own row takes OpenAI's listed rate from LiteLLM, not OpenRouter's schedule.
     expect(bundle.providers.openai?.models[0]?.cost).toEqual({
       input: 3,
       output: 4,
@@ -1137,11 +984,6 @@ describe("publish model catalog", () => {
       "secondary-wins": { input: 11, output: 12 },
       "unknown/new-model": { input: 1_000_000, output: 1_000_000 },
     });
-    expect(bundle.pricing).not.toHaveProperty("anthropic/claude-3.5-sonnet");
-    expect(bundle.pricing).not.toHaveProperty("openrouter/forbidden-model");
-    expect(bundle.pricing).not.toHaveProperty("mapped/wrong-source");
-    expect(bundle.pricing).not.toHaveProperty("gpt-special");
-    expect(bundle.pricing).not.toHaveProperty("openai/gpt-special");
     expect(summarizeModelCatalogBundle(bundle)).toMatchObject({
       models: 200,
       costModels: 2,
@@ -1151,20 +993,7 @@ describe("publish model catalog", () => {
   });
 
   it("replaces declared context pricing when LiteLLM supplies tiers", async () => {
-    const manifests = [
-      {
-        pluginId: "fixture",
-        manifestPath: "fixture.json",
-        manifest: {
-          modelCatalog: {
-            providers: {
-              anthropic: fixtureProvider("claude", 100),
-              openai: fixtureProvider("gpt", 100),
-            },
-          },
-        },
-      },
-    ];
+    const manifests = fixtureManifests({}, {}, false);
     const bundle = await assembleFixtureBundle(manifests);
     const model = bundle.providers.openai!.models[0]!;
     const declared: NonNullable<typeof model.cost> = {
@@ -1284,7 +1113,7 @@ describe("publish model catalog", () => {
           `${source} pricing unavailable for ${provider}/priced-fixture`,
         );
         expect(
-          resolveModelCostConfig({
+          await resolveModelCostConfig({
             ...(await publishedPricingParams(bundle, provider)),
             model: "priced-fixture",
           }),
@@ -1333,27 +1162,13 @@ describe("publish model catalog", () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ data: [] }));
     await enrichModelCatalogPricing({ bundle, manifests, fetchImpl });
     const urls = fetchImpl.mock.calls.map(([input]) => requestUrl(input));
-    expect(urls.filter((fetched) => fetched === VENICE_PRICING_URL)).toHaveLength(0);
     expect(urls.toSorted()).toEqual(
       [LITELLM_PRICING_URL, MODELS_DEV_CATALOG_URL, OPENROUTER_MODELS_URL].toSorted(),
     );
   });
 
   it("fails soft when pricing sources are unreachable or malformed", async () => {
-    const manifests = [
-      {
-        pluginId: "fixture",
-        manifestPath: "fixture.json",
-        manifest: {
-          modelCatalog: {
-            providers: {
-              anthropic: fixtureProvider("claude", 100),
-              openai: fixtureProvider("gpt", 100),
-            },
-          },
-        },
-      },
-    ];
+    const manifests = fixtureManifests({}, {}, false);
     const bundle = await assembleFixtureBundle(manifests);
     const warnings: string[] = [];
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation((value) => {

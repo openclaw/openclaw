@@ -72,3 +72,22 @@ it("does not retry failures until the draft changes", async () => {
   expect(prepare).toHaveBeenCalledOnce();
   expect(titles.takePreparedTitle()).toBeUndefined();
 });
+
+it.each([
+  ["Plan the release", false],
+  ["Plan the next release", true],
+  [`[Please review the release notes](https://example.test/${"x".repeat(1_100)})`, false],
+  [`https://example.test/${"x".repeat(1_100)} review this`, true],
+] as const)("classifies the full draft before capping %s", async (message, infer) => {
+  const { edit, prepare, titles } = fixture();
+  edit(message);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(prepare).toHaveBeenCalledTimes(infer ? 1 : 0);
+  if (infer) {
+    expect(prepare).toHaveBeenCalledWith(
+      "sessions.title.prepare",
+      expect.objectContaining({ message: message.slice(0, 1_000) }),
+    );
+  }
+  expect(titles.takePreparedTitle()).toBe(infer ? "Prepared" : undefined);
+});

@@ -109,7 +109,6 @@ process.send('ready');`,
       await request("initialize");
       await request("process/start", { argv: ["ignored"], cwd: "file:///workspace", tty: false });
 
-      // Observe the real OS child independently of the exec-server's projected state.
       await vi.waitFor(() => expect(parent).toMatchObject({ exitCode: 7, signalCode: null }), {
         timeout: 5_000,
       });

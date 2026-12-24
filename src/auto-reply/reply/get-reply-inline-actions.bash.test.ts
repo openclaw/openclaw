@@ -24,17 +24,24 @@ beforeEach(() => {
 
 function bashInput(
   body: string,
-  options: { authorized?: boolean; group?: boolean; literal?: boolean; enabled?: boolean } = {},
+  options: {
+    authorized?: boolean;
+    group?: boolean;
+    literal?: boolean;
+    enabled?: boolean;
+    mentionPatterns?: string[];
+  } = {},
 ) {
   const {
     authorized = true,
     group = body.startsWith("@bot"),
     literal = false,
     enabled = true,
+    mentionPatterns = ["@bot"],
   } = options;
   const cfg = {
     commands: { bash: enabled, text: true },
-    messages: { groupChat: { mentionPatterns: ["@bot"] } },
+    messages: { groupChat: { mentionPatterns } },
   };
   const ctx = buildTestCtx({
     Body: body,
@@ -113,11 +120,39 @@ it.each([
   { body: "![diagram](https://example.com/diagram.png)", enabled: false },
   { body: "![nested [diagram]][figure]", enabled: true },
   { body: "![nested [diagram]][figure]", enabled: false },
+  { body: "@bot! What happened?", enabled: false },
+  { body: "ordinary message" },
   { body: "hello ! poll" },
   { body: "explain !poll" },
   { body: "! printf fixture", authorized: false },
   { body: "! printf fixture", literal: true },
 ])("keeps non-command or gated input out of the shell: $body", async ({ body, ...options }) => {
-  expect(await handleInlineActions(bashInput(body, options))).toMatchObject({ kind: "continue" });
+  const params = bashInput(body, options);
+  const thinkingCatalog = vi.fn(() => []);
+  Object.defineProperty(params, "thinkingCatalog", { enumerable: true, get: thinkingCatalog });
+  expect(await handleInlineActions(params)).toMatchObject({ kind: "continue" });
+  if (body === "ordinary message") {
+    expect(thinkingCatalog).not.toHaveBeenCalled();
+  }
   expect(execute).not.toHaveBeenCalled();
 });
+
+it.each(["\\bSean\\b", "\\bSean\\b\\s*"])(
+  "routes group mention punctuation to chat and separated bangs to commands: %s",
+  async (mentionPattern) => {
+    const input = (body: string) =>
+      bashInput(body, { enabled: false, group: true, mentionPatterns: [mentionPattern] });
+    expect(await handleInlineActions(input("Sean! What happened?"))).toMatchObject({
+      kind: "continue",
+    });
+    expect(await handleInlineActions(input("Sean ! echo hello"))).toMatchObject({
+      kind: "reply",
+      reply: { text: expect.stringContaining("bash is disabled") },
+    });
+    expect(await handleInlineActions(input("Sean!poll"))).toMatchObject({
+      kind: "reply",
+      reply: { text: expect.stringContaining("bash is disabled") },
+    });
+    expect(execute).not.toHaveBeenCalled();
+  },
+);

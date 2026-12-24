@@ -3,6 +3,7 @@ import path from "node:path";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
 import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { root as fsRoot } from "openclaw/plugin-sdk/file-access-runtime";
+import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import { runPluginCommandWithTimeout } from "openclaw/plugin-sdk/run-command";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
@@ -14,7 +15,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { withTempDownloadPath } from "openclaw/plugin-sdk/temp-path";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 
 type NamedAsset = {
   name: string;
@@ -69,7 +70,6 @@ export async function downloadToFile(url: string, dest: string): Promise<void> {
 
     const body = response.body;
     async function* chunks() {
-      // Acquire the reader only after path admission; the fetch guard owns abort/cancel.
       yield* body.values({ preventCancel: true });
     }
     const destination = await fsRoot(path.dirname(dest));
@@ -111,7 +111,6 @@ async function resolveBrewSignalCliPath(brewExe: string): Promise<string | null>
     });
     if (result.code === 0 && result.stdout.trim()) {
       const prefix = result.stdout.trim();
-      // Homebrew installs the wrapper script at <prefix>/bin/signal-cli
       const candidate = path.join(prefix, "bin", "signal-cli");
       try {
         await fs.access(candidate);
@@ -120,10 +119,13 @@ async function resolveBrewSignalCliPath(brewExe: string): Promise<string | null>
         return findSignalCliBinary(prefix);
       }
     }
-  } catch {
-    // ignore
-  }
+  } catch {}
   return null;
+}
+
+function brewErrorTail(stderr: string): string {
+  const text = redactToolPayloadText(stderr).trim();
+  return text.length > 200 ? `...${sliceUtf16Safe(text, -200)}` : text;
 }
 
 async function installSignalCliViaBrew(runtime: RuntimeEnv): Promise<SignalInstallResult> {
@@ -140,13 +142,13 @@ async function installSignalCliViaBrew(runtime: RuntimeEnv): Promise<SignalInsta
   runtime.log(`Installing signal-cli via Homebrew (${brewExe})…`);
   const result = await runPluginCommandWithTimeout({
     argv: [brewExe, "install", "signal-cli"],
-    timeoutMs: 15 * 60_000, // brew builds from source; can take a while
+    timeoutMs: 15 * 60_000,
   });
 
   if (result.code !== 0) {
     return {
       ok: false,
-      error: `brew install signal-cli failed (exit ${result.code}): ${truncateUtf16Safe(result.stderr.trim(), 200)}`,
+      error: `brew install signal-cli failed (exit ${result.code}): ${brewErrorTail(result.stderr)}`,
     };
   }
 
@@ -165,9 +167,7 @@ async function installSignalCliViaBrew(runtime: RuntimeEnv): Promise<SignalInsta
       timeoutMs: 10_000,
     });
     version = vResult.stdout.trim().replace(/^signal-cli\s+/, "") || undefined;
-  } catch {
-    // non-critical; leave version undefined
-  }
+  } catch {}
 
   return { ok: true, cliPath, version };
 }
@@ -180,9 +180,6 @@ export async function installSignalCli(runtime: RuntimeEnv): Promise<SignalInsta
     };
   }
 
-  // The official signal-cli GitHub releases only ship a native binary for
-  // x86-64 Linux.  Other platforms use Homebrew instead of guessing from
-  // unrelated release archives.
   const hasNativeRelease = process.platform === "linux" && process.arch === "x64";
 
   if (hasNativeRelease) {
@@ -253,8 +250,6 @@ export async function installSignalCli(runtime: RuntimeEnv): Promise<SignalInsta
       };
     }
 
-    // Keep the large release archive in an owned workspace so every callback exit
-    // cleans it without touching the installed tree under CONFIG_DIR.
     return await withTempDownloadPath(
       { prefix: "openclaw-signal", fileName: asset.name },
       async (archivePath) => {
@@ -265,8 +260,6 @@ export async function installSignalCli(runtime: RuntimeEnv): Promise<SignalInsta
         await fs.mkdir(installRoot, { recursive: true });
 
         try {
-          // v0.14.5 is a 105,553,779-byte archive containing one 354,813,880-byte
-          // native binary. Keep 13% extraction headroom without relaxing global limits.
           await extractArchive({
             archivePath,
             destDir: installRoot,

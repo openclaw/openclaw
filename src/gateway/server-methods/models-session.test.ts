@@ -26,8 +26,10 @@ import {
   listUserProfileAuthLinks,
   readUserModelAuthProfile,
 } from "../../state/user-model-accounts.js";
+import { setCanonicalUserPreferences } from "../../state/user-preferences.js";
 import { publishUserProfileAliasChange } from "../../state/user-profile-events.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import {
   type OpenClawTestState,
@@ -137,6 +139,7 @@ function fixture(state: OpenClawTestState) {
     client,
     clients,
     snapshot,
+    context,
     invalidateSnapshot: () => {
       snapshotCurrent = false;
     },
@@ -194,14 +197,23 @@ async function duringCatalog(
   params: Record<string, unknown>,
   change: () => Promise<void> | void,
   overrides?: Parameters<typeof f.request>[1],
+  beforeCatalog = false,
 ) {
   const entered = createDeferred();
   const release = createDeferred();
-  f.readPrepared.mockImplementationOnce(async () => {
+  const read = async () => {
     entered.resolve();
     await release.promise;
     return f.snapshot;
-  });
+  };
+  if (beforeCatalog) {
+    f.context.readPreparedModelsList = async () => {
+      await read();
+      return undefined;
+    };
+  } else {
+    f.readPrepared.mockImplementationOnce(read);
+  }
   const pending = f.request(params, overrides);
   void pending.catch(() => {});
   try {
@@ -246,6 +258,7 @@ it("shares selection revisions with events, ignoring activity", async (f) => {
   for (const [patch, changed] of [
     [{}, true],
     [{ label: "Renamed", updatedAt: 2, lastReadAt: 2 }, false],
+    [{ agentHarnessId: "openclaw", totalTokens: 10 }, false],
     [{ authProfileOverride: "openai:shared" }, true],
     [{ modelOverride: "gpt-5.6-luna", providerOverride: "openai" }, true],
     [{ agentRuntimeOverride: "openclaw" }, true],
@@ -308,6 +321,8 @@ it.each(["missing", "foreign"] as const)(
 
 it.each([
   "selected patch",
+  "recorded harness",
+  "locked harness",
   "unselected model",
   "selected reset",
   "store close",
@@ -325,6 +340,12 @@ it.each([
         await patchSessionEntryCore(scope, () => ({ label: "changed", lastReadAt: 2 }), {
           preserveActivity: true,
           skipMaintenance: true,
+        });
+      } else if (change === "recorded harness" || change === "locked harness") {
+        await writeSessionFixture(scope, {
+          agentHarnessId: "openclaw",
+          totalTokens: 10,
+          ...(change === "locked harness" ? { modelSelectionLocked: true } : {}),
         });
       } else if (change === "unselected model") {
         const other = await f.saveSession("agent:main:other");
@@ -349,8 +370,15 @@ it.each([
         f.invalidateSnapshot();
       }
     },
+    undefined,
+    change === "same-file reopen",
   );
-  if (change === "selected patch" || change === "unselected model") {
+  if (
+    change === "selected patch" ||
+    change === "recorded harness" ||
+    change === "unselected model" ||
+    change === "profile alias change"
+  ) {
     if (change === "selected patch") {
       expect(loadSessionEntry(scope)).toMatchObject({ label: "changed", lastReadAt: 2 });
     }
@@ -363,11 +391,33 @@ it.each([
       retryAfterMs: 0,
     });
     if (closedStorePath) {
-      // Synchronous revocation precedes the async resource owner's settlement.
       await closeOpenClawAgentDatabaseByPathAsync(closedStorePath);
     }
   }
 });
+
+it.each(["git co-author preference", "role"] as const)(
+  "publishes a started read after a requester %s change and admits the next read with it",
+  async (change, f) => {
+    const roles: Record<string, { agents: string; scopes: string[] }> =
+      f.config.gateway.roles.definitions;
+    roles.denied = { agents: "*", scopes: [] };
+    const started = await duringCatalog(f, { agentId: "main", view: "configured" }, () =>
+      change === "role"
+        ? setCanonicalUserProfileRole(f.person.id, "denied").then(() => undefined)
+        : setCanonicalUserPreferences(f.person.id, { "git.coauthor.enabled": true }).then(
+            () => undefined,
+          ),
+    );
+    expectModels(started, true);
+    const next = await f.request({ agentId: "main", view: "configured" });
+    if (change === "role") {
+      expect(next).toHaveBeenCalledExactlyOnceWith(false, undefined, expect.anything());
+    } else {
+      expectModels(next, true);
+    }
+  },
+);
 
 it("retains session pins independently of viewer defaults", async (f) => {
   f.config.agents = {

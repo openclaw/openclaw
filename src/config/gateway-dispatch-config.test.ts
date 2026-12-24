@@ -73,6 +73,16 @@ it("reads only gateway dispatch fields from JSON5 config with includes and env v
   expect(shellEnvMocks.loadShellEnvFallback).not.toHaveBeenCalled();
 });
 
+it("keeps the database engine config that store-backed credentials read", () => {
+  const database = {
+    postgres: { connection: { source: "file", provider: "pgdsn", id: "value" } },
+    families: { state: { engine: "postgres" } },
+  };
+  const configPath = configFile({ gateway: { port: 18888 }, database });
+
+  expect(readGatewayDispatchConfig({ configPath, env: {} }).database).toEqual(database);
+});
+
 it("still reports broken includes in discarded config branches", () => {
   const configPath = configFile(
     '{ gateway: { port: 18888 }, models: { $include: "./missing-models.json5" } }',
@@ -81,6 +91,38 @@ it("still reports broken includes in discarded config branches", () => {
   expect(() => readGatewayDispatchConfig({ configPath, env: {} })).toThrow(
     "Failed to read include file: ./missing-models.json5",
   );
+});
+
+it.each([
+  {
+    entry: "synchronous",
+    read: readGatewayDispatchConfig,
+    env: {},
+    command: "openclaw config validate",
+  },
+  {
+    entry: "asynchronous with a profile",
+    read: readGatewayDispatchConfigWithShellEnvFallback,
+    env: { OPENCLAW_PROFILE: "work" },
+    command: "openclaw --profile work config validate",
+  },
+])("reports a malformed config through the $entry entry point", async ({ read, env, command }) => {
+  const configPath = configFile(`{
+  "gateway": {
+    "auth": { "mode": "token", "token": "FAKE-TOKEN-DO-NOT-LEAK" }
+    "port": 18888
+  }
+}`);
+
+  await expect(Promise.resolve().then(() => read({ configPath, env }))).rejects.toMatchObject({
+    code: "INVALID_CONFIG",
+    recovery: "manual",
+    message: [
+      `Invalid config at ${configPath}:`,
+      `- <root>: JSON5 parse failed: SyntaxError: JSON5: invalid character '\\"' at 4:5`,
+      `Run "${command}" for steps to fix it.`,
+    ].join("\n"),
+  });
 });
 
 it.each([

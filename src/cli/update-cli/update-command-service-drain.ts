@@ -4,9 +4,12 @@ import type {
   GatewaySuspendHandoffResult,
   GatewaySuspendPrepareResult,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { GatewayServiceStopUnsafeError } from "../../daemon/service-inspection-error.js";
+import {
+  GatewayMaintenanceResidentChangedError,
+  GatewayServiceStopUnsafeError,
+} from "../../daemon/service-inspection-error.js";
 import type { GatewayServiceState } from "../../daemon/service-types.js";
-import { readSystemdGatewayStopTimeout } from "../../daemon/systemd-maintenance.js";
+import { readSystemdGatewayStopTimeout } from "../../daemon/systemd-stop-policy.js";
 import { resolveReadOnlyLocalGatewayAuth } from "../../gateway/call-device-auth.js";
 import { callGatewayCli } from "../../gateway/call.js";
 import { createConfiguredGatewayLocalProbe } from "../../gateway/local-http-probe.js";
@@ -18,18 +21,17 @@ import {
   GATEWAY_SHUTDOWN_TIMEOUT_MS,
 } from "../../infra/gateway-shutdown-budget.js";
 import { inspectPortUsage } from "../../infra/ports-inspect.js";
+import { readLinuxProcessStat } from "../../shared/pid-alive.js";
 import { sleep } from "../../utils/sleep.js";
 import { resolveGatewayRestartProbeContext } from "../daemon-cli/restart-health-probe.js";
 import { allListenersOwnedByRuntimePid } from "../daemon-cli/restart-port-ownership.js";
 import { resolveUpdatedGatewayRestartPort } from "./update-command-service-plan.js";
 
-/** Keep short-budget residents behind their own admission fence until stop or release. */
 export async function withGatewayMaintenanceDrain<T>(
   params: {
     state: GatewayServiceState;
     timeoutMs?: number;
     drainPolicy?: "interrupt-after-drain";
-    /** Installation owners can retain an exact trusted control client and supervisor binding. */
     control?: {
       call: <R>(method: string, args: unknown, beforeDispatch?: () => void) => Promise<R>;
       stopTimeoutMs: number;
@@ -39,7 +41,6 @@ export async function withGatewayMaintenanceDrain<T>(
   },
   stop: (guard: { prepareEffect: (beforeCommit: () => void) => Promise<void> }) => Promise<T>,
 ): Promise<T> {
-  // Leave the remaining 15 seconds of the drain lease for the stop handoff.
   const drainBudgetMs = Math.min(params.timeoutMs ?? 30_000, 30_000);
   const explicitDrain = params.drainPolicy === "interrupt-after-drain";
   const requestId = randomUUID();
@@ -88,8 +89,6 @@ export async function withGatewayMaintenanceDrain<T>(
             "Gateway maintenance stop requires committed shutdown support in the serving Gateway. Update it through its existing installation owner before enabling native immutable activation.",
           );
         }
-        // The host now owns one-way shutdown. Resume and lease expiry cannot
-        // reopen admission while the native stop waits for dispatch.
       },
     });
     stopped = true;
@@ -100,7 +99,7 @@ export async function withGatewayMaintenanceDrain<T>(
   const assertResidentCurrent = () => {
     params.assertCurrent();
     if (residentChanged) {
-      throw new Error("Gateway process changed during maintenance drain");
+      throw new GatewayMaintenanceResidentChangedError();
     }
   };
   let residentBudget: GatewayShutdownStatus | undefined;
@@ -145,8 +144,20 @@ export async function withGatewayMaintenanceDrain<T>(
   const connection = params.control
     ? undefined
     : await (async () => {
+        let port: number | undefined;
+        if (!explicitDrain && !params.state.running && params.state.runtime?.status === "stopped") {
+          port = await resolveUpdatedGatewayRestartPort({
+            serviceEnv: params.state.env,
+            serviceCommand: params.state.command,
+          });
+          const usage = await inspectPortUsage(port, { probeHosts: ["127.0.0.1"] });
+          assertResidentCurrent();
+          if (usage.status === "free") {
+            return null;
+          }
+        }
         const { config, auth } = await resolveGatewayRestartProbeContext(params.state.env);
-        const port = await resolveUpdatedGatewayRestartPort({
+        port ??= await resolveUpdatedGatewayRestartPort({
           config,
           serviceEnv: params.state.env,
           serviceCommand: params.state.command,
@@ -167,10 +178,32 @@ export async function withGatewayMaintenanceDrain<T>(
     if (!connection?.target) {
       return false;
     }
-    // The configured local probe connects to IPv4 loopback, independently of bind mode.
     const usage = await inspectPortUsage(connection.port, { probeHosts: ["127.0.0.1"] });
     assertResidentCurrent();
     return usage.status === "busy" && allListenersOwnedByRuntimePid(usage.listeners, pid);
+  };
+  const isServiceResident = async (pid: number | undefined) => {
+    const runtimePid = params.state.runtime?.pid;
+    if (pid === undefined || runtimePid === undefined) {
+      return false;
+    }
+    if (pid === runtimePid) {
+      return true;
+    }
+    if (!connection) {
+      return false;
+    }
+    const usage = await inspectPortUsage(connection.port, { probeHosts: ["127.0.0.1"] });
+    assertResidentCurrent();
+    if (usage.status !== "busy") {
+      return false;
+    }
+    if (usage.listeners.every((listener) => listener.pid === undefined)) {
+      return readLinuxProcessStat(pid)?.parentPid === runtimePid;
+    }
+    return usage.listeners.every(
+      (listener) => listener.pid === pid && listener.ppid === runtimePid,
+    );
   };
   const call = async <R>(
     method: string,
@@ -202,8 +235,7 @@ export async function withGatewayMaintenanceDrain<T>(
       localPortOverride: port,
       ignoreEnvUrlOverride: true,
       tlsFingerprint: target.tlsFingerprint,
-      // The deadline bounds deferral, not the final RPC needed to observe custody.
-      timeoutMs: 10_000,
+      timeoutMs: method === "gateway.suspend.handoff" ? 30_000 : 10_000,
       onHelloOk: (hello) => {
         observedBootId = hello.server.bootId;
       },
@@ -220,6 +252,9 @@ export async function withGatewayMaintenanceDrain<T>(
     assertResidentCurrent();
     return result;
   };
+  if (connection === null) {
+    return await finish();
+  }
   let managerTimeout: number | undefined;
   let verifiedResident = false;
   try {
@@ -229,7 +264,7 @@ export async function withGatewayMaintenanceDrain<T>(
       "status",
       { includeChannelSummary: false },
     );
-    if (typeof resident.pid === "number" && resident.pid === params.state.runtime?.pid) {
+    if (await isServiceResident(resident.pid)) {
       residentBudget = resident.shutdownBudget;
       verifiedResident = true;
     }
@@ -237,23 +272,6 @@ export async function withGatewayMaintenanceDrain<T>(
     observationFailure = { error };
   }
   assertResidentCurrent();
-  if (
-    !explicitDrain &&
-    !params.state.running &&
-    params.state.runtime?.status === "stopped" &&
-    observationFailure &&
-    connection?.target
-  ) {
-    const usage = await inspectPortUsage(connection.port, { probeHosts: ["127.0.0.1"] });
-    assertResidentCurrent();
-    if (usage.status === "free") {
-      // Rollback can revisit an already-stopped unit; retain the guarded native stop.
-      return await finish();
-    }
-  }
-  // A resident whose installation was replaced underneath it refuses every
-  // connection; it can neither report readiness nor accept new work, so
-  // draining it is pointless and would only burn the deadline.
   const staleResident = async () => {
     const reason = classifyGatewayStaleConnectionError(observationFailure?.error);
     if (reason === "installation-replaced") {
@@ -295,7 +313,7 @@ export async function withGatewayMaintenanceDrain<T>(
     if (explicitDrain) {
       const identity = await call<{ pid: number; processInstanceId: string }>("system.info", {});
       if (
-        identity.pid !== params.state.runtime?.pid ||
+        !(await isServiceResident(identity.pid)) ||
         typeof identity.processInstanceId !== "string" ||
         !identity.processInstanceId.trim()
       ) {
@@ -313,13 +331,12 @@ export async function withGatewayMaintenanceDrain<T>(
       try {
         if (!verifiedResident) {
           const identity = await call<{ pid: number }>("system.info", {});
-          if (identity.pid !== params.state.runtime?.pid) {
+          if (!(await isServiceResident(identity.pid))) {
             residentChanged = true;
             assertResidentCurrent();
           }
           verifiedResident = true;
         }
-        // Reobserve the original lease without acquiring another after expiry.
         lastObservation = await call<GatewaySuspendPrepareResult>(
           "gateway.suspend.prepare",
           { requestId, drain: true, terminalPolicy: "terminate" },
@@ -327,7 +344,6 @@ export async function withGatewayMaintenanceDrain<T>(
         );
         if (lastObservation.status !== "busy" && !suspensionId) {
           suspensionId = lastObservation.suspensionId;
-          // Preflight does not spend the drain budget; a slow prepare does.
           deadline =
             performance.now() +
             Math.min(drainBudgetMs, Math.max(0, lastObservation.expiresAtMs - Date.now() - 15_000));
@@ -394,8 +410,6 @@ export async function withGatewayMaintenanceDrain<T>(
     }
   } finally {
     if (suspensionId && !stopped) {
-      // A successful stop ends the lease with the process. On refusal or a failed
-      // stop, resume only the exact resident and token this invocation prepared.
       await call("gateway.suspend.resume", { suspensionId }).catch((error: unknown) =>
         params.warn(
           `WARNING: Could not resume Gateway suspension ${suspensionId}: ${coerceErrorMessage(error)}; the Gateway reopens admission automatically when the drain lease expires.`,

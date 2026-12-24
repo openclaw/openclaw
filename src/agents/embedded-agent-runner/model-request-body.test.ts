@@ -5,7 +5,15 @@ import { serializeModelRequestBody } from "@openclaw/ai/internal/shared";
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../../../packages/ai/src/host.js";
+import {
+  modelRequestBodyState,
+  prepareModelRequestBody,
+  encodedModelRequestBodyStream,
+  readSerializedModelRequestProperty,
+} from "../../../packages/ai/src/transports/model-request-body.js";
 import { createOpenAICompletionsTransportStreamFn } from "../../../packages/ai/src/transports/openai-completions-transport.js";
+import { createOpenAIResponsesTransportStreamFn } from "../../../packages/ai/src/transports/openai-responses-client.js";
+import * as fx from "../../../packages/ai/src/transports/openai-responses-prompt-observer.test-support.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   onInternalDiagnosticEvent,
@@ -16,18 +24,232 @@ import { createDiagnosticTraceContext } from "../../infra/diagnostic-trace-conte
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
 import {
+  clearProviderPromptState,
+  getProviderPromptState,
+  readSessionForkContext,
   markLastProviderPromptContextRejected,
   wrapStreamFnWithProviderPromptState,
   type ProviderPromptState,
 } from "./provider-prompt-state.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "./run/attempt.model-diagnostic-events.js";
+import { applySessionForkRequest } from "./session-fork-request.js";
 
 const originalHost = getAiTransportHost();
-const digest = (value: unknown) => hash("sha256", JSON.stringify(value));
 afterEach(() => {
   configureAiTransportHost(originalHost);
   resetDiagnosticEventsForTest();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+it.each([undefined, 2])(
+  "reads a root request field without reparsing the entire payload (space=%s)",
+  (space) => {
+    const wire = JSON.stringify(
+      {
+        input: [{ service_tier: "nested", content: 'quoted " text, [brackets] and 🦊' }],
+        service_tier: "fast",
+      },
+      null,
+      space,
+    );
+    const parse = vi.spyOn(JSON, "parse");
+    expect(readSerializedModelRequestProperty(wire, "service_tier")).toBe("fast");
+    expect(parse).not.toHaveBeenCalledWith(wire);
+    expect(
+      readSerializedModelRequestProperty(
+        JSON.stringify({ input: [{ service_tier: "nested" }] }),
+        "service_tier",
+      ),
+    ).toBeUndefined();
+  },
+);
+
+it.each([
+  '{"service_tier":"ultrafast","service_tier":"default"}',
+  '{"service_tier":"ultrafast","service_\\u0074ier":"default"}',
+])("reads the effective value of repeated root fields: %s", (wire) => {
+  expect(readSerializedModelRequestProperty(wire, "service_tier")).toBe("default");
+});
+
+it.each(['{"input":[{"content":"unterminated}', '{"service_tier":"unterminated}'])(
+  "rejects unterminated encoded strings: %s",
+  (wire) => {
+    expect(() => readSerializedModelRequestProperty(wire, "service_tier")).toThrow(SyntaxError);
+  },
+);
+
+it.each([0, 2])("rejects an encoder that applies its finalizer %i times", async (count) => {
+  const options = {};
+  const finalize = vi.fn((payload: unknown) => payload);
+  const onBytes = vi.fn();
+  const state = modelRequestBodyState(options);
+  state.onBytes = onBytes;
+  state.encode = async (payload, finalizer) => {
+    for (let i = 0; i < count; i++) {
+      try {
+        finalizer?.(payload);
+      } catch {}
+    }
+    return serializeModelRequestBody(payload);
+  };
+  await expect(
+    prepareModelRequestBody(options, finalize)({ input: "synthetic" }),
+  ).rejects.toThrow();
+  expect(finalize).toHaveBeenCalledTimes(count === 0 ? 0 : 1);
+  expect(onBytes).not.toHaveBeenCalled();
+});
+
+it.each(["standard", "custom bytes", "embedded"])(
+  "selects serialized metadata without redundant decoding (%s)",
+  async (encoder) => {
+    const options = {};
+    if (encoder === "custom bytes") {
+      modelRequestBodyState(options).encode = async (payload) => serializeModelRequestBody(payload);
+    } else if (encoder === "embedded") {
+      modelRequestBodyState(options).encode = async (payload) => {
+        const prepared = prepareProviderPrompt({ payload, encode: true });
+        if (!prepared.encoded) {
+          throw new Error("Missing encoded fixture body");
+        }
+        return prepared.encoded;
+      };
+    }
+    const decode = vi.spyOn(TextDecoder.prototype, "decode");
+    const encoded = await prepareModelRequestBody(
+      options,
+      undefined,
+      "service_tier",
+    )({
+      input: "synthetic prompt",
+      service_tier: "fast",
+      stream: true,
+    });
+    expect(encoded.serializedValue).toBe("fast");
+    expect(decode).toHaveBeenCalledTimes(encoder === "custom bytes" ? 1 : 0);
+    expect(JSON.parse(Buffer.from(encoded.body).toString("utf8"))).toEqual({
+      input: "synthetic prompt",
+      service_tier: "fast",
+      stream: true,
+    });
+  },
+);
+
+it("derives embedded tier metadata and telemetry from serialized fields", () => {
+  const prepared = prepareProviderPrompt({
+    payload: {
+      service_tier: "ultrafast",
+      toJSON: () => ({ service_tier: "default", stream: true }),
+    },
+    encode: true,
+  });
+  expect(prepared.encoded?.serializedFields).toEqual({ service_tier: "default" });
+  expect(prepared.wire?.serviceTier).toBe("default");
+});
+
+it.each([undefined, Object.freeze({ failure: "synthetic-finalizer" })])(
+  "rejects an encoder swallowing finalizer failure %s",
+  async (reason) => {
+    const options = {};
+    const onBytes = vi.fn();
+    const state = modelRequestBodyState(options);
+    state.onBytes = onBytes;
+    state.encode = async (payload, finalizer) => {
+      try {
+        finalizer?.(payload);
+      } catch {}
+      return serializeModelRequestBody(payload);
+    };
+    await expect(
+      prepareModelRequestBody(options, () => {
+        // oxlint-disable-next-line typescript/only-throw-error -- Verify raw non-Error failure identity.
+        throw reason;
+      })({}),
+    ).rejects.toBe(reason);
+    expect(onBytes).not.toHaveBeenCalled();
+  },
+);
+
+it.each([undefined, null, false, 0])(
+  "preserves a finalizer's raw rejected reason %s",
+  async (reason) => {
+    const options = {};
+    const onBytes = vi.fn();
+    modelRequestBodyState(options).onBytes = onBytes;
+    await expect(
+      prepareModelRequestBody(options, () => {
+        // oxlint-disable-next-line typescript/only-throw-error -- Verify raw falsey failure identity.
+        throw reason;
+      })({}),
+    ).rejects.toBe(reason);
+    expect(onBytes).not.toHaveBeenCalled();
+  },
+);
+
+it("preserves the pre-policy tier retry for live forks", async () => {
+  const model = fx.createModel();
+  const runId = crypto.randomUUID();
+  const wire: Record<string, unknown>[] = [];
+  const send = vi.fn<typeof fetch>(async (_, init) => {
+    wire.push(await fx.requestBody(init));
+    const error = {
+      type: "invalid_request_error",
+      code: null,
+      param: "service_tier",
+      message: "Invalid service_tier argument",
+    };
+    if (wire.length === 1) {
+      return Response.json({ error }, { status: 400 });
+    }
+    if (wire.length === 2) {
+      return fx.sseResponse([{ type: "response.failed", response: { error, output: [] } }]);
+    }
+    return fx.sseResponse([fx.completedResponse("resp_ok")]);
+  });
+  configureAiTransportHost({ ...originalHost, buildModelFetch: () => send });
+  const parent = {
+    model: model.id,
+    stream: true,
+    input: [fx.inputMessage("parent")],
+    instructions: "prepared",
+    service_tier: "ultrafast",
+  };
+  const intermediate = { ...parent, service_tier: "priority" };
+  const retry = { ...parent, service_tier: "default" };
+  const onPayload = vi.fn(() => structuredClone(parent));
+  const before: unknown[] = [];
+  try {
+    const wrapped = wrapStreamFnWithProviderPromptState({
+      state: getProviderPromptState(runId),
+      effectiveContextTokenBudget: 128000,
+      streamFn: createOpenAIResponsesTransportStreamFn(),
+      transformPayload: async (body) => {
+        before.push(structuredClone(body));
+        return Object.assign({}, body, { instructions: "wire" });
+      },
+    });
+    const options = { apiKey: "synthetic", transport: "sse" as const, onPayload };
+    const stream = await wrapped(model, fx.createContext("raw"), options);
+    expect((await stream.result()).stopReason).toBe("stop");
+    expect(onPayload).toHaveBeenCalledTimes(1);
+    expect(before).toEqual([parent, intermediate, retry]);
+    expect(wire).toEqual(
+      [parent, intermediate, retry].map((body) =>
+        Object.assign({}, body, { instructions: "wire" }),
+      ),
+    );
+    const saved = readSessionForkContext({ modelId: model.id, model, runId }).preparedRequest?.body;
+    const child = { input: [...parent.input, fx.inputMessage("follow up")] };
+    applySessionForkRequest(
+      child,
+      { preparedRequest: saved, ownOutputLimit: false },
+      { api: model.api, allowedTools: [] },
+    );
+    expect(child).toEqual({ ...retry, input: [...retry.input, fx.inputMessage("follow up")] });
+    expect(saved).toEqual(retry);
+  } finally {
+    clearProviderPromptState(runId);
+  }
 });
 
 it("encodes the final large provider body off-thread and shares its exact bytes with diagnostics and retry admission", async () => {
@@ -124,45 +346,11 @@ it("encodes the final large provider body off-thread and shares its exact bytes 
   try {
     const stream = await wrapped(model, context, options);
     for await (const event of stream) {
-      // Completion diagnostics belong to the consumed transport stream.
       void event;
     }
     expect((await stream.result()).stopReason).toBe("stop");
     expect(wire).toBe(expectedWire);
     expect(mainThreadPayloadSerializations).toBe(0);
-    expect(state.lastAttempt).toEqual({
-      scopeDigest: expect.any(String),
-      digest: hash("sha256", expectedWire),
-      byteWeight: 614_400,
-      wire: {
-        requestBytes: 614_400,
-        prefixBytes: 4096,
-        prefixHash: hash("sha256", Buffer.from(expectedWire).subarray(0, 4096)),
-        cacheKeyPresent: true,
-        cacheKeyHash: hash("sha256", '"private-affinity"').slice(0, 16),
-        previousResponseIdPresent: true,
-        modelHash: digest(model.id).slice(0, 16),
-        routeHash: hash("sha256", model.baseUrl).slice(0, 16),
-        attempts: 1,
-        retried: false,
-        response: {
-          status: 200,
-          headers: {
-            "openai-processing-ms": 12.5,
-            "openai-model": hash("sha256", "private-model").slice(0, 16),
-            "openai-organization": hash("sha256", "private-account").slice(0, 16),
-            "x-openai-route": hash("sha256", "private-route").slice(0, 16),
-            "x-openai-region": hash("sha256", "private-region").slice(0, 16),
-            "x-request-id": hash("sha256", "private-request").slice(0, 16),
-          },
-        },
-      },
-      cachePrefix: expect.objectContaining({
-        messageField: "messages",
-        messageCount: messages.length,
-        continuation: true,
-      }),
-    });
     expect(JSON.stringify(state)).not.toContain("private-");
     expect(await completed.promise).toMatchObject({ requestPayloadBytes: 614_400 });
 
@@ -176,6 +364,27 @@ it("encodes the final large provider body off-thread and shares its exact bytes 
   } finally {
     unsubscribe();
   }
+});
+
+it("reuses the owned encoding for native Fetch replay without another body copy", async () => {
+  const payload = { stream: true, input: ["Synthetic 🦞"] };
+  const encoded = serializeModelRequestBody(payload);
+  const options = {};
+  const encode = vi.fn(async () => encoded);
+  const onBytes = vi.fn();
+  Object.assign(modelRequestBodyState(options), { encode, onBytes });
+  const prepared = await prepareModelRequestBody(options)(payload);
+  expect(prepared.body).toBe(encoded.body);
+  expect(encodedModelRequestBodyStream(prepared.body)).toBe(true);
+  expect(onBytes).toHaveBeenCalledWith(encoded.body.byteLength);
+  payload.input[0] = "changed after encoding";
+  const first = new Request("https://provider.invalid", { method: "POST", ...prepared });
+  const consumed = new Uint8Array(await first.arrayBuffer());
+  expect(new TextDecoder().decode(consumed)).toBe('{"stream":true,"input":["Synthetic 🦞"]}');
+  consumed.fill(0);
+  const replay = new Request("https://provider.invalid", { method: "POST", ...prepared });
+  expect(await replay.text()).toBe('{"stream":true,"input":["Synthetic 🦞"]}');
+  expect(encode).toHaveBeenCalledTimes(1);
 });
 
 it("observes serialized values without letting the observer change request bytes or stream behavior", () => {

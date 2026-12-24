@@ -1,9 +1,13 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiBundledSettingsStorageKey } from "../test-helpers/control-ui-e2e.ts";
 import { closeChatDetails, openChatDetails } from "./chat-details.test-support.ts";
 import {
+  captureUiProofEnabled,
   chatSessionListResponse,
   controlUiSessionUrl,
   createChatFlowE2eSuite,
@@ -20,44 +24,263 @@ import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 const suite = createChatFlowE2eSuite();
 
 suite.define(() => {
+  it.each([false, true])(
+    "shows a divider in desktop Details with preceding content: %s",
+    async (withPeople) => {
+      await suite.withPage(
+        { colorScheme: "dark", reducedMotion: "reduce", viewport: { width: 1440, height: 900 } },
+        async ({ page }) => {
+          const sessionKey = `agent:main:details-divider-${withPeople ? "multiple" : "single"}`;
+          const message =
+            "The revised layout is ready for review. Next, check it at a narrow width.";
+          await installMockGateway(page, {
+            sessionKey,
+            featureMethods: ["progressCard.get", "progressCard.refresh"],
+            historyMessages: [{ role: "assistant", content: "Review the revised layout." }],
+            methodResponses: {
+              "progressCard.get": {
+                card: { sessionKey, revision: 1, updatedAt: Date.now(), markdown: message },
+              },
+              "sessions.list": chatSessionListResponse([
+                {
+                  key: sessionKey,
+                  kind: "direct",
+                  label: "Layout review",
+                  createdActor: withPeople ? { type: "human", id: "ada", label: "Ada" } : undefined,
+                  updatedAt: 1,
+                },
+              ]),
+            },
+          });
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+          const details = await openChatDetails(page);
+          const progress = details.locator("openclaw-chat-details-progress");
+          await progress.getByRole("paragraph").filter({ hasText: message }).waitFor();
+          const groups = details.locator("[data-details-group]");
+          expect(
+            await groups.evaluateAll((nodes) =>
+              nodes.map((node) => node.getAttribute("data-details-group")),
+            ),
+          ).toEqual(withPeople ? ["people"] : []);
+          const border = (element: Element) => getComputedStyle(element).borderTopWidth;
+          if (withPeople) {
+            expect(await groups.evaluate(border)).toBe("0px");
+          }
+          expect(await progress.evaluate(border)).toBe(withPeople ? "1px" : "0px");
+        },
+      );
+    },
+  );
+
+  it("keeps focus in Details when Clear removes its trigger and restores the card on rejection", async () => {
+    await suite.withPage(
+      { reducedMotion: "reduce", viewport: { width: 1440, height: 900 } },
+      async ({ page }) => {
+        const sessionKey = "agent:main:clear-progress";
+        const card = {
+          sessionKey,
+          revision: 4,
+          updatedAt: Date.now(),
+          markdown: "Review the final layout.",
+        };
+        const gateway = await installMockGateway(page, {
+          sessionKey,
+          featureMethods: ["progressCard.get", "progressCard.put"],
+          heldMethods: ["progressCard.put"],
+          sessions: [
+            {
+              key: sessionKey,
+              kind: "direct",
+              label: "Final layout review",
+              createdActor: { type: "human", id: "ada", label: "Ada" },
+            },
+          ],
+          methodResponses: { "progressCard.get": { card } },
+          historyMessages: [{ role: "assistant", content: "The checklist is ready." }],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const details = await openChatDetails(page);
+        await details.locator('[data-details-group="people"]').waitFor();
+        const options = details.getByRole("button", { name: "Task progress options" });
+        await options.press("Enter");
+        await page
+          .getByRole("menuitem", { name: "Clear saved progress for everyone" })
+          .press("Enter");
+        expect((await gateway.waitForRequest("progressCard.put")).params).toEqual({
+          sessionKey,
+          expectedRevision: 4,
+        });
+        await options.waitFor({ state: "hidden" });
+        await expect
+          .poll(() => details.evaluate((panel) => panel === document.activeElement))
+          .toBe(true);
+        const composer = page.getByRole("textbox", { name: "Chat composer", exact: true });
+        await composer.fill("Keep these edits.");
+        await gateway.rejectDeferred("progressCard.put", {
+          code: "UNAVAILABLE",
+          message: "Write unavailable",
+        });
+        await options.waitFor();
+        await page
+          .getByText("Couldn’t confirm that saved progress was cleared.", { exact: true })
+          .first()
+          .waitFor();
+        expect(await composer.inputValue()).toBe("Keep these edits.");
+        expect(await composer.evaluate((input) => input === document.activeElement)).toBe(true);
+      },
+    );
+  });
+
+  it("keeps Details open when sibling panels close without suppressing outside dismissal", async () => {
+    const sessionKey = "agent:main:independent-details";
+    await suite.withPage(
+      { colorScheme: "light", reducedMotion: "reduce", viewport: { width: 1728, height: 1000 } },
+      async ({ page }) => {
+        await installMockGateway(page, {
+          sessionKey,
+          agentModel: "example/demo-model",
+          historyMessages: [
+            { role: "assistant", content: "Keep session context beside your work." },
+          ],
+          methodResponses: {
+            "sessions.list": chatSessionListResponse([
+              {
+                key: sessionKey,
+                kind: "direct",
+                label: "Independent session panels",
+                createdActor: { type: "human", id: "ada", label: "Ada" },
+                updatedAt: 1,
+              },
+            ]),
+          },
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const transcript = page.getByText("Keep session context beside your work.", {
+          exact: true,
+        });
+        await transcript.waitFor();
+        const trigger = page.getByRole("button", { name: "Details", exact: true });
+        const details = page.locator(".chat-details:not(.chat-mobile-host .chat-details)");
+        const composer = page.getByRole("textbox", { name: "Chat composer", exact: true });
+        await composer.fill("Keep this unsent draft.");
+        await openChatSidePanelType(page, "Subagents");
+        const closeSubagents = page.getByRole("button", { name: "Close Subagents", exact: true });
+        await closeSubagents.waitFor();
+        await trigger.click();
+        await polledVisible(details).toBe(true);
+        await polledAttribute(details, "role").toBe("dialog");
+        const people = details.locator('[data-details-group="people"]');
+        await people.locator(":scope > summary").click();
+        const peopleExpanded = await people.getAttribute("open");
+        const capture = async (name: string, content: Locator[]) => {
+          if (captureUiProofEnabled) {
+            const frame = await takeControlUiScreenshotFrame(
+              page,
+              page.locator("openclaw-chat-pane").filter({ visible: true }),
+              content,
+              { animations: "disabled" },
+            );
+            await writeFile(path.join(suite.artifactDir, name), frame.png);
+          }
+        };
+        await capture("independent-details-open.png", [transcript, closeSubagents, people]);
+        await page.getByRole("tab", { name: "Subagents", exact: true }).click();
+        await polledAttribute(trigger, "aria-expanded").toBe("true");
+        await page.getByText("No subagents yet.", { exact: true }).click();
+        await polledAttribute(trigger, "aria-expanded").toBe("true");
+        await closeSubagents.click();
+        await polledVisible(closeSubagents).toBe(false);
+        await capture("independent-details-after-close.png", [transcript]);
+        await polledAttribute(trigger, "aria-expanded").toBe("true");
+        await polledVisible(details).toBe(true);
+        expect(await people.getAttribute("open")).toBe(peopleExpanded);
+        expect(await composer.inputValue()).toBe("Keep this unsent draft.");
+        await polledAttribute(details, "role").toBe("complementary");
+        await page.setViewportSize({ width: 1440, height: 1000 });
+        await polledAttribute(details, "role").toBe("dialog");
+        await transcript.click();
+        await polledAttribute(trigger, "aria-expanded").toBe("false");
+        await trigger.click();
+        await page.setViewportSize({ width: 2200, height: 1000 });
+        await openChatSidePanelType(page, "Subagents");
+        await polledAttribute(details, "role").toBe("complementary");
+        await trigger.click();
+        await polledVisible(details).toBe(false);
+        expect(await closeSubagents.isVisible()).toBe(true);
+        await trigger.click();
+        await closeSubagents.focus();
+        await closeSubagents.press("Enter");
+        await polledVisible(closeSubagents).toBe(false);
+        await polledVisible(details).toBe(true);
+        expect(await composer.inputValue()).toBe("Keep this unsent draft.");
+      },
+    );
+  });
+
   it("opens inactive split-pane Details on the first click", async () => {
     const sessionKey = "agent:main:details-first-click";
-    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
-      await installMockGateway(page, {
-        sessionKey,
-        historyMessages: [
-          { role: "assistant", content: [{ type: "text", text: "Details first-click fixture." }] },
-        ],
-      });
-      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-      await page.getByText("Details first-click fixture.", { exact: true }).waitFor();
-      await selectChatLayoutAction(page, "Open split view");
-      const panes = page.locator("openclaw-chat-pane.chat-split-view__pane");
-      await polledCount(panes).toBe(2);
-      const left = panes.first();
-      await expect
-        .poll(() =>
-          left.evaluate((element) => element.classList.contains("chat-pane-cache__pane--active")),
-        )
-        .toBe(false);
-      const details = left.locator(".chat-details");
-      const neighborDetails = panes.last().locator(".chat-details");
-      expect(await neighborDetails.isVisible()).toBe(false);
-      await polledVisible(details).toBe(false);
-      await left.getByRole("button", { name: "Details", exact: true }).click();
-      await polledVisible(details).toBe(true);
-      expect(await details.evaluate((element) => element.hasAttribute("inert"))).toBe(false);
-      expect(await neighborDetails.isVisible()).toBe(false);
-      await expect
-        .poll(async () => Math.round((await details.boundingBox())?.width ?? 0))
-        .toBe(300);
-    });
+    await suite.withPage(
+      { reducedMotion: "reduce", viewport: { width: 1440, height: 900 } },
+      async ({ page }) => {
+        await installMockGateway(page, {
+          sessionKey,
+          sessions: [
+            {
+              key: sessionKey,
+              kind: "direct",
+              label: "Split view layout review",
+              worktree: { id: "layout", repoRoot: "/workspace/review", branch: "layout-review" },
+            },
+          ],
+          historyMessages: [
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "Details first-click fixture." }],
+            },
+          ],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        await page.getByText("Details first-click fixture.", { exact: true }).waitFor();
+        await selectChatLayoutAction(page, "Open split view");
+        const panes = page.locator("openclaw-chat-pane.chat-split-view__pane");
+        await polledCount(panes).toBe(2);
+        const left = panes.first();
+        await expect
+          .poll(() =>
+            left.evaluate((element) => element.classList.contains("chat-pane-cache__pane--active")),
+          )
+          .toBe(false);
+        const details = left.locator(".chat-details");
+        const neighborDetails = panes.last().locator(".chat-details");
+        expect(await neighborDetails.isVisible()).toBe(false);
+        await polledVisible(details).toBe(false);
+        await left.getByRole("button", { name: "Details", exact: true }).click();
+        await polledVisible(details).toBe(true);
+        expect(await details.evaluate((element) => element.hasAttribute("inert"))).toBe(false);
+        expect(await neighborDetails.isVisible()).toBe(false);
+        await expect
+          .poll(async () => Math.round((await details.boundingBox())?.width ?? 0))
+          .toBe(300);
+        const right = panes.last();
+        await openChatSidePanelType(right, "Subagents");
+        await polledVisible(details).toBe(false);
+        await left.getByRole("button", { name: "Details", exact: true }).click();
+        await polledVisible(details).toBe(true);
+        await right.getByRole("button", { name: "Close Subagents", exact: true }).click();
+        await polledVisible(details).toBe(false);
+      },
+    );
   });
 
   it("docks Details in wide conversations and preserves manual intent, drafts, and independent scrolling", async () => {
     const sessionKey = "agent:main:details-progress";
     await suite.withPage(
-      { colorScheme: "light", locale: "en-US", viewport: { width: 1728, height: 1000 } },
+      {
+        colorScheme: "light",
+        locale: "en-US",
+        reducedMotion: "reduce",
+        viewport: { width: 1728, height: 1000 },
+      },
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
           sessionKey,
@@ -143,7 +366,6 @@ suite.define(() => {
         await polledVisible(details).toBe(true);
         await polledVisible(progress).toBe(true);
         const waitForLayoutToSettle = async (surface: Locator) => {
-          // Surface motion and the desktop/mobile conversation reservation settle separately.
           await expect
             .poll(() =>
               surface.evaluate((panel) => {
@@ -182,7 +404,6 @@ suite.define(() => {
           "/workspace/openclaw/session-details",
         );
         expect(await details.locator('[data-details-group="context"]').count()).toBe(0);
-        // A dock is nonmodal: composing, including Escape, must not close it.
         await composer.click();
         await page.keyboard.press("Escape");
         expect(await details.isVisible()).toBe(true);
@@ -191,7 +412,6 @@ suite.define(() => {
         await trigger.focus();
         await trigger.press("Enter");
         await polledAttribute(details, "role").toBe("dialog");
-        // Desktop Details is nonmodal; verify Tab between its native sections.
         await details.locator('[data-details-group="people"] > summary').focus();
         await page.keyboard.press("Tab");
         await expect
@@ -250,7 +470,6 @@ suite.define(() => {
         await page.getByRole("button", { name: "Undo", exact: true }).click();
         await expect.poll(showSetting).not.toBe(false);
         await polledCount(progress).toBe(1);
-        // The toast is outside Details; Undo restores the setting without reopening it.
         expect(await trigger.getAttribute("aria-expanded")).toBe("false");
         await trigger.click();
         await polledVisible(progress).toBe(true);
@@ -302,7 +521,10 @@ suite.define(() => {
         await page.setViewportSize({ width: 430, height: 900 });
         await trigger.waitFor({ state: "hidden" });
         expect(await details.isVisible()).toBe(false);
-        await page.getByRole("button", { name: "Panels", exact: true }).waitFor();
+        await page
+          .locator(".agent-chat__header--mobile")
+          .getByRole("button", { name: "Panels", exact: true })
+          .waitFor();
         const mobileDetails = await openChatDetails(page);
         const mobileProgress = mobileDetails.locator('[data-details-destination="task-progress"]');
         await mobileProgress.waitFor();
@@ -371,12 +593,15 @@ suite.define(() => {
           .toBeLessThan(2);
         const threadTop = await thread.evaluate((el) => el.scrollTop);
         expect(threadTop).toBeGreaterThan(0);
+        const detailsTop = await detailsScroll.evaluate((el) =>
+          Math.min(el.scrollTop + 600, el.scrollHeight - el.clientHeight),
+        );
         await detailsScroll.hover();
         await page.mouse.wheel(0, 600);
-        await expect.poll(() => detailsScroll.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+        await expect.poll(() => detailsScroll.evaluate((el) => el.scrollTop)).toBe(detailsTop);
+        expect(detailsTop).toBeGreaterThan(0);
         expect(await thread.evaluate((el) => el.scrollTop)).toBe(threadTop);
         expect(await composer.inputValue()).toBe("Keep my draft while I inspect Details.");
-        const detailsTop = await detailsScroll.evaluate((el) => el.scrollTop);
         await thread.hover();
         await page.mouse.wheel(0, -600);
         await expect.poll(() => thread.evaluate((el) => el.scrollTop)).toBeLessThan(threadTop);

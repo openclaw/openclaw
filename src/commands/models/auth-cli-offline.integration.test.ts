@@ -5,10 +5,18 @@ import fs from "node:fs/promises";
 import { CANCEL_SYMBOL } from "@clack/prompts";
 import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  setAuthProfileOrder,
+  upsertAuthProfileAsync,
+  upsertAuthProfileWithLockOrThrow,
+} from "../../agents/auth-profiles/profiles.js";
+import { loadPersistedAuthProfileState } from "../../agents/auth-profiles/state.js";
 import { loadAuthProfileStoreWithoutExternalProfiles } from "../../agents/auth-profiles/store-runtime.js";
 import { registerModelsCli } from "../../cli/models-cli.js";
 import { createCliTtyMock } from "../../cli/test-runtime-capture.js";
 import { captureGatewayStateOwner } from "../../infra/gateway-state-owner.js";
+import { setLoggerOverride } from "../../logging/logger.js";
+import { loggingState } from "../../logging/state.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 
@@ -68,8 +76,27 @@ it("keeps offline custody through credential input, writes, order changes, and r
 
       await run(["order", "set", "--provider", "synthetic", profileId]);
       expect(readStore().order?.synthetic).toEqual([profileId]);
+      await upsertAuthProfileAsync({
+        agentDir: state.agentDir(),
+        profileId: "synthetic:backup",
+        credential: { type: "api_key", provider: "synthetic", key: "synthetic-backup-key" },
+      });
+      const inheritedOrder = ["synthetic:backup", profileId];
+      await setAuthProfileOrder({
+        provider: "synthetic",
+        order: inheritedOrder,
+        sharedStoreWrite: true,
+      });
       await run(["order", "clear", "--provider", "synthetic"]);
-      expect(readStore().order?.synthetic).toBeUndefined();
+      expect(loadPersistedAuthProfileState(state.agentDir()).order?.synthetic).toBeUndefined();
+      expect(readStore().order?.synthetic).toEqual(inheritedOrder);
+      expect(defaultRuntime.log).toHaveBeenCalledWith(
+        "Auth profile order override cleared; effective order: synthetic:backup, synthetic:manual.",
+      );
+      await run(["order", "get", "--provider", "synthetic"]);
+      expect(defaultRuntime.log).toHaveBeenCalledWith(
+        "Auth profile order override: synthetic:backup, synthetic:manual",
+      );
 
       await run(["logout", profileId, "--yes"]);
       expect(readStore().profiles[profileId]).toBeUndefined();
@@ -80,6 +107,82 @@ it("keeps offline custody through credential input, writes, order changes, and r
       );
     } finally {
       ttyMock.restore();
+    }
+  });
+});
+
+it("reports billing changes when the CLI sets or clears one agent's priority", async () => {
+  await withOpenClawTestState({ label: "model-auth-order-billing-cli" }, async (state) => {
+    await state.writeConfig({
+      agents: {
+        ownership: "explicit",
+        entries: {
+          main: { workspace: state.workspaceDir, model: "fixture/model-a" },
+          secondary: { model: "fixture/model-a" },
+        },
+      },
+      auth: {
+        profiles: {
+          "fixture:plan": { provider: "fixture", mode: "token" },
+          "fixture:key": { provider: "fixture", mode: "api_key" },
+        },
+      },
+      plugins: { enabled: false },
+    });
+    await upsertAuthProfileWithLockOrThrow({
+      profileId: "fixture:plan",
+      credential: { type: "token", provider: "fixture", token: "synthetic-plan-token" },
+    });
+    await upsertAuthProfileWithLockOrThrow({
+      profileId: "fixture:key",
+      credential: { type: "api_key", provider: "fixture", key: "synthetic-metered-key" },
+    });
+    const output = vi.fn();
+    const priorConsole = loggingState.rawConsole;
+    loggingState.rawConsole = { log: output, info: output, warn: output, error: output };
+    setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "compact" });
+    vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+    vi.spyOn(defaultRuntime, "error").mockImplementation(output);
+    const run = async (operation: "set" | "clear", ...profiles: string[]) => {
+      output.mockClear();
+      const program = new Command().enablePositionalOptions();
+      registerModelsCli(program);
+      await program.parseAsync(
+        [
+          "models",
+          "auth",
+          "order",
+          operation,
+          "--provider",
+          "fixture",
+          "--agent",
+          "main",
+          ...profiles,
+        ],
+        { from: "user" },
+      );
+      return output.mock.calls
+        .flat()
+        .map(String)
+        .filter((line) => line.includes("Billing route changed"));
+    };
+    try {
+      const order = ["fixture:key", "fixture:plan"];
+      const set = await run("set", ...order);
+      const repeated = await run("set", ...order);
+      const cleared = await run("clear");
+      const plan = "fixture/model-a via subscription/OAuth profile fixture:plan";
+      const key = "fixture/model-a via metered API-key profile fixture:key";
+      expect(set).toContainEqual(expect.stringContaining(plan + " -> " + key));
+      expect(cleared).toContainEqual(expect.stringContaining(key + " -> " + plan));
+      for (const warnings of [set, cleared]) {
+        expect(warnings).toHaveLength(2);
+        expect(warnings.join("\n")).not.toContain("agent secondary");
+      }
+      expect(repeated).toEqual([]);
+    } finally {
+      setLoggerOverride(null);
+      loggingState.rawConsole = priorConsole;
     }
   });
 });

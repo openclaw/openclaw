@@ -3,11 +3,11 @@ import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
-import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { createGatewayActiveWorkSnapshot } from "../infra/gateway-active-work.js";
+import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { withSessionControllerOwner } from "../sessions/session-controller.lifecycle.js";
+import { waitForSessionRunIdle } from "../sessions/session-controller.wait.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
-import { runWithAgentCommandRecoveryOwner } from "./agent-command-recovery-owner.js";
 import { createSubscribedCodeModeHarness } from "./code-mode.bridge.lifecycle.test-support.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import {
@@ -18,6 +18,7 @@ import {
   runUntilCompleted,
   testing,
 } from "./code-mode.test-support.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { clearToolSearchCatalog } from "./tool-search.js";
 import { jsonResult } from "./tools/common.js";
@@ -47,10 +48,8 @@ it("retains command admission through Code Mode disposal, not detached external 
       sessionKey: target.sessionKey,
       runId: successorRunId,
     });
-    const rawStarted = createDeferred();
-    const releaseRaw = createDeferred();
-    const cleanupStarted = createDeferred();
-    const releaseCleanup = createDeferred();
+    const rawGate = createEnteredGate();
+    const cleanupGate = createEnteredGate();
     const waiting = createDeferred();
     const successorPrepared = createDeferred();
     const events: string[] = [];
@@ -61,8 +60,7 @@ it("retains command admission through Code Mode disposal, not detached external 
     const lifecycle = vi.spyOn(harness.subscription, "runToolLifecycle");
     const held = pluginToolWithExecute("held_target", "Ignore cancellation", async () => {
       rawWork = (async () => {
-        rawStarted.resolve();
-        await releaseRaw.promise;
+        await rawGate.hold();
         events.push("raw:settled");
         return jsonResult({ late: true });
       })();
@@ -83,19 +81,12 @@ it("retains command admission through Code Mode disposal, not detached external 
     applyCodeModeCatalog({ ...harness, tools: [...harness.tools, held, late] });
     applyCodeModeCatalog({ ...successor.ctx, tools: [...successor.tools, effect] });
 
-    const execute = <T>(runId: string, run: () => Promise<T>, abortSignal?: AbortSignal) =>
-      runWithAgentCommandRecoveryOwner({
-        lifecycleGeneration: getAgentEventLifecycleGeneration(),
-        mode: "claim",
-        opts: { message: "Check command isolation", runId, abortSignal },
-        prepare: async () => {
-          if (runId === successorRunId) {
-            successorPrepared.resolve();
-          }
-          return target;
-        },
-        run,
-      });
+    const execute = <T>(runId: string, run: () => Promise<T>, abortSignal?: AbortSignal) => {
+      if (runId === successorRunId) {
+        successorPrepared.resolve();
+      }
+      return withSessionTurn({ ...target, agentId: target.sessionAgentId, abortSignal }, run);
+    };
     try {
       first = withSessionControllerOwner(harness.replyOperation, () =>
         execute(
@@ -122,23 +113,19 @@ it("retains command admission through Code Mode disposal, not detached external 
                 "retained Code Mode owner",
               );
               const dispose = owner.continuation.dispose.bind(owner.continuation);
-              // Hold the actual worker cleanup, not an unrelated command callback.
-              // runWait must join this disposal before command admission can release.
               vi.spyOn(owner.continuation, "dispose").mockImplementation(async () => {
                 events.push("cleanup:start");
-                cleanupStarted.resolve();
-                await releaseCleanup.promise;
+                await cleanupGate.hold();
                 await dispose();
                 events.push("cleanup:settled");
               });
-              await withinTest(rawStarted.promise, signal);
+              await withinTest(rawGate.entered, signal);
               const result = expectDefined(harness.tools[1], "wait").execute(
                 "first-wait",
                 { runId: parked.runId },
                 undefined,
                 updates,
               );
-              // Cancel in this stack before wait can resume the retained guest.
               events.push("command:cancel");
               harness.runAbortController.abort(new Error("Stop this command"));
               waiting.resolve();
@@ -156,7 +143,7 @@ it("retains command admission through Code Mode disposal, not detached external 
       });
       void first.catch(() => {});
       await withinTest(waiting.promise, signal);
-      await withinTest(cleanupStarted.promise, signal);
+      await withinTest(cleanupGate.entered, signal);
       expect(events).toEqual(["command:cancel", "cleanup:start"]);
 
       next = execute(successorRunId, () =>
@@ -172,7 +159,7 @@ it("retains command admission through Code Mode disposal, not detached external 
       expect(effect.execute).not.toHaveBeenCalled();
       expect(createGatewayActiveWorkSnapshot().counts.sessionAdmissions).toBe(1);
 
-      releaseCleanup.resolve();
+      cleanupGate.release();
       expect(await withinTest(first, signal)).toMatchObject({ status: "failed", code: "aborted" });
       expect(await withinTest(next, signal)).toMatchObject({
         status: "completed",
@@ -180,11 +167,12 @@ it("retains command admission through Code Mode disposal, not detached external 
       });
       expect(events).not.toContain("raw:settled");
       expect(effect.execute).toHaveBeenCalledOnce();
+      expect(await withinTest(waitForSessionRunIdle(target.sessionKey), signal)).toBe(true);
       expect(createGatewayActiveWorkSnapshot().counts.sessionAdmissions).toBe(0);
       expect(events.indexOf("cleanup:settled")).toBeLessThan(events.indexOf("successor:effect"));
 
       const publishedUpdates = updates.mock.calls.length;
-      releaseRaw.resolve();
+      rawGate.release();
       await withinTest(expectDefined(rawWork, "raw implementation"), signal);
       await Promise.allSettled(lifecycle.mock.results.map((result) => result.value));
       expect(held.execute).toHaveBeenCalledOnce();
@@ -194,8 +182,8 @@ it("retains command admission through Code Mode disposal, not detached external 
       expect([testing.activeRuns.size, testing.resumingRunIds.size]).toEqual([0, 0]);
     } finally {
       try {
-        releaseCleanup.resolve();
-        releaseRaw.resolve();
+        cleanupGate.release();
+        rawGate.release();
         harness.runAbortController.abort();
         harness.dispose();
         clearToolSearchCatalog(successor.ctx);

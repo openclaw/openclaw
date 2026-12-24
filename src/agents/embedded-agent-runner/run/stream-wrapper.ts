@@ -11,7 +11,6 @@ const eventTransforms = new WeakMap<
   }
 >();
 
-/** Keep consumer completion behind repair work without changing producer identity. */
 export function wrapStreamObjectSettlement(
   stream: MutableAssistantMessageEventStream,
   settle: () => Promise<unknown>,
@@ -57,18 +56,11 @@ export function wrapStreamObjectSettlement(
   return stream;
 }
 
-/**
- * Mutates a stream so every object event passes through `onEvent` before the
- * consumer receives it. Used by stream adapters that need to normalize partial
- * and final message snapshots without replacing the stream object.
- */
 export function wrapStreamObjectEvents(
   stream: MutableAssistantMessageEventStream,
   onEvent: EventTransform,
 ): MutableAssistantMessageEventStream {
   const previous = eventTransforms.get(stream);
-  // Coalesce only adjacent decorators: an intervening iterator may buffer or
-  // replace events, and its position in the normalization pipeline must survive.
   if (previous?.iterator === stream[Symbol.asyncIterator]) {
     previous.transforms.push(onEvent);
     return stream;
@@ -76,7 +68,6 @@ export function wrapStreamObjectEvents(
   const transforms = [onEvent];
   const originalAsyncIterator = stream[Symbol.asyncIterator].bind(stream);
   const iterator = function () {
-    // An already opened iterator keeps the transforms installed when it opened.
     const activeTransforms = transforms.slice();
     function transformNext(
       result: IteratorResult<AssistantMessageEvent>,
@@ -109,7 +100,6 @@ export function wrapStreamObjectEvents(
     });
   };
   stream[Symbol.asyncIterator] = iterator;
-  // Plugin streams expose a managed callback rather than the function assigned above.
   eventTransforms.set(stream, { iterator: stream[Symbol.asyncIterator], transforms });
   return stream;
 }

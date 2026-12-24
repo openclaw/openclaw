@@ -170,7 +170,6 @@ vi.mock("./update-command-plugins.js", () => ({
   }),
 }));
 
-// Process fixtures cover runtime generation with real lifecycle ownership.
 vi.mock("./update-command-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-command-runtime.js")>()),
   completeSourceUpdateRuntime: vi.fn(async () => ({ changed: false })),
@@ -236,7 +235,6 @@ function convergeCurrent(overrides: Partial<Parameters<typeof convergeUpdatePlug
   });
 }
 
-/** Keep physical cleanup pending while inspecting the command's publication boundary. */
 function createRetainedCleanupFixture() {
   const physical = createDeferredCore<"forced" | "uncertain">();
   const joining = createDeferredCore();
@@ -277,8 +275,6 @@ describe("update plugin lifecycle lease boundaries", () => {
   afterEach(cleanupUpdateCommandTest);
 
   beforeEach(async () => {
-    // Ordering-only fixtures own an absent private state root; never probe a
-    // shared host path while real recovery admission is running.
     mocks.databasePath = path.join(dirs.make("update-lease-order-"), "state", "openclaw.sqlite");
     vi.clearAllMocks();
     vi.mocked(updatePluginsAfterCoreUpdate).mockReset();
@@ -482,7 +478,8 @@ describe("update plugin lifecycle lease boundaries", () => {
         expect(body).toContain("Update target: 2026.9.4");
         expect(body).toContain("Failed phase finalize-doctor: exit 23");
         expect(body).toContain(`Failing check doctor (doctor-failed): ${message}`);
-        expect(body).toContain("Recovery outcome: verified serving 2026.9.4");
+        expect(body).toContain("Recovery outcome: restart safe");
+        expect(body).toContain("Recovery version: 2026.9.4");
         expect(mocks.triage).not.toHaveBeenCalled();
       } else {
         expect(mocks.triage).toHaveBeenCalledOnce();
@@ -563,7 +560,6 @@ describe("update plugin lifecycle lease boundaries", () => {
     vi.mocked(updatePluginsAfterCoreUpdate).mockResolvedValueOnce({
       ...successfulPluginUpdate,
       status: "error",
-      assessment: { kind: "unsafe", reason: "convergence-failed" },
       changed: false,
       npm: {
         changed: false,
@@ -712,8 +708,6 @@ describe("update plugin lifecycle lease boundaries", () => {
           return { ok: true, summary: "healthy" };
         });
       }
-      // Keep the real finalizer, lifecycle, ledger, and process scopes; discovery
-      // and the completion subprocess are the only deferred boundaries here.
       vi.spyOn(updateCheck, "resolveUpdateInstallKind").mockImplementationOnce(async () => {
         if (phase === "preflight") {
           custody.retain();
@@ -732,7 +726,6 @@ describe("update plugin lifecycle lease boundaries", () => {
           }
           return "completed";
         });
-      // An explicit phase budget bypasses the native database-size probe.
       const error = await custody.settle(finalize({ timeout: "5" }), cleanup, () => {
         expectNoCalls(defaultRuntime.writeJson, mocks.triage);
         expect(listUpdateRuns()[0]?.status).toBe("running");
@@ -780,7 +773,6 @@ describe("update plugin lifecycle lease boundaries", () => {
       });
       mocks.maintenance.mockResolvedValue(maintenance);
       vi.spyOn(updateCheck, "resolveUpdateInstallKind").mockResolvedValue("package");
-      // Reconciliation is observed; the invocation still uses its real ledger.
       const reconcile = vi
         .spyOn(updateLedger, "reconcileAbandonedUpdateRunsAsync")
         .mockResolvedValue([]);

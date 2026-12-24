@@ -2,9 +2,11 @@ import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isObservationDependencyPath, isObservationPath } from "./ci-test-observation-paths.mts";
 import { runManagedCommand } from "./managed-child-process.mts";
 import { acquireManagedCleanup } from "./managed-cleanup-handoff.mts";
 import { createVitestResourceOwner } from "./vitest-resource-ownership.mts";
+import { batchVitestWork, observeVitestWork } from "./vitest-work-progress.mts";
 import {
   requestVitestWorkerArtifacts,
   verifyVitestWorkerArtifacts,
@@ -24,10 +26,8 @@ function createVitestWorkerDirectory(env: NodeJS.ProcessEnv, preset: VitestWorke
   if (!useVitestWorkerCache(env)) {
     directory = fs.mkdtempSync(path.join(parent, "run-"));
   } else {
-    // A retained or live generation keeps its slot. Only joined disposal releases it.
     for (let slot = 0; ; slot++) {
-      // Runtime borrowers must not replace a full seed or reserve its exact output path.
-      directory = path.join(parent, `run-cache-${preset === "runtime" ? "runtime-" : ""}${slot}`);
+      directory = path.join(parent, `run-cache-${preset === "full" ? "" : `${preset}-`}${slot}`);
       try {
         fs.mkdirSync(directory, { mode: 0o700 });
         break;
@@ -42,15 +42,17 @@ function createVitestWorkerDirectory(env: NodeJS.ProcessEnv, preset: VitestWorke
   return directory;
 }
 
-/** The invocation owns preparation and waits for every real borrower before disposal. */
 export function createVitestWorkerRun(
   env: NodeJS.ProcessEnv = process.env,
   parent?: VitestWorkerDescriptor,
   requestedPreset?: VitestWorkerPreset,
+  compilerExecPath = process.execPath,
 ) {
   const preset = parent ? (parent.preset ?? "full") : (requestedPreset ?? "full");
-  if (preset === "runtime" && requestedPreset === "full") {
-    throw new Error("Runtime compiled subprocess owner cannot serve a full preset borrower");
+  if (preset !== "full" && requestedPreset !== undefined && requestedPreset !== preset) {
+    throw new Error(
+      `${preset === "runtime" ? "Runtime" : "Tooling"} compiled subprocess owner cannot serve a ${requestedPreset} preset borrower`,
+    );
   }
   const directory = parent?.directory ?? createVitestWorkerDirectory(env, preset);
   let preparation: Promise<VitestWorkerManifest> | undefined;
@@ -60,6 +62,12 @@ export function createVitestWorkerRun(
   let disposal: Promise<void> | undefined;
   let releaseCleanup: Awaited<ReturnType<typeof acquireManagedCleanup>>;
   const borrowers: Promise<unknown>[] = [];
+  const preparing = new Set<() => void>();
+  const preparationAdvanced = () => {
+    for (const record of preparing) {
+      record();
+    }
+  };
   let channelError: Error | undefined;
   const compilerAbort = new AbortController();
   let compilerJoined = true;
@@ -69,7 +77,6 @@ export function createVitestWorkerRun(
     channelError ??= new Error("Compiled subprocess owner disconnected before group completion");
     console.error(channelError);
     compilerAbort.abort();
-    // Reuse the group's normal signal/descendant cleanup, including pending admission.
     process.kill(process.pid, "SIGTERM");
   };
   if (parent) {
@@ -85,32 +92,35 @@ export function createVitestWorkerRun(
       return Promise.reject(new Error("Compiled subprocess owner is closing"));
     }
     return (preparation ??= (async () => {
-      // The loan remains in use through final verification after its child joins.
-      // Keep that work under the same parent custody as the managed command.
       releaseCleanup = await acquireManagedCleanup(compilerAbort.signal);
       if (parent) {
-        // One upstream loan serves this group's real borrowers; each still verifies below.
-        await requestVitestWorkerArtifacts(compilerAbort.signal);
+        await requestVitestWorkerArtifacts(compilerAbort.signal, preparationAdvanced);
         return JSON.parse(
           await fs.promises.readFile(path.join(directory, "manifest.json"), "utf8"),
         ) as VitestWorkerManifest;
       }
       if (useVitestWorkerCache(env)) {
-        // Load cleanup before the runner's loader service can stop during shutdown.
         retainArtifacts = (await import("./vitest-worker-cache.mts")).retainVitestWorkerArtifacts;
       }
       compilerJoined = false;
+      const traceDir = env.OPENCLAW_VITEST_COMPILER_TRACE_DIR;
+      const traceFile =
+        traceDir && path.join(traceDir, `vitest-compiler-${path.basename(directory)}.txt`);
       const code = await runManagedCommand({
-        bin: process.execPath,
+        bin: traceFile ? "strace" : compilerExecPath,
         args: [
+          ...(traceFile
+            ? ["-Dfqk", "--trace=none", "--signal=SIGSEGV", "-o", traceFile, compilerExecPath]
+            : []),
           fileURLToPath(new URL("./vitest-worker-compiler.mts", import.meta.url)),
           directory,
-          ...(preset === "runtime" ? ["--preset=runtime"] : []),
+          ...(preset === "full" ? [] : [`--preset=${preset}`]),
         ],
         cwd: root,
         env,
         shell: false,
-        // Match the native declaration owner: POSIX group/output join; Windows close/taskkill.
+        stdio: ["inherit", "inherit", "inherit", "ipc"],
+        onReady: (compiler) => compiler.on("message", observeVitestWork(preparationAdvanced)),
         requireProcessTreeExit: process.platform !== "win32",
         signal: compilerAbort.signal,
       }).then(
@@ -119,8 +129,6 @@ export function createVitestWorkerRun(
           return exitCode;
         },
         (error: unknown) => {
-          // Managed abort rejects only after verified termination. Uncertain
-          // cleanup (including aggregated setup failure) must retain this generation.
           compilerJoined = Boolean(
             error &&
             typeof error === "object" &&
@@ -133,6 +141,9 @@ export function createVitestWorkerRun(
           throw error;
         },
       );
+      if (traceFile && code !== 139) {
+        fs.rmSync(traceFile, { force: true });
+      }
       if (code !== 0) {
         throw new Error(`Compiled subprocess build failed with exit code ${code}`);
       }
@@ -142,77 +153,127 @@ export function createVitestWorkerRun(
       console.error(
         `[vitest-workers] prepared ${manifest.identity.slice(0, 12)} in ${Math.round(manifest.durationMs)}ms (${Object.keys(manifest.inputs).length} inputs, ${Object.keys(manifest.outputs).length} outputs)`,
       );
-      // The compiler requires a fresh directory; publish fixture ownership only before lending.
       resources = createVitestResourceOwner(directory);
       resourcesReleased = false;
       return manifest;
     })());
   }
+  function borrow<T>(
+    child: ChildProcess,
+    completion: Promise<T>,
+    onProgress?: () => void,
+  ): Promise<T> {
+    let request: Promise<void> | undefined;
+    const transformed = onProgress && observeVitestWork(onProgress);
+    const onMessage = (message: unknown) => {
+      transformed?.(message);
+      const sourceDependencies =
+        message !== null &&
+        typeof message === "object" &&
+        "type" in message &&
+        message.type === VITEST_WORKER_PREPARE_REQUEST &&
+        "sourceDependencies" in message &&
+        message.sourceDependencies === true;
+      if ((message !== VITEST_WORKER_PREPARE_REQUEST && !sourceDependencies) || request) {
+        return;
+      }
+      request = (async () => {
+        let reply: { type: string; error?: string; sourceDependencies?: unknown } = {
+          type: VITEST_WORKER_PREPARE_REPLY,
+        };
+        let completed = 0;
+        const advance = () => {
+          onProgress?.();
+          if (child.connected) {
+            child.send({ vitestWorkCompleted: ++completed }, () => {});
+          }
+        };
+        const verified = batchVitestWork(advance, env);
+        try {
+          preparing.add(advance);
+          const manifest = await prepare().finally(() => preparing.delete(advance));
+          await verifyVitestWorkerArtifacts(directory, manifest, { onVerified: verified.record });
+          if (disposal) {
+            throw new Error("Compiled subprocess owner is closing");
+          }
+          if (sourceDependencies) {
+            const relative = (filename: string) =>
+              path.relative(root, filename).split(path.sep).join("/");
+            reply.sourceDependencies = {
+              inputs: Object.keys(manifest.inputs)
+                .map(relative)
+                .filter(
+                  (filename) =>
+                    isObservationDependencyPath(filename) &&
+                    !filename.startsWith(".artifacts/") &&
+                    !/(^|\/)node_modules\//u.test(filename),
+                ),
+              outputs: Object.keys(manifest.outputs)
+                .map((filename) => relative(path.resolve(directory, "dist", filename)))
+                .filter(isObservationPath),
+            };
+          }
+          onProgress?.();
+        } catch (error) {
+          reply = { type: VITEST_WORKER_PREPARE_REPLY, error: String(error) };
+        } finally {
+          verified.stop();
+        }
+        if (child.connected) {
+          child.send(reply, (error) => {
+            channelError ??= error ?? undefined;
+          });
+        }
+      })();
+      if (!disposal) {
+        onProgress?.();
+      }
+    };
+    child.on("message", onMessage);
+    const closed = new Promise<void>((resolve) => {
+      child.once("close", () => resolve());
+    });
+    const joined = (async () => {
+      try {
+        return await completion;
+      } finally {
+        await closed;
+        child.off("message", onMessage);
+      }
+    })();
+    const ownedCompletion = (async () => {
+      try {
+        await joined;
+      } finally {
+        await request;
+      }
+    })();
+    borrowers.push(ownedCompletion);
+    void ownedCompletion.catch(() => {});
+    return joined;
+  }
   return {
     descriptor: { directory, preset } satisfies VitestWorkerDescriptor,
     prepare,
-    borrow<T>(
-      child: ChildProcess,
-      completion: Promise<T>,
-      onPreparationProgress?: () => void,
-    ): Promise<T> {
-      let request: Promise<void> | undefined;
-      const onMessage = (message: unknown) => {
-        if (message !== VITEST_WORKER_PREPARE_REQUEST || request) {
-          return;
+    borrow,
+    async withBorrower<T>(run: (onReady: (child: ChildProcess) => void) => Promise<T>): Promise<T> {
+      const completion = Promise.withResolvers<T>();
+      let borrower: Promise<T> | undefined;
+      try {
+        const result = await run((child) => {
+          borrower = borrow(child, completion.promise);
+        });
+        completion.resolve(result);
+        return result;
+      } catch (error) {
+        if (borrower) {
+          completion.reject(error);
         }
-        request = (async () => {
-          let reply: { type: string; error?: string } = { type: VITEST_WORKER_PREPARE_REPLY };
-          try {
-            const manifest = await prepare();
-            await verifyVitestWorkerArtifacts(directory, manifest);
-            if (disposal) {
-              throw new Error("Compiled subprocess owner is closing");
-            }
-            onPreparationProgress?.();
-          } catch (error) {
-            reply = { type: VITEST_WORKER_PREPARE_REPLY, error: String(error) };
-          }
-          if (child.connected) {
-            child.send(reply, (error) => {
-              channelError ??= error ?? undefined;
-            });
-          }
-        })();
-        // Only accepted admission and verified readiness count as progress.
-        // Duplicate IPC and the compiler's intermediate output cannot renew it.
-        if (!disposal) {
-          onPreparationProgress?.();
-        }
-      };
-      child.on("message", onMessage);
-      // Existing Windows completion observes exit; artifact ownership additionally
-      // waits for close so inherited handles cannot outlive deletion.
-      const closed = new Promise<void>((resolve) => {
-        child.once("close", () => resolve());
-      });
-      const joined = (async () => {
-        try {
-          return await completion;
-        } finally {
-          await closed;
-          child.off("message", onMessage);
-        }
-      })();
-      // Child completion must let callers reach disposal to cancel compilation.
-      // The owner still joins admission reads before releasing their generation.
-      const ownedCompletion = (async () => {
-        try {
-          await joined;
-        } finally {
-          await request;
-        }
-      })();
-      borrowers.push(ownedCompletion);
-      void ownedCompletion.catch(() => {});
-      return joined;
+        throw error;
+      } finally {
+        await borrower;
+      }
     },
-    /** `interrupted`: the invocation is exiting by signal, so its outcome cannot change. */
     dispose({ interrupted = false }: { interrupted?: boolean } = {}): Promise<void> {
       return (disposal ??= (async () => {
         compilerAbort.abort();
@@ -230,12 +291,10 @@ export function createVitestWorkerRun(
               if (channelError) {
                 throw channelError;
               }
-              // An interrupted run already exits by signal: verification cannot change
-              // that outcome, and a full scan can outlast the caller's kill escalation.
               if (interrupted) {
                 return;
               }
-              if (fs.existsSync(path.join(directory, "manifest.json"))) {
+              if (!parent && fs.existsSync(path.join(directory, "manifest.json"))) {
                 console.error("[vitest-workers] verifying completed generation before cleanup");
                 await verifyVitestWorkerArtifacts(directory, manifest);
               }
@@ -251,8 +310,6 @@ export function createVitestWorkerRun(
                   `[vitest-workers] retaining ${directory}: ${!compilerJoined ? "compiler" : !resourcesReleased ? "fixture resource" : "borrower"} join failed`,
                 );
               } else if (!parent) {
-                // Large generations must not block signal delivery during final cleanup.
-                // Desktop metadata can arrive between child deletion and the final rmdir.
                 await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 3 });
               }
             }

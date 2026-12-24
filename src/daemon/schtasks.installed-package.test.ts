@@ -10,6 +10,7 @@ import * as updateRunReader from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import * as installedCommand from "./schtasks.installed-command.test-support.js";
 import {
   readInstalledUpdateProgress,
@@ -59,10 +60,7 @@ function commandFixture(extraEnv: NodeJS.ProcessEnv = {}) {
   };
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each(["stdout"] as const)("sanitizes colored %s before clipping diagnostics", async (stream) => {
   const fixture = commandFixture({ FIXTURE_OUTPUT_STREAM: stream });
@@ -501,6 +499,7 @@ describe("published installed update progress", () => {
       };
       const census = vi.spyOn(nativeObservation, "readRelatedProcessDiagnostics").mockReturnValue({
         ok: !failed,
+        ownedPids: failed ? [] : [processFacts.pid],
         error: failed ? "observation failed token=" + secret : null,
         truncated: false,
         processes: failed

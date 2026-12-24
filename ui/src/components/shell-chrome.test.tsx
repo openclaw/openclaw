@@ -1,6 +1,7 @@
 import { createSignal, flush, Show } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ControlUiEnvironment } from "../../../src/gateway/control-ui-bootstrap-contract.js";
+import { loadDragPreview, previewDrag } from "../app/drag-preview.ts";
 import { NAV_DRAWER_TOGGLE_REGISTRATION } from "../app/navigation-surface.ts";
 import { RouteElements, type RouteElementEvent } from "../app/route-elements.ts";
 import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
@@ -107,10 +108,53 @@ describe("Solid shell chrome", () => {
     expect(find(".control-ui-environment-pill")?.textContent).toBe("edge");
     expect(find(".topbar-nav-toggle")).toBe(drawer);
     expect(drawer.getAttribute("aria-expanded")).toBe("true");
-    expect(find('[slot="content"] kbd')?.textContent).toBe("⌘K");
+    expect(
+      search.closest("openclaw-tooltip")?.querySelector('[slot="content"] kbd')?.textContent,
+    ).toBe("⌘K");
 
     await update(() => setEnvironment(null));
     expect(find(".control-ui-environment-pill")).toBeNull();
+  });
+
+  it("floats with the page title, no brand or status dot, and chat's connection notice", async () => {
+    const [gatewayStatus, setGatewayStatus] = createSignal<GatewayStatusProps | null>({
+      kind: "connected",
+    });
+    const retry = vi.fn();
+    const release = vi.fn();
+    const register = vi.fn(() => release);
+    const view = mountSolid(() => (
+      <openclaw-app-topbar
+        prop:floating={true}
+        prop:pageTitle="Sessions"
+        prop:gatewayStatus={gatewayStatus()}
+        prop:registerPageActions={register}
+      />
+    ));
+    const find = (selector: string) => view.container.querySelector<HTMLElement>(selector);
+    const topbar = view.container.querySelector<SolidBridgeElement<object>>("openclaw-app-topbar")!;
+    await topbar.updateComplete;
+    flush();
+
+    expect(find(".mobile-header__notices")).toBeNull();
+    const slot = find(".topnav-shell__actions > .topnav-shell__page-actions");
+    expect(register).toHaveBeenCalledExactlyOnceWith(slot);
+
+    setGatewayStatus({ kind: "reconnecting" });
+    flush();
+    await topbar.updateComplete;
+    expect(find(".mobile-header__notice")?.textContent).toBe("Reconnecting");
+    expect(find(".mobile-header__spinner")).not.toBeNull();
+
+    setGatewayStatus({ kind: "offline", onRetry: retry });
+    flush();
+    await topbar.updateComplete;
+    find(".mobile-header__retry")!.click();
+    expect(retry).toHaveBeenCalledOnce();
+
+    view.unmount();
+    await Promise.resolve();
+    expect(release).toHaveBeenCalledOnce();
   });
 
   it("releases topbar toggle registrations on repeated mount and unmount", async () => {
@@ -136,7 +180,6 @@ describe("Solid shell chrome", () => {
       );
       setVisible(false);
       flush();
-      // Reconnect the retired node so isConnected filtering cannot hide a leaked registration.
       view.container.append(toggle);
       try {
         await waitForSolid(() =>
@@ -181,5 +224,31 @@ describe("Solid shell chrome", () => {
     expect(
       view.container.querySelector<HTMLElement>(".macos-titlebar-controls__forward"),
     ).not.toBeNull();
+  });
+
+  it.each([
+    { host: "standard macOS window", macos: true, left: "" },
+    {
+      host: "other web-chrome hosts",
+      macos: false,
+      left: "calc(320px + var(--shell-content-leading-inset))",
+    },
+  ])("positions titlebar controls during a sidebar drag in the $host", async ({ macos, left }) => {
+    Object.assign(window, { __OPENCLAW_NATIVE_WEB_CHROME__: true });
+    document.documentElement.classList.toggle("openclaw-native-macos", macos);
+    onTestFinished(() => {
+      previewDrag({ nav: undefined });
+      document.documentElement.classList.remove("openclaw-native-macos");
+      Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_WEB_CHROME__");
+    });
+    const view = mountSolid(() => (
+      <MacosTitlebarControls historyOnly={false} canGoBack={false} canGoForward={false} />
+    ));
+    await loadDragPreview();
+    previewDrag({ nav: 320 });
+    const host = view.container.querySelector<HTMLElement>("openclaw-macos-titlebar-controls")!;
+    expect(getComputedStyle(host).getPropertyValue("--shell-native-titlebar-controls-left")).toBe(
+      left,
+    );
   });
 });

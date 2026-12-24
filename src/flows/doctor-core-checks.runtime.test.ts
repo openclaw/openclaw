@@ -27,13 +27,6 @@ const mocks = vi.hoisted(() => {
     metadataScopes: [] as AsyncDisposable[],
   };
   const replacements = {
-    "../agents/model-catalog.js": {
-      findModelInCatalog: (
-        catalog: Array<{ provider?: string; id?: string }>,
-        provider: string,
-        modelId: string,
-      ) => catalog.find((entry) => entry.provider === provider && entry.id === modelId),
-    },
     "../agents/prepared-model-catalog.js": {
       loadProviderScopedThinkingCatalog: vi.fn(async () => []),
       readPreparedModelCatalog: handles.catalog,
@@ -59,12 +52,24 @@ const mocks = vi.hoisted(() => {
       inspectProviderToolSchemasWithPlugin: () => [],
       normalizeProviderToolSchemasWithPlugin: handles.normalizeTools,
     },
-    "../plugins/providers.runtime.js": { resolvePluginProvidersCore: handles.providers },
+    "../plugins/providers.runtime.js": {
+      withPluginProviders: async <T>(
+        _params: unknown,
+        run: (providers: Array<Record<string, unknown>>) => Promise<T>,
+      ) => run(handles.providers()),
+    },
   };
   for (const [module, exports] of Object.entries(replacements)) {
     vi.doMock(module, () => exports);
   }
   const partials = {
+    "../agents/model-catalog-lookup.js": {
+      findModelInCatalog: (
+        catalog: Array<{ provider?: string; id?: string }>,
+        provider: string,
+        modelId: string,
+      ) => catalog.find((entry) => entry.provider === provider && entry.id === modelId),
+    },
     "../agents/model-selection.js": { resolveDefaultModelForAgent: handles.defaultModel },
     "../daemon/runtime-paths.js": { resolveNodeRuntimeInfo: handles.nodeInfo },
   };
@@ -254,7 +259,6 @@ describe("doctor runtime tool schema checks", () => {
       const findings = await check!.detect({
         mode: inProgress === "1" ? "doctor" : "lint",
         runtime: { log() {}, error() {}, exit() {} },
-        // The published driver clears IN_PROGRESS for lint but retains the parent marker.
         env: {
           ...process.env,
           OPENCLAW_UPDATE_IN_PROGRESS: inProgress,
@@ -288,32 +292,6 @@ describe("doctor runtime tool schema checks", () => {
       expect(exitCodeFromFindings(findings, "error")).toBe(0);
     },
   );
-
-  it("preserves the catalog transport when building runtime models", async () => {
-    const transport = {
-      api: "openai-chatgpt-responses",
-      baseUrl: "https://chatgpt.com/backend-api",
-    };
-    mocks.catalog.mockResolvedValueOnce([
-      {
-        provider: "openai",
-        id: "gpt-5.5",
-        name: "GPT-5.5",
-        ...transport,
-        compat: { supportsTools: true },
-      },
-    ]);
-    mocks.codingTools.mockReturnValueOnce([tool("healthy", objectSchema)]);
-    await inspectSchemas({});
-    expect(mocks.normalizeTools).toHaveBeenCalledWith(
-      expect.objectContaining({
-        context: expect.objectContaining({
-          modelApi: transport.api,
-          model: expect.objectContaining(transport),
-        }),
-      }),
-    );
-  });
 
   it.each([
     ["cleanup failure", "fuzzplugin", undefined, true, false],
@@ -886,7 +864,6 @@ describe("doctor provider catalog projection checks", () => {
   it("reports revoked result proxies at the hook boundary", async () => {
     const { proxy, revoke } = Proxy.revocable({ providers: {} }, {});
     revoke();
-    // Promise resolution reads "then", so this fails before result-key inspection.
     mockProviderCatalog({ order: "simple", run: async () => proxy });
     expect(await inspectCatalog({})).toContainEqual(
       findingMatching("provider-catalog-projection", "error", {

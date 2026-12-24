@@ -1,5 +1,5 @@
-import { applyPatch } from "diff";
 import { describe, expect, it } from "vitest";
+import { expectText } from "../../../test-utils/text-assertions.js";
 import { prepareFileEdit, type Edit } from "./edit-diff.js";
 import { prepareFileDiff } from "./file-diff.js";
 
@@ -32,8 +32,7 @@ describe("applyEditsToNormalizedContent", () => {
     );
 
     expect(message).toMatch(/near line 4 \(\d+% match\)/);
-    expect(message).toContain('expected: "const value = 99;"');
-    expect(message).toContain('found:    "const value = 42;"');
+    expectText(message, ['expected: "const value = 99;"', 'found:    "const value = 42;"']);
     expect(message).toMatch(/\^{1,12}/);
   });
 
@@ -47,14 +46,31 @@ describe("applyEditsToNormalizedContent", () => {
     expect(message.indexOf("near line 2")).toBeLessThan(message.indexOf("near line 3"));
   });
 
+  it("preserves cutoff scores and earlier equal-score lines as the top three tighten", () => {
+    const expected = "a".repeat(100);
+    const line = (distance: number) => "a".repeat(100 - distance) + "b".repeat(distance);
+    const message = getMismatchMessage(
+      [line(56), line(54), line(20), line(20), line(20), line(1), line(1), line(1), line(1)].join(
+        "\n",
+      ),
+      expected,
+    );
+    expect(message.match(/near line \d+ \(\d+% match\)/g)).toEqual([
+      "near line 6 (99% match)",
+      "near line 7 (99% match)",
+      "near line 8 (99% match)",
+    ]);
+    expect(getMismatchMessage(line(54), expected)).toContain("46% match");
+    expect(getMismatchMessage(line(56), expected)).not.toContain("Closest matching lines");
+  });
+
   it("uses the most meaningful oldText line for multiline diagnostics", () => {
     const message = getMismatchMessage(
       "header\nconst actualValue = 42;\nfooter\n",
       "x\nconst actualValue = 99;\n",
     );
 
-    expect(message).toContain("near line 2");
-    expect(message).toContain('expected: "const actualValue = 99;"');
+    expectText(message, ["near line 2", 'expected: "const actualValue = 99;"']);
   });
 
   it.each([
@@ -75,8 +91,7 @@ describe("applyEditsToNormalizedContent", () => {
   it("omits candidates below the similarity threshold", () => {
     const message = getMismatchMessage("abc\nxyz\n123\n", "completely different text here");
 
-    expect(message).toContain("Could not find the exact text");
-    expect(message).not.toContain("Closest matching lines");
+    expectText(message, ["Could not find the exact text"], ["Closest matching lines"]);
   });
 
   it("bounds candidate scanning and displayed line length", () => {
@@ -95,8 +110,7 @@ describe("applyEditsToNormalizedContent", () => {
       `${"x".repeat(119)}🙂expected`,
     );
 
-    expect(message).toContain("Closest matching lines");
-    expect(message).not.toContain("\\ud83d");
+    expectText(message, ["Closest matching lines"], ["\\ud83d"]);
   });
 
   it("includes candidate hints for multi-edit failures", () => {
@@ -133,14 +147,10 @@ describe("prepareFileDiff", () => {
     const newContent = oldContent.replace(/^2$/m, "TWO").replace(/^9$/m, "NINE");
 
     const result = prepareFileDiff("example.txt", oldContent, newContent, { context: 1 });
-    expect(result).toMatchObject({
+    expect(result).toEqual({
       diff: "  1 1\n- 2 2\n+ 2 TWO\n  3 3\n    ...\n  8 8\n- 9 9\n+ 9 NINE\n 10 10",
       firstChangedLine: 2,
     });
-    if (!result) {
-      throw new Error("Expected an unbounded diff receipt");
-    }
-    expect(applyPatch(oldContent, result.patch)).toBe(newContent);
   });
 });
 

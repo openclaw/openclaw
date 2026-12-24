@@ -1,17 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { SessionsRecoverResult } from "../../../packages/gateway-protocol/src/index.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
+import { createEnteredGate, waitForGate } from "../../agents/entered-gate.test-support.js";
 import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../../agents/subagents/registry/subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "../../agents/subagents/registry/subagent-registry-publication.js";
 import { resetSubagentRegistryForTests } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
-import { isMainRestartRecoveryCandidate } from "../../config/sessions/restart-recovery-state.js";
 import {
   loadSessionEntry,
   upsertSessionEntryCore,
@@ -137,8 +132,7 @@ it.for([
       expect(resetEntry.lifecycleRevision).not.toBe(entry.lifecycleRevision);
     }
     const { entered, release } = holdExecution(signal, "Retained result verified.");
-    const dispatchEntered = createDeferred();
-    const dispatchReleased = createDeferred();
+    const dispatchGate = createEnteredGate();
     const dispatchFinished = createDeferred();
     const published = createDeferred();
     const unsubscribe = subscribeSubagentRunChanges("projection", () => {
@@ -148,8 +142,7 @@ it.for([
     });
     const dispatch = await loadRealChatDispatch();
     dispatchInboundMessageMock.mockImplementation(async (params) => {
-      dispatchEntered.resolve();
-      await withinTest(dispatchReleased.promise, signal);
+      await withinTest(dispatchGate.hold(), signal);
       try {
         return await dispatch(params);
       } finally {
@@ -184,15 +177,13 @@ it.for([
         undefined,
         expect.anything(),
       );
-      await withinTest(dispatchEntered.promise, signal);
+      await withinTest(dispatchGate.entered, signal);
       expect(subagentRuns.has(runId)).toBe(false);
-      dispatchReleased.resolve();
-      await withinTest(
-        awaitGateBeforeSettlement(
-          published.promise,
-          dispatchFinished.promise,
-          "Reply settled before acquiring child custody",
-        ),
+      dispatchGate.release();
+      await waitForGate(
+        published.promise,
+        dispatchFinished.promise,
+        "Reply settled before acquiring child custody",
         signal,
       );
       const admittedEntry = loadSessionEntry({
@@ -210,14 +201,6 @@ it.for([
           },
           task,
           execution: { status: "running" },
-          operatorRecoverySource: {
-            agentId: "main",
-            sessionKey,
-            sessionId: admittedEntry.sessionId,
-            lifecycleRevision: admittedEntry.lifecycleRevision,
-            sourceRunId: runId,
-            snapshot: { profileId: operator.authenticatedUserProfile!.profileId },
-          },
         },
         {
           task: "Original completed task",
@@ -228,155 +211,15 @@ it.for([
           execution: { status: "terminal", outcome: { status: "ok" } },
         },
       ]);
-      expect(isMainRestartRecoveryCandidate(loadSessionEntry(fixture.scope)!, sessionKey)).toBe(
-        false,
-      );
-      await withinTest(
-        awaitGateBeforeSettlement(
-          entered.promise,
-          dispatchFinished.promise,
-          "Reply settled before model execution",
-        ),
+      await waitForGate(
+        entered.promise,
+        dispatchFinished.promise,
+        "Reply settled before model execution",
         signal,
       );
     } finally {
       unsubscribe();
-      dispatchReleased.resolve();
-      release.resolve();
-    }
-  },
-);
-
-it.for([
-  ["human", false],
-  ["human", true],
-  ["native recovery", false],
-  ["native recovery", true],
-] as const)(
-  "starts a %s follow-up in a child interrupted by a Gateway restart (settled: %s)",
-  async ([source, settled], { signal }) => {
-    const caseId = `${source === "human" ? "human" : "native"}-${settled ? "settled" : "pending"}`;
-    const sessionKey = `agent:main:dashboard:interrupted-child-${caseId}`;
-    await using fixture = await createFixture({ active: false, preserveContent: true, sessionKey });
-    const interruptedRunId = `interrupted-child-run-${caseId}`;
-    let runId = `human-child-after-restart-${caseId}`;
-    const task = "Continue landing the change.";
-    const parent = {
-      requesterSessionKey: "agent:main:main",
-      requesterAgentId: "main",
-      requesterStorePath: fixture.scope.storePath,
-      completionTarget: "parent" as const,
-      completionRequesterSessionId: "interrupted-child-parent",
-      completionRequesterLifecycleRevision: "interrupted-child-parent-revision",
-      expectsCompletionMessage: true,
-    };
-    await upsertSessionEntryCore(
-      { ...fixture.scope, sessionKey: parent.requesterSessionKey },
-      {
-        sessionId: parent.completionRequesterSessionId,
-        lifecycleRevision: parent.completionRequesterLifecycleRevision,
-        updatedAt: Date.now(),
-        status: "done",
-      },
-    );
-    // Shutdown leaves this saved claim; main-session recovery never owns a child session.
-    const entry = {
-      sessionId: fixture.scope.sessionId,
-      lifecycleRevision: "interrupted-child-revision",
-      updatedAt: Date.now(),
-      status: "interrupted" as const,
-      abortedLastRun: true,
-      endedAt: Date.now(),
-      lastRunId: interruptedRunId,
-      lastRunError: "Run interrupted by a Gateway restart.",
-      spawnedBy: "agent:main:main",
-      parentSessionKey: "agent:main:main",
-      spawnDepth: 1,
-      restartRecoveryDeliveryRunId: interruptedRunId,
-      restartRecoveryDeliverySourceRunId: `${interruptedRunId}:user`,
-      restartRecoveryDeliveryContext: { channel: "webchat", to: sessionKey },
-      restartRecoverySourceIngress: "channel" as const,
-    };
-    Object.assign(fixture.params, { message: task, idempotencyKey: runId });
-    await upsertSessionEntryCore(fixture.scope, entry);
-    expect(isMainRestartRecoveryCandidate(entry, sessionKey)).toBe(false);
-    const interrupted = createSubagentRunRecord({
-      runId: interruptedRunId,
-      childSessionKey: sessionKey,
-      childAgentId: "main",
-      childSessionIdentity: {
-        sessionId: entry.sessionId,
-        lifecycleRevision: entry.lifecycleRevision,
-      },
-      ...parent,
-      task: "Land the change.",
-      delivery: { status: "delivered", deliveredAt: 2 },
-      startedAt: 1,
-      endedAt: 2,
-      outcome: {
-        status: "error",
-        error: "Subagent execution was interrupted by a Gateway restart.",
-      },
-    });
-    await mutateSubagentRuns([interrupted.runId], () => ({
-      value: undefined,
-      postimages: new Map([
-        [
-          interrupted.runId,
-          {
-            ...interrupted,
-            delivery: settled ? interrupted.delivery : { status: "pending" },
-            execution: settled
-              ? { ...interrupted.execution, interruptionReason: "gateway-restart" }
-              : {
-                  status: "interrupted",
-                  startedAt: 1,
-                  interruptedAt: 2,
-                  interruptionReason: "gateway-restart",
-                },
-            ...(settled
-              ? { endedReason: "subagent-error", terminalOwner: "interrupted-recovery" }
-              : {}),
-          },
-        ],
-      ]),
-    }));
-    const { entered, release } = holdExecution(signal, "Continuing.");
-    dispatchInboundMessageMock.mockImplementation(await loadRealChatDispatch());
-    try {
-      if (source === "human") {
-        await fixture.send();
-      } else {
-        const respond = vi.fn<Parameters<typeof handleGatewayRequest>[0]["respond"]>();
-        await handleGatewayRequest({
-          req: gatewayRequest("recover-interrupted-child", "sessions.recover", { key: sessionKey }),
-          client: fixture.client,
-          context: fixture.context,
-          isWebchatConnect: () => true,
-          respond,
-        });
-        expect(respond).toHaveBeenCalledWith(
-          true,
-          expect.objectContaining({ continuation: expect.objectContaining({ status: "started" }) }),
-          undefined,
-        );
-        const result = respond.mock.lastCall?.[1] as SessionsRecoverResult;
-        if (result.continuation.status !== "started") {
-          throw new Error("Expected native child recovery to start");
-        }
-        runId = result.continuation.runId;
-      }
-      await withinTest(entered.promise, signal);
-      const admitted = loadSessionEntry(fixture.scope);
-      expect(admitted).toMatchObject({ abortedLastRun: false });
-      expect(admitted?.restartRecoveryDeliveryRunId).not.toBe(interruptedRunId);
-      expect(admitted?.restartRecoveryTerminalRunIds).toContain(`${interruptedRunId}:user`);
-      expect(subagentRuns.get(runId)).toMatchObject({
-        ...parent,
-        task: source === "human" ? task : "Land the change.",
-        execution: { status: "running" },
-      });
-    } finally {
+      dispatchGate.release();
       release.resolve();
     }
   },

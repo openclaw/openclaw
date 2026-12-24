@@ -48,7 +48,11 @@ export function createQaBusState() {
   const threads = new Map<string, QaBusThread>();
   const messages = new Map<string, QaBusMessage>();
   const events: QaBusEvent[] = [];
-  const acknowledgedPollCursors = new Map<string, number>();
+  const observers = new Set<(cursor: number, message: QaBusMessage) => void>();
+  const inboundReceipts = new Map<
+    number,
+    { accountId: string; adopted: boolean; completed: boolean }
+  >();
   let cursor = 0;
   let assertWritable = () => {};
   const getSnapshot = () =>
@@ -64,6 +68,13 @@ export function createQaBusState() {
   const pushEvent = (event: QaBusEventSeed): void => {
     cursor += 1;
     events.push({ cursor, ...event });
+    if (event.kind === "inbound-message") {
+      inboundReceipts.set(cursor, {
+        accountId: event.accountId,
+        adopted: false,
+        completed: false,
+      });
+    }
     waiters.settle();
   };
 
@@ -72,6 +83,11 @@ export function createQaBusState() {
     message: QaBusMessage,
   ) => {
     pushEvent({ kind, accountId: message.accountId, message: cloneMessage(message) });
+    if (kind === "outbound-message" || kind === "message-edited") {
+      for (const observe of observers) {
+        observe(cursor, cloneMessage(message));
+      }
+    }
     return cloneMessage(message);
   };
 
@@ -119,14 +135,11 @@ export function createQaBusState() {
         thread.conversationId !== params.conversation.id ||
         params.conversation.kind !== "channel")
     ) {
-      // Unknown ids can represent externally observed threads; owned records
-      // must never cross account, conversation, or channel-kind boundaries.
       throw new Error("qa-bus thread not found in selected account and conversation");
     }
     const storedConversation = ensureConversation(params.accountId, params.conversation);
     const toolCalls = sanitizeQaBusToolCalls(params.toolCalls);
     const message: QaBusMessage = {
-      // Adopt native identity before indexing or publishing any message clone.
       id: params.messageId ?? randomUUID(),
       accountId: params.accountId,
       direction: params.direction,
@@ -148,7 +161,6 @@ export function createQaBusState() {
       ...(toolCalls ? { toolCalls } : {}),
       reactions: [],
     };
-    // Provider IDs are conversation-local and must never replace another chat's message.
     const { accountId, conversation, id } = message;
     messages.set(JSON.stringify([accountId, conversation.kind, conversation.id, id]), message);
     return message;
@@ -160,21 +172,22 @@ export function createQaBusState() {
       conversations.clear();
       threads.clear();
       messages.clear();
+      observers.clear();
       events.length = 0;
-      // Keep the cursor monotonic across resets so long-poll clients do not
-      // miss events; terminal reset also fences late waiter timers.
+      inboundReceipts.clear();
       waiters.reset(undefined, terminal);
     },
     getSnapshot,
+    observeOutbound(observer: (cursor: number, message: QaBusMessage) => void) {
+      observers.add(observer);
+      return () => observers.delete(observer);
+    },
     addInboundMessage(input: QaBusInboundMessageInput, messageId?: string) {
       const accountId = normalizeAccountId(input.accountId);
       const message = createMessage({
         direction: "inbound",
         accountId,
         messageId,
-        // `dm:` is the canonical target spelling and is also used by manual
-        // QA-bus clients. Normalize its matching ingress alias before routing
-        // so a DM can never silently acquire group/channel privacy semantics.
         conversation: normalizeInboundConversation(input.conversation),
         senderId: input.senderId,
         senderName: input.senderName,
@@ -274,26 +287,40 @@ export function createQaBusState() {
     searchMessages(input: QaBusSearchMessagesInput) {
       return searchQaBusMessages({ messages, input });
     },
-    resolvePollCursor(input: QaBusPollInput = {}) {
+    recordPollReceipts(input: QaBusPollInput = {}) {
       assertWritable();
       const accountId = normalizeAccountId(input.accountId);
-      const requestedCursor = input.cursor ?? 0;
-      const acknowledgedCursor = acknowledgedPollCursors.get(accountId) ?? 0;
-      // Fetch progress and completed work are separate facts. Missing
-      // acknowledgement means the consumer has not recorded new completion.
-      const completedCursor = input.acknowledgedCursor ?? 0;
-      if (completedCursor > acknowledgedCursor && completedCursor <= cursor) {
-        acknowledgedPollCursors.set(accountId, completedCursor);
+      const adopted = (input.adoptedEventCursors ?? []).map((eventCursor) => {
+        const receipt = inboundReceipts.get(eventCursor);
+        if (receipt?.accountId !== accountId) {
+          throw new Error(
+            "adopted event must be a retained inbound input for the selected account",
+          );
+        }
+        return receipt;
+      });
+      for (const receipt of adopted) {
+        receipt.adopted = true;
       }
-      // A restarted channel consumer begins at zero. Resume its account cursor
-      // so retained events are not replayed, while still returning unacked work.
-      return requestedCursor === 0 ? acknowledgedCursor : requestedCursor;
+      for (const completedCursor of input.completedEventCursors ?? []) {
+        const receipt = inboundReceipts.get(completedCursor);
+        if (receipt?.accountId === accountId) {
+          receipt.adopted = true;
+          receipt.completed = true;
+        }
+      }
     },
-    getAcknowledgedPollCursor(accountId?: string) {
-      return acknowledgedPollCursors.get(normalizeAccountId(accountId)) ?? 0;
+    hasCompletedInboundEvent(accountId: string | undefined, eventCursor: number) {
+      const completion = inboundReceipts.get(eventCursor);
+      return completion?.accountId === normalizeAccountId(accountId) && completion.completed;
     },
     poll(input: QaBusPollInput = {}) {
-      return pollQaBusEvents({ events, cursor, input });
+      return pollQaBusEvents({
+        events,
+        cursor,
+        input,
+        isAdoptedInbound: (eventCursor) => inboundReceipts.get(eventCursor)?.adopted === true,
+      });
     },
     waitFor: waiters.waitFor.bind(waiters),
     waitForCursorAdvance: waiters.waitForCursorAdvance.bind(waiters),

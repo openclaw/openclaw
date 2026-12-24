@@ -5,11 +5,12 @@ import type { SessionTranscriptMessageEntry } from "openclaw/plugin-sdk/session-
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { readCodexAsyncQuestions } from "./async-questions.js";
+import { projectCodexModelHistory } from "./codex-model-history.js";
 import {
   codexProviderRefusalDiagnostics,
   readCodexProviderRefusal,
 } from "./event-projector-values.js";
-import type { CodexThread, CodexTurn, JsonValue } from "./protocol.js";
+import type { CodexThread, CodexThreadItem, CodexTurn, JsonValue } from "./protocol.js";
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
 
 const CODEX_HISTORY_IMPORT_MAX_MESSAGES = 200;
@@ -32,13 +33,14 @@ type BoundedCodexThreadHistoryProjection = {
 };
 
 type ProjectedCodexHistoryMessage = {
-  message: AgentMessage;
+  message: Extract<AgentMessage, { role: "user" | "assistant" }>;
+  nativeOffset?: number;
   responseItem: JsonValue;
   messageBytes: number;
 };
 
 function projectCodexHistoryMessage(
-  message: Extract<AgentMessage, { role: "user" | "assistant" }>,
+  message: ProjectedCodexHistoryMessage["message"],
   text: string,
 ): ProjectedCodexHistoryMessage {
   const phase =
@@ -133,9 +135,26 @@ function selectTurnsThroughBoundary(
   return turns.slice(0, boundaryIndex + 1);
 }
 
+// Each gap counts discarded native rows before, between or after retained messages.
+// Their payloads are unnecessary, but their positions affect timestamps and fallback IDs.
+const omittedItems = Symbol("omitted history items");
+type HistoryTurn = CodexTurn & {
+  [omittedItems]?: { gaps: number[]; hasAnswer: boolean; capped: boolean };
+};
+
+function isTerminalHistoryAnswer(item: CodexThreadItem) {
+  return (
+    item.type === "agentMessage" &&
+    item.phase !== "commentary" &&
+    item.delivery !== "async" &&
+    Boolean(normalizeOptionalString(item.text))
+  );
+}
+
 function projectCodexThreadHistory(params: {
+  partialTurn?: boolean;
   thread: CodexThread;
-  turns: CodexTurn[];
+  turns: HistoryTurn[];
   importedAt: number;
   modelProvider?: string;
 }): ProjectedCodexHistoryMessage[] {
@@ -163,8 +182,11 @@ function projectCodexThreadHistory(params: {
             nativeTurnId: turn.id,
           })
         : undefined;
-    let hasAssistantMessage = false;
-    for (const item of turn.items) {
+    const omitted = turn[omittedItems];
+    itemOffset += omitted?.gaps[0] ?? 0;
+    let hasAssistantMessage = omitted?.hasAnswer ?? false;
+    for (const [index, item] of turn.items.entries()) {
+      const nativeOffset = itemOffset;
       const itemId = normalizeOptionalString(item.id);
       const identity = `${turn.id}:${itemId ?? itemOffset}`;
       const timestampSeconds =
@@ -187,14 +209,14 @@ function projectCodexThreadHistory(params: {
           : item.type === "agentMessage"
             ? ("assistant" as const)
             : undefined;
-      itemOffset += 1;
+      itemOffset += 1 + (omitted?.gaps[index + 1] ?? 0);
       if (!text || !role) {
         continue;
       }
       const phase =
         item.phase === "commentary" || item.phase === "final_answer" ? item.phase : undefined;
       const asyncDelivery = item.delivery === "async";
-      const terminalAssistant = role === "assistant" && phase !== "commentary" && !asyncDelivery;
+      const terminalAssistant = isTerminalHistoryAnswer(item);
       hasAssistantMessage ||= terminalAssistant;
       const questions = asyncDelivery ? readCodexAsyncQuestions(item.questions) : undefined;
       const message =
@@ -226,9 +248,14 @@ function projectCodexThreadHistory(params: {
               identity,
             )
           : attachCodexMirrorIdentity({ role, content: text, timestamp }, identity);
-      projected.push(projectCodexHistoryMessage(message, text));
+      projected.push({ ...projectCodexHistoryMessage(message, text), nativeOffset });
     }
-    if (!hasAssistantMessage && turn.status === "failed" && turn.error?.message) {
+    if (
+      !params.partialTurn &&
+      !hasAssistantMessage &&
+      turn.status === "failed" &&
+      turn.error?.message
+    ) {
       const timestamp = (turn.completedAt ?? turn.startedAt ?? threadTimestamp / 1000) * 1000;
       const text = normalizeImportedHistoryText(turn.error.message) ?? "Codex turn failed.";
       const message: AssistantMessage = attachCodexMirrorIdentity(
@@ -249,45 +276,179 @@ function projectCodexThreadHistory(params: {
   return projected;
 }
 
-function selectBoundedCodexHistoryTail(
-  projected: ProjectedCodexHistoryMessage[],
-): ProjectedCodexHistoryMessage[] {
-  const selected: ProjectedCodexHistoryMessage[] = [];
-  let selectedBytes = 0;
-  for (let index = projected.length - 1; index >= 0; index -= 1) {
-    const candidate = projected[index];
-    if (!candidate) {
-      continue;
-    }
-    if (
-      selected.length >= CODEX_HISTORY_IMPORT_MAX_MESSAGES ||
-      selectedBytes + candidate.messageBytes > CODEX_HISTORY_IMPORT_MAX_BYTES
-    ) {
-      break;
-    }
-    selected.push(candidate);
-    selectedBytes += candidate.messageBytes;
-  }
-  return selected.toReversed();
+function createHistoryTailBudget() {
+  let remainingMessages = CODEX_HISTORY_IMPORT_MAX_MESSAGES;
+  let remainingBytes = CODEX_HISTORY_IMPORT_MAX_BYTES;
+  return {
+    take: ({ messageBytes }: ProjectedCodexHistoryMessage) => {
+      if (remainingMessages === 0 || messageBytes > remainingBytes) {
+        return false;
+      }
+      remainingMessages--;
+      remainingBytes -= messageBytes;
+      return true;
+    },
+    get full() {
+      return remainingMessages === 0 || remainingBytes === 0;
+    },
+  };
 }
 
-/** Projects one terminal Codex history prefix into transcript and Responses API items. */
+function selectBoundedCodexHistoryTail(projected: ProjectedCodexHistoryMessage[]) {
+  const budget = createHistoryTailBudget();
+  let start = projected.length;
+  while (start) {
+    const candidate = projected[start - 1];
+    if (!candidate || !budget.take(candidate)) {
+      break;
+    }
+    start--;
+  }
+  return { selected: projected.slice(start), capped: start > 0 || budget.full };
+}
+
+function compactHistoryItem(item: CodexThreadItem): CodexThreadItem | undefined {
+  const user = item.type === "userMessage";
+  const text = user
+    ? projectCodexUserItemText(item)
+    : item.type === "agentMessage"
+      ? normalizeImportedHistoryText(item.text)
+      : undefined;
+  if (!text) {
+    return undefined;
+  }
+  return {
+    id: item.id,
+    type: item.type,
+    title: null,
+    status: null,
+    name: null,
+    tool: null,
+    server: null,
+    command: null,
+    cwd: null,
+    query: null,
+    aggregatedOutput: null,
+    changes: [],
+    text: user ? "" : text,
+    ...(user ? { content: [{ type: "text", text }] } : {}),
+    ...(item.phase === "final_answer" || item.phase === "commentary" ? { phase: item.phase } : {}),
+    ...(item.delivery === "async"
+      ? { delivery: "async", questions: readCodexAsyncQuestions(item.questions) }
+      : {}),
+  };
+}
+
+export function createCodexHistoryTailReader(thread: CodexThread) {
+  const budget = createHistoryTailBudget();
+  const importedAt = Date.now();
+  return async (
+    turn: CodexTurn,
+    pages: AsyncIterable<CodexTurn["items"]>,
+    options: { importing: boolean; baseline: boolean },
+  ) => {
+    const items: CodexThreadItem[] = [];
+    const gaps: number[] = [];
+    let skipped = 0;
+    let hasAnswer = false;
+    let userMessageCount = 0;
+    let more = true;
+    let missingAnswer =
+      options.importing && turn.status === "failed" && Boolean(turn.error?.message);
+    for await (const page of pages) {
+      if (options.baseline) {
+        userMessageCount += page.filter((item) => item.type === "userMessage").length;
+      }
+      if (options.importing && (more || missingAnswer)) {
+        for (const raw of page) {
+          if (!more) {
+            skipped++;
+            if (missingAnswer && isTerminalHistoryAnswer(raw)) {
+              hasAnswer = true;
+              missingAnswer = false;
+            }
+            continue;
+          }
+          const item = compactHistoryItem(raw);
+          if (!item) {
+            skipped++;
+            continue;
+          }
+          const [projected] = projectCodexThreadHistory({
+            thread,
+            turns: [{ ...turn, items: [item] }],
+            importedAt,
+            partialTurn: true,
+          });
+          const answer = missingAnswer && isTerminalHistoryAnswer(item);
+          if (projected && budget.take(projected)) {
+            items.push(item);
+            gaps.push(skipped);
+            skipped = 0;
+            more = !budget.full;
+          } else {
+            skipped++;
+            hasAnswer = answer;
+            more = false;
+          }
+          missingAnswer &&= !answer;
+        }
+      } else if (options.importing) {
+        skipped += page.length;
+      }
+      if (!more && !missingAnswer && !options.baseline) {
+        break;
+      }
+    }
+    if (missingAnswer && more) {
+      const [failure] = projectCodexThreadHistory({
+        thread,
+        turns: [{ ...turn, items: [] }],
+        importedAt,
+      });
+      more = Boolean(failure && budget.take(failure) && !budget.full);
+    }
+    const selected: HistoryTurn = { ...turn, items: items.toReversed() };
+    if (!more || skipped || gaps.some(Boolean)) {
+      gaps.push(skipped);
+      selected[omittedItems] = { gaps: gaps.toReversed(), hasAnswer, capped: !more };
+    }
+    return { selected, userMessageCount, more };
+  };
+}
+
 export function projectBoundedCodexThreadHistory(params: {
   thread: CodexThread;
   throughTurnId: string | null;
   importedAt: number;
   modelProvider?: string | null;
 }): BoundedCodexThreadHistoryProjection {
+  const turns: HistoryTurn[] = selectTurnsThroughBoundary(params.thread, params.throughTurnId);
   const projected = projectCodexThreadHistory({
     thread: params.thread,
-    turns: selectTurnsThroughBoundary(params.thread, params.throughTurnId),
+    turns,
     importedAt: params.importedAt,
     ...(params.modelProvider ? { modelProvider: params.modelProvider } : {}),
   });
-  const selected = selectBoundedCodexHistoryTail(projected);
+  const { selected, capped } = selectBoundedCodexHistoryTail(projected);
+  // Page cursors don't expose an absolute position. When a budget binds,
+  // both readers count from the first retained native item. Synthetic errors
+  // use the turn timestamp directly and do not contribute an item offset.
+  if (capped || turns[0]?.[omittedItems]?.capped) {
+    const origin = selected.find((row) => row.nativeOffset !== undefined)?.nativeOffset ?? 0;
+    for (const { message, nativeOffset } of selected) {
+      if (nativeOffset === undefined) {
+        continue;
+      }
+      message.timestamp -= origin;
+      if (message.role === "assistant") {
+        for (const diagnostic of message.diagnostics ?? []) {
+          diagnostic.timestamp = message.timestamp;
+        }
+      }
+    }
+  }
   return {
-    // Failed assistant fragments remain visible in operator transcripts, but
-    // injecting them would permanently replay incomplete model output.
     responseItems: selected
       .filter(
         ({ message }) =>
@@ -301,12 +462,11 @@ export function projectBoundedCodexThreadHistory(params: {
   };
 }
 
-/** Projects only visible local user/assistant messages through the same bounded history policy. */
 export function projectBoundedCodexVisibleSessionHistory(
   entries: readonly SessionTranscriptMessageEntry[],
 ): JsonValue[] {
   const projected: ProjectedCodexHistoryMessage[] = [];
-  for (const { message } of entries) {
+  for (const message of projectCodexModelHistory(entries.map((entry) => entry.message))) {
     if ((message.role !== "user" && message.role !== "assistant") || !("content" in message)) {
       continue;
     }
@@ -337,5 +497,5 @@ export function projectBoundedCodexVisibleSessionHistory(
     }
     projected.push(projectCodexHistoryMessage(message, text));
   }
-  return selectBoundedCodexHistoryTail(projected).map(({ responseItem }) => responseItem);
+  return selectBoundedCodexHistoryTail(projected).selected.map(({ responseItem }) => responseItem);
 }

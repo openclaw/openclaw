@@ -47,7 +47,7 @@ export type LeaseTable = LeaseRow & { install_root: string; recovery_json?: stri
 export const leaseQueries = (db: HandoffDatabase) =>
   getNodeSqliteKysely<{ managed_update_handoffs: LeaseTable }>(db);
 
-const HANDOFF_BUSY_TIMEOUT_MS = 5_000;
+export const HANDOFF_BUSY_TIMEOUT_MS = 5_000;
 const writeAdmissions = new AsyncLocalStorage<{
   owner: string;
   deadline: number;
@@ -95,7 +95,6 @@ function prepareHandoffDirectory(databasePath: string): void {
   fs.chmodSync(dir, 0o700);
 }
 
-/** Prepare a directory capability without repairing identity-bound storage. */
 export async function prepareManagedHandoffLeaseDatabase(
   databasePath: string,
   existingIdentity?: ManagedUpdateLeaseDatabaseIdentity,
@@ -110,22 +109,21 @@ export async function prepareManagedHandoffLeaseDatabase(
   if (existingIdentity) {
     assertManagedUpdateLeaseDatabaseIdentity(existingIdentity);
   }
-  // Canonicalize unbound admissions before original acquisition reenters its writer.
-  // Keep earned pins exact and leave unsafe database leaves for no-follow recovery.
   const canonicalPath = existingIdentity
     ? databasePath
     : path.join(lockRoot.rootReal, path.basename(databasePath));
   return createManagedHandoffLeaseDatabase(canonicalPath, existingIdentity, lockRoot);
 }
 
-/** Bootstrap owned storage and capture the identity used by later no-repair operations. */
 export async function prepareManagedHandoffLeaseDatabaseIdentity(
   databasePath: string,
   assertCurrent?: () => void,
 ) {
   const withDatabase = await prepareManagedHandoffLeaseDatabase(databasePath);
   assertCurrent?.();
-  return withDatabase(true, () => captureManagedUpdateLeaseDatabaseIdentity(databasePath));
+  return withDatabase(true, () =>
+    captureManagedUpdateLeaseDatabaseIdentity(withDatabase.databasePath),
+  );
 }
 
 const text = z.string().min(1).max(4096);
@@ -158,7 +156,6 @@ export function readManagedHandoffRepairMetadata(
     if (db.isTransaction) {
       throw new Error("Handoff recovery schema requires a separate writer admission.");
     }
-    // Commit first-use DDL before caching its admitted fact or reading metadata.
     transact(() => ensureColumn(db, "managed_update_handoffs", "recovery_json TEXT"));
     recoveryColumns.add(db);
   }
@@ -208,9 +205,6 @@ export function assertManagedHandoffPath(stat: BigIntStats, kind: "directory" | 
   }
 }
 
-// Earlier writers chmodded after schema creation. Repair their excess read bits
-// only inside the owned 0700 directory; write bits remain unsafe because chmod
-// cannot revoke an existing descriptor. Ownership, type and link checks still apply.
 function repairPrivateFileMode(databasePath: string, stat: BigIntStats): BigIntStats {
   if (
     process.platform === "win32" ||
@@ -277,10 +271,8 @@ function createMissingDatabaseFile(
   try {
     if (descriptor !== undefined) {
       fs.fchmodSync(descriptor, 0o600);
-      // SQLite commits schema on this inode; a crash here leaves its existing empty-file recovery.
       fs.fsyncSync(descriptor);
     }
-    // Windows file IDs can exceed Number's exact integer range.
     const identity =
       descriptor === undefined
         ? repairPrivateFileMode(databasePath, fs.lstatSync(databasePath, { bigint: true }))
@@ -303,7 +295,6 @@ function createMissingDatabaseFile(
   }
 }
 
-// Excess read bits are repairable; writable or foreign files cannot be adopted.
 function isUnadoptableStore(stat: Stats): boolean {
   return (
     stat.isSymbolicLink() ||
@@ -314,7 +305,6 @@ function isUnadoptableStore(stat: Stats): boolean {
   );
 }
 
-/** Capture only an already-admitted database, never provision one during recovery. */
 export function captureManagedUpdateLeaseDatabaseIdentity(
   databasePath: string,
   previous?: ManagedUpdateLeaseDatabaseIdentity,
@@ -331,7 +321,6 @@ export function captureManagedUpdateLeaseDatabaseIdentity(
     if (previous && error instanceof Error && hasErrnoCode(error, "ENOENT")) {
       const part = file ? "parent directory" : "file";
       const recorded = file ? previous.parentIdentity : previous.databaseIdentity;
-      // Keep the original filesystem error and code for missing-store recovery callers.
       error.message = `${identityChangedMessage(databasePath, [
         `${part} identity (recorded ${recorded}; current missing)`,
       ])} ${error.message}`;
@@ -340,8 +329,6 @@ export function captureManagedUpdateLeaseDatabaseIdentity(
   }
   assertManagedHandoffPath(file, "file");
   assertManagedHandoffPath(parent, "directory");
-  // Accepted <=9.6 one-hop tradeoff: Number serialization can hide an inode collision.
-  // Admit its shipped spelling once, then pin bigint identities for every later check.
   const matches = (stat: BigIntStats, expected: string) =>
     expected === databaseFileIdentityKey(stat) ||
     (legacyNumeric && expected === `${Number(stat.dev)}:${Number(stat.ino)}`);
@@ -380,13 +367,16 @@ export function assertManagedUpdateLeaseDatabaseIdentity(
   captureManagedUpdateLeaseDatabaseIdentity(binding.databasePath, binding);
 }
 
-/** Existing managed-update lease storage; extraction does not change its schema. */
 export function createManagedHandoffLeaseDatabase(
   databasePath: string,
   existingIdentity?: ManagedUpdateLeaseDatabaseIdentity,
   writeLockRoot?: Root,
 ): HandoffDatabaseOwner {
   assertRecordedDatabasePath(databasePath, existingIdentity);
+  const admissionPath = path.join(
+    writeLockRoot?.rootReal ?? path.dirname(databasePath),
+    path.basename(databasePath),
+  );
   const assertCurrent = () => {
     if (existingIdentity) {
       assertManagedUpdateLeaseDatabaseIdentity(existingIdentity);
@@ -400,10 +390,6 @@ export function createManagedHandoffLeaseDatabase(
       }
     : undefined;
   let readExisting: ReturnType<typeof createExistingSqliteRollbackReader> | undefined;
-  /**
-   * The store keeps its directory at 0700, so drift on a directory we own is its
-   * own interrupted work. Ownership and type stay the temp-root resolver's call.
-   */
   function recoverDirectoryMode(target: string): void {
     if (process.platform === "win32") {
       return;
@@ -418,36 +404,27 @@ export function createManagedHandoffLeaseDatabase(
       ) {
         fs.chmodSync(target, 0o700);
       }
-    } catch {
-      // A missing or unreadable directory is the resolver's to answer, not ours.
-    }
+    } catch {}
   }
 
-  // Recheck under the lock: quarantining a store another repairer just replaced
-  // would leave two authoritative databases and defeat cross-install coordination.
   function recoverUnadoptableStore(target: string, parent: HandoffDirectoryReceipt): void {
     if (!observeUnadoptable(target)) {
       return;
     }
     const current = writeAdmissions.getStore();
-    const admission = current?.databasePath === target ? current : undefined;
-    const release = acquireFileLockSyncWithRetry(
-      target,
-      writeLockRoot || admission
-        ? {
-            lockRoot: writeLockRoot ?? admission?.lockRoot,
-            reentrantOwner: admission?.owner,
-            timeoutMs: HANDOFF_BUSY_TIMEOUT_MS,
-          }
-        : undefined,
-    );
+    const admission =
+      current && path.relative(current.databasePath, admissionPath) === "" ? current : undefined;
+    const release = acquireFileLockSyncWithRetry(target, {
+      lockRoot: admission?.lockRoot ?? writeLockRoot,
+      reentrantOwner: admission?.owner,
+      timeoutMs: HANDOFF_BUSY_TIMEOUT_MS,
+      phase: "managed-handoff:store-repair",
+    });
     try {
       if (!observeUnadoptable(target)) {
         return;
       }
       quarantineManagedHandoffStore(target, "unsafe-file");
-      // Readers open read-only and cannot create a store, so removing the blocker
-      // without replacing it would move the dead end rather than clear it.
       createMissingDatabaseFile(target, parent);
     } finally {
       release();
@@ -491,8 +468,6 @@ export function createManagedHandoffLeaseDatabase(
     recoverDirectoryMode(dir);
     const directoryIdentity = fs.lstatSync(dir, { bigint: true });
     assertManagedHandoffPath(directoryIdentity, "directory");
-    // syncDirectorySync verifies ordinary realpath spelling. Windows native
-    // realpath can expand an 8.3 alias differently without changing the directory.
     recoverUnadoptableStore(databasePath, {
       path: dir,
       realPath: fs.realpathSync(dir),
@@ -531,7 +506,6 @@ export function createManagedHandoffLeaseDatabase(
       }
       return operation(db);
     } finally {
-      // Canonical rollback may already close a damaged handle; keep its original error.
       if (db.isOpen) {
         db.close();
       }
@@ -544,24 +518,23 @@ export function createManagedHandoffLeaseDatabase(
     assertCurrent();
     const inherited = writeAdmissions.getStore();
     const admission =
-      inherited?.databasePath === databasePath
+      inherited && path.relative(inherited.databasePath, admissionPath) === ""
         ? inherited
         : {
             owner: randomUUID(),
             deadline: performance.now() + HANDOFF_BUSY_TIMEOUT_MS,
-            databasePath,
+            databasePath: admissionPath,
             lockRoot: writeLockRoot,
           };
     if (!writeLockRoot && !existingIdentity) {
       prepareHandoffDirectory(databasePath);
     }
     const remaining = () => Math.max(0, Math.ceil(admission.deadline - performance.now()));
-    // Wait before pinning a SHARED snapshot, which would block the current writer's commit.
-    // Direct Windows initializers share this lock: fs-safe briefly publishes two links.
     const release = acquireFileLockSyncWithRetry(databasePath, {
-      lockRoot: writeLockRoot ?? admission.lockRoot,
+      lockRoot: admission.lockRoot ?? writeLockRoot,
       reentrantOwner: admission.owner,
       timeoutMs: remaining(),
+      phase: "managed-handoff:writer-admission",
     });
     return runWithSqliteCleanup({ release }, "Managed handoff writer admission", () =>
       writeAdmissions.run(admission, () => accessDatabase(write, operation, remaining())),
@@ -608,7 +581,6 @@ export function createManagedHandoffLeaseDatabase(
           },
         );
       } catch (error) {
-        // Older writers do not take the prepared owner's mutex. Never relabel admitted SQL or commit failures.
         if (writeLockRoot && !entered && isSqliteLockError(error)) {
           throw Object.assign(
             new Error(

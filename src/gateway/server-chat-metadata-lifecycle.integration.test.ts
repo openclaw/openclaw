@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   cleanupPreparedModelRuntimeHarness,
@@ -39,6 +38,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { publishOperatorRoleConfigChange } from "./operator-role-policy.js";
 import {
   configureAuthFixture,
   configureHarnessOwnedUnresolvedAuth,
@@ -191,7 +191,7 @@ function createCatalogContext(getConfig: () => OpenClawConfig) {
 
 async function expectAvailable(
   lifecycle: Awaited<ReturnType<typeof createGatewayChatMetadataLifecycle>>,
-  expectedAvailable = true,
+  expectedAvailable: boolean | undefined,
   activeConfig: OpenClawConfig = config,
   activeContext: GatewayRequestContext = context,
 ): Promise<void> {
@@ -222,9 +222,16 @@ async function expectAvailable(
     }),
   ]);
   for (const { models } of [metadata, modelsList]) {
-    expect(
-      models?.find(({ id, provider }) => id === "gpt-5.4" && provider === "openai")?.available,
-    ).toBe(expectedAvailable);
+    const listedModel = models?.find(
+      ({ id, provider }) => id === "gpt-5.4" && provider === "openai",
+    );
+    expect(listedModel).toBeDefined();
+    if (expectedAvailable === undefined) {
+      expect(listedModel).not.toHaveProperty("available");
+      expect(listedModel).not.toHaveProperty("unavailableReason");
+    } else {
+      expect(listedModel).toHaveProperty("available", expectedAvailable);
+    }
   }
 }
 
@@ -382,7 +389,7 @@ describe("gateway chat metadata lifecycle composition", () => {
     "registered models.list preserves native metadata and pin authority after discovery (wildcard=$wildcard, $invalidate, authoritative=$authoritative)",
     async ({ wildcard, invalidate, authoritative }) => {
       const modelRef = wildcard ? "openai/*" : "openai/codex-latest";
-      const nativeCfg = nativeConfig([modelRef]); // Discovery also works without a primary model.
+      const nativeCfg = nativeConfig([modelRef]);
       let currentConfig = nativeCfg;
       const currentOwner = () => readOwner(currentConfig);
       const nativeModel = { ...nativeRow("codex-latest", "Codex (Latest)"), reasoning: true };
@@ -404,7 +411,6 @@ describe("gateway chat metadata lifecycle composition", () => {
           provider: "openai",
           modelId: "codex-latest",
         });
-        // Native observations retain their preparation identity across public config stamps.
         if (scope.config !== currentOwner()?.observationConfig) {
           return undefined;
         }
@@ -416,13 +422,11 @@ describe("gateway chat metadata lifecycle composition", () => {
       });
       const catalog = { entries: [nativeModel], routeVariants: [nativeModel], authoritative };
       mocks.buildPreparedModelCatalogSnapshot.mockResolvedValue(catalog);
-      // Startup discovery builds the same catalog in the worker.
       mocks.runPreparedModelCatalogWorker.mockImplementation(async () => structuredClone(catalog));
       const nativeContext = createCatalogContext(() => currentConfig);
       const loader = nativeContext.loadGatewayModelCatalogSnapshot;
       try {
         await publishOwner(nativeCfg);
-        // This fixture tests retained discovery; startup now acquires provider inventory only.
         await currentOwner()?.loadNativeModelCatalog?.();
         expect(loadModelCatalog).toHaveBeenCalled();
         loadModelCatalog.mockClear();
@@ -513,7 +517,7 @@ describe("gateway chat metadata lifecycle composition", () => {
         const builds = mocks.buildPreparedModelCatalogSnapshot.mock.calls.length;
 
         await loadModelCatalog();
-        await lifecycle.refresh(); // Matching prepared/auth facts must not freeze the old boolean.
+        await lifecycle.refresh();
         await expectNativeAvailable(true);
         const lockedSession = {
           authProfileOverride: "openai:missing",
@@ -640,7 +644,6 @@ describe("gateway chat metadata lifecycle composition", () => {
         await expectNativeAvailable(false);
         await loadModelCatalog();
         await expectNativeAvailable(true);
-        // Revocation during an asynchronous read must win before the response is returned.
         const racingRead = lifecycle.readMain();
         if (invalidate === "dispose") {
           disposed = true;
@@ -673,13 +676,30 @@ describe("gateway chat metadata lifecycle composition", () => {
     },
   );
 
+  it("returns current command metadata after a mid-read owner replacement", async () => {
+    let currentConfig = config;
+    await publishOwner();
+    const lifecycle = await attachLifecycle(createCatalogContext(() => currentConfig));
+    const result = await lifecycle.readMain({
+      includeModels: false,
+      withCurrent: async <T>(consume: () => T): Promise<Awaited<T>> => {
+        if (currentConfig === config) {
+          currentConfig = { ...config, tools: { swarm: false } };
+          await publishOwner(currentConfig);
+          await lifecycle.refresh();
+        }
+        return await consume();
+      },
+    });
+    expect(result.swarmEnabled).toBe(false);
+  });
+
   it.each([true, false])(
     "keeps metadata reads bounded when a plugin retires (before replacement: %s)",
     async (retireBeforeReplacement) => {
       const projectionModule = await import("./server-methods/chat-metadata-session-projection.js");
       const prepare = projectionModule.prepareChatMetadataModelProjection;
       let projections = 0;
-      // Bound the original microtask loop without replacing the real projection or its currency.
       const projection = vi
         .spyOn(projectionModule, "prepareChatMetadataModelProjection")
         .mockImplementation(async (params) => {
@@ -735,28 +755,122 @@ describe("gateway chat metadata lifecycle composition", () => {
     },
   );
 
-  it("keeps the published owner across a display-only config publication", async () => {
-    const publishedConfig = {
+  it("announces retained-owner model projection changes but not display-only commits", async () => {
+    let currentConfig: OpenClawConfig = {
       ...config,
+      agents: {
+        ...config.agents,
+        defaults: {
+          ...config.agents?.defaults,
+          models: { "openai/gpt-5.4": { agentRuntime: { id: "openclaw" } } },
+        },
+      },
       ui: { prefs: { chatShowThinking: true } },
-    } satisfies OpenClawConfig;
-    const currentConfig = {
-      ...config,
-      ui: { prefs: { chatShowThinking: false } },
-    } satisfies OpenClawConfig;
-    await publishOwner(publishedConfig);
-    const currentContext = createCatalogContext(() => currentConfig);
+    };
+    configureAuthFixture("unresolved-secret-ref");
+    await publishOwner(currentConfig);
+    const broadcast = vi.fn();
+    const currentContext = {
+      ...createCatalogContext(() => currentConfig),
+      getCommittedRuntimeConfig: () => currentConfig,
+      broadcast,
+    };
     const lifecycle = await attachLifecycle(currentContext);
+    const session = { sessionKey: "agent:main:main" };
+    expect((await lifecycle.readMain(session)).models).toMatchObject([
+      { available: false, unavailableReason: "auth-failed" },
+    ]);
+    const owner = readOwner(currentConfig);
+    assert(owner, "expected published owner");
+    broadcast.mockClear();
 
-    await expect(lifecycle.readMain()).resolves.toMatchObject({
-      models: [
-        expect.objectContaining({
-          available: true,
-          id: "gpt-5.4",
-          provider: "openai",
-        }),
-      ],
+    currentConfig = {
+      ...currentConfig,
+      ui: { prefs: { chatShowThinking: false } },
+    };
+    advancePreparedModelRuntimeConfig(currentConfig);
+    publishOperatorRoleConfigChange(currentContext);
+    await nextEventLoopTurn();
+    expect(broadcast).not.toHaveBeenCalled();
+    expect(owner.isCurrent()).toBe(true);
+
+    currentConfig = {
+      ...currentConfig,
+      cloudWorkers: {
+        requiredProfile: "dedicated",
+        profiles: {
+          dedicated: { provider: "device", settings: { device: "paired", inference: "worker" } },
+        },
+      },
+    };
+    advancePreparedModelRuntimeConfig(currentConfig);
+    publishOperatorRoleConfigChange(currentContext);
+    await nextEventLoopTurn();
+    expect(broadcast).toHaveBeenCalledExactlyOnceWith(
+      "chat.metadata.changed",
+      expect.objectContaining({ modelCatalogChanged: true }),
+      { dropIfSlow: true },
+    );
+    expect(owner.isCurrent()).toBe(true);
+    const metadata = await lifecycle.readMain(session);
+    expect(metadata.requiredWorkerInferenceProfileId).toBe("dedicated");
+    expect(metadata.models).toMatchObject([{ id: "gpt-5.4", provider: "openai" }]);
+    expect(metadata.models?.[0]).not.toHaveProperty("available");
+    expect(metadata.models?.[0]).not.toHaveProperty("unavailableReason");
+    expect(broadcast).toHaveBeenCalledOnce();
+  });
+
+  it("defers config notifications to the pending model owner's publication", async () => {
+    let currentConfig = config;
+    await publishOwner(currentConfig);
+    const broadcast = vi.fn();
+    const currentContext = {
+      ...createCatalogContext(() => currentConfig),
+      getCommittedRuntimeConfig: () => currentConfig,
+      broadcast,
+    };
+    const lifecycle = await attachLifecycle(currentContext);
+    await lifecycle.readMain();
+    broadcast.mockClear();
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    mocks.buildPreparedModelCatalogSnapshot.mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      return { entries: [model], routeVariants: [model] };
     });
+    currentConfig = {
+      ...config,
+      cloudWorkers: {
+        requiredProfile: "dedicated",
+        profiles: {
+          dedicated: { provider: "device", settings: { device: "paired", inference: "worker" } },
+        },
+      },
+    };
+    const publication = publishOwner(currentConfig);
+    try {
+      await entered.promise;
+      publishOperatorRoleConfigChange(currentContext);
+      await nextEventLoopTurn();
+      expect(broadcast).not.toHaveBeenCalled();
+      release.resolve();
+      await publication;
+      await nextEventLoopTurn();
+      expect(broadcast).toHaveBeenCalledExactlyOnceWith(
+        "chat.metadata.changed",
+        expect.objectContaining({ modelCatalogChanged: true }),
+        { dropIfSlow: true },
+      );
+      await expect(lifecycle.readMain({ sessionKey: "agent:main:main" })).resolves.toMatchObject({
+        requiredWorkerInferenceProfileId: "dedicated",
+        models: [expect.objectContaining({ id: "gpt-5.4", provider: "openai" })],
+      });
+      expect(broadcast).toHaveBeenCalledOnce();
+    } finally {
+      release.resolve();
+      await publication;
+    }
   });
 
   it.each(["harness", "api-key"] as const)(
@@ -774,9 +888,9 @@ describe("gateway chat metadata lifecycle composition", () => {
       }
       await publishOwner(activeConfig);
       const lifecycle = await attachLifecycle(activeContext);
-      const expectAvailability = (available = true) =>
+      const expectAvailability = (available: boolean | undefined) =>
         expectAvailable(lifecycle, available, activeConfig, activeContext);
-      await expectAvailability(false);
+      await expectAvailability(apiKey ? false : undefined);
       const modelApi = apiKey ? "openai-responses" : "openai-chatgpt-responses";
       const modelBaseUrl = apiKey
         ? "https://api.openai.com/v1"
@@ -828,13 +942,13 @@ describe("gateway chat metadata lifecycle composition", () => {
           ...(apiKey ? { authProfileId: "openai:default" } : {}),
         }),
       ]);
-      await vi.waitFor(() => expectAvailability());
+      await vi.waitFor(() => expectAvailability(true));
       revokeRuntimeAuthMaterializations({
         agentDir: state.agentDir("main"),
         provider: "openai",
         runtimeOwnerId: "codex",
       });
-      await vi.waitFor(() => expectAvailability(false));
+      await vi.waitFor(() => expectAvailability(apiKey ? false : undefined));
     },
   );
 
@@ -853,7 +967,7 @@ describe("gateway chat metadata lifecycle composition", () => {
     let metadataRead: Promise<void> | undefined;
     try {
       await lifecycle.attachContext(context, ownedSidecars.publish);
-      await expectAvailable(lifecycle);
+      await expectAvailable(lifecycle, true);
       mocks.ensureOpenClawModelsJson.mockRejectedValueOnce(failure);
       expect(mocks.mutationListener).toBeTypeOf("function");
       mocks.mutationListener!({
@@ -863,8 +977,6 @@ describe("gateway chat metadata lifecycle composition", () => {
       failedDispatch = loadPublishedGatewayReplyDispatchRuntime({ agentId: "worker" });
       await expect(failedDispatch).rejects.toBe(failure);
       await expect(lifecycle.readMain()).rejects.toBe(failure);
-      // Drain the completed publication's promise continuations before starting a new
-      // transaction; this must not exercise two components of one queued transaction.
       await nextEventLoopTurn();
       expect(phases).toEqual(["invalidated", "failed"]);
       phases.length = 0;
@@ -886,12 +998,10 @@ describe("gateway chat metadata lifecycle composition", () => {
       expect(phases).toContain("invalidated");
       expect(phases).not.toContain("published");
       expect(getPreparedModelCatalogOwnerSnapshot({ agentId: "worker", config })).toBeUndefined();
-      // The healthy component can admit work, but it cannot make the failed global
-      // metadata generation ready or turn its recorded failure into an endless wait.
       expect(metadataOutcome).toBe(failure);
 
       await publishOwner();
-      await expectAvailable(lifecycle);
+      await expectAvailable(lifecycle, true);
     } finally {
       unregister();
       await ownedSidecars.stop();
@@ -901,12 +1011,10 @@ describe("gateway chat metadata lifecycle composition", () => {
 
   it("adopts a prepared owner that publishes after attachment", async () => {
     const lifecycle = await attachLifecycle();
-    await expect(lifecycle.readMain()).rejects.toThrow(
-      'prepared chat metadata is unavailable for agent "main"',
-    );
+    await expect(lifecycle.readMain()).rejects.toThrow("Chat metadata is starting; retry shortly.");
 
     await publishOwner();
 
-    await vi.waitFor(async () => await expectAvailable(lifecycle));
+    await vi.waitFor(async () => await expectAvailable(lifecycle, true));
   });
 });

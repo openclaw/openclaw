@@ -9,7 +9,6 @@ import { readAssistantDisplayContent } from "../../shared/assistant-display-cont
 import type { AssistantDisplayContentBlock } from "./chat-assistant-content.js";
 import type { ResolvedAssistantTranscriptScope } from "./chat-transcript-persistence.js";
 
-/** Read display content already owned by a committed source-reply mirror on the active branch. */
 export async function readCommittedSourceReplyContent(params: {
   scope: ResolvedAssistantTranscriptScope;
   payload: ReplyPayload;
@@ -20,11 +19,12 @@ export async function readCommittedSourceReplyContent(params: {
   if (!mirror?.transcriptOwner || !mirror.idempotencyKey) {
     return undefined;
   }
-  const found = await findTranscriptEvent(params.scope, {
-    kind: "idempotency",
-    key: mirror.idempotencyKey,
-    deliveryMirror: true,
-  });
+  const found = await findTranscriptEvent(
+    params.scope,
+    { kind: "idempotency", key: mirror.idempotencyKey, deliveryMirror: true },
+    undefined,
+    "committed-source-reply",
+  );
   params.assertCurrent();
   const messageId = found && readTranscriptEventId(found.event);
   if (!messageId) {

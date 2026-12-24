@@ -6,6 +6,7 @@ import {
   emitTrustedDiagnosticEventWithPrivateData,
   onTrustedInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
+  waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
   type DiagnosticEventPrivateData,
 } from "../../infra/diagnostic-events.js";
@@ -38,11 +39,6 @@ const success = (text = "ok", durationMs = 0) => ({
 function captureContent(enabled = true) {
   setRuntimeConfigSnapshot({ diagnostics: { otel: { enabled: true, captureContent: enabled } } });
 }
-async function flushDiagnosticEvents() {
-  await new Promise<void>((resolve) => {
-    setImmediate(resolve);
-  });
-}
 
 function captureLifecycle(runId: string) {
   type Captured<T extends DiagnosticEventPayload = DiagnosticEventPayload> = {
@@ -50,7 +46,6 @@ function captureLifecycle(runId: string) {
     privateData: DiagnosticEventPrivateData;
   };
   const events: Captured[] = [];
-  // afterEach clears listeners; keep this one subscribed through post-turn probes.
   onTrustedInternalDiagnosticEvent((event, _metadata, privateData) => {
     if ("runId" in event && event.runId === runId) {
       events.push({ event, privateData });
@@ -83,7 +78,7 @@ function captureLifecycle(runId: string) {
           callback,
         );
       } finally {
-        await flushDiagnosticEvents();
+        await waitForDiagnosticEventsDrained();
       }
     },
   };
@@ -133,6 +128,20 @@ describe("Claude CLI run diagnostics", () => {
     for (const { event } of diagnostics.events) {
       expect(event).toMatchObject({ trigger: "session-activity-summary" });
     }
+  });
+
+  it("reports the CLI failure kind without publishing the failure message", async () => {
+    const diagnostics = captureLifecycle("run-claude-result-error");
+    await diagnostics.run(async () => ({
+      payloads: [],
+      meta: { durationMs: 1, error: { kind: "incomplete_turn", message: "private detail" } },
+    }));
+    const event = diagnostics.eventOf("harness.run.completed");
+    expect(event).toMatchObject({ outcome: "error", errorCategory: "incomplete_turn" });
+    expect(JSON.stringify(event)).not.toContain("private detail");
+    expect(diagnostics.record("harness.run.completed")?.privateData.errorMessage).toBe(
+      "private detail",
+    );
   });
 
   it("nests model calls beneath synthetic run and harness spans", async () => {
@@ -213,7 +222,6 @@ describe("Claude CLI run diagnostics", () => {
     );
     expect(diagnostics.types()).toEqual(expect.arrayContaining(modelEventTypes));
     const { eventOf } = diagnostics;
-    // Start events retain the requester; preparation owns subsequent attribution.
     expect([
       eventOf("harness.run.started").agentId,
       eventOf("run.started").agentId,
@@ -256,7 +264,7 @@ describe("Claude CLI run diagnostics", () => {
       ),
     ).rejects.toThrow("managed session cleanup failed");
     commentary("After error.");
-    await flushDiagnosticEvents();
+    await waitForDiagnosticEventsDrained();
     expect(diagnostics.types().toSorted()).toEqual([
       "agent.commentary",
       "harness.run.error",

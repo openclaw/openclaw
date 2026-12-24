@@ -1,4 +1,3 @@
-// Register shared worker mocks before modules that consume them.
 // oxfmt-ignore
 import { input as baseInput, observed } from "./session-transcript-worker-lanes.test-support.js";
 import assert from "node:assert/strict";
@@ -6,26 +5,32 @@ import { channel } from "node:diagnostics_channel";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
-import { SESSION_TRANSCRIPT_FOREGROUND_WORKERS } from "../../infra/worker-pool-sizing.js";
+import {
+  resolveSessionHistoryWorkerCount,
+  SESSION_TRANSCRIPT_FOREGROUND_WORKERS,
+} from "../../infra/worker-pool-sizing.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import {
+  beginGatewayShutdownCleanup,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { createSessionTranscriptHistoryPool } from "./session-transcript-read-pools.js";
 import {
   historyLane,
-  maintenanceLane,
-  projectionLane,
-  targetDiscoveryLane,
+  sessionStoreLane,
   transcriptSearchLane,
   withSessionHistoryWorkerReadCandidates,
 } from "./session-transcript-worker-resources.js";
 import {
-  isSessionHistoryWorkerCold,
   prewarmSessionHistoryWorker,
   retainSessionHistoryWorkerDatabase,
   runSessionBranchSummaryWorkerRequest,
   withSessionHistoryWorkerDatabase,
 } from "./session-transcript-worker-runtime.js";
+import { isSessionHistoryWorkerCold } from "./session-transcript-worker.test-support.js";
 import type { SessionHistoryWorkerDatabase } from "./session-transcript-worker.types.js";
 
 function input() {
@@ -52,6 +57,32 @@ function input() {
 
 const prewarmed = { ok: true as const, value: { kind: "prewarm" as const } };
 const absent = { ok: true as const, value: false };
+
+it("retires idle readers during shutdown without interrupting a pending read", async () => {
+  const request = input();
+  observed.run.mockResolvedValue(absent);
+  await request.read(sessionStoreLane);
+  const reply = createDeferredCore<unknown>();
+  observed.run.mockReturnValueOnce(reply.promise);
+  const reading = request.read();
+  try {
+    expect(historyLane.pending).toBe(1);
+    markGatewayRestartDraining();
+    beginGatewayShutdownCleanup();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observed.rotate).toHaveBeenCalledTimes(1);
+    expect(historyLane.pending).toBe(1);
+    reply.resolve(absent);
+    await expect(reading).resolves.toBe(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observed.rotate).toHaveBeenCalledTimes(2);
+    expect([historyLane.native, sessionStoreLane.native]).toEqual([false, false]);
+  } finally {
+    reply.resolve(absent);
+    await reading;
+    resetGatewayWorkAdmission();
+  }
+});
 
 it("keeps native close conservative until an unqualified reader is retired", async () => {
   const pool = createSessionTranscriptHistoryPool();
@@ -113,12 +144,23 @@ it.each([false, true])(
       await ready.promise;
     });
     await entered.promise;
-    observed.run.mockResolvedValue(absent);
+    const readStarted = createDeferredCore();
+    observed.run.mockImplementation(async () => {
+      readStarted.resolve();
+      return absent;
+    });
     const read = withSessionHistoryWorkerDatabase(request.database, async (owner) => {
       const present = await owner.readEntryPresence(request.scope);
       return runOpenClawAgentWriteAdmission(request.database, () => present);
     });
     try {
+      if (prepared) {
+        await awaitGateBeforeSettlement(
+          readStarted.promise,
+          writer,
+          "Prepared read waited for the blocked writer",
+        );
+      }
       expect(observed.run).toHaveBeenCalledTimes(prepared ? 1 : 0);
     } finally {
       ready.resolve();
@@ -142,15 +184,6 @@ it.each(["deadline", "revocation"])(
     await entered.promise;
     observed.run.mockResolvedValue(absent);
     const read = request.read();
-    let settled = false;
-    void read.then(
-      () => {
-        settled = true;
-      },
-      () => {
-        settled = true;
-      },
-    );
     const rejected = expect(read).rejects.toThrow(reason === "deadline" ? "timed out" : "revoked");
     void rejected.catch(() => {});
     try {
@@ -160,7 +193,6 @@ it.each(["deadline", "revocation"])(
         observed.resources.at(-1)!.revoke();
         await vi.advanceTimersByTimeAsync(0);
       }
-      expect(settled).toBe(true);
       await rejected;
       expect(observed.run).not.toHaveBeenCalled();
     } finally {
@@ -177,8 +209,9 @@ it("admits foreground writes while 65 prepared history reads remain queued", asy
   const releaseReaders = createDeferredCore();
   let started = 0;
   let completed = 0;
+  const historyWorkers = resolveSessionHistoryWorkerCount(undefined);
   observed.run.mockImplementation(async () => {
-    if (++started === SESSION_TRANSCRIPT_FOREGROUND_WORKERS) {
+    if (++started === historyWorkers) {
       readersOccupied.resolve();
     }
     await releaseReaders.promise;
@@ -193,7 +226,7 @@ it("admits foreground writes while 65 prepared history reads remain queued", asy
   let writer: Promise<string> | undefined;
   try {
     await withinTest(readersOccupied.promise, signal);
-    expect(started).toBe(SESSION_TRANSCRIPT_FOREGROUND_WORKERS);
+    expect(started).toBe(historyWorkers);
     expect(historyLane.pending).toBe(65);
     writer = runOpenClawAgentWriteAdmission(request.database, () => "foreground admitted");
     await expect(withinTest(writer, signal)).resolves.toBe("foreground admitted");
@@ -257,7 +290,6 @@ it("keeps cold reads progressing while history searches await the same writer", 
     cold = request.read();
     releaseWriter.resolve();
     await writer;
-    // Cold schema admission must not queue behind searches needing the same admission turn.
     expect(await coldQueued.promise).toBe(false);
     allowStatus.resolve();
     expect(await cold).toBe(false);
@@ -312,35 +344,48 @@ it("hands admitted read deadlines to the worker pool", async () => {
 it("dedupes independent lane prewarms while idle readers retire and regrow", async () => {
   const request = input();
   const warm = [historyLane, transcriptSearchLane];
-  const background = [projectionLane, maintenanceLane, targetDiscoveryLane];
+  const background = [sessionStoreLane];
   const lanes = [...warm, ...background];
   const prewarm = (lane: (typeof lanes)[number]) =>
     prewarmSessionHistoryWorker(request.database, lane);
   const replies = lanes.map(() => createDeferredCore<unknown>());
-  for (const reply of replies) {
-    observed.run.mockReturnValueOnce(reply.promise);
+  const started = lanes.map(() => createDeferredCore());
+  for (const [index, reply] of replies.entries()) {
+    observed.run.mockImplementationOnce(() => {
+      started[index]!.resolve();
+      return reply.promise;
+    });
   }
   const preparing = lanes.map((lane) => Promise.all([prewarm(lane), prewarm(lane)]));
   try {
-    expect(observed.run).toHaveBeenCalledTimes(5);
+    await awaitGateBeforeSettlement(
+      Promise.all(started.map((gate) => gate.promise)),
+      Promise.all(preparing),
+      "Prewarms settled before every independent lane dispatched",
+    );
+    expect(observed.run).toHaveBeenCalledTimes(3);
     expect(observed.run.mock.calls[0]?.[0]).toMatchObject({ kind: "prewarm" });
-    expect(lanes.map((lane) => lane.pending)).toEqual([1, 1, 1, 1, 1]);
+    expect(lanes.map((lane) => lane.pending)).toEqual([1, 1, 1]);
     replies[0]!.resolve(prewarmed);
-    await preparing[0];
-    expect(lanes.map((lane) => lane.pending)).toEqual([0, 1, 1, 1, 1]);
+    const completedLane = await Promise.race(
+      preparing.map((preparation, index) => preparation.then(() => index)),
+    );
+    expect(lanes.map((lane) => lane.pending)).toEqual(
+      lanes.map((_, index) => (index === completedLane ? 0 : 1)),
+    );
     replies.forEach((reply) => reply.resolve(prewarmed));
     await Promise.all(preparing);
-    expect(lanes.map((lane) => lane.pending)).toEqual([0, 0, 0, 0, 0]);
+    expect(lanes.map((lane) => lane.pending)).toEqual([0, 0, 0]);
     expect(observed.unregister).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(89_999);
     await Promise.all(lanes.map(prewarm));
-    expect(observed.run).toHaveBeenCalledTimes(5);
+    expect(observed.run).toHaveBeenCalledTimes(3);
     await vi.advanceTimersByTimeAsync(1);
     expect(lanes.filter((lane) => !isSessionHistoryWorkerCold(lane))).toEqual(warm);
-    expect(observed.rotate).toHaveBeenCalledTimes(3);
+    expect(observed.rotate).toHaveBeenCalledTimes(1);
     await Promise.all(warm.map(prewarm));
-    expect(observed.run).toHaveBeenCalledTimes(5);
+    expect(observed.run).toHaveBeenCalledTimes(3);
 
     observed.run.mockResolvedValue(absent);
     for (const lane of background) {
@@ -349,7 +394,7 @@ it("dedupes independent lane prewarms while idle readers retire and regrow", asy
     }
     await vi.advanceTimersByTimeAsync(209_999);
     await Promise.all(warm.map(prewarm));
-    expect(observed.run).toHaveBeenCalledTimes(8);
+    expect(observed.run).toHaveBeenCalledTimes(4);
     expect(lanes.filter((lane) => !isSessionHistoryWorkerCold(lane))).toEqual(warm);
     await vi.advanceTimersByTimeAsync(1);
     expect(lanes.every((lane) => isSessionHistoryWorkerCold(lane))).toBe(true);
@@ -357,7 +402,7 @@ it("dedupes independent lane prewarms while idle readers retire and regrow", asy
 
     observed.run.mockResolvedValue(prewarmed);
     await Promise.all(lanes.map(prewarm));
-    expect(observed.run).toHaveBeenCalledTimes(13);
+    expect(observed.run).toHaveBeenCalledTimes(7);
     expect(lanes.every((lane) => !isSessionHistoryWorkerCold(lane))).toBe(true);
   } finally {
     replies.forEach((reply) => reply.resolve(prewarmed));
@@ -393,7 +438,7 @@ it("reuses minute-spaced branch reads and retires after ninety idle seconds", as
     expect(observed.rotate).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(observed.rotate).toHaveBeenCalledOnce();
-    expect(isSessionHistoryWorkerCold(maintenanceLane)).toBe(true);
+    expect(isSessionHistoryWorkerCold(sessionStoreLane)).toBe(true);
   } finally {
     independentRead.mockRestore();
   }
@@ -401,8 +446,7 @@ it("reuses minute-spaced branch reads and retires after ninety idle seconds", as
 
 it.each([
   ["history", historyLane, 300_000, transcriptSearchLane],
-  ["projection", projectionLane, 90_000, targetDiscoveryLane],
-  ["maintenance", maintenanceLane, 90_000, targetDiscoveryLane],
+  ["store", sessionStoreLane, 90_000, sessionStoreLane],
 ] as const)(
   "keeps %s idle retirement anchored to reads across database cleanup",
   async (_name, lane, idleMs, siblingLane) => {
@@ -450,7 +494,7 @@ it("rearms idle retirement after expired and explicit native cleanup both fail",
   }
 });
 
-it.each([historyLane, maintenanceLane])(
+it.each([historyLane, sessionStoreLane])(
   "settles failed and revoked $name prewarms without rejecting callers",
   async (lane) => {
     const request = input();
@@ -459,8 +503,17 @@ it.each([historyLane, maintenanceLane])(
     expect(lane.pending).toBe(0);
 
     const reply = createDeferredCore<unknown>();
-    observed.run.mockReturnValueOnce(reply.promise);
+    const started = createDeferredCore();
+    observed.run.mockImplementationOnce(() => {
+      started.resolve();
+      return reply.promise;
+    });
     const pending = prewarmSessionHistoryWorker(request.database, lane);
+    await awaitGateBeforeSettlement(
+      started.promise,
+      pending,
+      "Prewarm settled before worker dispatch",
+    );
     const resource = observed.resources.at(-1)!;
     resource.revoke();
     reply.resolve(prewarmed);
@@ -486,16 +539,16 @@ it("maintenance cleanup preserves the independent foreground reader", async () =
         value: request.target,
       });
       await scope.readStoreTarget(request.targetInput);
-      await request.read(maintenanceLane);
+      await request.read(sessionStoreLane);
     },
-    maintenanceLane,
+    sessionStoreLane,
   );
   expect(observed.unregister).toHaveBeenCalledOnce();
   const retained = observed.resources.find((resource) => resource.agentId === "main");
   assert(retained);
   await retained.close();
   expect(observed.rotate).not.toHaveBeenCalled();
-  expect(observed.closeResources).toHaveBeenCalledTimes(3);
+  expect(observed.closeResources).toHaveBeenCalledTimes(2);
   expect(observed.unregister).toHaveBeenCalledTimes(2);
 });
 
@@ -513,11 +566,20 @@ it("joins sibling reader cleanup for an eviction reported during discovery clean
     await cleanupFinished.promise;
   });
   let missingRead: Promise<boolean> | undefined;
-  const discovery = withSessionHistoryWorkerReadCandidates(request.candidates, async (owner) => {
-    const selected = await owner.readStoreTarget(request.targetInput);
-    missingRead = request.read();
-    return selected;
-  });
+  const discovery = withSessionHistoryWorkerReadCandidates(
+    [
+      ...request.candidates,
+      {
+        path: "/synthetic/unretained.sqlite",
+        physicalPath: "/synthetic/unretained.sqlite",
+      },
+    ],
+    async (owner) => {
+      const selected = await owner.readStoreTarget(request.targetInput);
+      missingRead = request.read();
+      return selected;
+    },
+  );
   try {
     await cleanupStarted.promise;
     readerReply.resolve({ ok: true, value: false, closedHistoryDatabase: request.database });
@@ -549,7 +611,7 @@ it("releases missing-store registrations across distinct stores", async () => {
   expect(observed.rotate).not.toHaveBeenCalled();
 });
 
-it("joins unfinished reads before accepting a sibling eviction", async () => {
+it.each([historyLane, sessionStoreLane])("joins pending $name reads on eviction", async (lane) => {
   const request = input();
   const preparing = createDeferredCore();
   const read = createDeferredCore<unknown>();
@@ -565,11 +627,11 @@ it("joins unfinished reads before accepting a sibling eviction", async () => {
     rotating.resolve();
     return retired.promise;
   });
-  const sibling = request.read();
+  const sibling = request.read(lane);
   let evicting: Promise<boolean> | undefined;
   try {
     await preparing.promise;
-    evicting = request.read();
+    evicting = request.read(lane);
     await Promise.race([
       rotating.promise,
       evicting.then(() => {
@@ -650,7 +712,7 @@ it.each([
     const request = input();
     observed.run.mockResolvedValue(absent);
     const owners: SessionHistoryWorkerDatabase[] = [];
-    for (const lane of [historyLane, projectionLane, maintenanceLane]) {
+    for (const lane of [historyLane, sessionStoreLane]) {
       await withSessionHistoryWorkerDatabase(
         request.database,
         async (owner) => {
@@ -664,27 +726,20 @@ it.each([
     const resource = observed.resources[0]!;
     const retained = pending ? retainSessionHistoryWorkerDatabase(request.database) : undefined;
     const foreground = createDeferredCore();
-    const projection = createDeferredCore();
-    const maintenance = createDeferredCore();
+    const store = createDeferredCore();
     const cleanup = pending || !capable ? observed.rotate : observed.closeResources;
-    cleanup
-      .mockReturnValueOnce(foreground.promise)
-      .mockReturnValueOnce(projection.promise)
-      .mockReturnValueOnce(maintenance.promise);
+    cleanup.mockReturnValueOnce(foreground.promise).mockReturnValueOnce(store.promise);
     resource.revoke();
     retained?.release();
     for (const owner of owners) {
       expect(owner.assertCurrent).toThrow("revoked");
     }
     const closing = resource.close();
-    expect(cleanup).toHaveBeenCalledTimes(3);
+    expect(cleanup).toHaveBeenCalledTimes(2);
     foreground.resolve();
     await foreground.promise;
     expect(observed.unregister).not.toHaveBeenCalled();
-    projection.resolve();
-    await projection.promise;
-    expect(observed.unregister).not.toHaveBeenCalled();
-    maintenance.resolve();
+    store.resolve();
     await closing;
     expect(observed.unregister).toHaveBeenCalledTimes(1);
   },
@@ -715,6 +770,7 @@ it.each([false, true])("retains reads dispatched after cleanup (capable=%s)", as
 });
 
 it("releases pressure subscriptions after native settlement and rearms reopened lanes", async () => {
+  using clock = vi.spyOn(performance, "now").mockReturnValue(0);
   const pressure = channel("openclaw.memory.critical");
   const request = input();
   observed.run.mockResolvedValue(absent);
@@ -722,10 +778,12 @@ it("releases pressure subscriptions after native settlement and rearms reopened 
     expect(pressure.hasSubscribers).toBe(true);
     expect(await owner.readEntryPresence(request.scope)).toBe(false);
   });
-  // A task cannot release reader custody held by another worker in the pool.
   expect(observed.unregister).not.toHaveBeenCalled();
   const retirement = createDeferredCore();
   observed.rotate.mockReturnValueOnce(retirement.promise);
+  pressure.publish(undefined);
+  expect(historyLane.rotation).toBeUndefined();
+  clock.mockReturnValue(1_000);
   pressure.publish(undefined);
   const rotation = historyLane.rotation;
   assert(rotation);
@@ -745,18 +803,18 @@ it("releases pressure subscriptions after native settlement and rearms reopened 
   await withSessionHistoryWorkerReadCandidates(request.candidates, (scope) =>
     scope.readStoreTarget(request.targetInput),
   );
-  // Closing discovery readers also leaves their worker available for reuse.
   expect(pressure.hasSubscribers).toBe(true);
   const reopenedRetirement = createDeferredCore();
   observed.rotate.mockReturnValueOnce(reopenedRetirement.promise);
+  clock.mockReturnValue(2_000);
   pressure.publish(undefined);
   const reopenedRotation = historyLane.rotation;
   assert(reopenedRotation);
   const successor = request.read();
   reopenedRetirement.resolve();
   await Promise.all([reopenedRotation, successor]);
-  // The queued successor retains its newly opened native reader.
   expect(pressure.hasSubscribers).toBe(true);
+  clock.mockReturnValue(3_000);
   pressure.publish(undefined);
   await historyLane.rotation;
   expect(pressure.hasSubscribers).toBe(false);

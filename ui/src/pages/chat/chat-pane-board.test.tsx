@@ -15,6 +15,8 @@ import {
   type BoardCommandEvent,
   type BoardProvider,
 } from "../../lib/board/provider.ts";
+import type { BoardWidget } from "../../lib/board/types.ts";
+import { createBoardWidget } from "../../lib/board/widget.test-support.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { createMockBoardProvider } from "../../test-helpers/board-provider.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
@@ -103,6 +105,7 @@ function createTestPane(
   const client = {
     request: vi.fn(async () => ({ session: { key: "agent:main:current", kind: "direct" } })),
   } as unknown as GatewayBrowserClient;
+  sessions.archiveVisibility ??= () => undefined;
   const connectionBootstrap = createConnectionBootstrapCoordinator();
   connectionBootstrap.synchronize({ client, connected: true });
   onTestFinished(() => connectionBootstrap.reset());
@@ -203,6 +206,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_EMBED__");
   theme.dispose();
   vi.restoreAllMocks();
   saveSettings(loadSettings());
@@ -244,30 +248,79 @@ describe("chat pane board shell", () => {
     }
   });
 
-  it("opens split view once when the current task first gains a dashboard", async () => {
-    const pane = createTestPane(undefined, "agent:main:first-dashboard");
-    const provider = createMockBoardProvider("agent:main:first-dashboard");
-    pane.boardProvider = provider;
+  it.each([false, true])(
+    "first dashboard only auto-opens outside native mobile (mobile=%s)",
+    async (mobile) => {
+      if (mobile) {
+        Reflect.set(window, "__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
+      }
+      const pane = createTestPane(undefined, "agent:main:first-dashboard");
+      const provider = createMockBoardProvider("agent:main:first-dashboard");
+      pane.boardProvider = provider;
+      pane.routeFace = "chat";
+      pane.onFaceChange = vi.fn();
+      await provider.applyOps([
+        { kind: "widget_remove", name: "session-status" },
+        { kind: "widget_remove", name: "recent-findings" },
+        { kind: "widget_remove", name: "source-map" },
+        { kind: "tab_delete", tabId: "main" },
+        { kind: "tab_delete", tabId: "research" },
+      ]);
+      pane.syncRetainedBoardSession(pane.resolveBoardView());
+
+      await provider.applyOps([{ kind: "tab_create", tabId: "main", title: "Dashboard" }]);
+      pane.syncRetainedBoardSession(pane.resolveBoardView());
+
+      expect(slots(pane).includes("dashboard")).toBe(!mobile);
+      if (!mobile) {
+        expect(pane.state.sidebarLayout.expanded).toBe(false);
+      }
+      expect(pane.onFaceChange).toHaveBeenCalledTimes(mobile ? 0 : 1);
+
+      pane.syncRetainedBoardSession(pane.resolveBoardView());
+      expect(pane.onFaceChange).toHaveBeenCalledTimes(mobile ? 0 : 1);
+      if (mobile) {
+        pane.handleBoardCommand({
+          sessionKey: pane.sessionKey,
+          command: { kind: "focus_tab", tabId: "main" },
+        });
+        expect(slots(pane)).not.toContain("dashboard");
+        pane.showDashboard(false);
+        expect(slots(pane)).toContain("dashboard");
+      }
+    },
+  );
+
+  it.each([
+    ["opens for the next pinned widget", true, true, true],
+    ["stays closed when that board is removed", true, false, false],
+    ["stays closed for later widgets after a reload", false, true, false],
+  ])("keeps the dashboard closed for a plugin's own board and %s", (_, live, pinned, opens) => {
+    const pane = createTestPane(undefined, "agent:main:plugin-board");
+    pane.boardProvider = createMockBoardProvider("agent:main:plugin-board");
     pane.routeFace = "chat";
     pane.onFaceChange = vi.fn();
-    await provider.applyOps([
-      { kind: "widget_remove", name: "session-status" },
-      { kind: "widget_remove", name: "recent-findings" },
-      { kind: "widget_remove", name: "source-map" },
-      { kind: "tab_delete", tabId: "main" },
-      { kind: "tab_delete", tabId: "research" },
-    ]);
-    pane.syncRetainedBoardSession(pane.resolveBoardView());
-
-    await provider.applyOps([{ kind: "tab_create", tabId: "main", title: "Dashboard" }]);
-    pane.syncRetainedBoardSession(pane.resolveBoardView());
-
-    expect(slots(pane)).toContain("dashboard");
-    expect(pane.state.sidebarLayout.expanded).toBe(false);
-    expect(pane.onFaceChange).toHaveBeenCalledOnce();
-
-    pane.syncRetainedBoardSession(pane.resolveBoardView());
-    expect(pane.onFaceChange).toHaveBeenCalledOnce();
+    const publish = (widgets: BoardWidget[], hasBoard = true) => {
+      const view = pane.resolveBoardView();
+      pane.syncRetainedBoardSession({
+        ...view,
+        snapshot: { ...view.snapshot, widgets },
+        hasBoard,
+      });
+    };
+    const board = createBoardWidget({
+      contentKind: "plugin",
+      pluginKind: "example:board",
+      presentation: "full-bleed",
+      sizeW: 12,
+    });
+    if (live) {
+      publish([], false);
+    }
+    publish([board]);
+    expect(slots(pane)).not.toContain("dashboard");
+    publish(pinned ? [board, createBoardWidget({ name: "chart", position: 1 })] : []);
+    expect(slots(pane).includes("dashboard")).toBe(opens);
   });
 
   it("publishes conversation presentation per pane without overwriting shared session state", () => {
@@ -493,7 +546,7 @@ describe("chat pane board shell", () => {
 
     await expect(pending).resolves.toBe(false);
     expect(reset).not.toHaveBeenCalled();
-    expect(pane.state.lastError).toContain("operator.admin");
+    expect(pane.state.lastError).toBe("You don’t have permission to do this.");
     expect(pane.state.chatError).toBe(pane.state.lastError);
   });
 

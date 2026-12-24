@@ -1,18 +1,26 @@
-import * as tar from "tar";
-import { afterEach, beforeEach, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as tar from "tar/raw";
 import type { BackupResourceInventory } from "../commands/backup-resource-inventory.js";
+import {
+  type OpenClawTestState,
+  withOpenClawTestState,
+} from "../test-utils/openclaw-test-state.js";
+import { backupCase, isolateBackupScratch } from "./backup-create-family.test-support.js";
 import type { BackupCreateResult } from "./backup-create.js";
 
-export function useIsolatedBackupTempRoot(): void {
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-  beforeEach(() => {
-    // Backup maintenance must not inspect another test's in-flight scratch.
-    const tempRoot = tempDirs.make("backup-tests-");
-    vi.stubEnv("TMPDIR", tempRoot);
-    vi.stubEnv("TMP", tempRoot);
-    vi.stubEnv("TEMP", tempRoot);
+export const withIsolatedBackupState: typeof withOpenClawTestState = (options, run) =>
+  withOpenClawTestState(options, async (state) => {
+    await isolateBackupScratch(state);
+    return run(state);
   });
+
+export function isolatedBackupCase(options: Parameters<typeof backupCase>[0]) {
+  return <Args extends unknown[]>(
+    run: (state: OpenClawTestState, ...args: Args) => Promise<void>,
+  ) =>
+    backupCase(options)(async (state, ...args: Args) => {
+      await isolateBackupScratch(state);
+      await run(state, ...args);
+    });
 }
 
 export function createBackupClassificationInventory(stateDir: string): BackupResourceInventory {
@@ -51,10 +59,8 @@ export async function listArchiveEntries(archivePath: string): Promise<string[]>
   const entries: string[] = [];
   await tar.t({
     file: archivePath,
-    gzip: true,
     onentry: (entry) => {
       entries.push(entry.path);
-      entry.resume();
     },
   });
   return entries;
@@ -66,14 +72,12 @@ export async function listArchiveEntryDetails(
   const entries: Array<{ path: string; linkpath?: string; type?: string }> = [];
   await tar.t({
     file: archivePath,
-    gzip: true,
     onentry: (entry) => {
       entries.push({
         path: entry.path,
         ...(entry.linkpath ? { linkpath: entry.linkpath } : {}),
         ...(entry.type ? { type: entry.type } : {}),
       });
-      entry.resume();
     },
   });
   return entries;

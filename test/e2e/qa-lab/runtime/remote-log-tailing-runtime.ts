@@ -5,17 +5,9 @@ import path from "node:path";
 import { createQaGatewayChild } from "../../../../extensions/qa-lab/api.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { createQaScriptEvidenceWriter } from "./script-evidence.js";
+import { parseQaArtifactBase } from "./script-options.js";
 
 const SOURCE_PATH = "test/e2e/qa-lab/runtime/remote-log-tailing-runtime.ts";
-
-function artifactBase(argv: readonly string[]): string {
-  const index = argv.indexOf("--artifact-base");
-  const value = index >= 0 ? argv[index + 1] : undefined;
-  if (!value) {
-    throw new Error("--artifact-base is required");
-  }
-  return path.resolve(value);
-}
 
 function logLine(message: string): string {
   return `${JSON.stringify({
@@ -34,7 +26,6 @@ async function stopFollowChild(child: ChildProcess, closed: Promise<unknown>): P
   if (!hasExited(child)) {
     child.kill("SIGINT");
   }
-  // The grace escalates shutdown; only the captured close event completes ownership.
   const escalation = setTimeout(() => {
     if (!hasExited(child)) {
       child.kill("SIGKILL");
@@ -73,7 +64,6 @@ export async function runRemoteLogTailing(repoRoot: string, outputRoot: string) 
   try {
     const gateway = await gatewayOwner.start({
       repoRoot,
-      initializeCurrentRuntimeState: true,
       command: {
         executablePath: process.execPath,
         argsPrefix: [path.join(repoRoot, "dist", "index.js")],
@@ -184,7 +174,6 @@ export async function runRemoteLogTailing(repoRoot: string, outputRoot: string) 
       if (!records().some((record) => record.type === "meta")) {
         throw new Error(`follow did not receive initial snapshot: ${stderr}`);
       }
-      // Each poll logs its admitted connection; the window must also retain the appended record.
       await appendFile(logPath, logLine("qa-follow-line"));
       while (
         !records().some((record) => record.message === "qa-follow-line") &&
@@ -207,7 +196,7 @@ export async function runRemoteLogTailing(repoRoot: string, outputRoot: string) 
 
 async function main() {
   const repoRoot = process.cwd();
-  const outputRoot = artifactBase(process.argv.slice(2));
+  const outputRoot = parseQaArtifactBase(process.argv.slice(2));
   const startedAt = Date.now();
   const writer = createQaScriptEvidenceWriter({
     artifactBase: outputRoot,

@@ -23,14 +23,14 @@ export async function probeIrc(
     };
   }
 
-  const started = Date.now();
+  const started = performance.now();
   try {
-    const client = await connectIrcClient(
-      buildIrcConnectOptions(account, {
-        connectTimeoutMs: opts?.timeoutMs ?? 8000,
-      }),
-    );
-    const elapsed = Date.now() - started;
+    const connectOptions = buildIrcConnectOptions(account, {
+      connectTimeoutMs: opts?.timeoutMs ?? 8000,
+    });
+    delete connectOptions.nickserv;
+    const client = await connectIrcClient(connectOptions);
+    const elapsed = performance.now() - started;
     client.quit("probe");
     return {
       ...base,

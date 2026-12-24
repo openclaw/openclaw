@@ -7,10 +7,7 @@ import { useSqliteWorkerFault } from "../../test/helpers/sqlite-worker-fault.js"
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import type { SqliteWorkerRequest } from "../infra/sqlite-worker-contract.js";
-import {
-  withSqliteWorkerReservationObservation,
-  type SqliteWorkerReservationObservation,
-} from "../infra/worker-request-diagnostics.js";
+import { withSqliteWorkerReservationObservation } from "../infra/worker-request-diagnostics.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -33,6 +30,7 @@ import {
 } from "./audit-event-writer.test-support.js";
 import type { AuditWriterRequest } from "./audit-event-writer.types.js";
 import { auditOperations } from "./audit-event-writer.worker.js";
+import { observeAuditHealth } from "./audit-health.test-support.js";
 import { createAuditEventRecorder } from "./audit-recorder.js";
 import {
   pageExecutionDecisionFactsForContextInDatabase,
@@ -91,8 +89,7 @@ function writerFixture(
   stateDir = tempDirs.make("openclaw-audit-writer-"),
   onError?: (count: number) => void,
 ) {
-  const errors = vi.fn<(error: string) => void>();
-  errors.mockImplementation(() => onError?.(errors.mock.calls.length));
+  const errors = vi.fn<(error: string) => void>(() => onError?.(errors.mock.calls.length));
   const writer = createAuditEventWriter({
     scheduler: createTestGatewayScheduler(),
     stateDir,
@@ -103,10 +100,6 @@ function writerFixture(
 
 function rowCounts(db: OpenClawStateDatabase["db"], tables: string[]) {
   return tables.map((table) => db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()?.count);
-}
-
-function rows(db: OpenClawStateDatabase["db"], sql: string) {
-  return db.prepare(sql).all();
 }
 
 function loseFirstAuditBatchReply() {
@@ -143,7 +136,6 @@ function loseFirstAuditBatchReply() {
       reply.id === target.requestId &&
       reply.ok === true
     ) {
-      // The real worker committed; discard only its acknowledgement and force replay.
       stopped = this.terminate();
       return true;
     }
@@ -156,51 +148,59 @@ function loseFirstAuditBatchReply() {
     expect(stopped).toBeDefined();
   };
 }
-
 describe("audit writer shared worker", () => {
-  it("commits 32 queued items once, isolates a rejected item, and replays without duplicate rows", async () => {
-    const database = databaseFixture();
-    // Admit the shared database before counting only the audit command's transactions.
-    await listAuditEvents({ database, limit: 1 });
-    const requests: AuditWriterRequest[] = Array.from({ length: 32 }, (_, index) => ({
-      type: "record-event",
-      eventId: `batch-event-${index}`,
-      input: {
-        ...messageEvent("message.outbound.finished"),
-        sourceId: `batch-source-${index}`,
-        sourceSequence: index === 15 ? 0 : index + 1,
-      },
-    }));
-    const observation: SqliteWorkerReservationObservation = { operations: new Set() };
-    const execute = () =>
-      executeOpenClawStateWorker(captureOpenClawStateWorkerContext(database), {
-        type: "audit.writer.process",
-        input: requests,
+  it.each([[2], [10], [32], [10, "ABORT"], [10, "ROLLBACK"], [32, "message"]] as const)(
+    "commits %i items with statement isolation (%s)",
+    async (size, failure?: "ABORT" | "ROLLBACK" | "message") => {
+      const database = databaseFixture();
+      const opened = openOpenClawStateDatabase(database);
+      const message = failure === "message";
+      recordAuditEventInDatabase(input(), { ...database, database: opened }, "seed");
+      if (failure && !message) {
+        opened.db.exec(`CREATE TEMP TRIGGER reject_middle BEFORE INSERT ON audit_events
+          WHEN NEW.source_sequence = 2 BEGIN SELECT RAISE(${failure}, 'synthetic insert failure'); END`);
+      }
+      const requests = Array.from({ length: size }, (_, index) => ({
+        type: "record-event" as const,
+        eventId: `batch-${index}`,
+        input: {
+          ...(message ? messageEvent("message.outbound.finished") : input()),
+          sourceId: `batch-${index}`,
+          sourceSequence: message && index === 1 ? 0 : index + 1,
+        },
+      }));
+      const ctx = { open: () => opened, stateOptions: () => ({ ...database, path: opened.path }) };
+      const execute = () =>
+        message
+          ? executeOpenClawStateWorker(captureOpenClawStateWorkerContext(database), {
+              type: "audit.writer.process",
+              input: requests,
+            })
+          : auditOperations["audit.writer.process"](requests, ctx);
+      const sql = observeMainThreadSql({
+        onStatement: () => expect(opened.db.isTransaction).toBe(true),
       });
-    const results = await withSqliteWorkerReservationObservation(observation, execute);
-    expect(observation.transactionCount).toBe(1);
-    const expectedResults = requests.map((_, index) =>
-      index === 15 ? { status: "settled", error: expect.any(String) } : { status: "settled" },
-    );
-    expect(results).toEqual(expectedResults);
-    expect(await execute()).toEqual(expectedResults);
-    await closeOpenClawStateDatabaseAsync();
-    const owner = openOpenClawStateDatabase(database).db;
-    expect(
-      rows(
-        owner,
-        "SELECT event_id, source_id, source_sequence FROM audit_events ORDER BY sequence",
-      ),
-    ).toEqual(
-      Array.from({ length: 32 }, (_, index) => index)
-        .filter((index) => index !== 15)
-        .map((index) => ({
-          event_id: `batch-event-${index}`,
-          source_id: `batch-source-${index}`,
-          source_sequence: index + 1,
-        })),
-    );
-  });
+      const expected = requests.map((_, index) => ({
+        status: "settled",
+        error: failure && (failure === "ROLLBACK" || index === 1) ? expect.any(String) : undefined,
+      }));
+      const observation = { operations: new Set<string>(), transactionCount: 0 };
+      expect(await withSqliteWorkerReservationObservation(observation, execute)).toEqual(expected);
+      if (message) {
+        expect(observation.transactionCount).toBe(1);
+      } else if (!failure) {
+        expect(sql.calls.at(1)?.mock.calls).toEqual([["BEGIN IMMEDIATE"], ["COMMIT"]]);
+        expect(sql.calls.slice(1).reduce((n, c) => n + c.mock.calls.length, 0)).toBe(size + 2);
+      }
+      sql.restore();
+      expect(await execute()).toEqual(expected);
+      expect(opened.db.isTransaction).toBe(false);
+      const persisted = requests.filter((_, i) => failure !== "ROLLBACK" && (!failure || i !== 1));
+      expect(
+        opened.db.prepare("SELECT event_id FROM audit_events ORDER BY sequence").all(),
+      ).toEqual([{ event_id: "seed" }, ...persisted.map(({ eventId }) => ({ event_id: eventId }))]);
+    },
+  );
 
   it("retries a failed batch commit on the same handle without retaining rolled-back facts", () => {
     const database = databaseFixture();
@@ -266,7 +266,7 @@ describe("audit writer shared worker", () => {
     expect(rowCounts(opened.db, ["audit_events", "audit_identity_keys", ...companions])).toEqual([
       1, 1, 1, 1, 1, 1,
     ]);
-    expect(rows(opened.db, "SELECT event_id FROM audit_events")).toEqual([
+    expect(opened.db.prepare("SELECT event_id FROM audit_events").all()).toEqual([
       { event_id: "rollback-terminal" },
     ]);
   });
@@ -277,6 +277,7 @@ describe("audit writer shared worker", () => {
     "worker death before batch commit",
     "worker death after batch commit",
   ] as const)("flushes the %s audit FIFO without host SQLite", async (mode) => {
+    const health = observeAuditHealth();
     const database = databaseFixture();
     if (mode === "existing shared actor") {
       await listAuditEvents({ database, limit: 1 });
@@ -291,6 +292,7 @@ describe("audit writer shared worker", () => {
     let restoreLostReply: (() => Promise<void>) | undefined;
     try {
       await writer.ready;
+      await health.waitFor((event) => event.pendingRows === 0);
       if (mode === "worker death before batch commit") {
         pruneFault.enable(1);
       } else if (mode === "worker death after batch commit") {
@@ -338,7 +340,24 @@ describe("audit writer shared worker", () => {
       counters.expectIdle();
     }
 
-    const replayed = mode.startsWith("worker death");
+    const before = health.events[0]!;
+    try {
+      const after = await health.waitFor(
+        (event) =>
+          event.rows.acknowledged - before.rows.acknowledged === 7 && event.pendingRows === 0,
+      );
+      expect(after.rows.accepted - before.rows.accepted).toBe(7);
+      expect(after.rows.unconfirmed - before.rows.unconfirmed).toBe(0);
+      expect(after.rows.failed - before.rows.failed).toBe(0);
+      expect(after.unknownOutcomes - before.unknownOutcomes).toBe(
+        mode.startsWith("worker death") ? 1 : 0,
+      );
+      expect(after.retrySchedules - before.retrySchedules).toBe(
+        mode.startsWith("worker death") ? 1 : 0,
+      );
+    } finally {
+      health.stop();
+    }
     const owner = openOpenClawStateDatabase(database).db;
     expect(
       rowCounts(owner, [
@@ -348,14 +367,15 @@ describe("audit writer shared worker", () => {
         "audit_events WHERE kind = 'message'",
       ]),
     ).toEqual([3, 1, 1, 1]);
-    expect(JSON.stringify(rows(owner, "SELECT * FROM outbound_message_progress"))).not.toMatch(
-      /raw-account|raw-conversation|raw-target/,
-    );
-    expect(errors).toHaveBeenCalledTimes(replayed ? 1 : 0);
     expect(
-      rows(owner, "SELECT action FROM audit_events WHERE kind = 'agent_run' ORDER BY sequence").map(
-        ({ action }) => action,
-      ),
+      JSON.stringify(owner.prepare("SELECT * FROM outbound_message_progress").all()),
+    ).not.toMatch(/raw-account|raw-conversation|raw-target/);
+    expect(errors).toHaveBeenCalledTimes(mode.startsWith("worker death") ? 1 : 0);
+    expect(
+      owner
+        .prepare("SELECT action FROM audit_events WHERE kind = 'agent_run' ORDER BY sequence")
+        .all()
+        .map(({ action }) => action),
     ).toEqual(["agent.run.started", "agent.run.finished"]);
     const decisions = pageExecutionDecisionFactsForContextInDatabase(owner, {
       context: token,
@@ -370,9 +390,9 @@ describe("audit writer shared worker", () => {
   });
 
   it("drops a repeatedly crashing batch and persists work queued after its first failure", async () => {
+    const health = observeAuditHealth();
     const newerQueued = createDeferred();
     const { writer, errors, database } = writerFixture(undefined, (count) => {
-      // Every attempt to insert an audit event kills the real worker again.
       pruneFault.enable(2);
       if (count === 1) {
         recorder.recordMessage(messageEvent("message.outbound.queued"));
@@ -382,6 +402,7 @@ describe("audit writer shared worker", () => {
     const recorder = messageRecorder(writer);
     try {
       await writer.ready;
+      const before = await health.waitFor((event) => event.pendingRows === 0);
       pruneFault.enable(2);
       expect(writer.record({ ...input(), sourceId: "poison" })).toBe(true);
       await newerQueued.promise;
@@ -390,7 +411,17 @@ describe("audit writer shared worker", () => {
       const owner = openOpenClawStateDatabase(database).db;
       expect(rowCounts(owner, ["audit_events", "outbound_message_progress"])).toEqual([0, 1]);
       expect(errors).toHaveBeenCalledTimes(3);
+      const after = await health.waitFor(
+        (event) =>
+          event.rows.unconfirmed - before.rows.unconfirmed === 1 && event.pendingRows === 0,
+      );
+      expect(after.rows.accepted - before.rows.accepted).toBe(2);
+      expect(after.rows.acknowledged - before.rows.acknowledged).toBe(1);
+      expect(after.rows.failed - before.rows.failed).toBe(0);
+      expect(after.unknownOutcomes - before.unknownOutcomes).toBe(3);
+      expect(after.retrySchedules - before.retrySchedules).toBe(2);
     } finally {
+      health.stop();
       await recorder.stop();
     }
   });
@@ -433,5 +464,91 @@ describe("audit writer shared worker", () => {
         "outbound_message_progress",
       ]),
     ).toEqual([0, 1, 0, 0]);
+  });
+
+  it("prunes execution decision facts once per batch and preserves unrelated writes if deferred prune fails", () => {
+    const database = databaseFixture();
+    const opened = openOpenClawStateDatabase(database);
+    const receipt = decisionReceipt();
+    prepareExecutionIdentityContextAtAdmission(admissionFacts(receipt.runId), {
+      ...database,
+      database: opened,
+      contextId: receipt.contextId,
+      executionId: receipt.executionId,
+    });
+    const expiredAt = Date.now() - 31 * 24 * 60 * 60 * 1_000;
+    const freshAt = Date.now();
+    const requests: AuditWriterRequest[] = [
+      ...[0, 1, 2].map((index): AuditWriterRequest => ({
+        type: "record-execution-decision",
+        receipt: {
+          ...receipt,
+          receiptId: `batch-expired-${index}`,
+          occurredAt: expiredAt + index,
+        },
+      })),
+      {
+        type: "record-execution-decision",
+        receipt: {
+          ...receipt,
+          receiptId: "batch-fresh-retained",
+          occurredAt: freshAt,
+        },
+      },
+    ];
+    const context = {
+      open: () => opened,
+      stateOptions: () => ({ path: opened.path, env: database.env }),
+    };
+    const nativePrepare = opened.db.prepare.bind(opened.db);
+    let deleteExecutions = 0;
+    let failDeletes = false;
+    const spy = vi.spyOn(opened.db, "prepare").mockImplementation((sql: string) => {
+      const statement = nativePrepare(sql);
+      if (/\bdelete\s+from\s+["`]?execution_decision_facts["`]?/i.test(sql)) {
+        const origRun = statement.run.bind(statement);
+        statement.run = new Proxy(origRun, {
+          apply(target, thisArg, args: unknown[]) {
+            deleteExecutions += 1;
+            if (failDeletes) {
+              throw new Error("synthetic decision prune failure");
+            }
+            return Reflect.apply(target, thisArg, args);
+          },
+        });
+      }
+      return statement;
+    });
+    try {
+      expect(auditOperations["audit.writer.process"](requests, context)).toEqual(
+        requests.map(() => ({ status: "settled" })),
+      );
+      expect(deleteExecutions).toBe(1);
+      expect(opened.db.prepare("SELECT receipt_id FROM execution_decision_facts").all()).toEqual([
+        { receipt_id: "batch-fresh-retained" },
+      ]);
+
+      failDeletes = true;
+      const mixed: AuditWriterRequest[] = [
+        { type: "record-event", eventId: "mixed-surviving-event", input: input() },
+        {
+          type: "record-execution-decision",
+          receipt: {
+            ...receipt,
+            receiptId: "batch-expired-failing-prune",
+            occurredAt: expiredAt + 10,
+          },
+        },
+      ];
+      expect(auditOperations["audit.writer.process"](mixed, context)).toEqual([
+        { status: "settled" },
+        { status: "settled", error: "audit execution decision rejected" },
+      ]);
+      expect(opened.db.prepare("SELECT event_id FROM audit_events").all()).toEqual([
+        { event_id: "mixed-surviving-event" },
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

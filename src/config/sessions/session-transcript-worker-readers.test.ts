@@ -1,7 +1,6 @@
 import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
-import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
 import { execNodeEvalSync } from "../../test-utils/node-process.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import { createSessionHistoryWorkerReaders } from "./session-transcript-worker-readers.js";
@@ -36,14 +35,6 @@ function summaryEntry(sessionKey: string): InternalSessionEntry {
       headline: "Finished",
       health: "done",
     },
-    restartRecoveryOperatorSource: {
-      version: 1,
-      ...summary,
-      sourceRunId: "synthetic-run",
-      snapshot: operatorRecoverySnapshotFixture("synthetic-profile", "synthetic-grant", {
-        localOperator: true,
-      }),
-    },
   };
 }
 
@@ -53,13 +44,6 @@ it.each(["matching", "stale", "legacy"] as const)(
     const sessionKey = "agent:main:synthetic-summary";
     const entry = summaryEntry(sessionKey);
     if (kind === "stale") {
-      Object.assign(entry.restartRecoveryOperatorSource!, {
-        sessionKey: "agent:other:previous",
-        sessionId: "previous-session",
-        lifecycleRevision: "previous-lifecycle",
-        sourceRunId: "previous-run",
-        agentId: "other",
-      });
       Object.assign(entry.observerDigest!, {
         sessionId: "previous-session",
         lifecycleRevision: "previous-lifecycle",
@@ -69,7 +53,6 @@ it.each(["matching", "stale", "legacy"] as const)(
       delete entry.observerDigest!.lifecycleRevision;
       delete entry.observerDigest!.runId;
       delete entry.observerDigest!.agentId;
-      delete entry.restartRecoveryOperatorSource!.lifecycleRevision;
     }
     const expected = structuredClone(entry);
     const readers = createSessionHistoryWorkerReaders(
@@ -93,7 +76,6 @@ it("retains one physical string for each equal summary identity after worker dec
     entries: [{ sessionKey, entry: summaryEntry(sessionKey) }],
     lifecycleTimestamps: {},
   });
-  // A small fresh isolate avoids snapshotting the test runner and its other loaded suites.
   const output = execNodeEvalSync(
     `
       import assert from "node:assert/strict";
@@ -138,16 +120,13 @@ it("retains one physical string for each equal summary identity after worker dec
       const row = target(target(holder, "rows"), 0);
       const entry = target(row, "entry");
       const digest = target(entry, "observerDigest");
-      const source = target(entry, "restartRecoveryOperatorSource");
-      for (const nested of [digest, source]) {
+      for (const nested of [digest]) {
         for (const field of ["sessionId", "lifecycleRevision"]) {
           assert.equal(target(nested, field), target(entry, field), field + " retained a duplicate string node");
         }
         assert.equal(target(nested, "sessionKey"), target(row, "sessionKey"));
       }
-      assert.equal(target(source, "sourceRunId"), target(entry, "lastRunId"));
       assert.equal(target(digest, "runId"), target(entry, "lastRunId"));
-      assert.equal(target(source, "agentId"), target(digest, "agentId"));
       console.log("shared summary identities");
     `,
     { imports: ["./scripts/tsx.mjs"], timeout: 30_000 },
@@ -155,7 +134,6 @@ it("retains one physical string for each equal summary identity after worker dec
   expect(output.trim()).toBe("shared summary identities");
 });
 
-// Exercise both environment locations in the shared reader factory.
 const storageRequests: Array<[string, (readers: Readers) => Promise<unknown>]> = [
   ["cold metadata", (readers) => readers.readColdMetadata(session)],
   [
@@ -170,7 +148,6 @@ const storageRequests: Array<[string, (readers: Readers) => Promise<unknown>]> =
 it.each(storageRequests)("serializes Proxy environments for %s requests", async (_name, read) => {
   const serialized = new Error("Stopped after serializing the worker request");
   const readers = createSessionHistoryWorkerReaders(async (prepare) => {
-    // Exercise the actual producer without starting a Worker or opening a database.
     const request = structuredClone(prepare());
     expect(request).toMatchObject(
       _name === "activity summary"
@@ -247,7 +224,6 @@ it.each(["archives", "corpus", "targets", "exact entries", "row facts"] as const
       });
       const readers = createSessionHistoryWorkerReaders(
         createSessionHistoryWorkerRequestStub(async (prepare) => {
-          // postMessage uses this same clone contract before a worker can consume the request.
           const request = structuredClone(prepare());
           const expectedEnv = {
             OPENCLAW_STATE_DIR: stateDir,
@@ -319,7 +295,6 @@ it.each(["utf-8", "utf-16le", "utf-16be"])(
     if (encoding === "utf-16be") {
       bytes.swap16();
     }
-    // One-byte, offset views split UTF-8 code points and UTF-16 code units.
     const frames = Array.from({ length: bytes.length }, (_, offset) => ({
       data: bytes.subarray(offset, offset + 1),
       endOfEvent: false,

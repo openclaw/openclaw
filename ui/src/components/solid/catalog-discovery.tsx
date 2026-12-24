@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { Icon } from "./icon.tsx";
+import { useScrollState } from "./scroll-state.ts";
 
-/** Shared discovery controls for the Plugins and Claws catalogs. */
 export function CatalogDiscoverySearch(props: { children: JSX.Element }): JSX.Element {
   return (
     <label class="plugin-catalog-search">
@@ -15,17 +15,21 @@ export function CatalogDiscoverySearch(props: { children: JSX.Element }): JSX.El
 
 export function CatalogDiscoveryChips(props: {
   label: string;
+  revision?: unknown;
   children: JSX.Element;
 }): JSX.Element {
+  const scrollState = useScrollState(true, true, { revision: () => props.revision });
   return (
-    <div class="plugin-catalog-chips" role="group" aria-label={props.label}>
+    <div class="plugin-catalog-chips" role="group" aria-label={props.label} ref={scrollState}>
       {props.children}
     </div>
   );
 }
 
 export function CatalogDiscoveryChip(props: {
+  ref?: (button: HTMLButtonElement) => void;
   active: boolean;
+  label?: string;
   icon?: JSX.Element;
   onClick: () => void;
   children: JSX.Element;
@@ -33,7 +37,9 @@ export function CatalogDiscoveryChip(props: {
   return (
     <button
       type="button"
+      ref={(button) => props.ref?.(button)}
       class={["plugin-catalog-chip", { "is-active": props.active }]}
+      aria-label={props.label}
       aria-pressed={props.active ? "true" : "false"}
       onClick={() => props.onClick()}
     >
@@ -48,6 +54,7 @@ export function CatalogDiscoverySection(props: {
   title: string;
   viewAllLabel?: string;
   onViewAll?: () => void;
+  eager?: boolean;
   children: JSX.Element;
 }): JSX.Element {
   return (
@@ -56,6 +63,7 @@ export function CatalogDiscoverySection(props: {
         "plugin-catalog-section",
         { "plugin-catalog-section--expandable": Boolean(props.onViewAll) },
       ]}
+      style={{ "content-visibility": props.eager ? "visible" : undefined }}
       data-catalog-section={props.id}
     >
       <header class="plugin-catalog-section__header">

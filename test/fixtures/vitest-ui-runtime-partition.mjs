@@ -113,10 +113,12 @@ try {
             {
               ...spec,
               testModule: {
-                task: {
-                  meta: {},
-                  result: { duration: index * 100, state: index === 2 ? "fail" : "pass" },
-                },
+                task: {},
+                state: () => (index === 2 ? "failed" : "passed"),
+                meta: () => ({}),
+                diagnostic: () => ({ duration: index * 100 }),
+                errors: () => [],
+                children: [],
               },
             },
           ],
@@ -163,7 +165,7 @@ try {
     actual: selectionIds(await sequencer.sort(boundedSpecs)),
   };
   const mixed = [...schedulingSpecs];
-  for (const name of ["unit-mock-registry", "chromium", "unit-timing"]) {
+  for (const name of ["unit-mock-registry", "chromium", "chromium-mock-registry", "unit-timing"]) {
     const project = ctx.getProjectByName(name);
     const specs = schedulingSpecs.map((spec) => project.createSpecification(spec.moduleId));
     scheduling.preserved.push({

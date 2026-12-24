@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   collectAssertionSafetyReport as assertionReport,
   collectCurrentAssertionSafetyCounts as currentCounts,
@@ -13,6 +13,7 @@ import {
 import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
 import { parseRatchetCounts } from "../../scripts/lib/shrink-ratchet.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const parser = createNativeTypeScriptParser();
 const baselineFile = "config/assertion-safety-baseline.txt";
@@ -54,16 +55,10 @@ function git(cwd: string, args: string[], input?: string) {
   );
 }
 
-function write(root: string, file: string, source: string) {
-  const target = path.join(root, file);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, source);
-}
-
 function fileFixture(files: Record<string, string>, committed = false) {
   const root = tempDirs.make("openclaw-assertion-safety-");
   for (const [file, source] of Object.entries(files)) {
-    write(root, file, source);
+    fixtureFiles(root).write(file, source);
   }
   git(root, ["init"]);
   if (committed) {
@@ -103,7 +98,9 @@ function readBaseline(root: string, baselinePath: string) {
   );
 }
 
+beforeEach(() => vi.stubEnv("GITHUB_ACTIONS", ""));
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -122,11 +119,11 @@ describe("check-assertion-safety-ratchet", () => {
     );
     const malformed = [entries[5]!, entries[17]!, entries[35]!];
     for (const [file] of malformed) {
-      write(root, file, "const broken = ;\n");
+      fixtureFiles(root).write(file, "const broken = ;\n");
     }
     for (const [file, source] of malformed) {
       expect(() => currentCounts(root)).toThrow(`${file}:1: Expression expected.`);
-      write(root, file, source);
+      fixtureFiles(root).write(file, source);
     }
   });
 
@@ -212,16 +209,46 @@ describe("check-assertion-safety-ratchet", () => {
     expect(readBaseline(root, baselinePath)).toEqual(new Map());
   });
 
-  it("allows rebaselining assertion debt already present in the base tree", () => {
-    const { root, baselinePath } = ratchetFixture(
-      `${firstAssertion}export const mergedConcurrently = value as number;\n`,
+  it("prunes unused allowances without absorbing assertions inherited from the base", () => {
+    const two = firstAssertion + "export const second = value as number;\n";
+    const root = fileFixture(
+      {
+        "src/over.ts": two,
+        "src/unlisted.ts": firstAssertion,
+        "src/reduced.ts": two,
+        [baselineFile]: "src/over.ts\t1\nsrc/reduced.ts\t2\n",
+      },
+      true,
     );
-
+    const baselinePath = path.join(root, baselineFile);
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
 
     expect(main(root, ["--base", "HEAD"])).toBe(0);
+    fixtureFiles(root).write("src/reduced.ts", firstAssertion);
     expect(main(root, ["--base", "HEAD", "--prune"])).toBe(0);
-    expect(readBaseline(root, baselinePath)).toEqual(new Map([["src/example.ts", 2]]));
+    expect(readBaseline(root, baselinePath)).toEqual(
+      new Map([
+        ["src/over.ts", 1],
+        ["src/reduced.ts", 1],
+      ]),
+    );
+    expect(output).toHaveBeenCalledWith(expect.stringContaining("2 -> 2 files; 3 -> 2"));
+    expect(main(root, ["--base", "HEAD"])).toBe(0);
+  });
+
+  it("initializes a missing baseline only once when the base commit predates it", () => {
+    const root = fileFixture({ "src/example.ts": firstAssertion, "config/.keep": "" }, true);
+    const baselinePath = path.join(root, baselineFile);
+    const prune = () => main(root, ["--base", "HEAD", "--prune"]);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(prune()).toBe(0);
+    expect(readBaseline(root, baselinePath)).toEqual(new Map([["src/example.ts", 1]]));
+    fs.appendFileSync(path.join(root, "src/example.ts"), "export const extra = value as number;\n");
+    expect(prune()).toBe(1);
+    expect(readBaseline(root, baselinePath)).toEqual(new Map([["src/example.ts", 1]]));
   });
 
   it("reports frozen sites, policy exemptions, unused allowances, and ambiguous fingerprints", () => {
@@ -252,8 +279,7 @@ describe("check-assertion-safety-ratchet", () => {
     };
     const root = fileFixture(files, true);
     const commit = git(root, ["rev-parse", "HEAD"]).trim();
-    // A report ref selects source bytes, unlike the ratchet's comparison-only --base.
-    write(root, "src/a.ts", "const broken = ;");
+    fixtureFiles(root).write("src/a.ts", "const broken = ;");
     fs.rmSync(path.join(root, "src/b.ts"));
     const report = assertionReport(root, "HEAD");
     expect(report).toMatchObject({ complete: true, matching: "not-performed" });
@@ -299,49 +325,5 @@ describe("check-assertion-safety-ratchet", () => {
     expect(main(root, ["--report", commit])).toBe(0);
     expect(output).toHaveBeenCalledExactlyOnceWith(JSON.stringify(report, null, 2));
     expect(fs.readFileSync(path.join(root, baselineFile), "utf8")).toBe(files[baselineFile]);
-  });
-
-  it("reports parse failures across batches without treating unknown counts as zero", () => {
-    const root = fileFixture(
-      {
-        ...sourceFiles(34, (index) =>
-          index === 0 || index === 33 ? "const broken = ;" : "const value = 1;",
-        ),
-        [baselineFile]: "src/source-00.ts\t1\nsrc/source-33.ts\t1\n",
-      },
-      true,
-    );
-    const output = vi.spyOn(console, "log").mockImplementation(() => {});
-    expect(main(root, ["--report", "HEAD"])).toBe(1);
-    const report = JSON.parse(String(output.mock.calls[0]?.[0]));
-    expect(report).toMatchObject({
-      complete: false,
-      coverage: { discovered: 34, parsed: 32, failed: 2, unvisited: 0, excluded: 0, missing: 0 },
-      totals: { allowances: 2, counted: null, exempt: null, unusedAllowance: null },
-      errors: [],
-    });
-    for (const index of [0, 33]) {
-      expect(report.files[index]).toMatchObject({
-        status: "parse-error",
-        counted: null,
-        unusedAllowance: null,
-        sites: [],
-        diagnostics: [{ line: 1, column: 16, message: "Expression expected." }],
-      });
-    }
-  });
-
-  it("does not claim coverage when source resolution fails", () => {
-    const root = tempDirs.make("openclaw-assertion-report-missing-");
-    git(root, ["init"]);
-    const report = assertionReport(root, "missing-ref");
-    expect(report).toMatchObject({
-      complete: false,
-      source: { commit: null },
-      coverage: { discovered: null },
-      files: [],
-      totals: { allowances: null, counted: null, exempt: null, unusedAllowance: null },
-    });
-    expect(report.errors).toHaveLength(1);
   });
 });

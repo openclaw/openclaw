@@ -7,6 +7,7 @@ import {
   refresh,
 } from "solid-js";
 import { formatUiError } from "../../lib/format-error.ts";
+import { t } from "../../lib/reactive/i18n.ts";
 import type { ModelAccountsState } from "./model-accounts-state.ts";
 
 type Link = { provider: string; authProfileId: string };
@@ -75,16 +76,16 @@ export function createModelAccountsActions(readState: () => ModelAccountsState) 
         affects(view.links);
         affects(view.flow);
       }
-      // Cancelling an answer releases its presentation before the old RPC returns.
       yield Promise.race([pending, retired]);
       if (isCurrent()) {
-        // The existing owner has already accepted or rejected the Gateway result.
         yield Promise.all([refresh(view.links), refresh(view.flow)]);
       }
     } catch (error) {
       if (isCurrent()) {
         const state = readState();
-        state.error = formatUiError(error);
+        state.error = [t("profilePage.modelAccounts.actionFailed"), formatUiError(error)]
+          .filter(Boolean)
+          .join(" ");
         state.publish();
       }
     }
@@ -103,7 +104,6 @@ export function createModelAccountsActions(readState: () => ModelAccountsState) 
     }
     const generation = state.generation;
     const retired = state.actionRetired;
-    // Publish synchronous admission and secret erasure before joining the transition.
     await Promise.resolve();
     return present(view, pending, retired, generation, expected);
   }

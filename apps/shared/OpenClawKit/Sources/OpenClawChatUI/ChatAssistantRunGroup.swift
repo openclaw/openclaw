@@ -47,10 +47,64 @@ struct ChatAssistantRunGroup: Identifiable {
     var includesLive = false
 
     var answerID: UUID? {
-        self.parts.reversed().compactMap { part -> UUID? in
-            if case let .row(.message(message)) = part, message.isCompletedReply { return message.id }
-            return nil
-        }.first
+        for part in self.parts.reversed() {
+            if case let .row(.message(message)) = part, message.presentationOwnsFooter,
+               message.isCompletedReply { return message.presentationID }
+        }
+        return nil
+    }
+
+    /// Merge live starts and durable receipts before either platform groups its rows.
+    /// `run:call` keys of tool calls the transcript records; a live step hands off only to its own run's call.
+    static func recordedToolCalls(in messages: [OpenClawChatMessage]) -> Set<String> {
+        Set(messages.flatMap { message in
+            // A nested call also stands for its retired dispatcher envelope.
+            message.content.filter(\.isToolCall).flatMap { block in
+                [block.id ?? "", block.parentToolCallId].compactMap { id in
+                    id.flatMap { id in message.workRunID.map { "\($0):\(id)" } }
+                }
+            }
+        })
+    }
+
+    static func orderedParts(_ rows: [ChatTranscriptRow], tools: [OpenClawChatPendingToolCall]) -> [Part] {
+        guard !tools.isEmpty else { return rows.map(Part.row) }
+        let liveOwners = Dictionary(grouping: tools, by: \.id).mapValues { Set($0.compactMap(\.runID)) }
+        let rows = rows.map { row -> ChatTranscriptRow in
+            // CLI history can retain a provider call ID without a Gateway run ID. Attribute only the
+            // presentation copy: a name or the position next to another run is never proof of ownership.
+            guard case var .message(message) = row, message.workRunID == nil,
+                  message.sourceMetadata?.importedFrom == "claude-cli" else { return row }
+            let ids = message.isToolResult ? [message.toolCallId].compactMap(\.self) :
+                message.content.filter { $0.isToolCall || $0.isToolResult }.compactMap(\.id)
+            let owners = ids.reduce(into: Set<String>()) { $0.formUnion(liveOwners[$1] ?? []) }
+            guard owners.count == 1, let owner = owners.first else { return row }
+            message.transcriptRunID = owner
+            return .message(message)
+        }
+        var parts = rows.map(Part.row)
+        // Use the producer's start time, not the active-first tool list order.
+        // Persisted calls take over their live copy without duplicating activity.
+        let recordedCalls = Self.recordedToolCalls(in: rows.flatMap { row -> [OpenClawChatMessage] in
+            switch row {
+            case let .message(message): [message]
+            case let .completedWork(work): work.messages
+            default: []
+            }
+        })
+        for tool in tools.sorted(by: {
+            if $0.startedAt == $1.startedAt { return $0.id < $1.id }
+            return ($0.startedAt ?? .infinity) < ($1.startedAt ?? .infinity)
+        }) {
+            if let runID = tool.runID, recordedCalls.contains("\(runID):\(tool.id)") { continue }
+            // Live yield context is never a tool row either (web chat-sessions-yield.ts:290-293).
+            if ChatToolActivityItem(live: tool).isYieldContext { continue }
+            let index = tool.startedAt.flatMap { startedAt in
+                parts.firstIndex { ($0.timestamp.map { $0 > startedAt }) == true }
+            } ?? parts.endIndex
+            parts.insert(.tool(tool), at: index)
+        }
+        return parts
     }
 
     static func build(
@@ -60,31 +114,7 @@ struct ChatAssistantRunGroup: Identifiable {
         hasLiveContent: Bool,
         searchActive: Bool) -> [Self]
     {
-        var parts = rows.map(Part.row)
-        // Use the producer's start time, not the active-first tool list order.
-        // Persisted calls take over their live copy without duplicating activity.
-        let recordedCalls = Set(rows.flatMap { row -> [String] in
-            let messages: [OpenClawChatMessage] = switch row {
-            case let .message(message): [message]
-            case let .completedWork(work): work.messages
-            default: []
-            }
-            return messages.flatMap { message in
-                message.content.filter(\.isToolCall).compactMap { block in
-                    message.workRunID.map { "\($0):\(block.id ?? "")" }
-                }
-            }
-        })
-        for tool in tools.sorted(by: {
-            if $0.startedAt == $1.startedAt { return $0.id < $1.id }
-            return ($0.startedAt ?? .infinity) < ($1.startedAt ?? .infinity)
-        }) {
-            if let runID = tool.runID, recordedCalls.contains("\(runID):\(tool.id)") { continue }
-            let index = tool.startedAt.flatMap { startedAt in
-                parts.firstIndex { ($0.timestamp.map { $0 > startedAt }) == true }
-            } ?? parts.endIndex
-            parts.insert(.tool(tool), at: index)
-        }
+        let parts = Self.orderedParts(rows, tools: tools)
         var groups: [Self] = []
         var boundaries: [String: UUID] = [:]
         var segments: [String: Int] = [:]
@@ -122,7 +152,18 @@ struct ChatAssistantRunGroup: Identifiable {
                     guard case let .run(runID, inputBoundary, _) = group.id else { return false }
                     return runID == liveRunID && inputBoundary == boundary
                 }) {
-                    groups[index].includesLive = true
+                    // The working line ends its turn. Output the Gateway stamped with no run (imported CLI
+                    // rows once their live calls end) stays above it; a new input or another run ends the turn.
+                    let unowned = groups[(index + 1)...].prefix { $0.runID == nil && $0.parts.first?.boundaryID == nil }
+                    if unowned.isEmpty {
+                        groups[index].includesLive = true
+                    } else {
+                        groups.insert(Self(
+                            id: .run(liveRunID, boundary, segments[liveRunID, default: 0]),
+                            runID: liveRunID,
+                            parts: [],
+                            includesLive: true), at: unowned.endIndex)
+                    }
                 } else {
                     groups.append(Self(
                         id: .run(liveRunID, boundary, segments[liveRunID, default: 0]),
@@ -136,6 +177,11 @@ struct ChatAssistantRunGroup: Identifiable {
         }
         return groups
     }
+
+    /// Index of the group that starts the latest turn, or the end when no group starts one.
+    static func latestTurnStart(in groups: [Self]) -> Int {
+        groups.lastIndex { $0.parts.first?.boundaryID != nil } ?? groups.endIndex
+    }
 }
 
 extension ChatTranscriptRow {
@@ -143,6 +189,7 @@ extension ChatTranscriptRow {
         switch self {
         case let .message(message):
             guard !self.startsTurn,
+                  message.isNestedToolActivity ||
                   ["assistant", "tool", "toolresult", "tool_result"].contains(message.role.lowercased())
             else { return nil }
             return message.workRunID
@@ -150,6 +197,11 @@ extension ChatTranscriptRow {
             let runs = work.messages.map(\.workRunID)
             guard let first = runs.first, let first, runs.allSatisfy({ $0 == first }) else { return nil }
             return first
+        #if os(iOS)
+        case let .pluginViews(views): return views.runID
+        #endif
+        case let .delegatedActivity(activity):
+            return activity.runID
         case .systemNotice, .historyDivider:
             return nil
         }
@@ -157,33 +209,56 @@ extension ChatTranscriptRow {
 }
 
 struct ChatAssistantRunFrame<Content: View>: View {
-    let assistantName: String?
-    let assistantAvatarText: String?
-    let assistantAvatarTint: Color?
     let showsAssistantAvatar: Bool
-    let isClean: Bool
+    var joinsAbove = false
+    var joinsBelow = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
+        #if os(iOS)
         HStack(alignment: .top, spacing: 8) {
             if self.showsAssistantAvatar {
-                ChatAgentAvatar(
-                    text: self.assistantAvatarText,
-                    name: self.assistantName,
-                    tint: self.assistantAvatarTint)
-                    .padding(.top, 5)
+                if self.joinsAbove {
+                    ChatAssistantAvatar()
+                        .hidden()
+                        .frame(height: 0)
+                        .clipped()
+                        .accessibilityHidden(true)
+                } else {
+                    ChatAssistantAvatar()
+                        .padding(.top, 5)
+                }
             }
             VStack(alignment: .leading, spacing: 8, content: self.content)
                 .environment(\.openClawAssistantRunContent, true)
-                .padding(self.isClean ? 4 : 12)
-                .assistantBubbleContainerStyle(isClean: self.isClean)
+                .padding(.top, self.joinsAbove ? 0 : 4)
+                .padding(.bottom, self.joinsBelow ? 0 : 4)
+                .focusable(false)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // Include disclosure and action rows in the container's accessibility bounds.
         .contentShape(.accessibility, Rectangle())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-assistant-run")
-        .assistantSpeakerLabel(self.assistantName, avatarHidden: !self.showsAssistantAvatar)
+        .assistantSpeakerLabel(avatarHidden: !self.showsAssistantAvatar)
+        #else
+        HStack(alignment: .top, spacing: 8) {
+            if self.showsAssistantAvatar {
+                ChatAssistantAvatar()
+                    .padding(.top, 5)
+            }
+            VStack(alignment: .leading, spacing: 8, content: self.content)
+                .environment(\.openClawAssistantRunContent, true)
+                .padding(.vertical, 4)
+                .focusable(false)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Include disclosure and action rows in the container's accessibility bounds.
+        .contentShape(.accessibility, Rectangle())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-assistant-run")
+        .assistantSpeakerLabel(avatarHidden: !self.showsAssistantAvatar)
+        #endif
     }
 }
 

@@ -11,7 +11,7 @@ import { formatToolSummary, resolveToolDisplay } from "../../agents/tool-display
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { prefixSystemMessage } from "../../infra/system-message.js";
 import { truncateUtf16WithEllipsis as truncateText } from "../../shared/text-truncate.js";
-import { copyReplyPayloadMetadata } from "../reply-payload.js";
+import { copyReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { isAcpTagVisible, resolveAcpProjectionSettings } from "./acp-stream-settings.js";
 import { createBlockReplyPipeline } from "./block-reply-pipeline.js";
@@ -64,13 +64,18 @@ export function createAcpReplyProjector(params: {
     maxChunkChars: 1800,
     coalesceIdleMs: 350,
   });
+  let hasAcceptedSourceBlock = false;
   const blockReplyPipeline = createBlockReplyPipeline({
     onBlockReply: async (payload) => {
-      // The chunker emits disjoint pieces, not replacement snapshots.
-      await params.deliver(
+      setReplyPayloadMetadata(payload, {
+        streamedSourceBoundary:
+          hasAcceptedSourceBlock && payload.text?.startsWith("\n") ? true : undefined,
+      });
+      const accepted = await params.deliver(
         "block",
         copyReplyPayloadMetadata(payload, { ...payload, textMode: "delta" }),
       );
+      hasAcceptedSourceBlock ||= accepted && Boolean(payload.text?.trim());
     },
     timeoutMs: ACP_BLOCK_REPLY_TIMEOUT_MS,
     coalescing: isLive ? undefined : streaming.coalescing,
@@ -262,7 +267,6 @@ export function createAcpReplyProjector(params: {
     await emitSystemStatus("output truncated", { dedupe: false });
   };
 
-  // One projector serves one dispatch; terminal settlement belongs to tryDispatchAcpReply.
   const onEvent = async (event: AcpRuntimeEvent): Promise<void> => {
     params.onProgress?.();
     if (event.type === "text_delta") {
@@ -313,8 +317,6 @@ export function createAcpReplyProjector(params: {
         }
       }
       if (accepted.length < text.length) {
-        // A split code point can leave the accepted prefix shorter than the remaining budget.
-        // Exhaust it after any drop so later deltas cannot skip past omitted text.
         emittedOutputChars = ACP_MAX_OUTPUT_CHARS;
         await emitTruncationNotice();
       }

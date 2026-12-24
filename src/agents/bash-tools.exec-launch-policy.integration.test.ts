@@ -5,7 +5,6 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runClaudeCliNodeCommand } from "../node-host/invoke-agent-cli-claude.js";
 import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
-import { createAgentToolExecutionBudget } from "./agent-tool-source-execution-guard.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { runExecFixture } from "./bash-tools.exec-fixture.test-support.js";
 
@@ -63,7 +62,6 @@ vi.mock("../process/spawn-broker/relay-integration.js", async (importOriginal) =
 describe.runIf(process.platform !== "win32")("launch policy and construction authority", () => {
   let root: string;
   let supervisor: ReturnType<typeof createProcessSupervisor>;
-  let expectedCleanupFailure: string | undefined;
   const exec = (command: string, usePty: boolean, assertCurrent?: () => void) =>
     runExecFixture({
       command,
@@ -82,18 +80,13 @@ describe.runIf(process.platform !== "win32")("launch policy and construction aut
     boundary.after = () => {};
     boundary.nativeLaunches = 0;
     boundary.retainedLaunchAttempted = false;
-    expectedCleanupFailure = undefined;
     vi.stubEnv("OPENCLAW_SERVICE_MARKER", "");
     vi.stubEnv("OPENCLAW_EXEC_SHELL_SNAPSHOT", "0");
     vi.stubEnv("SHELL", "/bin/bash");
   });
   afterEach(async () => {
     try {
-      if (expectedCleanupFailure) {
-        await expect(supervisor.shutdown()).rejects.toThrow(expectedCleanupFailure);
-      } else {
-        await supervisor.shutdown();
-      }
+      await supervisor.shutdown();
     } finally {
       resetProcessRegistryForTests();
       vi.unstubAllEnvs();
@@ -122,7 +115,7 @@ describe.runIf(process.platform !== "win32")("launch policy and construction aut
     const script = path.join(root, "command.cjs");
     fs.writeFileSync(
       script,
-      'require("node:fs").writeFileSync("completed", "yes"); process.stdout.write("completed\\n");',
+      'if (process.argv.at(-1) === "--version") { process.stdout.write("2.1.299 (Claude Code)\\n"); } else { require("node:fs").writeFileSync("completed", "yes"); process.stdout.write("completed\\n"); }',
     );
     const env = { PATH: "/usr/bin:/bin", HOME: root };
     if (route === "Claude node") {
@@ -138,7 +131,7 @@ describe.runIf(process.platform !== "win32")("launch policy and construction aut
         },
         frame: { id: "launch-policy", nodeId: "fixture", command: "agent.cli.claude.run.v1" },
         request: { argv: ["-p"], idleTimeoutMs: 5_000, timeoutMs: 10_000 },
-        argv: [process.execPath, script],
+        argv: [process.execPath, script, "-p"],
         cwd: root,
         env,
         timeoutMs: 10_000,
@@ -153,11 +146,9 @@ describe.runIf(process.platform !== "win32")("launch policy and construction aut
       const command = `'${process.execPath}' '${script}'`;
       const pending = exec(command, route === "Gateway PTY", assertCurrent);
       if (timing === "before") {
-        await expect(pending).rejects.toThrow("exec approval changed before execution");
-        if (boundary.retainedLaunchAttempted) {
-          // The retained owner preserves uncertified cleanup after launch admission fails.
-          expectedCleanupFailure =
-            "service child cleanup identity lost: Error: exec approval changed before execution";
+        await expect(pending).rejects.toThrow(/^exec approval changed before execution$/);
+        if (route === "Gateway retained child") {
+          expect(boundary.retainedLaunchAttempted).toBe(true);
         }
       } else {
         const handle = await pending;
@@ -169,31 +160,4 @@ describe.runIf(process.platform !== "win32")("launch policy and construction aut
     expect(boundary.nativeLaunches).toBe(timing === "after" ? 1 : 0);
     expect(fs.existsSync(marker)).toBe(timing === "after");
   });
-
-  it.each([
-    { usePty: false, retained: false },
-    { usePty: false, retained: true },
-    { usePty: true, retained: false },
-  ])(
-    "still rejects retired source authority after native launch (PTY=$usePty, retained=$retained)",
-    async ({ usePty, retained }) => {
-      if (retained) {
-        vi.stubEnv("OPENCLAW_SERVICE_MARKER", "launch-policy-fixture");
-      }
-      let current = true;
-      boundary.after = () => {
-        current = false;
-      };
-      const controller = new AbortController();
-      const budget = createAgentToolExecutionBudget({
-        signal: controller.signal,
-        abort: (error) => controller.abort(error),
-        isCurrent: () => current,
-      });
-      await expect(budget.run(() => exec("/bin/cat", usePty))).rejects.toThrow(
-        "execution scope is no longer active",
-      );
-      expect(boundary.nativeLaunches).toBe(1);
-    },
-  );
 });

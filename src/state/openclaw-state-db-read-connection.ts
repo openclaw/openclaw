@@ -1,13 +1,19 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { getSqliteRuntimeCapabilities } from "../infra/bun-sqlite-library.js";
 import { enableNodeSqliteKyselyStatementCache } from "../infra/kysely-sync-cache-state.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
-import { resolveSqliteDatabaseFilePath } from "../infra/sqlite-database-admission.js";
+import {
+  resolveSqliteDatabaseFilePath,
+  retainSqliteDatabaseAdmissionForPath,
+} from "../infra/sqlite-database-admission.js";
 import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { SQLITE_IDLE_HANDLE_TTL_MS } from "../infra/sqlite-handle-lifecycle.js";
+import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import {
   createSqliteLifecycleAggregateError,
   SqliteCoordinatorError,
@@ -16,19 +22,27 @@ import {
 import { retainSnapshotTempDirectory } from "../infra/sqlite-readonly-location-cleanup.js";
 import type { PreparedSqliteReadOnlyLocation } from "../infra/sqlite-readonly-location.types.js";
 import { runSqliteReadOperationSync } from "../infra/sqlite-schema-facts.js";
+import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { acquireSqliteSnapshotReadToken } from "../infra/sqlite-snapshot-staging.js";
-import { assertTransactionUsable } from "../infra/sqlite-transaction.js";
-import { registerSqliteCacheExitClose } from "../infra/sqlite-wal.js";
+import { assertTransactionUsable, runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
+import type { SqliteSchemaErrorContext } from "../infra/sqlite-user-version.js";
+import { createSqliteWalReclamationResult } from "../infra/sqlite-wal-reclamation.js";
 import {
   assertExistingDatabaseIdentity,
   readDatabasePathIdentitySync,
   type DatabasePathIdentity,
 } from "../infra/sqlite-worker-identity.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
-import { observeOpenClawDatabaseMaintenanceResource } from "./openclaw-state-db-async-lifecycle.js";
+import {
+  getOpenClawDatabaseMaintenanceScope,
+  observeOpenClawDatabaseMaintenanceResource,
+} from "./openclaw-state-db-async-lifecycle.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import {
   OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  type OpenClawStateDatabaseOptions,
+  type OpenClawStateDatabase,
   type OpenClawStateSchemaReadAdmission,
 } from "./openclaw-state-db-contract.js";
 import {
@@ -36,17 +50,23 @@ import {
   isStatePostgres,
   openExistingStatePostgresConnection,
 } from "./openclaw-state-db-engine.js";
+import { assertExistingOpenClawStateRuntimeSchema } from "./openclaw-state-db-existing-schema.js";
 import { openTrackedStateDatabaseResult } from "./openclaw-state-db-handle.js";
 import {
   invalidateOpenClawStateRuntimeIntegrity,
   type OpenClawStateIntegrityPolicy,
 } from "./openclaw-state-db-integrity-admission.js";
+import { assertOpenClawStateDatabaseForMaintenance } from "./openclaw-state-db-maintenance.js";
 import { assertStateReadSchemaForPolicy } from "./openclaw-state-db-read-schema.js";
 import { isExistingOpenClawStateSchema } from "./openclaw-state-db-schema-policy.js";
 import {
   admitStateSchemaFacts,
+  assertSupportedStateSchemaVersion,
+  readStateSchemaContentVersion,
   type StateSchemaContentVersionRowReader,
 } from "./openclaw-state-db-schema-version.js";
+import { resolveDatabasePath } from "./openclaw-state-db.paths.js";
+import { hasAdmittedMaintenanceLiveAuthorityReads } from "./openclaw-state-maintenance-context.js";
 import { withPostgresSchemaAdmissionRetry } from "./openclaw-state-postgres-admission.js";
 import { postgresStateReadSnapshot } from "./openclaw-state-postgres-snapshot-context.js";
 import type { OpenClawStateReadOnlyDatabase } from "./openclaw-state-read.types.js";
@@ -63,9 +83,15 @@ export type OpenClawStateReadConnection = {
   close: (retain?: boolean) => boolean;
 };
 
+type StateReadSource =
+  | string
+  | PreparedSqliteReadOnlyLocation
+  | { location: string; connection: OpenClawStateReadConnection };
+
 type RetainedReader = {
   connection: OpenClawStateReadConnection;
   identity: DatabasePathIdentity;
+  quarantineAdmission?: ReturnType<typeof retainSqliteDatabaseAdmissionForPath>;
   retiring: boolean;
   borrowed: boolean;
   idleTimer?: ReturnType<typeof setTimeout>;
@@ -82,6 +108,7 @@ function retireReader(reader: RetainedReader): void {
   reader.idleTimer = undefined;
   reader.retiring = true;
   reader.connection.close();
+  reader.quarantineAdmission?.release();
   retainedReaders.delete(reader.identity.key);
   if (!retainedReaders.size) {
     unregisterExitClose?.();
@@ -90,7 +117,6 @@ function retireReader(reader: RetainedReader): void {
 }
 
 function scheduleReaderRetirement(reader: RetainedReader): void {
-  // Unproven close delegates the same TTL to pool retirement after task custody is released.
   if (
     !getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources ||
     retainedReaders.get(reader.identity.key) !== reader
@@ -110,11 +136,10 @@ function scheduleReaderRetirement(reader: RetainedReader): void {
   reader.idleTimer.refresh();
 }
 
-/** The host joins this receipt before allowing replacement or deletion of live state. */
-export function closeRetainedOpenClawStateReadConnections(identity?: string): void {
+function closeMatchingStateReaders(matches: (reader: RetainedReader) => boolean): void {
   const errors: unknown[] = [];
   for (const reader of retainedReaders.values()) {
-    if (identity === undefined || reader.identity.key === identity) {
+    if (matches(reader)) {
       try {
         retireReader(reader);
       } catch (error) {
@@ -125,9 +150,18 @@ export function closeRetainedOpenClawStateReadConnections(identity?: string): vo
   throwSqliteLifecycleErrors(errors, "Retained shared-state reader cleanup failed.");
 }
 
+export function closeRetainedOpenClawStateReadConnections(identity?: string): void {
+  closeMatchingStateReaders((reader) => identity === undefined || reader.identity.key === identity);
+}
+
+export function closeIdleOpenClawStateReadConnections(): void {
+  closeMatchingStateReaders((reader) => !reader.borrowed);
+}
+
 function borrowStateReadConnection(
   pathname: string,
   expectedIdentity?: string,
+  quarantineStorePath?: string,
 ): OpenClawStateSettledRead<OpenClawStateReadConnection> {
   if (isStatePostgres()) {
     return openStateReadConnectionResult(pathname, pathname, expectedIdentity, undefined, true);
@@ -154,7 +188,6 @@ function borrowStateReadConnection(
     reader = undefined;
   }
   if (reader?.borrowed) {
-    // A nested reader must not close its caller's retained connection.
     return openStateReadConnectionResult(pathname, pathname, identity.key);
   }
   if (!reader) {
@@ -164,11 +197,23 @@ function borrowStateReadConnection(
     }
     reader = { connection: opening.value, identity, retiring: false, borrowed: false };
     retainedReaders.set(identity.key, reader);
-    unregisterExitClose ??= registerSqliteCacheExitClose(closeRetainedOpenClawStateReadConnections);
+    unregisterExitClose ??= registerProcessExitCleanup(closeRetainedOpenClawStateReadConnections);
   }
   const retained = reader;
+  if (
+    retained.quarantineAdmission?.location !== quarantineStorePath ||
+    !retained.quarantineAdmission?.isCurrent()
+  ) {
+    retained.quarantineAdmission?.release();
+    retained.quarantineAdmission = undefined;
+    try {
+      retained.quarantineAdmission = quarantineStorePath
+        ? retainSqliteDatabaseAdmissionForPath(quarantineStorePath)
+        : undefined;
+    } catch {}
+  }
   observeOpenClawDatabaseMaintenanceResource(retained);
-  retained.borrowed = true; // Borrowing and settlement cannot yield to the idle timer.
+  retained.borrowed = true;
   return {
     status: "available",
     value: {
@@ -200,24 +245,28 @@ export function assertStateReadSchema(
   database: EngineConnection,
   pathname: string,
   integrityPolicy?: OpenClawStateIntegrityPolicy,
+  context: SqliteSchemaErrorContext = "runtime",
 ): void {
   assertStateReadSchemaForPolicy(
     database,
     pathname,
     isExistingOpenClawStateSchema(pathname, database),
     integrityPolicy,
+    undefined,
+    context,
   );
 }
 
 export function withOpenClawStateReadOnlyLocation<T>(
   operation: (database: OpenClawStateReadOnlyDatabase) => T,
   pathname: string,
-  source: string | PreparedSqliteReadOnlyLocation,
+  source: StateReadSource,
   openStateSchemaReadAdmission?: OpenClawStateSchemaReadAdmission,
   expectedIdentity?: string,
   snapshotRoot?: string,
   retainConnection = false,
   readContentVersionRow?: StateSchemaContentVersionRowReader,
+  quarantineStorePath?: string,
 ): T {
   const result = readOpenClawStateReadOnlyLocation(
     operation,
@@ -228,6 +277,7 @@ export function withOpenClawStateReadOnlyLocation<T>(
     snapshotRoot,
     retainConnection,
     readContentVersionRow,
+    quarantineStorePath,
   );
   if (result.status === "unavailable") {
     throw result.error;
@@ -235,21 +285,26 @@ export function withOpenClawStateReadOnlyLocation<T>(
   return result.value;
 }
 
-/** Return a failed read only after its native reader and admission have settled. */
 export function readOpenClawStateReadOnlyLocation<T>(
   operation: (database: OpenClawStateReadOnlyDatabase) => T,
   pathname: string,
-  source: string | PreparedSqliteReadOnlyLocation,
+  source: StateReadSource,
   openStateSchemaReadAdmission?: OpenClawStateSchemaReadAdmission,
   expectedIdentity?: string,
   snapshotRoot?: string,
   retainConnection = false,
   readContentVersionRow?: StateSchemaContentVersionRowReader,
+  quarantineStorePath?: string,
 ): OpenClawStateSettledRead<T> {
-  const opening =
-    retainConnection && source === pathname && !snapshotRoot
-      ? borrowStateReadConnection(pathname, expectedIdentity)
-      : openStateReadConnectionResult(pathname, source, expectedIdentity, snapshotRoot, true);
+  const retained =
+    typeof source !== "string" && "connection" in source ? source.connection : undefined;
+  const ownedSource =
+    typeof source !== "string" && "connection" in source ? source.location : source;
+  const opening = retained
+    ? ({ status: "available", value: retained } as const)
+    : retainConnection && ownedSource === pathname && !snapshotRoot
+      ? borrowStateReadConnection(pathname, expectedIdentity, quarantineStorePath)
+      : openStateReadConnectionResult(pathname, ownedSource, expectedIdentity, snapshotRoot, true);
   if (opening.status === "unavailable") {
     return opening;
   }
@@ -261,23 +316,28 @@ export function readOpenClawStateReadOnlyLocation<T>(
     if (openStateSchemaReadAdmission && !isPostgresSqlConnection(opened.database.db)) {
       closeAdmission = openStateSchemaReadAdmission(opened.database.db);
     }
-    // Scope and path policy are authority, not ordinary schema SQL failure.
     const existingSchema = isExistingOpenClawStateSchema(pathname, opened.database.db);
+    const context = openStateSchemaReadAdmission ? "doctor-maintenance" : "runtime";
     try {
       let operationStarted = false;
       const snapshot = postgresStateReadSnapshot.getStore();
       const read = () =>
         runSqliteReadOperationSync(opened.database.db, () => {
-          admitStateSchemaFacts(opened.database.db, pathname);
+          admitStateSchemaFacts(opened.database.db, pathname, context);
           assertStateReadSchemaForPolicy(
             opened.database.db,
             pathname,
             existingSchema,
             undefined,
             readContentVersionRow,
+            context,
           );
           operationStarted = true;
-          return operation(opened.database);
+          const value = operation(opened.database);
+          if (ownedSource === pathname && isPromiseLike(value)) {
+            throw new SqliteCoordinatorError("SQLite source read must remain synchronous");
+          }
+          return value;
         });
       const readTransaction = () =>
         isPostgresSqlConnection(opened.database.db)
@@ -294,7 +354,9 @@ export function readOpenClawStateReadOnlyLocation<T>(
               undefined,
               true,
             )
-          : read();
+          : retained && ownedSource === pathname
+            ? runSqliteReadSnapshotSync(opened.database.db, read)
+            : read();
       const value = withPostgresSchemaAdmissionRetry(
         opened.database.db,
         readTransaction,
@@ -308,11 +370,6 @@ export function readOpenClawStateReadOnlyLocation<T>(
       }
       result = { status: "unavailable", error };
     }
-    const location = typeof source === "string" ? source : source.location;
-    if (result.status === "available" && location === pathname && isPromiseLike(result.value)) {
-      throw new SqliteCoordinatorError("SQLite source read must remain synchronous");
-    }
-    // A failed transaction rollback can preserve its original query error.
     assertTransactionUsable(opened.database.db);
   } catch (error) {
     errors.push(error);
@@ -323,14 +380,13 @@ export function readOpenClawStateReadOnlyLocation<T>(
     errors.push(error);
   }
   try {
-    // Conservative runtimes can retain native handles after logical close. The
-    // snapshot owner warns and keeps its cleanup custody until process exit.
     const allowDeferredSnapshotCleanup =
       typeof source !== "string" &&
       errors.length === 0 &&
       result?.status === "available" &&
       !getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources;
     if (
+      !retained &&
       !opened.close(
         errors.length === 0 &&
           result?.status === "available" &&
@@ -376,7 +432,6 @@ export function openOpenClawStateReadOnlyLocation(
   return connection;
 }
 
-/** Own one native reader; callers retain their runtime or maintenance schema policy. */
 export function openOpenClawStateReadConnection(
   pathname: string,
   source: string | PreparedSqliteReadOnlyLocation,
@@ -400,7 +455,6 @@ function openStateReadConnectionResult(
   const snapshot = typeof source === "string" ? undefined : source;
   const location = typeof source === "string" ? source : source.location;
   const physicalLocation = resolveSqliteDatabaseFilePath(location);
-  // The first catalog read needs the busy handler; installing a later PRAGMA is too late.
   const options = { readOnly: true, timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS };
   let releaseToken: (() => void) | undefined;
   const cleanupFailedOpen = (error: unknown) => {
@@ -502,7 +556,6 @@ function openStateReadConnectionResult(
                   release();
                   snapshotReaders--;
                 }
-                // The synchronous reader closes first; its last async child removes the bytes.
                 if (closed && snapshotReaders === 0 && !(await snapshot.cleanupAsync())) {
                   throw new SnapshotCleanupIncompleteError(
                     "Shared-state snapshot cleanup is incomplete.",
@@ -518,7 +571,6 @@ function openStateReadConnectionResult(
         return false;
       }
       closing = true;
-      // A failed close remains owned for retry, including private snapshot handles.
       const errors = openClawStateDatabaseCache.closeOpenClawStateDatabaseHandle(database);
       if (errors.length === 1 && errors[0] instanceof SnapshotCleanupIncompleteError) {
         return false;
@@ -548,4 +600,65 @@ function openStateReadConnectionResult(
     throw error;
   }
   return { status: "available", value: connection };
+}
+
+export function readOnlyStateDatabase(
+  database: Pick<OpenClawStateDatabase, "db" | "path">,
+  close: () => boolean,
+): OpenClawStateDatabase {
+  return {
+    ...database,
+    walMaintenance: {
+      checkpoint: () => false,
+      stop: async () => {},
+      reclaimFreePages: createSqliteWalReclamationResult,
+      close,
+    },
+  };
+}
+
+export async function openExistingOpenClawStateDatabaseReadOnly(
+  options: OpenClawStateDatabaseOptions & {
+    requireCanonicalSchema?: boolean;
+    integrityCheck?: "quick" | "full";
+  } = {},
+): Promise<OpenClawStateDatabase | undefined> {
+  const pathname = resolveDatabasePath(options);
+  isExistingOpenClawStateSchema(pathname);
+  if (!existsSync(pathname)) {
+    return undefined;
+  }
+  openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(
+    pathname,
+    options.env ?? process.env,
+  );
+  const maintenance = getOpenClawDatabaseMaintenanceScope();
+  const prepared =
+    isStatePostgres() ||
+    (maintenance && hasAdmittedMaintenanceLiveAuthorityReads(maintenance, pathname))
+      ? pathname
+      : await prepareSqliteReadOnlyLocation(pathname);
+  const connection = openOpenClawStateReadConnection(pathname, prepared);
+  const { db } = connection.database;
+  try {
+    if (isPostgresSqlConnection(db)) {
+      assertSupportedStateSchemaVersion(db, pathname);
+    } else if (isExistingOpenClawStateSchema(pathname, db) || options.requireCanonicalSchema) {
+      assertExistingOpenClawStateRuntimeSchema(db, pathname);
+    } else {
+      assertSupportedStateSchemaVersion(db, pathname);
+      if (options.integrityCheck) {
+        assertSqliteIntegrity(db, pathname, { check: options.integrityCheck });
+      }
+      if (readStateSchemaContentVersion(db) >= OPENCLAW_STATE_SCHEMA_VERSION) {
+        assertOpenClawStateDatabaseForMaintenance(db, { pathname });
+      }
+    }
+  } catch (error) {
+    try {
+      connection.close();
+    } catch {}
+    throw error;
+  }
+  return readOnlyStateDatabase(connection.database, connection.close);
 }

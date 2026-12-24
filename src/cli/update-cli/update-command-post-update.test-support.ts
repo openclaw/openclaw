@@ -17,10 +17,12 @@ import {
   getUpdateRun,
   recordUpdateRunVerification,
 } from "../../infra/update-run-ledger.js";
+import { loadUpdateRecovery } from "../../infra/update-run-recovery.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { defaultRuntime } from "../../runtime.js";
 import { captureEnv } from "../../test-utils/env.js";
 import { VERSION } from "../../version.js";
+import { withUpdateCommandExecutor } from "./update-command-executor.js";
 import { finishParams, updateResult } from "./update-command-maintenance-fixtures.test-support.js";
 import { createPostCorePluginUpdateResult } from "./update-command-plugins-internals.js";
 import { finishUpdate } from "./update-command-post-update.js";
@@ -29,6 +31,7 @@ import * as sourceRuntime from "./update-command-runtime.js";
 import { GatewayRestartHealthError } from "./update-command-service-command.js";
 import type * as revalidation from "./update-command-service-revalidation.js";
 import type * as service from "./update-command-service.js";
+import { withUpdateCommandTerminalResult } from "./update-command-terminal.js";
 import { verifyUpdatedGateway } from "./update-command-verification.js";
 
 vi.mock("./update-command-verification.js", async (importOriginal) => ({
@@ -45,7 +48,6 @@ export function createManagedServiceIdentityFixture(home: string) {
     ...GATEWAY_SERVICE_SELECTOR_ENV_KEYS,
   ];
   const env = captureEnv(keys);
-  // A private HOME does not change the OS account home checked by the real service guard.
   const userInfo = vi.spyOn(os, "userInfo").mockReturnValue({ ...os.userInfo(), homedir: home });
   for (const key of keys) {
     delete process.env[key];
@@ -174,11 +176,49 @@ export async function finishSuccessfulPackageSwitch(
   const installRoot = input.result.root ?? input.root;
   const packageInstall =
     input.result.mode === "npm" || input.result.mode === "pnpm" || input.result.mode === "bun";
-  // This fixture declares its package context; other roots and Git mode keep real discovery.
   vi.spyOn(updateCheck, "resolveUpdateInstallKind").mockImplementation(async (root, inspection) =>
     packageInstall && root === installRoot ? "package" : resolveInstallKind(root, inspection),
   );
-  await finishUpdate(input, options);
+  const suppliedRun = input.opts.run;
+  if (suppliedRun) {
+    input.result.runId ??= suppliedRun.runId;
+  }
+  if (
+    suppliedRun?.executorFence ||
+    (suppliedRun && loadUpdateRecovery(suppliedRun.runId, { env: suppliedRun.env }))
+  ) {
+    await finishUpdate(input, options);
+    return;
+  }
+  const env = input.ownedManagedUpdateEnv ?? suppliedRun?.env ?? { ...process.env };
+  const run: NonNullable<FinishUpdateParams["opts"]["run"]> = suppliedRun ?? {
+    runId: createUpdateRun({ trigger: "cli" }, { env }).runId,
+    env,
+  };
+  input.result.runId ??= run.runId;
+  await withUpdateCommandTerminalResult((registerRun) => {
+    registerRun(run);
+    return withUpdateCommandExecutor(run.runId, async (executor) => {
+      run.executorFence = await executor.enter(input.root);
+      await finishUpdate({ ...input, opts: { ...input.opts, run } }, options);
+    });
+  }, input.opts);
+}
+
+export async function runFinalizationFailureWithNativeExecutor(
+  root: string,
+  run: NonNullable<FinishUpdateParams["opts"]["run"]>,
+  inspectSubject: () => Promise<unknown>,
+): Promise<unknown> {
+  let verified = false;
+  const failure = await withUpdateCommandExecutor(run.runId, async (executor) => {
+    run.executorFence = await executor.enter(root);
+    const subjectFailure = await inspectSubject();
+    verified = true;
+    throw subjectFailure;
+  }).catch((error: unknown) => error);
+  expect(verified).toBe(true);
+  return failure;
 }
 
 export const programArguments = ["/usr/bin/node", "/tmp/openclaw-update/dist/index.js", "gateway"];
@@ -534,7 +574,13 @@ export function registerServiceInstallationConvergenceTests(
           );
         }
         if (absent) {
-          expect(mocks.printResult.mock.lastCall?.[0].steps).toEqual([]);
+          expect(mocks.printResult.mock.lastCall?.[0].steps).toEqual([
+            expect.objectContaining({
+              name: "advisory:node-restart",
+              cwd: packageRoot,
+              stdoutTail: expect.stringMatching(/node install --force.*node restart/u),
+            }),
+          ]);
           expect(defaultRuntime.error).toHaveBeenCalledWith(absentMessage);
         }
       } finally {

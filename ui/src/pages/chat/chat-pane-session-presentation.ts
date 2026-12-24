@@ -1,5 +1,6 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { isArchiveHeld, subscribeHeldArchives } from "../../components/session-archive-hold.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import { collectKnownSessionGroups } from "../../lib/sessions/grouping.ts";
 import { resolveSessionKey, scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
@@ -21,20 +22,20 @@ export function chatSessionPresentationTitle(
   const presentation = state?.sessions.presentation.result?.sessions.find((candidate) =>
     areUiSessionKeysEquivalent(candidate.key, key),
   );
-  // The roster owns accepted titles; pane metadata fills absent cross-agent rows.
   const source = presentation ?? row;
-  if (!source && createdTitle) {
-    return createdTitle;
-  }
-  if (!source && pending) {
-    return "";
-  }
-  return presentation
-    ? resolveSessionDisplayName(key, presentation)
-    : resolveSessionDisplayName(row?.key ?? key, row);
+  return source
+    ? resolveSessionDisplayName(presentation ? key : source.key, source)
+    : (createdTitle ?? (pending ? "" : resolveSessionDisplayName(key)));
 }
 
-/** Capture rendered roster facts without retaining a mutable row as the previous value. */
+export function watchPresentation(
+  sessions: Pick<ApplicationContext["sessions"], "subscribe">,
+  notify: () => void,
+): () => void {
+  const stops = [sessions.subscribe(notify), subscribeHeldArchives(notify)];
+  return () => stops.forEach((stop) => stop());
+}
+
 export function chatSessionPresentationKey(
   state: ChatPageHost,
   publication: ApplicationContext["sessions"]["state"],
@@ -62,15 +63,16 @@ export function chatSessionPresentationKey(
     result?.owners,
     publication.modelOverrides[state.sessionKey],
     Object.hasOwn(publication.modelOverrides, state.sessionKey),
+    state.sessions.isModelPatchPending(state.sessionKey),
     state.sessions.think(
       state.sessionKey,
       scopedAgentParamsForSession(state, state.sessionKey).agentId,
     ),
     state.sessions.archiveVisibility(selected?.key ?? state.sessionKey),
+    isArchiveHeld(selected?.key ?? state.sessionKey),
     collectKnownSessionGroups(publication.groups, publication.result?.sessions ?? []),
     publication.groupSettings,
     [...approvalSources].map((key) => rows.find((row) => areUiSessionKeysEquivalent(row.key, key))),
-    // Empty chat renders recent sessions from the whole roster.
     state.chatMessages.length === 0 ? rows : undefined,
   ]);
 }

@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
 import * as entryStatus from "./session-accessor.sqlite-status.js";
 import { readSessionColdStorageProtection } from "./session-cold-storage-eligibility.js";
@@ -61,7 +62,7 @@ function checkpoint(sessionId: string, before = sessionId, after = sessionId) {
   return { sessionId, preCompaction: { sessionId: before }, postCompaction: { sessionId: after } };
 }
 
-it("selects live, recovering, and recent windows without preserving idle history", () => {
+it("selects live, marked, and recent windows without preserving idle history", () => {
   const idle = addNode("idle", { archivedAt: 2, pinnedAt: 3 });
   for (let i = 0; i < 1_000; i++) {
     addWindow(idle.key, `history-${i}`, cutoff - 1, i % 2 === 0 ? null : cutoff - 1);
@@ -70,7 +71,7 @@ it("selects live, recovering, and recent windows without preserving idle history
   addWindow(idle.key, "recent-transcript", cutoff - 1, cutoff);
   const live = addNode("live-history");
   addWindow(live.key, "running-history", cutoff - 1, null);
-  const protectedNode = addNode("busy", { restartRecoveryBeforeAgentReplyState: "pending" });
+  const protectedNode = addNode("busy", { resumeAfterRestart: {} });
   addWindow(protectedNode.key, "old-busy-history", cutoff - 1, null);
   for (const column of ["updated_at", "last_activity_at", "last_interaction_at"]) {
     addNode(column, { updatedAt: column === "updated_at" ? cutoff : 1 });
@@ -100,7 +101,23 @@ it("retains explicit cross-generation references without treating archive or pin
     usageFamilySessionIds: ["idle", "usage"],
     compactionCheckpoints: [checkpoint("checkpoint", "before", "after")],
   });
-  expectProtection(["previous", "usage", "checkpoint", "before", "after"]);
+  expectProtection(["previous", "checkpoint", "before", "after"]);
+});
+
+it("lets idle runs of an active rotating session cool despite usage-family lineage", () => {
+  const runs = Array.from({ length: 50 }, (_, i) => `run-${i}`);
+  const { key } = addNode("cron", {
+    previousSessionId: "run-49",
+    usageFamilySessionIds: [...runs, "cron"],
+  });
+  for (const id of runs) {
+    addWindow(key, id);
+  }
+  database.prepare("UPDATE session_nodes SET last_activity_at = ?").run(cutoff);
+  expectProtection(["cron", "run-49"]);
+  expect(
+    readSessionColdStorageProtection({ db: database }, cutoff, new Set(), ["run-0", "run-49"]),
+  ).toEqual(new Set(["cron", "run-49"]));
 });
 
 it("does not let legacy checkpoint self-references protect an idle current window", () => {
@@ -112,19 +129,6 @@ it("does not let legacy checkpoint self-references protect an idle current windo
     .prepare("UPDATE session_nodes SET last_activity_at = ? WHERE current_session_id = ?")
     .run(cutoff, "idle");
   expectProtection(["idle", "older-generation"]);
-});
-
-it.each([
-  { restartRecoveryBeforeAgentReplyState: "admitted" },
-  { restartRecoveryBeforeAgentReplyState: "continue" },
-  { restartRecoveryDeliveryReceiptState: "terminal-pending" },
-  { mainRestartRecovery: { reservation: { id: "claim" } } },
-  { mainRestartRecovery: { foregroundClaims: [] } },
-])("protects every generation of recovery-owned nodes (%j)", (metadata) => {
-  const { key } = addNode("recovery", metadata);
-  addWindow(key, "old-recovery-window");
-  addNode("unrelated-idle");
-  expectProtection(["recovery", "old-recovery-window"]);
 });
 
 it.each([
@@ -153,23 +157,28 @@ it("preserves the zero fallback for a null transcript timestamp", () => {
 });
 
 it.each([false, true])(
-  "preserves pending-input protection with consumption column=%s",
+  "protects owned queued inputs and ignores inert rows with consumption column=%s",
   (consumption) => {
+    for (const id of ["queued", "interrupted", "unowned", "consumed"]) {
+      addNode(id);
+    }
     database.exec(`CREATE TABLE session_pending_inputs (
-      session_id TEXT, state TEXT${consumption ? ", consumed_event_id TEXT" : ""}
+      session_key TEXT, session_id TEXT, state TEXT${consumption ? ", consumed_event_id TEXT" : ""}
     )`);
     database.exec(
-      "INSERT INTO session_pending_inputs (session_id,state) VALUES ('queued','queued'),('interrupted','interrupted'),('done','done')",
+      "INSERT INTO session_pending_inputs (session_key,session_id,state) VALUES ('agent:main:queued','queued','queued'),('agent:main:interrupted','interrupted','interrupted'),('agent:main:unowned','unowned','queued')",
     );
     if (consumption) {
-      database.exec("INSERT INTO session_pending_inputs VALUES ('consumed','queued','event')");
+      database.exec(
+        "INSERT INTO session_pending_inputs VALUES ('agent:main:consumed','consumed','queued','event')",
+      );
     }
-    expectProtection(["queued", "interrupted"]);
+    expectProtection(["queued"], cutoff, ["agent:main:queued"]);
   },
 );
 
 it("checks selected windows against their owners and all cross-generation references", () => {
-  const busy = addNode("recovering", { restartRecoveryBeforeAgentReplyState: "pending" });
+  const busy = addNode("marked", { resumeAfterRestart: {} });
   addWindow(busy.key, "busy-history");
   const invalid = addNode("invalid", {}, "not-json");
   addWindow(invalid.key, "invalid-history");
@@ -192,6 +201,7 @@ it("checks selected windows against their owners and all cross-generation refere
 it("uses admitted reference facts while retaining invalid and trimmed current IDs", () => {
   addNode("current");
   addNode(" padded ");
+  addNode("\ttabbed\t");
   for (let i = 0; i < 100; i++) {
     addNode(`unrelated-${i}`);
   }
@@ -199,20 +209,76 @@ it("uses admitted reference facts while retaining invalid and trimmed current ID
   addNode("reference-owner", { previousSessionId: "historical" });
   addNode("invalid", {}, "not-json");
   const parse = vi.spyOn(entryStatus, "parseSessionEntryJson");
-  expect(
-    readSessionAdmissionProtectionKeys({ db: database }, [
-      "current",
-      "padded",
-      "historical",
-      "invalid",
-    ]),
-  ).toEqual(
-    new Set([
-      "agent:main:current",
-      "agent:main: padded",
-      "agent:main:reference-owner",
-      "agent:main:invalid",
-    ]),
+  const work = trackSqliteStatementExecutions(database, ["nodes"], (sql) =>
+    sql.includes('from "session_nodes"') ? "nodes" : null,
   );
-  expect(parse).toHaveBeenCalledTimes(2);
+  try {
+    expect(readSessionAdmissionProtectionKeys({ db: database }, [])).toEqual(new Set());
+    expect(work.counts.nodes).toBe(0);
+    expect(
+      readSessionAdmissionProtectionKeys({ db: database }, [
+        "current",
+        "padded",
+        "tabbed",
+        "historical",
+        "invalid",
+      ]),
+    ).toEqual(
+      new Set([
+        "agent:main:current",
+        "agent:main: padded",
+        "agent:main:\ttabbed",
+        "agent:main:reference-owner",
+        "agent:main:invalid",
+      ]),
+    );
+    expect(work.rowCounts.nodes).toBe(5);
+    expect(parse).toHaveBeenCalledTimes(2);
+  } finally {
+    work.restore();
+  }
+});
+
+it("filters valid unreferenced nodes in SQL and skips JSON parsing when entry_json is unneeded", () => {
+  for (let i = 0; i < 100; i++) {
+    addNode(`unrelated-old-${i}`);
+  }
+  const recent = addNode("recent-valid");
+  const marked = addNode("marked-valid", { resumeAfterRestart: {} });
+  addWindow(marked.key, "marked-history");
+  const escaped = addNode(
+    "escaped-marked",
+    {},
+    '{"sessionId":"escaped-marked","updatedAt":1,"resum\\u0065AfterRestart":{}}',
+  );
+  addWindow(escaped.key, "escaped-history");
+  database.exec("UPDATE session_nodes SET entry_valid = 1");
+  database
+    .prepare("UPDATE session_nodes SET last_activity_at = ? WHERE session_key = ?")
+    .run(cutoff, recent.key);
+  addNode("reference-owner", { previousSessionId: "referenced-old" });
+  const invalid = addNode("invalid-node", {}, "not-json");
+  addWindow(invalid.key, "invalid-history");
+
+  const parse = vi.spyOn(entryCodec, "parseCanonicalSqliteSessionEntry");
+  const work = trackSqliteStatementExecutions(database, ["nodes"], (sql) =>
+    sql.includes('from "session_nodes"') ? "nodes" : null,
+  );
+  try {
+    expectProtection([
+      "recent-valid",
+      "marked-valid",
+      "marked-history",
+      "escaped-marked",
+      "escaped-history",
+      "referenced-old",
+      "invalid-node",
+      "invalid-history",
+    ]);
+    // 100 old valid rows are skipped by SQL; recent-valid skips JSON parsing.
+    expect(work.rowCounts.nodes).toBe(5);
+    expect(parse).toHaveBeenCalledTimes(4);
+  } finally {
+    work.restore();
+  }
 });

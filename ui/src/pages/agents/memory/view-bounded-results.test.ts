@@ -2,36 +2,33 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { cleanupSolid } from "../../../test-helpers/mount-solid.ts";
-import { createDreamingViewState } from "./dreaming.ts";
 import {
-  renderDreamingView,
-  createDreamingViewProps,
-  installDreamingViewTestTranslations,
+  renderMemoryWikiPanelView,
+  createMemoryWikiPanelViewProps,
+  installMemoryWikiPanelViewTestTranslations,
 } from "./view.test-helpers.ts";
-import { renderDreaming } from "./view.tsx";
+import { renderMemoryWikiPanel } from "./view.tsx";
+import { createMemoryWikiPanelViewState } from "./wiki-resources.ts";
 
 afterEach(() => cleanupSolid());
 
-type DreamingProps = Parameters<typeof renderDreaming>[0];
+type MemoryWikiPanelProps = Parameters<typeof renderMemoryWikiPanel>[0];
 
 let restoreTranslations = () => {};
 
 beforeAll(() => {
-  restoreTranslations = installDreamingViewTestTranslations();
+  restoreTranslations = installMemoryWikiPanelViewTestTranslations();
 });
 
 afterAll(() => {
   restoreTranslations();
 });
 
-function buildBoundedDashboardProps(tab: "insights" | "wiki"): DreamingProps {
-  const viewState = createDreamingViewState();
-  viewState.activeSubTab = "diary";
-  viewState.activeDiarySubTab = tab;
-  // Count every returned item while rendering only the small selected cluster.
-  viewState.diaryPage = 1;
+function buildBoundedDashboardProps(tab: "insights" | "wiki"): MemoryWikiPanelProps {
+  const viewState = createMemoryWikiPanelViewState();
+  viewState.openReviewPanel = tab;
   const clusterSizes = [2_499, 1];
-  const props: DreamingProps = createDreamingViewProps(viewState, {
+  const props: MemoryWikiPanelProps = createMemoryWikiPanelViewProps(viewState, {
     wikiImportInsights:
       tab === "insights"
         ? {
@@ -104,9 +101,9 @@ function buildBoundedDashboardProps(tab: "insights" | "wiki"): DreamingProps {
 describe("bounded Memory Wiki dashboard results", () => {
   it.each(["insights", "wiki"] as const)("discloses returned and total %s item counts", (tab) => {
     const container = document.createElement("div");
-    renderDreamingView(buildBoundedDashboardProps(tab), container);
+    renderMemoryWikiPanelView(buildBoundedDashboardProps(tab), container);
 
-    expect(container.querySelector(".dreams-diary__bounded-result")?.textContent?.trim()).toBe(
+    expect(container.querySelector(".memory-review__panel")?.textContent).toContain(
       "Showing the newest 2,500 of 2,501 items.",
     );
   });

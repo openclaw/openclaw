@@ -1,19 +1,23 @@
 import { isDeepStrictEqual } from "node:util";
 import { createAsyncLock } from "openclaw/plugin-sdk/async-lock-runtime";
 import {
-  buildChannelInboundEventContext,
-  createChannelInboundEnvelopeBuilderAsync,
+  formatAgentEnvelope,
   formatInboundMediaUnavailableText,
+  resolveEnvelopeFormatOptions,
   toInboundMediaFactsWithMetadata,
+  type ChannelInboundTurnPlan,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveNativeCommandSessionTargets } from "openclaw/plugin-sdk/command-auth-native";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-roots";
 import { saveMediaBuffer, saveMediaSource } from "openclaw/plugin-sdk/media-store";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import {
   sanitizeQaBusToolCallArguments,
   type QaBusToolCall,
 } from "openclaw/plugin-sdk/qa-channel-protocol";
+import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveAgentRoute, resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import {
@@ -37,7 +41,7 @@ function isHttpMediaUrl(value: string): boolean {
 }
 
 function normalizeBase64ForCompare(value: string): string {
-  return value.replace(/=+$/u, "").replace(/-/gu, "+").replace(/_/gu, "/");
+  return value.replace(/[=]+$/u, "").replace(/-/gu, "+").replace(/_/gu, "/");
 }
 
 function decodeAttachmentBase64(value: string): Buffer | null {
@@ -126,8 +130,9 @@ export async function handleQaInbound(params: {
   account: ResolvedQaChannelAccount;
   config: CoreConfig;
   message: QaBusMessage;
-  buildContext?: typeof buildChannelInboundEventContext;
   channelRuntime?: PluginRuntime["channel"];
+  turnAdoptionLifecycle?: ChannelInboundTurnPlan["turnAdoptionLifecycle"];
+  onFollowupQueued?: () => void;
 }) {
   const channelRuntime = params.channelRuntime ?? getQaChannelRuntime().channel;
   const inbound = params.message;
@@ -153,8 +158,6 @@ export async function handleQaInbound(params: {
   let previewStopped = false;
   let lastDurableText = "";
   let lastDurableToolCalls: QaBusToolCall[] = [];
-  // Partials run concurrently with delivery callbacks. Keep edits, deletion,
-  // and durable delivery in one queue without poisoning it after an error.
   const withPreviewLock = createAsyncLock();
 
   const write = async (text: string) => {
@@ -202,8 +205,6 @@ export async function handleQaInbound(params: {
     if (!text.trim() && mediaUrls.length === 0) {
       return;
     }
-    // Media loading can yield while new tools start. Record only the trace that
-    // accompanies this successful durable send, never later or failed work.
     const durableToolCalls = [...toolCalls];
     const message = {
       cfg: config,
@@ -220,6 +221,7 @@ export async function handleQaInbound(params: {
         ...message,
         mediaUrls,
         mediaLocalRoots,
+        mediaAccess: resolveOutboundMediaAccessForConfig(config),
       });
     } else {
       await sendQaChannelText(message);
@@ -234,21 +236,15 @@ export async function handleQaInbound(params: {
       return withPreviewLock(clear);
     },
     deliver: (text: string, kind: string, isError?: boolean, mediaUrls: string[] = []) => {
-      // Stop queued partials at final admission, not after an awaited send.
-      // Durable callbacks may still contain several final chunks or attachments.
       if (kind === "final") {
         previewStopped = true;
       }
       return withPreviewLock(async () => {
         if (mediaUrls.length > 0 || isError === true) {
-          // Preview edits cannot add attachments or a typed failure marker.
-          // Both need a durable send even when the text matches earlier output.
           await clear();
           await sendDurable(text, isError, mediaUrls);
           return;
         }
-        // Core may close a streamed block with an identical final payload.
-        // The block is already durable, so posting the final again duplicates the reply.
         if (
           kind === "final" &&
           text === lastDurableText &&
@@ -259,7 +255,6 @@ export async function handleQaInbound(params: {
         }
         if (kind === "final" && messageId && toolCalls.length === 0) {
           await write(text);
-          // The edited message is now durable; preview cleanup no longer owns it.
           messageId = null;
           currentText = "";
           lastDurableText = text;
@@ -282,10 +277,6 @@ export async function handleQaInbound(params: {
     baseSessionKey: route.sessionKey,
     threadId: inbound.threadId,
     parentSessionKey: isGroup ? route.sessionKey : undefined,
-  });
-  const buildEnvelope = await createChannelInboundEnvelopeBuilderAsync({
-    cfg: params.config,
-    route: { agentId: route.agentId, sessionKey: threadKeys.sessionKey },
   });
   const wasMentioned = isGroup
     ? channelRuntime.mentions.matchesMentionPatterns(
@@ -357,13 +348,21 @@ export async function handleQaInbound(params: {
         notice: `[${unavailableCount} QA attachment${unavailableCount === 1 ? "" : "s"} unavailable]`,
       })
     : inbound.text;
-  const body = buildEnvelope({
+  const previousTimestamp = await channelRuntime.session.readSessionUpdatedAtAsync({
+    storePath: channelRuntime.session.resolveStorePath(config.session?.store, {
+      agentId: route.agentId,
+    }),
+    sessionKey: threadKeys.sessionKey,
+  });
+  const body = formatAgentEnvelope({
     channel: params.channelLabel,
     from: inbound.senderName || inbound.senderId,
     timestamp: inbound.timestamp,
+    previousTimestamp,
+    envelope: resolveEnvelopeFormatOptions(config),
     body: bodyForAgent,
   });
-  const ctxPayload = (params.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = channelRuntime.inbound.buildContext({
     channel: params.channelId,
     accountId: route.accountId ?? params.account.accountId,
     messageId: inbound.id,
@@ -422,7 +421,23 @@ export async function handleQaInbound(params: {
       console.warn(`[qa-channel] failed to clear reply preview: ${formatQaErrorForLog(error)}`);
     });
 
+  const queuedDelivery = createDeferred<boolean>();
+  let queueDisposition:
+    | Parameters<NonNullable<GetReplyOptions["onFollowupQueueDisposition"]>>[0]
+    | undefined;
+  const turnAdoptionLifecycle = params.turnAdoptionLifecycle;
   const dispatch = channelRuntime.inbound.dispatch({
+    turnAdoptionLifecycle: turnAdoptionLifecycle
+      ? {
+          ...turnAdoptionLifecycle,
+          onAbandoned: () => {
+            if (!queueDisposition) {
+              return turnAdoptionLifecycle.onAbandoned?.();
+            }
+            return undefined;
+          },
+        }
+      : undefined,
     cfg: params.config,
     channel: params.channelId,
     accountId: params.account.accountId,
@@ -450,6 +465,21 @@ export async function handleQaInbound(params: {
       },
     },
     replyOptions: {
+      onFollowupQueueDisposition: (disposition) => {
+        queueDisposition = disposition;
+        queuedDelivery.resolve(false);
+      },
+      queuedDeliveryCorrelations: [
+        {
+          begin: () => (settlement) => {
+            if (settlement !== undefined) {
+              queuedDelivery.resolve(
+                settlement.completed === true && !settlement.failed && !settlement.transportPending,
+              );
+            }
+          },
+        },
+      ],
       allowToolLifecycleWhenProgressHidden: true,
       onPartialReply: async (payload) => {
         await preview.update(payload.text ?? "");
@@ -478,9 +508,52 @@ export async function handleQaInbound(params: {
       },
     },
   });
+  let dispatchFailed = false;
   try {
-    await dispatch;
+    const result = await dispatch;
+    if (!result.dispatched) {
+      return;
+    }
+    const { dispatchResult } = result;
+    if (dispatchResult.deferredToActiveRun === "followup") {
+      params.onFollowupQueued?.();
+      const delivered = await queuedDelivery.promise;
+      if (!delivered && !queueDisposition) {
+        throw new Error("QA queued reply did not complete delivery");
+      }
+    }
+    if (queueDisposition) {
+      await turnAdoptionLifecycle?.onAdopted();
+    } else if (dispatchResult.deferredToActiveRun === "followup") {
+      return;
+    }
+    const receipt = dispatchResult.settledReceipt;
+    if (receipt) {
+      const { final, block, tool } = receipt.counts;
+      const failedFinal = final.failedBeforeSend + final.failedAfterSend > 0;
+      const failedProgress =
+        block.failedBeforeSend +
+          block.failedAfterSend +
+          tool.failedBeforeSend +
+          tool.failedAfterSend >
+        0;
+      if (
+        receipt.hasPendingDelivery ||
+        (failedFinal &&
+          !(final.delivered > 0 && dispatchResult.noVisibleReplyFallbackDelivered === true)) ||
+        (failedProgress && final.delivered === 0)
+      ) {
+        throw new Error("QA reply did not complete delivery");
+      }
+    }
+  } catch (error) {
+    dispatchFailed = true;
+    throw error;
   } finally {
-    await clearPreview();
+    if (dispatchFailed) {
+      await clearPreview();
+    } else {
+      await preview.clear();
+    }
   }
 }

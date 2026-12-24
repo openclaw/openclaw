@@ -5,6 +5,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { createTestChatPane, nativeHistoryMessage } from "./chat-pane-history.test-support.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { flushDeferredRowPrune } from "./components/chat-transcript.test-support.ts";
 
 const sourceId = "source-message";
@@ -14,7 +15,7 @@ const page = (messages: unknown[], totalMessages = 4, hasMore = false, nextOffse
   messages,
   totalMessages,
   hasMore,
-  ...(nextOffset === undefined ? {} : { nextOffset }),
+  ...(nextOffset === undefined ? {} : { olderCursor: `older-${nextOffset}` }),
 });
 
 function fixture(request = vi.fn(), last = 4) {
@@ -23,7 +24,11 @@ function fixture(request = vi.fn(), last = 4) {
     sessions: {} as SessionCapability,
   });
   result.state.chatMessages = pair(last);
-  result.state.chatHistoryPagination = { hasMore: true, nextOffset: 2, totalMessages: last };
+  result.state.chatHistoryPagination = {
+    hasMore: true,
+    olderCursor: "older-2",
+    totalMessages: last,
+  };
   return result;
 }
 
@@ -36,11 +41,7 @@ it.each([
   const request = vi.fn();
   const { pane, state } = fixture(request);
   state.chatMessages = [
-    {
-      role: "user",
-      content: "Follow-up",
-      __openclaw: { replyToId: sourceId, replyToMessage: result },
-    },
+    untimedMessage("user", "Follow-up", { replyToId: sourceId, replyToMessage: result }),
   ];
   expect(pane.replyMessageStatus(sourceId)).toBe(expected);
   expect(pane.readReplyMessage(sourceId)).toBe(result?.message);
@@ -71,7 +72,7 @@ it.each([true, false])(
     const messageId = found ? sourceId : "missing-message";
     vi.spyOn(pane, "updateComplete", "get").mockReturnValue(Promise.resolve(true));
     const revealMessage = vi.spyOn(pane.transcript, "revealMessage").mockReturnValue(true);
-    pane.openReplyMessage(messageId);
+    const navigation = pane.openReplyMessage(messageId);
     if (found) {
       expect(pane.currentReplyNavigationId(state.sessionKey)).toBe(sourceId);
       await vi.waitFor(() => expect(revealMessage).toHaveBeenCalledWith(sourceId));
@@ -84,15 +85,16 @@ it.each([true, false])(
             limit: 1000,
             maxBytes: 3 * 1024 * 1024,
             toolResultMaxChars: 2_000,
-            offset,
+            cursor: `older-${offset}`,
           },
           { signal: expect.any(AbortSignal) },
         );
       }
     } else {
-      await vi.waitFor(() => expect(state.lastError).toBe("The original message is unavailable."));
+      await vi.waitFor(() => expect(state.lastError).toBe("Couldn’t open the original message."));
       expect(revealMessage).not.toHaveBeenCalled();
     }
+    await navigation;
     expect(pane.currentReplyNavigationId(state.sessionKey)).toBeNull();
   },
 );
@@ -102,12 +104,12 @@ it("abandons reply navigation when the pane switches sessions", async () => {
   const request = vi.fn(() => deferred.promise);
   const { pane, state } = fixture(request);
   const revealMessage = vi.spyOn(pane.transcript, "revealMessage");
-  pane.openReplyMessage(sourceId);
+  const navigation = pane.openReplyMessage(sourceId);
   await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
   state.sessionKey = "agent:main:other";
   pane.resetOlderMessagesViewport();
   deferred.resolve(page([]));
-  await deferred.promise;
+  await navigation;
   await flushDeferredRowPrune();
   expect(pane.currentReplyNavigationId(state.sessionKey)).toBeNull();
   expect(revealMessage).not.toHaveBeenCalled();

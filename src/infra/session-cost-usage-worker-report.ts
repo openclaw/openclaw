@@ -1,3 +1,7 @@
+import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
+import { createUsageCalendar } from "../shared/usage-calendar.js";
+import { hasSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
+import { sha256Hex } from "./crypto-digest.js";
 import {
   readSessionCostUsageRollupRowsInDatabase,
   type SessionCostUsageDeferredMetadata,
@@ -12,18 +16,27 @@ import {
   USAGE_COST_QUARTER_MS,
   type UsageCostPartition,
 } from "./session-cost-usage-partitions.js";
-import { readSessionCostUsagePartitionsInDatabase } from "./session-cost-usage-partitions.worker.js";
 import {
-  createUsageDayKeyFormatter,
-  projectSessionCostSummaries,
-} from "./session-cost-usage-projection.js";
+  readSessionCostUsagePartitionsInDatabase,
+  readSessionUsageSourceRowsInDatabase,
+} from "./session-cost-usage-partitions.worker.js";
+import { projectSessionCostSummaries } from "./session-cost-usage-projection.js";
+import type { createUsageCostCollectionAccess } from "./session-cost-usage-refresh-inputs.worker.js";
 import {
   decodeUsageCostRollup,
   decodeUsageCostRollupEnvelope,
+  USAGE_COST_ROLLUP_VERSION,
   type UsageCostRollupEntry,
 } from "./session-cost-usage-rollup-codec.js";
-import { createSessionUsageRollupData } from "./session-cost-usage-rollup.js";
-import { scanUsageCostRollupInWorker } from "./session-cost-usage-worker-refresh.js";
+import {
+  createSessionUsageRollupData,
+  type SessionUsageRollupData,
+} from "./session-cost-usage-rollup.js";
+import { sessionUsageRollupFromRows } from "./session-cost-usage-rows.js";
+import {
+  scanUsageCostRollupInWorker,
+  USAGE_REPLAY_BYTES,
+} from "./session-cost-usage-worker-refresh.js";
 import type {
   UsageCostWorkerOperation,
   UsageCostWorkerResult,
@@ -34,13 +47,16 @@ import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import { isTransientSqliteError } from "./unhandled-rejections.js";
 import { WorkerTaskError } from "./worker-task-pool.js";
 
-type RollupScan = Omit<Parameters<typeof scanUsageCostRollupInWorker>[0], "file" | "previous">;
+type RollupScan = Omit<
+  Parameters<typeof scanUsageCostRollupInWorker>[0],
+  "file" | "previous" | "sqliteRollup"
+>;
 
-/** Prepare bounded cache inputs synchronously inside their shared read snapshot. */
 export function prepareUsageCostReportEntry(params: {
   row: SessionCostUsageRollupRow;
   body: (row: SessionCostUsageRollupRow) => Uint8Array | null;
   partitions: (filePath: string) => UsageCostPartition[];
+  includeUntimestamped?: boolean;
   startMs?: number;
   endMs?: number;
   pricingFingerprint: string;
@@ -52,17 +68,120 @@ export function prepareUsageCostReportEntry(params: {
   params.throwIfCancelled();
   const startMs = params.startMs ?? Number.NEGATIVE_INFINITY;
   const endMs = params.endMs ?? Number.POSITIVE_INFINITY;
-  // Exact partial boundaries need individual timestamps. Aligned reports use the
-  // committed aggregates; regrouping floating costs may change their final bit.
   const aligned =
     (!Number.isFinite(startMs) || startMs % USAGE_COST_QUARTER_MS === 0) &&
     (!Number.isFinite(endMs) || (endMs + 1) % USAGE_COST_QUARTER_MS === 0);
+  const lifetimeThroughCutoff =
+    params.startMs === undefined && params.includeUntimestamped === true;
   const selected =
-    blob && envelope?.projection && aligned ? params.partitions(params.row.key) : undefined;
+    blob && envelope?.projection && (aligned || lifetimeThroughCutoff)
+      ? params.partitions(params.row.key)
+      : undefined;
   return { valueJson: params.row.valueJson, blob, envelope, selected };
 }
 
-/** Project captured cache inputs; replay opens its own bounded transcript reads. */
+function areRollupBucketsAlignedToRange(params: {
+  buckets: Record<string, SessionUsageRollupData["buckets"][string]>;
+  startMs?: number;
+  endMs?: number;
+  includeUntimestamped?: boolean;
+  dayBucket: UsageDailyBucket;
+}): boolean {
+  const startMs = params.startMs ?? Number.NEGATIVE_INFINITY;
+  const endMs = params.endMs ?? Number.POSITIVE_INFINITY;
+  const aligned =
+    (!Number.isFinite(startMs) || startMs % USAGE_COST_QUARTER_MS === 0) &&
+    (!Number.isFinite(endMs) || (endMs + 1) % USAGE_COST_QUARTER_MS === 0);
+  const lifetimeThroughCutoff =
+    params.startMs === undefined && params.includeUntimestamped === true;
+  if (!aligned && !lifetimeThroughCutoff) {
+    return false;
+  }
+  const calendar = createUsageCalendar(params.dayBucket);
+  return Object.values(params.buckets).every((bucket) => {
+    const first = bucket.firstTimestampMs ?? bucket.timestampMs;
+    const last = bucket.lastTimestampMs ?? bucket.timestampMs;
+    if ((bucket.lastTimestampMs ?? bucket.timestampMs + USAGE_COST_QUARTER_MS - 1) > endMs) {
+      return false;
+    }
+    if (first === last) {
+      return true;
+    }
+    const from = calendar.at(first);
+    const to = calendar.at(last);
+    return from.date === to.date && from.offset === to.offset;
+  });
+}
+
+export async function replayUsageCostReportEntry(params: {
+  cached: UsageCostRollupEntry;
+  file: UsageCostTranscriptFile | undefined;
+  startMs?: number;
+  endMs?: number;
+  scan: RollupScan;
+  throwIfCancelled: () => void;
+  replayBudget: { remainingBytes: number; deadline: number };
+}): Promise<UsageCostRollupEntry | null | undefined> {
+  const { cached, file, scan } = params;
+  if (!file) {
+    return undefined;
+  }
+  const startMs = params.startMs ?? Number.NEGATIVE_INFINITY;
+  const endMs = params.endMs ?? Number.POSITIVE_INFINITY;
+  const checkpoint = cached.checkpoint;
+  const snapshotFile =
+    checkpoint.kind === "sqlite"
+      ? {
+          ...file,
+          maxSeq: checkpoint.maxSeq,
+          eventCount: checkpoint.eventCount,
+          size: checkpoint.size,
+          mtimeMs: checkpoint.mtimeMs,
+        }
+      : { ...file, size: checkpoint.observedSize, mtimeMs: checkpoint.observedMtimeMs };
+  const budget = params.replayBudget;
+  if (snapshotFile.size > budget.remainingBytes || performance.now() >= budget.deadline) {
+    return null;
+  }
+  budget.remainingBytes -= snapshotFile.size;
+  const exhausted = new Error("Usage report replay budget exhausted");
+  const checkProgress = () => {
+    params.throwIfCancelled();
+    if (performance.now() >= budget.deadline) {
+      throw exhausted;
+    }
+  };
+  const canonical = await scanUsageCostRollupInWorker({
+    ...scan,
+    file: snapshotFile,
+    sqliteRollup: { kind: "exact", startMs, endMs },
+    checkProgress,
+    resolveCosts: async (pairs) => {
+      checkProgress();
+      const costs = await scan.resolveCosts(pairs);
+      checkProgress();
+      return costs;
+    },
+  }).catch((error: unknown) => {
+    params.throwIfCancelled();
+    if (error === exhausted) {
+      return null;
+    }
+    if (error instanceof WorkerTaskError) {
+      throw error;
+    }
+    return undefined;
+  });
+  params.throwIfCancelled();
+  if (canonical === null) {
+    return null;
+  }
+  if (!canonical || canonical.checkpoint.anchorHash !== checkpoint.anchorHash) {
+    return undefined;
+  }
+  return { ...canonical, scannedAt: cached.scannedAt };
+}
+
 export async function readUsageCostReportEntry(params: {
   prepared: ReturnType<typeof prepareUsageCostReportEntry>;
   file: UsageCostTranscriptFile | undefined;
@@ -122,88 +241,41 @@ export async function readUsageCostReportEntry(params: {
         }
       }
     }
-    const formatDay = createUsageDayKeyFormatter(params.dayBucket);
     if (
-      Object.values(rollup.buckets).every(
-        (bucket) =>
-          formatDay(new Date(bucket.firstTimestampMs ?? bucket.timestampMs)) ===
-          formatDay(new Date(bucket.lastTimestampMs ?? bucket.timestampMs)),
-      )
+      areRollupBucketsAlignedToRange({
+        buckets: rollup.buckets,
+        startMs: params.startMs,
+        endMs: params.endMs,
+        includeUntimestamped: true,
+        dayBucket: params.dayBucket,
+      })
     ) {
       return { ...cached, rollup };
     }
   }
-  const checkpoint = cached.checkpoint;
-  const snapshotFile =
-    checkpoint.kind === "sqlite"
-      ? {
-          ...file,
-          maxSeq: checkpoint.maxSeq,
-          eventCount: checkpoint.eventCount,
-          size: checkpoint.size,
-          mtimeMs: checkpoint.mtimeMs,
-        }
-      : { ...file, size: checkpoint.observedSize, mtimeMs: checkpoint.observedMtimeMs };
-  const budget = params.replayBudget;
-  if (snapshotFile.size > budget.remainingBytes || performance.now() >= budget.deadline) {
-    return null;
-  }
-  budget.remainingBytes -= snapshotFile.size;
-  const exhausted = new Error("Usage report replay budget exhausted");
-  const checkProgress = () => {
-    params.throwIfCancelled();
-    if (performance.now() >= budget.deadline) {
-      throw exhausted;
-    }
-  };
-  const canonical = await scanUsageCostRollupInWorker({
-    ...scan,
-    file: snapshotFile,
-    checkProgress,
-    resolveCosts: async (pairs) => {
-      checkProgress();
-      const costs = await scan.resolveCosts(pairs);
-      checkProgress();
-      return costs;
-    },
-  }).catch((error: unknown) => {
-    params.throwIfCancelled();
-    if (error === exhausted) {
-      return null;
-    }
-    if (error instanceof WorkerTaskError) {
-      throw error;
-    }
-    // Omit failed replays so the report stays partial without publishing incomplete usage.
-    return undefined;
+  return replayUsageCostReportEntry({
+    cached,
+    file,
+    startMs: params.startMs,
+    endMs: params.endMs,
+    scan,
+    throwIfCancelled: params.throwIfCancelled,
+    replayBudget: params.replayBudget,
   });
-  params.throwIfCancelled();
-  if (canonical === null) {
-    return null;
-  }
-  if (!canonical || canonical.checkpoint.anchorHash !== checkpoint.anchorHash) {
-    return undefined;
-  }
-  return { ...canonical, scannedAt: cached.scannedAt };
 }
 
-/** Detail reads: exact per-session summaries from rollups and their month partitions. */
 export async function projectUsageCostSessionsInWorker(params: {
   operation: Extract<UsageCostWorkerOperation, { kind: "sessions" }>;
-  /** Cache keys of `operation.sessions`, in order; undefined for unresolved archives. */
   sessionPaths: ReadonlyArray<string | undefined>;
   access: UsageCostCollectionAccess;
+  readFreshness: ReturnType<typeof createUsageCostCollectionAccess>["readFreshness"];
   readCache: <T>(read: (db: EngineConnection) => T, empty: () => T) => Promise<T>;
   scan: RollupScan;
   throwIfCancelled: () => void;
 }): Promise<UsageCostWorkerResult> {
   const { operation, sessionPaths, throwIfCancelled } = params;
   const selectedPaths = sessionPaths.filter((path) => path !== undefined);
-  // Exact sub-quarter/day-crossing requests share one bounded replay allowance.
-  const replayBudget = { remainingBytes: 16 * 1024 * 1024, deadline: performance.now() + 5_000 };
-  // Keep retained cache payloads and decoded JSON within one allowance. SQL readers
-  // omit individual blobs above 1 MiB and metadata above 64 KiB before materialization.
-  // Reserve compact numeric checkpoints before bodies can exhaust the allowance.
+  const replayBudget = { remainingBytes: USAGE_REPLAY_BYTES, deadline: performance.now() + 5_000 };
   const metadataLimit = Math.min(new Set(selectedPaths).size, 20_000);
   const cacheBudget = {
     remainingBytes: (operation.reportBudgetBytes ?? 32 * 1024 * 1024) - metadataLimit * 256,
@@ -215,46 +287,74 @@ export async function projectUsageCostSessionsInWorker(params: {
   const project = async (
     rows: SessionCostUsageRollupRow[],
     entries: Map<string, ReturnType<typeof prepareUsageCostReportEntry>>,
+    tableEntries: Map<string, UsageCostRollupEntry> = new Map(),
   ): Promise<UsageCostWorkerResult> => {
     const byPath = new Map(rows.map((row) => [row.key, row]));
-    // Uncached sessions remain pending; only cached reports need transcript freshness.
-    const sessions = operation.sessions.filter(
-      (_, index) =>
-        byPath.has(sessionPaths[index] ?? "") ||
-        cacheBudget.deferredPaths.has(sessionPaths[index] ?? ""),
+    const selected = operation.sessions.flatMap((session, index) =>
+      byPath.has(sessionPaths[index] ?? "") ||
+      cacheBudget.deferredPaths.has(sessionPaths[index] ?? "")
+        ? [{ session, filePath: sessionPaths[index] }]
+        : [],
     );
-    const discovered = sessions.flatMap((session) =>
-      session.transcriptFile ? [session.transcriptFile] : [],
-    );
-    for (const file of discovered) {
-      const checkpoint = entries.get(file.filePath)?.envelope?.checkpoint;
-      if (checkpoint?.kind !== "sqlite") {
-        continue;
-      }
-      const rewritten = (checkpoint.generation ?? null) !== (file.generation ?? null);
-      if (rewritten) {
-        // Discovery and reporting crossed a rewrite. Omit the projection without
-        // pruning it; an older checkpoint still needs the normal stale refresh.
-        cacheBudget.deferredPaths.add(file.filePath);
-      }
-      if (rewritten ? checkpoint.mtimeMs >= file.mtimeMs : checkpoint.maxSeq > (file.maxSeq ?? 0)) {
-        // A same-generation append may publish newer totals after discovery.
-        // Across rewrites, the owner's monotonic mutation version orders the
-        // snapshots: newer cache waits for rediscovery instead of rebuilding.
-        Object.assign(file, {
-          size: checkpoint.size,
-          mtimeMs: checkpoint.mtimeMs,
-          eventCount: checkpoint.eventCount,
-          maxSeq: checkpoint.maxSeq,
+    const sqliteSnapshots = [];
+    const unresolved = [];
+    for (const { session, filePath } of selected) {
+      const marker = parseSqliteSessionFileMarker(session.sessionFile);
+      const tableEntry = filePath ? tableEntries.get(filePath) : undefined;
+      const envelope = filePath ? entries.get(filePath)?.envelope : undefined;
+      const deferred = filePath ? cacheBudget.deferredMetadata.get(filePath) : undefined;
+      const checkpoint = tableEntry?.checkpoint ?? envelope?.checkpoint ?? deferred?.checkpoint;
+      if (marker && filePath && checkpoint?.kind === "sqlite") {
+        sqliteSnapshots.push({
+          session,
+          marker,
+          filePath,
+          checkpoint,
+          generation:
+            tableEntry?.checkpoint.kind === "sqlite"
+              ? tableEntry.checkpoint.generation
+              : envelope?.checkpoint.kind === "sqlite"
+                ? envelope.checkpoint.generation
+                : undefined,
+          generationHash: deferred?.sqliteGenerationHash,
         });
+      } else if (!marker) {
+        unresolved.push(session.sessionFile);
       }
     }
+    const mutations = sqliteSnapshots.length
+      ? await params.readFreshness(sqliteSnapshots.map(({ marker }) => marker))
+      : [];
+    const sqliteMutationTimes = new Map<string, number>();
+    const snapshots: UsageCostTranscriptFile[] = [];
+    for (const [index, snapshot] of sqliteSnapshots.entries()) {
+      const { session, filePath, checkpoint, generation, generationHash } = snapshot;
+      const mutation = mutations[index];
+      if (
+        !mutation ||
+        (generationHash
+          ? generationHash !== sha256Hex(JSON.stringify(mutation.generation))
+          : (generation ?? null) !== mutation.generation)
+      ) {
+        continue;
+      }
+      sqliteMutationTimes.set(filePath, mutation.mtimeMs);
+      snapshots.push({
+        kind: "sqlite",
+        filePath,
+        sourcePath: session.sessionFile,
+        sessionId: session.sessionId,
+        mtimeMs: checkpoint.mtimeMs,
+        size: checkpoint.size,
+        maxSeq: checkpoint.maxSeq,
+        eventCount: checkpoint.eventCount,
+        generation: mutation.generation,
+        cold: mutation.cold,
+      });
+    }
     const reportFiles = [
-      ...discovered,
-      ...(await resolveUsageCostTranscriptFiles(
-        sessions.filter((session) => !session.transcriptFile).map((session) => session.sessionFile),
-        params.access,
-      )),
+      ...snapshots,
+      ...(await resolveUsageCostTranscriptFiles(unresolved, params.access)),
     ];
     const filesByPath = new Map(
       reportFiles.flatMap((file) => (file ? [[file.filePath, file] as const] : [])),
@@ -271,7 +371,31 @@ export async function projectUsageCostSessionsInWorker(params: {
         return byPath.get(filePath);
       },
       readBody: (row: SessionCostUsageRollupRow) => entries.get(row.key)?.blob ?? null,
+      readDirectEntry: (filePath: string) => tableEntries.get(filePath),
       async readEntry(row: SessionCostUsageRollupRow) {
+        const fromTables = tableEntries.get(row.key);
+        if (fromTables) {
+          if (
+            areRollupBucketsAlignedToRange({
+              buckets: fromTables.rollup.buckets,
+              startMs,
+              endMs,
+              includeUntimestamped: operation.includeUntimestamped,
+              dayBucket,
+            })
+          ) {
+            return fromTables;
+          }
+          return replayUsageCostReportEntry({
+            cached: fromTables,
+            file: filesByPath.get(row.key),
+            startMs,
+            endMs,
+            scan,
+            throwIfCancelled,
+            replayBudget,
+          });
+        }
         return readUsageCostReportEntry({
           startMs,
           endMs,
@@ -304,6 +428,7 @@ export async function projectUsageCostSessionsInWorker(params: {
         ...source,
         ...operation,
         files: sessionPaths.map((filePath) => filesByPath.get(filePath ?? "")),
+        sqliteMutationTimes,
       })),
       remainingReportBytes: Math.max(0, cacheBudget.remainingBytes),
     };
@@ -313,11 +438,39 @@ export async function projectUsageCostSessionsInWorker(params: {
   const empty = (): {
     rows: SessionCostUsageRollupRow[];
     entries: Map<string, ReturnType<typeof prepareUsageCostReportEntry>>;
-  } => ({ rows: [], entries: new Map() });
+    tableEntries: Map<string, UsageCostRollupEntry>;
+  } => ({ rows: [], entries: new Map(), tableEntries: new Map() });
   try {
     const snapshot = await params.readCache(
       (db) =>
         runSqliteReadSnapshotSync(db, () => {
+          if (hasSessionUsageTables(db)) {
+            const loaded = readSessionUsageSourceRowsInDatabase(db, {
+              rollupKeys: selectedPaths,
+              pricingFingerprint: operation.pricingFingerprint,
+              startMs: operation.startMs,
+              endMs: operation.endMs,
+              includeUntimestamped: operation.includeUntimestamped,
+              budget: cacheBudget,
+              throwIfCancelled,
+            });
+            const rows: SessionCostUsageRollupRow[] = [];
+            const tableEntries = new Map<string, UsageCostRollupEntry>();
+            for (const [key, sourceEntry] of loaded) {
+              rows.push({ key, updatedAt: sourceEntry.updatedAt, valueJson: "" });
+              tableEntries.set(key, {
+                version: USAGE_COST_ROLLUP_VERSION,
+                pricingFingerprint: sourceEntry.facts.pricingFingerprint,
+                scannedAt: sourceEntry.facts.scannedAt,
+                includesTimedUsage: sourceEntry.facts.includesTimedUsage,
+                parsedRecords: 0,
+                countedRecords: 0,
+                checkpoint: sourceEntry.facts.checkpoint,
+                rollup: sessionUsageRollupFromRows(sourceEntry.rows),
+              });
+            }
+            return { rows, entries: new Map(), tableEntries };
+          }
           const bodies = new Map<string, Uint8Array | null>();
           const rows = readSessionCostUsageRollupRowsInDatabase(db, selectedPaths, {
             includeBody: true,
@@ -352,11 +505,11 @@ export async function projectUsageCostSessionsInWorker(params: {
               }),
             ]),
           );
-          return { rows, entries };
+          return { rows, entries, tableEntries: new Map<string, UsageCostRollupEntry>() };
         }),
       empty,
     );
-    return await project(snapshot.rows, snapshot.entries);
+    return await project(snapshot.rows, snapshot.entries, snapshot.tableEntries);
   } catch (error) {
     if (!isTransientSqliteError(error)) {
       throw error;

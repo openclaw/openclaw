@@ -5,20 +5,122 @@ import { ChatEventSchema } from "../../packages/gateway-protocol/src/schema/logs
 import { buildEmbeddedRunPayloads } from "../agents/embedded-agent-runner/run/payloads.js";
 import { handleAgentEnd } from "../agents/embedded-agent-subscribe.handlers.lifecycle.js";
 import { createContext } from "../agents/embedded-agent-subscribe.handlers.lifecycle.test-helpers.js";
+import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import { makeAssistantMessageFixture } from "../agents/test-helpers/assistant-message-fixtures.js";
 import { createAgentLifecycleTerminalBackstop } from "../auto-reply/reply/agent-lifecycle-terminal.js";
-import { createAgentHarnessAttemptLifecycle } from "../plugin-sdk/agent-harness-attempt-runtime.js";
+import {
+  createAgentHarnessAttemptLifecycle,
+  createAgentHarnessAssistantMessage,
+} from "../plugin-sdk/agent-harness-attempt-runtime.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.js";
 import { createAgentEventTestHarness } from "./server-chat.agent-events.test-harness.js";
 
 afterEach(() => vi.useRealTimers());
 
-it("preserves opaque provider codes through deferred terminal chat publication", async () => {
+it("publishes the sender notice instead of a private account diagnostic", async () => {
+  const h = createAgentEventTestHarness({ lifecycleErrorRetryGraceMs: 0 });
+  onTestFinished(() => h.handler.dispose());
+  const runId = "required-account";
+  h.register(runId, "agent:main:main", runId);
+  const errorNotice = "This model route requires an API key.";
+  await h.emit(runId, "lifecycle", {
+    phase: "error",
+    executionSettled: true,
+    error: 'Auth profile "openai:private" cannot serve this route.',
+    errorObservation: {
+      provider: "openai",
+      providerErrorMessagePreview: 'Auth profile "openai:private" cannot serve this route.',
+    },
+    errorNotice,
+    summaryAsTitle: true,
+  });
+  expect(h.chat().at(-1)?.[1]).toMatchObject({ state: "error", errorMessage: errorNotice });
+  expect(h.agent().at(-1)?.[1]).toMatchObject({ data: { error: errorNotice } });
+  expect(JSON.stringify([h.chat().at(-1)?.[1], h.agent().at(-1)?.[1]])).not.toContain(
+    "openai:private",
+  );
+});
+
+it.each([
+  undefined,
+  "Selected skill resources exceed the 8 MiB delivery limit. Select fewer skills, then try again.",
+])(
+  "hides raw errors but preserves authored recovery notices with direct details off: %s",
+  async (errorNotice) => {
+    const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } =
+      await import("../config/runtime-snapshot.js");
+    setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { direct: false } } });
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const h = createAgentEventTestHarness({ lifecycleErrorRetryGraceMs: 0 });
+    onTestFinished(() => h.handler.dispose());
+    const runId = "raw-provider-opt-out";
+    h.register(runId, "agent:main:main", runId);
+    const data = {
+      phase: "error",
+      executionSettled: true,
+      error: "Provider refused synthetic-private-reason",
+      errorNotice,
+      errorObservation: {
+        provider: "fixture",
+        httpStatus: 502,
+        providerErrorMessagePreview: "synthetic-private-reason",
+      },
+    };
+    await h.emit(runId, "lifecycle", data);
+    expect(h.chat().at(-1)?.[1]).toMatchObject({
+      state: "error",
+      errorMessage: errorNotice ?? "Your request couldn't be completed.",
+      errorDetail: { provider: "fixture", httpStatus: 502 },
+    });
+    expect(h.agent().at(-1)?.[1]).toMatchObject({
+      data: {
+        error: errorNotice ?? "Your request couldn't be completed.",
+        errorObservation: { httpStatus: 502 },
+      },
+    });
+    expect(JSON.stringify([h.chat(), h.agent()])).not.toContain("synthetic-private-reason");
+    expect(data.error).toContain("synthetic-private-reason");
+    expect(data.errorObservation.providerErrorMessagePreview).toBe("synthetic-private-reason");
+  },
+);
+
+it("keeps sanitized provider details alongside a provider-authored error notice", async () => {
+  const h = createAgentEventTestHarness({ lifecycleErrorRetryGraceMs: 0 });
+  onTestFinished(() => h.handler.dispose());
+  const runId = "provider-notice";
+  h.register(runId, "agent:main:main", runId);
+  const errorObservation = {
+    provider: "fixture",
+    httpStatus: 401,
+    providerErrorCode: "invalid_api_key",
+    providerErrorMessagePreview: "Incorrect API key provided.",
+  };
+  const errorNotice = "This provider needs a new sign-in.";
+  await h.emit(runId, "lifecycle", {
+    phase: "error",
+    executionSettled: true,
+    error: "401 Incorrect API key provided.",
+    providerAuthoredErrorNotice: true,
+    errorNotice,
+    errorObservation,
+    summaryAsTitle: true,
+  });
+  expect(h.chat().at(-1)?.[1]).toMatchObject({
+    errorMessage: errorNotice,
+    errorDetail: errorObservation,
+  });
+  expect(h.agent().at(-1)?.[1]).toMatchObject({ data: { error: errorNotice, errorObservation } });
+});
+
+it("preserves the recognized usage-limit code and deadline through deferred chat publication", async () => {
   const code = "subscription_sharing_workplace_individual_usage_limit_exceeded";
   vi.useFakeTimers();
+  vi.setSystemTime(1_800_000_000_000);
   const assistant = makeAssistantMessageFixture({
     ...projectProviderError({ status: 429, code, message: "Usage limit reached" }),
     content: [],
+    model: "test-model",
+    retryAfterMs: 37_000,
   });
   const ctx = createContext(assistant);
   ctx.params.terminalLifecyclePhase = "finishing";
@@ -51,9 +153,11 @@ it("preserves opaque provider codes through deferred terminal chat publication",
     state: "error",
     errorDetail: {
       provider: "openai",
+      model: "test-model",
       providerErrorCode: code,
       httpStatus: 429,
       failoverReason: "rate_limit",
+      rateLimitResetAt: 1_800_000_037_000,
     },
   });
   expect(payload?.errorMessage).not.toContain(code);
@@ -155,5 +259,82 @@ it.each([false, true])(
       stream: "lifecycle",
       data: { phase: "error", aborted, replayInvalid: true },
     });
+  },
+);
+
+it.each(["pre-start", "immediate", "deferred"] as const)(
+  "preserves a deployment denial through %s terminal publication",
+  async (mode) => {
+    vi.useFakeTimers();
+    const expected =
+      "The deployment rejected this model request. Ask the administrator to check the model access policy and request settings.";
+    const error = new AgentHarnessModelRequestPolicyError();
+    const h = createAgentEventTestHarness({ lifecycleErrorRetryGraceMs: 0 });
+    onTestFinished(() => h.handler.dispose());
+    const runId = "run-model-policy-denial";
+    h.register(runId, "session-model-policy-denial", runId);
+    const deliveries: Promise<void>[] = [];
+    let seq = 0;
+    const terminal = createAgentLifecycleTerminalBackstop({
+      runId,
+      getLifecycleGeneration: () => "test-generation",
+      resolveTerminationFields: () => ({}),
+      onTerminalEvent: (event) => {
+        deliveries.push(Promise.resolve(h.emit(runId, event.stream, event.data, { seq: ++seq })));
+      },
+    });
+    const lifecycle = createAgentHarnessAttemptLifecycle({
+      attempt: {
+        provider: "openai",
+        modelId: "fixture-model",
+        deferTerminalLifecycle: mode === "deferred",
+      },
+      backend: "codex-app-server",
+      startedAtMs: Date.now(),
+      state: { lifecycleStarted: false, lifecycleTerminalEmitted: false },
+      emitEvent: (event) => {
+        terminal.note(event);
+        const delivery = Promise.resolve(h.emit(runId, event.stream, event.data, { seq: ++seq }));
+        deliveries.push(delivery);
+        return delivery;
+      },
+    });
+    if (mode !== "pre-start") {
+      lifecycle.emitLifecycleStart({ provider: "openai", model: "fixture-model" });
+      lifecycle.emitLifecycleTerminal({ phase: "error", error });
+    }
+    if (mode !== "immediate") {
+      terminal.capture("error", error);
+      terminal.emit("error", error);
+      terminal.emit("error", error);
+    }
+    await Promise.all(deliveries);
+    const errors = h.chat().filter(([, event]) => event.state === "error");
+    expect(errors).toHaveLength(1);
+    const payload = errors[0]?.[1];
+    expect(Value.Check(ChatEventSchema, payload)).toBe(true);
+    expect(payload).toMatchObject({
+      errorMessage: expected,
+      errorDetail: { providerErrorCode: "model_request_policy_denied", httpStatus: 403 },
+    });
+    expect(payload?.errorDetail?.failoverReason).toBeUndefined();
+    if (mode !== "pre-start") {
+      expect(payload?.errorDetail).toMatchObject({ provider: "openai", model: "fixture-model" });
+    }
+    if (mode !== "immediate") {
+      return;
+    }
+    const assistant = createAgentHarnessAssistantMessage(
+      { api: "openai-responses", provider: "openai", modelId: "fixture-model" },
+      "Partial reply",
+      { aborted: false, promptError: error },
+    );
+    expect(assistant).toMatchObject({
+      errorCode: "model_request_policy_denied",
+      errorMessage: expected,
+    });
+    const history = projectChatDisplayMessages([assistant]);
+    expect(JSON.stringify(history)).toContain(expected);
+    expect(JSON.stringify(history)).not.toContain("sign in");
   },
 );

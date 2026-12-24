@@ -20,15 +20,24 @@ export function sidebarSnapshotInvalidationMatches(
   if (!sessionKey) {
     return !scopePrefix || sidebarKey.startsWith(scopePrefix);
   }
+  return sessionKey === sidebarKey;
+}
+
+export function sidebarSnapshotDeletedSessionKey(
+  sidebarKey: string,
+  { sessionKey, reason }: SnapshotInvalidation,
+): string | undefined {
+  if (!sessionKey || reason) {
+    return undefined;
+  }
   const separator = sessionKey.indexOf("\u0000");
-  // Session removal also retires its display copies; history LRU eviction does not.
-  return (
-    sessionKey === sidebarKey ||
-    (sessionKey.startsWith("scope:[") &&
-      separator >= 0 &&
-      !sessionKey.slice(separator + 1).startsWith("sidebar:") &&
-      sidebarKey.startsWith(sessionKey.slice(0, separator + 1)))
-  );
+  const key = sessionKey.slice(separator + 1);
+  return sessionKey.startsWith("scope:[") &&
+    separator >= 0 &&
+    !key.startsWith("sidebar:") &&
+    sidebarKey.startsWith(sessionKey.slice(0, separator + 1))
+    ? key
+    : undefined;
 }
 
 const SNAPSHOT_INVALIDATION_STORAGE_KEY = "openclaw.control.chatSnapshots.invalidate.v1";
@@ -59,7 +68,6 @@ function parseSnapshotInvalidation(value: string): SnapshotInvalidation {
       };
     }
   } catch {}
-  // Counter values from older tabs carried no scope, so they still retire every snapshot.
   return {};
 }
 
@@ -77,7 +85,6 @@ export function subscribeSnapshotInvalidation(listener: SnapshotInvalidationList
   return () => invalidationListeners.delete(listener);
 }
 
-// Cross-tab invalidation belongs to the module lifetime, independently of mounted pages.
 if (typeof window !== "undefined") {
   listen(window, "storage", (event) => {
     if (event.key === SNAPSHOT_INVALIDATION_STORAGE_KEY && event.newValue !== null) {

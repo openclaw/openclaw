@@ -1,8 +1,8 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { getLineInfo, parse } from "acorn";
+import { getLineInfo } from "acorn";
 import { decodeHTMLAttribute } from "entities";
+import { validateWidgetScript } from "./widget-script-validation.js";
 
-/** JavaScript MIME type essences per https://mimesniff.spec.whatwg.org/#javascript-mime-type. */
 const JAVASCRIPT_MIME_ESSENCES = new Set([
   "application/ecmascript",
   "application/javascript",
@@ -42,7 +42,6 @@ function scriptSourceType(attributes: string): "script" | "module" | undefined {
   return !type || JAVASCRIPT_MIME_ESSENCES.has(type) ? "script" : undefined;
 }
 
-/** Finds a tag's closing bracket without interpreting quoted attribute values as markup. */
 function findTagEnd(html: string, offset: number): number {
   let quote = "";
   for (let index = offset; index < html.length; index++) {
@@ -60,10 +59,6 @@ function findTagEnd(html: string, offset: number): number {
   return html.length;
 }
 
-/**
- * Script-looking text in double-escaped data cannot close the script element, and inside
- * foreign (SVG) content a CDATA section keeps everything up to `]]>` as script text.
- */
 function findRawTextEnd(html: string, start: number, name: string, foreign: boolean): number {
   const tokens =
     name === "script"
@@ -97,16 +92,7 @@ function findRawTextEnd(html: string, start: number, name: string, foreign: bool
   return html.length;
 }
 
-/**
- * Tracks HTML contexts over the original input so script offsets never need normalization.
- *
- * Scope: SVG support covers CDATA-wrapped scripts, opaque CDATA sections, self-closing foreign
- * elements, and foreignObject switching back to HTML rules. Character references inside foreign
- * script text, CDATA sections interleaved with script text, and SVG nested inside foreignObject
- * are intentionally not modeled; such input yields an explicit tool error, never a hosted widget
- * with a script that cannot run.
- */
-export function findWidgetScriptSyntaxError(widgetCode: string) {
+export async function findWidgetScriptSyntaxError(widgetCode: string) {
   const tagPattern = /<\/?([a-z][^\t\n\f\r />]*)/iy;
   let position = 0;
   let scriptIndex = 0;
@@ -123,7 +109,6 @@ export function findWidgetScriptSyntaxError(widgetCode: string) {
       position = end < 0 ? widgetCode.length : end + 3;
       continue;
     }
-    // foreignObject is an HTML integration point, so its children follow HTML rules again.
     const foreign = svgDepth > 0 && foreignObjectDepth === 0;
     if (foreign && widgetCode.startsWith("<![CDATA[", start)) {
       const end = widgetCode.indexOf("]]>", start + 9);
@@ -163,7 +148,6 @@ export function findWidgetScriptSyntaxError(widgetCode: string) {
     if (!/^(?:script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)$/.test(name)) {
       continue;
     }
-    // Foreign content honors self-closing start tags; HTML content ignores the slash.
     if (foreign && selfClosing) {
       continue;
     }
@@ -185,12 +169,8 @@ export function findWidgetScriptSyntaxError(widgetCode: string) {
       bodyStart += body.length - body.trimStart().length + "<![CDATA[".length;
       body = trimmed.slice("<![CDATA[".length, -"]]>".length);
     }
-    try {
-      parse(body, { ecmaVersion: "latest", sourceType });
-    } catch (error) {
-      if (!(error instanceof SyntaxError) || !("pos" in error) || typeof error.pos !== "number") {
-        throw error;
-      }
+    const error = await validateWidgetScript({ body, sourceType });
+    if (error) {
       const offset = bodyStart + error.pos;
       const { line, column } = getLineInfo(widgetCode, offset);
       const snippet = truncateUtf16Safe(
@@ -198,12 +178,10 @@ export function findWidgetScriptSyntaxError(widgetCode: string) {
         160,
       );
       return {
-        message: truncateUtf16Safe(error.message.replace(/ \(\d+:\d+\)$/u, ""), 200),
-        /** Location in the supplied widget_code: 1-based line, 0-based UTF-16 column. */
+        message: error.message,
         line,
         column,
         snippet,
-        /** 1-based index among all scanned script elements, including skipped scripts. */
         scriptIndex,
       };
     }

@@ -33,8 +33,15 @@ vi.mock("../commands/doctor-auth-legacy-oauth.js", () => ({
   })),
 }));
 
+// mock-isolation: Auth import fixtures own credentials; catalog filesystem migration is covered by its owner suite.
 vi.mock("../commands/doctor-model-catalog-credentials.js", () => ({
-  maybeMigrateModelCatalogCredentials: vi.fn(async () => undefined),
+  maybeMigrateModelCatalogCredentials: vi.fn(async () => ({
+    detected: 0,
+    migrated: 0,
+    removed: 0,
+    warnings: [],
+    findings: [],
+  })),
 }));
 
 let testState: OpenClawTestState;
@@ -142,7 +149,6 @@ describe("interactive Doctor auth migration", () => {
       });
       recordAuthProfileMigrationImported(receipt);
       if (outcome === "failed") {
-        // A persisted receipt with an invalid target cannot be safely resumed.
         openOpenClawStateDatabase({ env: state.env })
           .db.prepare("UPDATE migration_sources SET target_table = ? WHERE source_key = ?")
           .run("invalid_target", receipt.sourceKey);

@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-// QA Lab producer exercises speech delivery and Talk run control through a real Gateway.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   createQaBusState,
@@ -28,6 +27,7 @@ import {
   type GatewayClientName,
 } from "../../../../src/utils/message-channel.js";
 import { runQaGatewayFixture, stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
+import { withFixturePlugin } from "./fixture-plugin-config.js";
 import { createQaScriptEvidenceWriter, type QaScriptEvidenceStatus } from "./script-evidence.js";
 
 const FIXTURE_PLUGIN_ID = "qa-media-talk-runtime";
@@ -69,7 +69,7 @@ const SCENARIOS = {
     title: "Codex inbound-audio message TTS delivery",
     run: runCodexInboundMessageAutoTtsProof,
     sourcePath: "qa/scenarios/media/codex-inbound-message-auto-tts.yaml",
-    docsRefs: ["docs/tools/tts.md", "docs/channels/qa-channel.md"],
+    docsRefs: ["docs/tools/tts.md", "contributing/channels/qa-channel.md"],
     codeRefs: [
       SOURCE_PATH,
       "src/agents/embedded-agent-runner/run/attempt-tool-run-context.ts",
@@ -185,25 +185,6 @@ module.exports = {
     "utf8",
   );
   return { pluginDir, realtimeCallsPath, speechCallsPath };
-}
-
-function withFixturePlugin(config: OpenClawConfig, pluginDir: string): OpenClawConfig {
-  return {
-    ...config,
-    plugins: {
-      ...config.plugins,
-      enabled: true,
-      allow: [...new Set([...(config.plugins?.allow ?? []), FIXTURE_PLUGIN_ID])],
-      load: {
-        ...config.plugins?.load,
-        paths: [...new Set([...(config.plugins?.load?.paths ?? []), pluginDir])],
-      },
-      entries: {
-        ...config.plugins?.entries,
-        [FIXTURE_PLUGIN_ID]: { enabled: true },
-      },
-    },
-  };
 }
 
 async function connectGatewayClient(params: {
@@ -348,7 +329,6 @@ async function runWebchatAutoTtsProof(options: ProducerOptions): Promise<string>
   try {
     gateway = await gatewayOwner.start({
       repoRoot: options.repoRoot,
-      initializeCurrentRuntimeState: true,
       useRepoCli: true,
       providerBaseUrl: `${mock.baseUrl}/v1`,
       providerMode: "mock-openai",
@@ -360,7 +340,7 @@ async function runWebchatAutoTtsProof(options: ProducerOptions): Promise<string>
         OPENCLAW_TTS_PREFS: path.join(fixtureRoot, "tts-prefs.json"),
       },
       mutateConfig: (config) => {
-        const withPlugin = withFixturePlugin(config, fixture.pluginDir);
+        const withPlugin = withFixturePlugin(config, fixture.pluginDir, FIXTURE_PLUGIN_ID);
         return {
           ...withPlugin,
           tts: {
@@ -465,21 +445,19 @@ async function runCodexInboundMessageAutoTtsProof(options: ProducerOptions): Pro
           OPENCLAW_TTS_PREFS: path.join(fixtureRoot, "tts-prefs.json"),
         },
         mutateConfig: (config) => {
-          const withPlugin = withFixturePlugin(config, fixture.pluginDir);
+          const withPlugin = withFixturePlugin(config, fixture.pluginDir, FIXTURE_PLUGIN_ID);
           return {
             ...withPlugin,
             messages: { ...withPlugin.messages, visibleReplies: "message_tool" },
             tools: {
               ...withPlugin.tools,
               alsoAllow: ["message"],
-              // The ingress media fact must survive without an STT request.
               media: { audio: { enabled: false } },
             },
             tts: {
               auto: "inbound",
               mode: "final",
               provider: FIXTURE_SPEECH_PROVIDER_ID,
-              // A broken fixture must never fall back to an external speech endpoint.
               providers: { openai: { baseUrl: providerBaseUrl } },
             },
           };
@@ -493,7 +471,6 @@ async function runCodexInboundMessageAutoTtsProof(options: ProducerOptions): Pro
       };
       const conversation = { id: "codex-inbound-tts", kind: "direct" as const };
       const expectedText = "QA-MESSAGE-DELIVERY-OK";
-      // The audit fixture authors both message text and additive presentation text.
       const expectedBody = `${expectedText}\n\n${expectedText}`;
       let previousRunId: string | undefined;
       for (const inboundAudio of [true, false]) {
@@ -527,8 +504,6 @@ async function runCodexInboundMessageAutoTtsProof(options: ProducerOptions): Pro
           textIncludes: expectedText,
           timeoutMs: 60_000,
         });
-        // Wait for this admitted turn to finish before testing the next ingress.
-        // Sending on message delivery alone could accidentally exercise steering.
         const session = await transport.waitForCondition(async () => {
           const result = (await gateway.call("sessions.list", { limit: 20 })) as SessionsListResult;
           const row = result.sessions.find((entry) => entry.lastChannel === transport.id);
@@ -556,8 +531,6 @@ async function runCodexInboundMessageAutoTtsProof(options: ProducerOptions): Pro
         assert.equal(send.plannedToolArgs?.final, true);
         assert.equal(send.plannedToolArgs?.voiceText, undefined, "speech must be automatic");
         assert.equal(send.plannedToolArgs?.asVoice, undefined, "speech must not be forced");
-        // Final source delivery closes the native turn after its tool response;
-        // it does not require another provider request carrying that result.
         const history = await gateway.call("chat.history", { sessionKey: session.key, limit: 20 });
         assert.ok(
           collectRecords(history).some(
@@ -673,6 +646,26 @@ async function waitForQueuedTalkSteer(client: GatewayClient, sessionKey: string)
   throw new Error(`timed out waiting for steerable Talk run: ${JSON.stringify(lastResult)}`);
 }
 
+async function waitForTalkIdle(gateway: Pick<QaGatewayChild, "call">) {
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    const { events } = (await gateway.call("diagnostics.stability", {
+      type: "session.state",
+      limit: 20,
+    })) as DiagnosticStabilitySnapshot;
+    const latest = events.at(-1);
+    if (latest?.outcome === "idle" && latest.queueDepth === 0) {
+      return latest;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Talk run did not finish with empty diagnostic backlog: ${JSON.stringify(events)}`,
+      );
+    }
+    await sleep(100);
+  }
+}
+
 async function runActiveTalkAgentRunProof(options: ProducerOptions): Promise<string> {
   const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-active-talk-"));
   const logPath = path.join(fixtureRoot, "gateway.jsonl");
@@ -684,7 +677,6 @@ async function runActiveTalkAgentRunProof(options: ProducerOptions): Promise<str
   try {
     gateway = await gatewayOwner.start({
       repoRoot: options.repoRoot,
-      initializeCurrentRuntimeState: true,
       useRepoCli: true,
       providerBaseUrl: `${mock.baseUrl}/v1`,
       providerMode: "mock-openai",
@@ -695,7 +687,7 @@ async function runActiveTalkAgentRunProof(options: ProducerOptions): Promise<str
         OPENCLAW_QA_REALTIME_CALLS_PATH: fixture.realtimeCallsPath,
       },
       mutateConfig: (config) => {
-        const withPlugin = withFixturePlugin(config, fixture.pluginDir);
+        const withPlugin = withFixturePlugin(config, fixture.pluginDir, FIXTURE_PLUGIN_ID);
         return {
           ...withPlugin,
           logging: { ...withPlugin.logging, file: logPath, level: "info" },
@@ -744,8 +736,6 @@ async function runActiveTalkAgentRunProof(options: ProducerOptions): Promise<str
       name: "openclaw_agent_consult",
       args: { question: "final-only marker streaming qa check: inspect the active run" },
     });
-    // A failed control step can end the scenario before this long-lived request
-    // is awaited; observe rejection immediately so cleanup cannot mask the cause.
     void consultRequest.catch(() => undefined);
     const steer = await waitForQueuedTalkSteer(client, sessionKey);
     assertControlResult(steer, { mode: "steer", active: true, queued: true });
@@ -765,17 +755,7 @@ async function runActiveTalkAgentRunProof(options: ProducerOptions): Promise<str
     await consultRequest;
     client.stop();
     client = undefined;
-    const stateDiagnostics = (await gateway.call("diagnostics.stability", {
-      type: "session.state",
-      limit: 20,
-    })) as DiagnosticStabilitySnapshot;
-    const finalState = stateDiagnostics.events.at(-1);
-    if (finalState?.outcome !== "idle" || finalState.queueDepth !== 0) {
-      throw new Error(
-        `Talk run did not finish with empty diagnostic backlog: ${JSON.stringify(stateDiagnostics.events)}`,
-      );
-    }
-    // Controller injection receipts are file-only; normal shutdown flushes the log owner.
+    const finalState = await waitForTalkIdle(gateway);
     await stopQaGatewayFixture(gatewayOwner);
     const phases = (await readJsonLines(logPath))
       .filter((record) => record.message === "session controller phase")

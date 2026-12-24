@@ -19,7 +19,7 @@ import { createPageState } from "../pages/chat/chat-state-page.ts";
 import { createChatProps } from "../pages/chat/chat-view.test-helpers.ts";
 import "../pages/chat/components/chat-detail-panel.tsx";
 import "../pages/chat/components/chat-files-panel.tsx";
-import { createSessionWorkspaceProps } from "../pages/chat/components/chat-session-workspace.ts";
+import { createSessionWorkspaceProps } from "../pages/chat/components/chat-session-workspace-panel.ts";
 import "../pages/chat/components/chat-sidebar-region.runtime.tsx";
 import {
   isSidebarSlotVisible,
@@ -137,16 +137,6 @@ export function sidebarPanelFixtureParams(
     desktopFocusHref: "",
     onDesktopFocusTargetChange: vi.fn(),
     dashboard: null,
-    digest: null,
-    activeRunId: null,
-    pullRequests: [],
-    companion: { turns: [], loading: false, draft: "" },
-    companionPresented: false,
-    companionFocusRequest: undefined,
-    onCompanionSubmit: vi.fn(),
-    onCompanionDraftChange: vi.fn(),
-    connected: true,
-    onClearCompanion: vi.fn(),
     discussion: null,
     discussionAvailable: false,
     discussionOpenUrl: null,
@@ -176,6 +166,13 @@ export function createReviewFixture() {
   state.connected = true;
   state.connectionEpoch = 1;
   state.sessionKey = "agent:main:review-intent";
+  state.sessionsResult = {
+    ts: 1,
+    path: "test",
+    count: 1,
+    defaults: { modelProvider: null, model: null, contextTokens: null },
+    sessions: [{ key: state.sessionKey, kind: "direct", workspaceReadDisabledReason: null }],
+  };
   state.sidebarLayout = { columns: [] };
   const preview = {
     sessionKey: state.sessionKey,
@@ -199,7 +196,6 @@ export function createReviewFixture() {
       presentationId: "review-intent",
       presented: true,
       gatewaySnapshot: { ...context.gateway.snapshot, phase: "connected" },
-      setObserverVisibility: vi.fn(),
       updateSidebarLayout: state.updateSidebarLayout,
     });
   onTestFinished(async () => {

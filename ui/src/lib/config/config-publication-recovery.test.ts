@@ -1,16 +1,24 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { expectCalls, loadedConfig } from "./config-suite.test-support.ts";
 import {
   CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS,
   createConfigServerMock,
 } from "./config-test-harness.ts";
 
-it.each(["Settings", "external"])(
+it.each([
+  ["Settings", "not-restored", "Settings weren’t restored.", undefined],
+  [
+    "external",
+    "unknown",
+    "OpenClaw can’t confirm whether settings were restored.",
+    "/settings/openclaw.json.bak",
+  ],
+] as const)(
   "%s config.set retains publication recovery through queued writes, Raw errors and reads",
-  async (origin) => {
+  async (origin, rollbackStatus, outcome, backupPath) => {
     vi.useFakeTimers();
     const firstWrite = deferred<unknown>();
     const server = createConfigServerMock();
@@ -42,20 +50,22 @@ it.each(["Settings", "external"])(
     const failedWrite = origin === "Settings" ? runtimeConfig.save() : externalWrite();
     const queuedWrite = externalWrite();
     firstWrite.reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "included config changed since last load",
+      gatewayRequestError("UNAVAILABLE", "included config changed since last load", {
         details: {
           publication: "partial",
-          rollbackStatus: "unknown",
+          rollbackStatus,
           configPath: "/settings/openclaw.json",
-          recoveryBackupPath: "/settings/openclaw.json.bak",
+          ...(backupPath ? { recoveryBackupPath: backupPath } : {}),
         },
       }),
     );
     await failedWrite;
     const recovery = state.configRecoveryError;
-    expect(recovery).toContain("/settings/openclaw.json.bak");
+    expect(recovery).toBe(
+      outcome +
+        " Any unsaved edits are still here. Ask the person who manages this Gateway to check /settings/openclaw.json on the Gateway host." +
+        (backupPath ? "\nInspect the recovery backup at /settings/openclaw.json.bak." : ""),
+    );
     await expect(queuedWrite).resolves.toMatchObject({ ok: false, error: recovery });
     await expect(externalWrite()).resolves.toMatchObject({ ok: false, error: recovery });
 

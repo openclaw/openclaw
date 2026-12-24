@@ -1,12 +1,12 @@
 import { createRuntimeEnv } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import {
   getFeishuLifecycleTestMocks,
   resetFeishuLifecycleTestMocks,
 } from "./lifecycle.test-support.js";
-import { processedCardActions, resolvedCardActionChatTypes } from "./card-action-state.js";
+import { cardActionReplayGuard, resolvedCardActionChatTypes } from "./card-action-state.js";
 import { createFeishuCardInteractionEnvelope } from "./card-interaction.js";
 import {
   createFeishuLifecycleConfig,
@@ -152,7 +152,7 @@ describe("Feishu event reply lifecycle", () => {
     vi.useRealTimers();
     resetFeishuLifecycleTestMocks();
     lastRuntime = createRuntimeEnv();
-    processedCardActions.clear();
+    cardActionReplayGuard.clearMemory();
     resolvedCardActionChatTypes.clear();
     setFeishuLifecycleStateDir("openclaw-feishu-lifecycle");
   });
@@ -160,7 +160,7 @@ describe("Feishu event reply lifecycle", () => {
   afterEach(async () => {
     try {
       await stopFeishuLifecycleMonitors();
-      processedCardActions.clear();
+      cardActionReplayGuard.clearMemory();
       resolvedCardActionChatTypes.clear();
       restoreFeishuLifecycleStateDir(originalStateDir);
     } finally {
@@ -186,7 +186,6 @@ describe("Feishu event reply lifecycle", () => {
     });
     setRoute("acct-acp", "agent:main:feishu:group:oc_group_topic");
     mocks.resolveConfiguredBindingRouteMock.mockReturnValue({
-      // Readiness rejects before binding contents can be consumed.
       bindingResolution: {},
       route: {
         agentId: "codex",

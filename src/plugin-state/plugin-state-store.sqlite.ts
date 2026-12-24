@@ -1,5 +1,3 @@
-// Plugin state SQLite helpers persist plugin state in the OpenClaw state database.
-
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import type { ExpressionBuilder } from "kysely";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
@@ -113,8 +111,6 @@ function writePluginState<T>(
   }
 }
 
-/** Private/report handles and transaction-local reads keep their native snapshot. */
-// Remove these sync resident readers with the compatibility API after 2026-12-31.
 function residentNamespace(
   store: PluginStateDatabase,
   scope: { pluginId: string; namespace: string },
@@ -160,7 +156,6 @@ export function pluginStateRegister(params: PluginStateRegisterParams): void {
   );
 }
 
-/** Prepared doctor rows only: validation and plugin-owned accessors run before BEGIN. */
 export function pluginStateImportBatch(
   params: Pick<
     PluginStateRegisterParams,
@@ -185,14 +180,10 @@ export function pluginStateImportBatch(
         const retention = readPluginStateRetention(store.db, { ...params, now: Date.now() });
         for (const entry of entries) {
           try {
-            // A row can evict before failing. Roll back only that row, then commit
-            // the successful prefix before reporting failure so Doctor can resume.
             runSqliteImmediateTransactionSync(store.db, () =>
               registerPluginStateEntry(store, { ...params, ...entry }, retention),
             );
           } catch (error) {
-            // Only a surviving outer transaction can commit its prefix. Lost
-            // savepoints close the handle; corruption must still reach its owner.
             if (!store.db.isOpen || !store.db.isTransaction || isSqliteCorruptionError(error)) {
               throw error;
             }
@@ -415,7 +406,6 @@ export function observedPluginStateRow(
     .and("expires_at", entry.expiresAt === null ? "is" : "=", entry.expiresAt);
 }
 
-/** Deletes one bounded set of exact observed rows in a single synchronous transaction. */
 export function pluginStateDeleteEntriesIfUnchanged(params: {
   pluginId: string;
   namespace: string;
@@ -431,7 +421,6 @@ export function pluginStateDeleteEntriesIfUnchanged(params: {
   if (params.entries.length === 0) {
     return { deleted: 0, changed: 0 };
   }
-  // Copy plugin-visible envelopes before BEGIN; no plugin-owned accessors run in the transaction.
   const observed = params.entries.map(({ value: _value, ...entry }) => entry);
   invalidatePluginStateMutation(params);
   return runWriteTransaction(
@@ -454,7 +443,6 @@ export function pluginStateDeleteEntriesIfUnchanged(params: {
   );
 }
 
-/** Doctor-only bounded raw read keeps malformed rows visible and preserves exact CAS bytes. */
 export function pluginStateDoctorEntriesInKeyRange(params: {
   pluginId: string;
   namespace: string;
@@ -475,7 +463,7 @@ export function pluginStateDoctorEntriesInKeyRange(params: {
   }
   const range = {
     ...params,
-    keyStartInclusive: params.after === undefined ? params.prefix : `${params.after}\0`,
+    keyStartInclusive: params.after ?? params.prefix,
     keyEndExclusive: `${params.prefix}\uffff`,
   };
   validatePluginStateKeyRange(range);
@@ -486,6 +474,7 @@ export function pluginStateDoctorEntriesInKeyRange(params: {
       ({ db }) =>
         selectPluginStateEntriesInKeyRange(db, {
           ...range,
+          exclusiveStart: params.after !== undefined,
           order: "asc",
           now: Date.now(),
         }).map((row): PluginDoctorRawStateEntry => {
@@ -506,9 +495,7 @@ export function pluginStateDoctorEntriesInKeyRange(params: {
           }
           try {
             entry.value = JSON.parse(row.value_json) as unknown;
-          } catch {
-            // Keep corrupt rows in the page so Doctor can advance past them safely.
-          }
+          } catch {}
           return entry;
         }),
       params.env,
@@ -583,7 +570,6 @@ export function getPluginStateCapacity(
         ({ db }) => countLivePluginStateEntries(db, { pluginId, now: Date.now() }),
         env,
       ) ?? 0,
-    // Doctor's capacity contract remains available; keyed state has no aggregate row quota.
     maxEntries: Number.POSITIVE_INFINITY,
   };
 }

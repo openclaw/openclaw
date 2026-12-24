@@ -1,21 +1,25 @@
-import {
-  isSessionDeliveryGenerationRevokedError,
-  prepareSessionGenerationFacts,
-} from "../config/sessions/session-delivery-generation.js";
+import { isSessionDeliveryGenerationRevokedError } from "../config/sessions/session-delivery-generation.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import {
+  acquireTranscriptLease,
+  type TranscriptLease,
+} from "../config/sessions/transcript-lease.js";
+import type {
+  InternalSessionEntry,
+  SessionEntry,
+  SessionScheduledMemoryParent,
+} from "../config/sessions/types.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
+import { chatRef } from "../sessions/chat-ref.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import type { MemoryAudience, MemoryCallerContext } from "./memory-provider-types.js";
 
 const MAX_LINEAGE_HOPS = 64;
 const SESSION_ID_PATTERN = /^[a-f0-9-]{36}$/;
 
-type GenerationLease = Awaited<ReturnType<typeof prepareSessionGenerationFacts>>;
+type GenerationLease = TranscriptLease;
 
-// One record per minted audience. A delegated record owns its child-session
-// lease and borrows its parent's record, so either side going stale rejects it.
 type AudienceRecord = {
   parent?: AudienceRecord;
   leases: GenerationLease[];
@@ -23,21 +27,10 @@ type AudienceRecord = {
   holders: number;
 };
 
-/** A host-minted audience plus the owner-held release for its session leases. */
 export type MemoryAudienceGrant = { audience: MemoryAudience; release: () => void };
 
-/**
- * Why no audience was granted, classified by its repair:
- * - `stale-lineage`: the session's recorded lineage no longer matches its ancestors or
- *   predates lineage receipts; only respawning or recreating the session restores access.
- * - `unverified`: storage could not verify the lineage now; a later turn resolves again.
- * - `ineligible`: the lineage carries no audience by design, for example a host-run,
- *   rowless-parent, or chat-less root session, or cross-agent lineage that is not
- *   owner-private.
- */
 type MemoryAudienceDenialKind = "stale-lineage" | "unverified" | "ineligible";
 
-/** Resolution outcome; a denial names why no memory audience was granted. */
 export type MemoryAudienceResolution =
   | ({ status: "granted" } & MemoryAudienceGrant)
   | { status: "denied"; kind: MemoryAudienceDenialKind; reason: string };
@@ -51,8 +44,6 @@ function releaseRecordLeases(record: AudienceRecord): void {
   }
 }
 
-// Owners release leases deterministically; collection is only the backstop
-// for an owner that threw before its release ran.
 const collectedAudienceRecords = new FinalizationRegistry<AudienceRecord>((record) => {
   for (let current: AudienceRecord | undefined = record; current; current = current.parent) {
     current.holders -= 1;
@@ -77,13 +68,12 @@ function resolveGenerationStorePath(agentId: string, sessionKey: string, storePa
     : storePath;
 }
 
-// Canonical session reads run on the read-only worker, never the Gateway main thread.
 async function readEntryInWorker(params: {
   agentId: string;
   sessionKey: string;
   storePath: string;
   assertCallerCurrent: () => void;
-}): Promise<SessionEntry | undefined> {
+}): Promise<InternalSessionEntry | undefined> {
   const read = await withSessionEntryReadOnlyInWorker(
     { agentId: params.agentId, sessionKey: params.sessionKey, storePath: params.storePath },
     params.assertCallerCurrent,
@@ -95,23 +85,25 @@ async function readEntryInWorker(params: {
   return read.value;
 }
 
-// The session owner's generation lease keeps later currency checks synchronous
-// and read-free: committed row publications advance or revoke its facts.
 async function leaseSessionGeneration(params: {
   agentId: string;
   sessionKey: string;
   storePath: string;
-  /** Undefined leases the row's absence: any later row for the key revokes it. */
   entry: Pick<SessionEntry, "sessionId" | "lifecycleRevision"> | undefined;
 }): Promise<GenerationLease | undefined> {
   try {
-    return await prepareSessionGenerationFacts({
-      agentId: params.agentId,
-      sessionKey: params.sessionKey,
-      storePath: resolveGenerationStorePath(params.agentId, params.sessionKey, params.storePath),
-      sessionId: params.entry?.sessionId ?? null,
-      lifecycleRevision: params.entry?.lifecycleRevision ?? null,
-    });
+    return await acquireTranscriptLease(
+      chatRef({
+        agentId: params.agentId,
+        sessionKey: params.sessionKey,
+        storePath: resolveGenerationStorePath(params.agentId, params.sessionKey, params.storePath),
+      }),
+      {
+        sessionId: params.entry?.sessionId ?? null,
+        lifecycleRevision: params.entry?.lifecycleRevision,
+      },
+      { exact: "lifecycle" },
+    );
   } catch (error) {
     if (isSessionDeliveryGenerationRevokedError(error)) {
       return undefined;
@@ -132,8 +124,6 @@ function assertRecordCurrent(record: AudienceRecord): void {
       try {
         lease.assertCurrent();
       } catch (error) {
-        // A changed incarnation is permanent for this grant even if a later
-        // write rotates back; a pending publication only fails this check.
         if (isSessionDeliveryGenerationRevokedError(error)) {
           current.state = "stale";
           releaseRecordLeases(current);
@@ -171,52 +161,31 @@ function mintMemoryAudience(
   };
 }
 
-/**
- * A scheduled run's exact parent incarnation and the owner bit its execution
- * context resolved for this occurrence. Scheduled run rows record no spawn
- * receipt, so this plays that role for the run's first lineage hop.
- */
-export type ScheduledMemoryParent = Readonly<{
-  sessionKey: string;
-  sessionId: string;
-  /** Absent when the link recorded only the session id, which is all it can prove. */
-  lifecycleRevision?: string;
-  senderIsOwner: boolean;
-}>;
+export type ScheduledMemoryParent = Readonly<SessionScheduledMemoryParent>;
 
 type MemoryAudienceResolutionParams = {
   agentId: string;
   sessionKey: string;
   sessionId: string | undefined;
   senderIsOwner: boolean | undefined;
-  /** Store that admitted the turn; lineage hops for the same agent share it. */
   storePath: string;
-  /** Session store of another configured agent; without it, cross-agent lineage is denied. */
   resolveAgentStorePath?: (agentId: string) => string;
   scheduledParent?: ScheduledMemoryParent;
   assertCallerCurrent?: () => void;
 };
 
-/**
- * Resolve from the current entry already admitted by the host turn owner.
- * Parent rows are read on the read-only worker; every hop holds a session
- * generation lease that is rechecked after the final await, before minting.
- */
 export async function resolveMemoryAudienceFromEntry(
   params: MemoryAudienceResolutionParams,
-  admittedEntry: SessionEntry,
+  admittedEntry: InternalSessionEntry,
 ): Promise<MemoryAudienceResolution> {
-  let { sessionKey, sessionId, senderIsOwner } = params;
-  const { agentId } = params;
+  let { sessionKey, senderIsOwner } = params;
+  const { agentId, sessionId } = params;
   let hopAgentId = agentId;
   let crossedAgents = false;
   const assertCallerCurrent = params.assertCallerCurrent ?? (() => {});
   const seen = new Set<string>();
   const record: AudienceRecord = { leases: [], state: "current", holders: 0 };
-  let requiredLifecycleRevision: string | undefined;
-  let sessionIdOnly = false;
-  // A scheduled occurrence's requester check caps owner status for the whole
-  // lineage: no spawn receipt on any hop can restore what this run lost.
+  let childCreatedAt: number | undefined;
   const scheduledOwnerCap = params.scheduledParent?.senderIsOwner;
   const deny = (kind: MemoryAudienceDenialKind, reason: string): MemoryAudienceResolution => {
     releaseRecordLeases(record);
@@ -225,9 +194,6 @@ export async function resolveMemoryAudienceFromEntry(
 
   try {
     for (let depth = 0; depth < MAX_LINEAGE_HOPS; depth += 1) {
-      // Every hop must name its agent and exact durable session incarnation.
-      // Session-key shape alone never grants authority; the receipt walk below
-      // decides whether a hop may leave the turn's agent.
       if (
         !isAgentSessionKey(sessionKey, hopAgentId) ||
         !isSessionId(sessionId) ||
@@ -238,8 +204,6 @@ export async function resolveMemoryAudienceFromEntry(
       seen.add(sessionKey);
       const storePath =
         hopAgentId === agentId ? params.storePath : params.resolveAgentStorePath!(hopAgentId);
-      // A turn admission already owns its current row. Reuse that prepared fact
-      // at depth zero; only delegated parent hops need another canonical read.
       const entry =
         depth === 0
           ? admittedEntry
@@ -251,21 +215,17 @@ export async function resolveMemoryAudienceFromEntry(
             });
       if (
         !entry ||
-        entry.sessionId !== sessionId ||
-        (depth > 0 && !sessionIdOnly && entry.lifecycleRevision !== requiredLifecycleRevision)
+        (depth === 0 && entry.sessionId !== sessionId) ||
+        Math.max(entry.createdAt ?? 0, entry.owner?.assignedAt ?? 0) > (childCreatedAt ?? Infinity)
       ) {
-        // The admitted row moving under this turn is transient. An ancestor reset or
-        // removal after the spawn is permanent: the receipt names a lost incarnation.
         if (depth === 0) {
           return deny("unverified", `session ${sessionKey} no longer matches its admitted turn`);
         }
         return deny(
           "stale-lineage",
-          `session ${params.sessionKey} has stale lineage: ancestor ${sessionKey} was reset or removed after its child was spawned. Respawn or recreate it from a current session to restore memory access; resetting it keeps the stale lineage.`,
+          `session ${params.sessionKey} has stale lineage: ancestor ${sessionKey} was removed, recreated or reassigned to another owner after its child was spawned. Respawn it from a current session to restore memory access.`,
         );
       }
-      // The lease re-verifies this exact incarnation against current storage,
-      // so a change between the read above and here denies the grant.
       const lease = await leaseSessionGeneration({
         agentId: hopAgentId,
         sessionKey,
@@ -279,54 +239,36 @@ export async function resolveMemoryAudienceFromEntry(
         );
       }
       record.leases.push(lease);
-      sessionIdOnly = false;
+      childCreatedAt = entry.createdAt;
 
       const parent = depth === 0 ? params.scheduledParent : undefined;
       if (parent?.sessionKey === sessionKey) {
-        // An in-session run executes on its parent's own row: that row must still be
-        // the linked incarnation, and this occurrence's owner bit replaces the sender's.
-        if (
-          entry.sessionId !== parent.sessionId ||
-          (parent.lifecycleRevision !== undefined &&
-            entry.lifecycleRevision !== parent.lifecycleRevision)
-        ) {
-          return deny(
-            "stale-lineage",
-            `scheduled run session ${sessionKey} was reset or replaced after its automation was linked to it`,
-          );
-        }
         senderIsOwner = parent.senderIsOwner;
       } else if (parent && entry.spawnedBy === undefined) {
         sessionKey = parent.sessionKey;
-        sessionId = parent.sessionId;
-        requiredLifecycleRevision = parent.lifecycleRevision;
-        sessionIdOnly = parent.lifecycleRevision === undefined;
         senderIsOwner = parent.senderIsOwner;
         continue;
       }
+      const receipt =
+        depth > 0 && entry.spawnedBy === undefined ? entry.scheduledMemoryParent : undefined;
+      if (receipt?.senderIsOwner && senderIsOwner === true) {
+        sessionKey = receipt.sessionKey;
+        continue;
+      }
       if (entry.spawnedBy !== undefined) {
-        // A child inherits only the owner bit and exact parent incarnation stamped
-        // by the spawn owner. Its launch turn and copied chat metadata are not grants.
-        // Every receipt carries the owner bit; a parent row without a lifecycle
-        // revision (such as a channel-created row) is recorded by its absence.
         if (typeof entry.spawnedBySenderIsOwner !== "boolean") {
           return deny(
             "stale-lineage",
             `spawned session ${sessionKey} predates memory lineage receipts (spawnedBySenderIsOwner), so it has no inherited memory audience. Respawn it from its parent session to restore memory access.`,
           );
         }
-        // Voice consult children record no navigation parent; a recorded one must agree.
         if (
           !entry.spawnedBy ||
           (entry.parentSessionKey !== undefined && entry.parentSessionKey !== entry.spawnedBy) ||
-          !isSessionId(entry.spawnedBySessionId) ||
-          entry.parentSessionLifecycleRevision === ""
+          !isSessionId(entry.spawnedBySessionId)
         ) {
           return deny("ineligible", `spawned session ${sessionKey} has malformed lineage receipts`);
         }
-        // A spawn from another agent carries only the owner's private audience,
-        // so the crossing itself must be owner-attributed. Conversation
-        // partitions are keyed to one agent's session and never cross.
         const parentAgentId = parseAgentSessionKey(entry.spawnedBy)?.agentId;
         if (parentAgentId && parentAgentId !== hopAgentId) {
           if (!params.resolveAgentStorePath || !entry.spawnedBySenderIsOwner) {
@@ -339,17 +281,12 @@ export async function resolveMemoryAudienceFromEntry(
           hopAgentId = parentAgentId;
         }
         sessionKey = entry.spawnedBy;
-        sessionId = entry.spawnedBySessionId;
-        requiredLifecycleRevision = entry.parentSessionLifecycleRevision;
         senderIsOwner = entry.spawnedBySenderIsOwner;
         continue;
       }
 
-      // Revalidate every captured hop after the final await, before minting.
       assertCallerCurrent();
       assertRecordCurrent(record);
-      // Only the durable root chat type selects the partition. Thread-shaped
-      // keys intentionally receive no special interpretation here.
       if (entry.chatType === "direct" && senderIsOwner === true && scheduledOwnerCap !== false) {
         return {
           status: "granted",
@@ -370,7 +307,7 @@ export async function resolveMemoryAudienceFromEntry(
         return {
           status: "granted",
           ...mintMemoryAudience(
-            { kind: "conversation", agentId, sessionKey, sessionId },
+            { kind: "conversation", agentId, sessionKey, sessionId: entry.sessionId },
             params.sessionKey,
             record,
           ),
@@ -381,8 +318,6 @@ export async function resolveMemoryAudienceFromEntry(
     return deny("ineligible", `session lineage exceeds ${MAX_LINEAGE_HOPS} hops`);
   } catch (error) {
     releaseRecordLeases(record);
-    // A caller that is no longer current propagates; unavailable session
-    // storage denies memory access instead of failing the whole turn.
     assertCallerCurrent();
     return deny(
       "unverified",
@@ -391,12 +326,10 @@ export async function resolveMemoryAudienceFromEntry(
   }
 }
 
-/** Return whether a memory audience was minted by this host process. */
 export function isHostMemoryAudience(value: unknown): value is MemoryAudience {
   return typeof value === "object" && value !== null && audienceRecords.has(value);
 }
 
-/** Reject an audience presented outside its host-bound invocation session. */
 export function assertMemoryAudienceSession(
   audience: MemoryAudience,
   sessionKey: string | undefined,
@@ -409,11 +342,6 @@ export function assertMemoryAudienceSession(
   }
 }
 
-/**
- * Bind a child audience to the child session's current incarnation and to the
- * parent's lineage, so a child reset or reassignment rejects it before provider I/O.
- * A detached child has no row; its grant binds that absence instead.
- */
 export async function delegateMemoryAudience(
   audience: MemoryAudience,
   child: {
@@ -436,8 +364,6 @@ export async function delegateMemoryAudience(
     storePath: child.storePath,
     assertCallerCurrent,
   });
-  // Host-run children (for example recall sessions) use non-UUID session ids;
-  // the lease below binds whatever exact incarnation the row holds.
   if (
     entry
       ? typeof entry.sessionId !== "string" || entry.sessionId.length === 0
@@ -458,7 +384,6 @@ export async function delegateMemoryAudience(
   }
   const record: AudienceRecord = { parent, leases: [lease], state: "current", holders: 0 };
   try {
-    // The parent can go stale while the child row is read; recheck both after the awaits.
     assertCallerCurrent();
     assertRecordCurrent(record);
   } catch (error) {
@@ -468,7 +393,6 @@ export async function delegateMemoryAudience(
   return mintMemoryAudience({ ...audience }, child.sessionKey, record);
 }
 
-/** Join admitted session publications without weakening the synchronous final guard. */
 export function prepareMemoryAudienceRead(audience: MemoryAudience): Promise<void> | undefined {
   const record = audienceRecords.get(audience);
   if (!record) {
@@ -476,7 +400,6 @@ export function prepareMemoryAudienceRead(audience: MemoryAudience): Promise<voi
   }
   const pending: Promise<void>[] = [];
   try {
-    // Delegated grants depend on every captured parent, not just the current session.
     for (let current: AudienceRecord | undefined = record; current; current = current.parent) {
       if (current.state !== "current") {
         assertRecordCurrent(current);
@@ -489,20 +412,16 @@ export function prepareMemoryAudienceRead(audience: MemoryAudience): Promise<voi
       }
     }
   } catch (error) {
-    // A later ancestor can reject after earlier leases started waiting on publication.
-    // Observe those promises without hiding the synchronous authority failure.
     void Promise.all(pending).catch(() => {});
     throw error;
   }
   if (pending.length > 0) {
-    // A successor may have been admitted while the exact publication promises settled.
     return Promise.all(pending).then(() => prepareMemoryAudienceRead(audience));
   }
   assertRecordCurrent(record);
   return undefined;
 }
 
-/** Prepare only the host-owned audience; callers still recheck their full authority after await. */
 export function prepareMemoryCallerRead(context: MemoryCallerContext): Promise<void> | undefined {
   context.signal?.throwIfAborted();
   const { authority } = context;
@@ -513,7 +432,6 @@ export function prepareMemoryCallerRead(context: MemoryCallerContext): Promise<v
   return undefined;
 }
 
-/** Reject a retained audience after any captured session incarnation changes. */
 export function assertMemoryAudienceCurrent(audience: MemoryAudience): void {
   const record = audienceRecords.get(audience);
   if (!record) {
@@ -522,11 +440,6 @@ export function assertMemoryAudienceCurrent(audience: MemoryAudience): void {
   assertRecordCurrent(record);
 }
 
-/**
- * Check a memory caller's whole authority: its own currency, its audience's
- * session binding and currency, and its abort signal. Final guards before
- * provider I/O or prompt publication use this, never the caller's check alone.
- */
 export function assertMemoryCallerCurrent(context: MemoryCallerContext): void {
   context.assertCurrent();
   const { authority } = context;

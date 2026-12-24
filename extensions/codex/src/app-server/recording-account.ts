@@ -1,0 +1,65 @@
+import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+import { resolveCodexChatgptLoginIdentity } from "./auth-handoff.js";
+import type { CodexAppServerPreparedAuth } from "./auth-types.js";
+import { readCodexAppServerAuthHandoff } from "./client-runtime.js";
+import type { CodexAppServerClient } from "./client.js";
+import type { CodexGetAccountResponse } from "./protocol.js";
+
+export function codexRecordingRefusal(message: string) {
+  return new AgentHarnessPreflightError(message, { userMessage: message });
+}
+
+function recordingAccountChanged() {
+  return codexRecordingRefusal(
+    "The recording destination changed or could not be verified. Check your Codex account and send the recording again.",
+  );
+}
+
+export function assertCodexRecordingLogin(client: CodexAppServerClient, expected: string) {
+  const login = readCodexAppServerAuthHandoff(client);
+  if (
+    !login?.chatgptUserId ||
+    sha256Hex(JSON.stringify([login.chatgptUserId, login.chatgptAccountId])) !== expected
+  ) {
+    throw recordingAccountChanged();
+  }
+}
+
+export async function verifyCodexRecordingAccount(params: {
+  client: CodexAppServerClient;
+  preparedAuth?: CodexAppServerPreparedAuth;
+  readAccount: () => Promise<CodexGetAccountResponse | undefined>;
+}) {
+  const { client, preparedAuth, readAccount } = params;
+  const login = preparedAuth?.kind === "profile" ? preparedAuth.snapshot?.loginParams : undefined;
+  const expected = !preparedAuth
+    ? readCodexAppServerAuthHandoff(client)
+    : login?.type === "chatgptAuthTokens"
+      ? resolveCodexChatgptLoginIdentity(login)
+      : undefined;
+  if (!expected?.chatgptUserId || !expected.chatgptAccountId) {
+    throw codexRecordingRefusal(
+      "The recording destination cannot be verified on this shared Codex server. Use a local Codex process or select a verifiable ChatGPT account.",
+    );
+  }
+  let revision = client.getModelCatalogRevision();
+  let account = await readAccount();
+  if (revision !== client.getModelCatalogRevision()) {
+    revision = client.getModelCatalogRevision();
+    account = await readAccount();
+  }
+  const assertCurrent = () => {
+    if (
+      !account?.requiresOpenaiAuth ||
+      account.account?.type !== "chatgpt" ||
+      account.userId !== expected.chatgptUserId ||
+      account.workspaceRouting?.chatgptAccountId !== expected.chatgptAccountId ||
+      client.getModelCatalogRevision() !== revision
+    ) {
+      throw recordingAccountChanged();
+    }
+  };
+  assertCurrent();
+  return { account, assertCurrent };
+}

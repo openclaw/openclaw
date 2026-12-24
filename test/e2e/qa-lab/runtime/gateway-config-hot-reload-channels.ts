@@ -51,7 +51,6 @@ export async function proveHotReloadChannels({
       const mock = provider;
       const active = await owner.start({
         repoRoot,
-        initializeCurrentRuntimeState: true,
         useRepoCli: true,
         command: {
           executablePath: process.execPath,
@@ -214,15 +213,26 @@ export async function proveHotReloadChannels({
             senderId: "qa-operator",
             text: `Reply exactly \`${marker}\``,
           });
-          const cursor = state.getSnapshot().cursor;
+          const event = state
+            .getSnapshot()
+            .events.find(
+              (candidate) =>
+                candidate.kind === "inbound-message" &&
+                candidate.accountId === inbound.accountId &&
+                candidate.message.id === inbound.id &&
+                candidate.message.conversation.kind === inbound.conversation.kind &&
+                candidate.message.conversation.id === inbound.conversation.id,
+            );
+          assert(event);
           const reply = await transport.waitForOutbound({
             conversation: inbound.conversation,
             textIncludes: marker,
             timeoutMs: 40_000,
           });
           assert.equal(reply.isError, undefined);
-          await waitForHotReloadFact("channel turn acknowledged", () =>
-            state.getAcknowledgedPollCursor("default") >= cursor ? true : undefined,
+          await waitForHotReloadFact(
+            "channel turn completed",
+            () => state.hasCompletedInboundEvent(inbound.accountId, event.cursor) || undefined,
           );
           const requests = (await providerRequests()).filter(
             (request) => request.cursor > requestCursor && request.prompt.includes(marker),
@@ -273,8 +283,6 @@ export async function proveHotReloadChannels({
             },
             40_000,
           );
-          // Reply normalization removes plain HEARTBEAT_OK before the heartbeat owner,
-          // which receives an empty successful result and still applies showOk.
           assert.equal(event.status, "ok-empty", JSON.stringify(event));
           assert.equal(event.channel, CHANNEL);
           assert.equal(event.silent, !showOk);

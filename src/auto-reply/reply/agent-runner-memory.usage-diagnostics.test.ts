@@ -1,7 +1,10 @@
 import path from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import type { InternalSessionEntry as SessionEntry } from "../../config/sessions.js";
+import {
+  SESSION_TOTAL_TOKENS_VERSION,
+  type InternalSessionEntry as SessionEntry,
+} from "../../config/sessions.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import {
   onTrustedInternalDiagnosticEvent,
@@ -33,21 +36,12 @@ it.each([false, true])("settles usage independently of a returned error: %s", as
   memoryState.registerMemoryCapability("memory-core", {
     flushPlanResolver: memoryFixture.createMemoryFlushPlan,
   });
+  const observeMeteredPhase = vi.fn();
   runEntry.mockReset().mockImplementation(
     memoryFixture.createMemoryRunEntryMockImplementation({
-      runWithModelFallback: async ({ provider = "openai", model = "usage-fixture", run }) => ({
-        result: await run(provider, model, {
-          modelRoutingProvenance: {
-            requestedProvider: provider,
-            requestedModel: model,
-            stage: "initial",
-          },
-        }),
-        provider,
-        model,
-        attempts: [],
-      }),
+      runWithModelFallback: memoryFixture.runSelectedMemoryModel,
       ensureSelectedAgentHarnessPlugin: vi.fn().mockResolvedValue(undefined),
+      observeMeteredPhase,
     }),
   );
   runAgent.mockReset();
@@ -64,7 +58,7 @@ it.each([false, true])("settles usage independently of a returned error: %s", as
     updatedAt: 10,
     totalTokens: 80_000,
     totalTokensFresh: true,
-    totalTokensVersion: 1,
+    totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
     compactionCount: 1,
   };
   const followupRun = fixture.createTestFollowupRun({ workspaceDir: rootDir, agentDir: rootDir });
@@ -73,21 +67,24 @@ it.each([false, true])("settles usage independently of a returned error: %s", as
   const diagnosticUsage = { input: 100, output: 40, cacheRead: 20, cacheWrite: 10 };
   const lastCallUsage = { input: 10, output: 5 };
   const model = { provider: "openai", model: "usage-fixture" };
-  runAgent.mockImplementationOnce(async (params: memoryFixture.EmbeddedAgentParams) => ({
-    payloads: isError ? [{ text: "synthetic memory write failed", isError: true }] : [],
-    meta: {
-      durationMs: 123,
-      agentMeta: {
-        sessionId: params.sessionId,
-        ...model,
-        usage: lastCallUsage,
-        diagnosticUsage: { ...diagnosticUsage, cost: { total: 0.125 } },
-        lastCallUsage,
-        promptTokens: 10,
-        contextTokens: 100_000,
+  runAgent.mockImplementationOnce(async (params: memoryFixture.EmbeddedAgentParams) => {
+    params.onExecutionPhase?.({ phase: "assistant_output_started" });
+    return {
+      payloads: isError ? [{ text: "synthetic memory write failed", isError: true }] : [],
+      meta: {
+        durationMs: 123,
+        agentMeta: {
+          sessionId: params.sessionId,
+          ...model,
+          usage: lastCallUsage,
+          diagnosticUsage: { ...diagnosticUsage, cost: { total: 0.125 } },
+          lastCallUsage,
+          promptTokens: 10,
+          contextTokens: 100_000,
+        },
       },
-    },
-  }));
+    };
+  });
   const defaultModel = "usage-fixture";
   const result = await runMemoryFlushIfNeeded({
     cfg: fixture.withTestModelContextTokens({
@@ -107,6 +104,7 @@ it.each([false, true])("settles usage independently of a returned error: %s", as
     sessionKey: "main",
     storePath,
   });
+  expect(observeMeteredPhase).toHaveBeenCalledExactlyOnceWith("assistant_output_started");
   expect(result.outcome).toBe(isError ? "failed" : "completed");
   expect(events).toMatchObject([
     {

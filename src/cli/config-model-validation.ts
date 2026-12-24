@@ -78,7 +78,6 @@ function collectTextModelConfigRefs(params: {
   const refs: TouchedModelRef[] = [];
   if (typeof primary === "string") {
     const value = primary.trim();
-    // Runtime preserves auth-profile suffixes for primaries, never fallback candidates.
     const authProfileId = splitTrailingAuthProfile(value).profile;
     refs.push({
       path: stringModel ? params.path : `${params.path}.primary`,
@@ -170,11 +169,11 @@ function collectTouchedTextModelRefs(params: {
     defaultPrimaryTouched &&
     (!previousRefs ||
       previousDefaultAgentId === undefined ||
-      resolveDefaultModelForAgent({ cfg: params.config }).provider !==
+      resolveDefaultModelForAgent({ cfg: params.config })?.provider !==
         resolveDefaultModelForAgent({
           cfg: params.previousConfig!,
           agentId: previousDefaultAgentId,
-        }).provider);
+        })?.provider);
   const touchedRefs = refs.filter((ref) => {
     if (ref.fallback && defaultPrimaryProviderChanged) {
       const previousRef = previousRefsByIdentity?.get(modelRefComparisonKey(ref));
@@ -248,11 +247,9 @@ function resolveFallbackRef(
   manifestPlugins?: ModelManifestNormalizationContext["manifestPlugins"],
   agentId?: string,
 ) {
-  const defaultProvider = resolveDefaultModelForAgent({
-    cfg: config,
-    agentId,
-    manifestPlugins,
-  }).provider;
+  const defaultProvider =
+    resolveDefaultModelForAgent({ cfg: config, agentId, manifestPlugins })?.provider ??
+    DEFAULT_PROVIDER;
   return resolveModelRefFromString({
     cfg: config,
     agentId,
@@ -293,11 +290,10 @@ function resolveCanonicalModelRef(
     cfg: validationConfig,
     agentId,
     defaultProvider: DEFAULT_PROVIDER,
-    defaultModel: "",
     allowPluginNormalization: true,
     manifestPlugins,
   });
-  return resolved.model ? resolved : undefined;
+  return resolved?.model ? resolved : undefined;
 }
 
 function scopedModelRefComparisonKey(config: OpenClawConfig, ref: TouchedModelRef): string {
@@ -346,7 +342,11 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
   const loadModelModules = () =>
     Promise.all([
       import("../agents/embedded-agent-runner/model.js"),
+      import("../agents/native-owned-model.js"),
       import("../agents/prepared-model-runtime.js"),
+      import("../agents/harness/availability.js"),
+      import("../agents/harness/support.js"),
+      import("../plugins/runtime/gateway-request-scope.js"),
     ]);
   let modelModules: ReturnType<typeof loadModelModules> | undefined;
 
@@ -355,18 +355,26 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
     if (!resolvedRef) {
       return `Unknown model: ${ref.value}`;
     }
-    // CLI backends validate their own ids and do not require a roster-owned catalog.
-    if (modelSelection.isCliProvider(resolvedRef.provider, config)) {
+    if (
+      modelSelection.isCliProvider(resolvedRef.provider, config) ||
+      modelSelection.isAgentHarnessProvider(resolvedRef.provider, config)
+    ) {
       return undefined;
     }
     const targetAgentId =
       ref.agentId ?? tryResolveLegacyCompatibilityAgentId(config) ?? resolveDefaultAgentId(config);
     const agentDir = resolveAgentDir(config, targetAgentId);
     const workspaceDir = resolveAgentWorkspaceDir(config, targetAgentId);
-    const [modelRuntime, preparedRuntime] = await (modelModules ??= loadModelModules());
+    const [
+      modelRuntime,
+      nativeModel,
+      preparedRuntime,
+      harnessAvailability,
+      harnessSupport,
+      registryScope,
+    ] = await (modelModules ??= loadModelModules());
     await loadPinnedRuntimeConfigAsync(async () => ({ config }));
 
-    // Exact pins need provider hooks in their generation; a catalog-only snapshot cannot load them.
     await using lease = await preparedRuntime.acquireReadOnlyPreparedModelRuntime(
       {
         agentId: targetAgentId,
@@ -390,16 +398,42 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
       return `Unknown model: ${ref.value}`;
     }
     const { provider, model } = resolvedRef;
+    const policyScope = { provider, modelId: model, config, agentId: targetAgentId };
+    const registry = lease.pluginGeneration.pluginRegistry;
+    const runtimeId = registry
+      ? lease.run(() =>
+          registryScope.withPluginRuntimeRegistryScope(registry, () => {
+            const { policy, support } =
+              harnessAvailability.resolveAgentHarnessAvailabilityDecision(policyScope);
+            if (policy.runtime === "auto") {
+              return harnessSupport.resolveAutoAgentHarnessId(policyScope);
+            }
+            return support?.supported ? policy.runtime : undefined;
+          }),
+        )
+      : undefined;
+    if (
+      nativeModel.resolveNativeOwnedRuntimeModel({
+        catalog: lease.snapshot.modelCatalog,
+        provider,
+        modelId: model,
+        runtimeId,
+      })
+    ) {
+      return undefined;
+    }
     const stores = lease.snapshot.createStores();
-    const resolution = await modelRuntime.resolveModelAsync(provider, model, agentDir, config, {
-      ...stores,
-      modelIdSource: "selected",
-      agentId: targetAgentId,
-      allowBundledStaticCatalogFallback: true,
-      ...(ref.authProfileId ? { authProfileId: ref.authProfileId } : {}),
-      preparedModelRuntime: lease.snapshot,
-      workspaceDir,
-    });
+    const resolution = await lease.run(() =>
+      modelRuntime.resolveModelAsync(provider, model, agentDir, config, {
+        ...stores,
+        modelIdSource: "selected",
+        agentId: targetAgentId,
+        allowBundledStaticCatalogFallback: true,
+        ...(ref.authProfileId ? { authProfileId: ref.authProfileId } : {}),
+        preparedModelRuntime: lease.snapshot,
+        workspaceDir,
+      }),
+    );
     return resolution.model
       ? undefined
       : (resolution.error ?? `Unknown model: ${provider}/${model}`);
@@ -407,14 +441,11 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
 }
 
 function materializeValidationRoster(config: OpenClawConfig): OpenClawConfig {
-  // Authored mutations need the absent-roster compatibility shape, but explicit
-  // empty or malformed rosters must remain visible to schema repair.
   return hasAgentRosterProperty(config)
     ? config
     : (applyImplicitAgentRosterDefaults(config) as OpenClawConfig);
 }
 
-/** Checks authored mutations before admission, preserving legacy roster alias paths. */
 export async function checkTouchedTextModelRefs(params: {
   config: OpenClawConfigWithLegacyRoster;
   previousConfig?: OpenClawConfigWithLegacyRoster;
@@ -531,8 +562,6 @@ export async function checkTouchedTextModelRefs(params: {
     ]),
   );
   if (modelDependenciesTouched && validationPreviousRosterConfig) {
-    // Compare effective owners independently: an agent can override an alias
-    // even when it inherits the unchanged default reference text.
     const previousRefsByOwner = new Map(
       expandInheritedDefaultRefs(
         validationPreviousRosterConfig,
@@ -544,7 +573,6 @@ export async function checkTouchedTextModelRefs(params: {
       collectTextModelRefs(validationRosterConfig),
     )) {
       const key = scopedModelRefComparisonKey(validationRosterConfig, ref);
-      // Explicitly authored changes already carry their original error/redaction policy.
       if (refsByOwner.has(key)) {
         continue;
       }
@@ -566,8 +594,6 @@ export async function checkTouchedTextModelRefs(params: {
   if (refs.length === 0) {
     return { refsChecked: 0, refsTotal: 0, errors: [] };
   }
-  // A bare fallback cannot be accepted while its inherited provider is env-unresolved;
-  // leave it unchecked until runtime can determine that provider.
   const refsToValidate = refs.filter((ref) => {
     if (!ref.fallback || ref.value.includes("/")) {
       return true;

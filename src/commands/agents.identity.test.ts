@@ -6,6 +6,7 @@ import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { defaultRuntime } from "../runtime.js";
 import { makeTempWorkspace } from "../test-helpers/workspace.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { createTestConfigSnapshot, createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const TEST_MAX_IDENTITY_FILE_BYTES = 4 * 1024 * 1024;
@@ -219,16 +220,75 @@ describe("agents set-identity command", () => {
     await expectIdentityCommandFailure({ agent: "main", ...options, json: true }, message);
   });
 
+  it.skipIf(process.platform === "win32").each(["identityFile", "workspace"] as const)(
+    "preserves the literal %s path beside a trimmed neighbor",
+    async (source) => {
+      const { root, workspace: storedWorkspace } = await createIdentityWorkspace("stored");
+      const neighbor = path.join(root, source === "identityFile" ? "identity.md" : "source");
+      const literal = `${neighbor} `;
+      if (source === "workspace") {
+        await fs.mkdir(neighbor);
+        await fs.mkdir(literal);
+      }
+      const identityPath = source === "identityFile" ? literal : path.join(literal, "IDENTITY.md");
+      const neighborPath =
+        source === "identityFile" ? neighbor : path.join(neighbor, "IDENTITY.md");
+      await fs.writeFile(neighborPath, "- Name: Wrong neighbor\n");
+      await fs.writeFile(identityPath, "- Name: Selected identity\n");
+      setAgents({ entries: { main: { workspace: storedWorkspace } } });
+
+      expect(
+        await jsonIdentity({ agent: "main", [source]: literal, fromIdentity: true }),
+      ).toMatchObject({
+        agentId: "main",
+        identity: { name: "Selected identity" },
+        workspace: source === "identityFile" ? path.dirname(literal) : literal,
+        identityFile: source === "identityFile" ? literal : null,
+        storedWorkspace,
+      });
+      expect(writtenAgent()).toMatchObject({
+        workspace: storedWorkspace,
+        identity: { name: "Selected identity" },
+      });
+      await expect(fs.readFile(neighborPath, "utf8")).resolves.toBe("- Name: Wrong neighbor\n");
+    },
+  );
+
   it.each([
     { agent: "агент✨", name: "Ghost", json: true },
+    { agent: "ops 中文", name: "Ghost", json: true },
     { agent: "main", identityFile: "/missing/IDENTITY.md" },
   ])("rejects unknown agent $agent before reading or writing identity", async (options) => {
     setAgents({ entries: { ops: {} } });
-    await expectIdentityCommandFailure(
-      options,
-      `Agent "${options.agent}" not found. Create it with \`openclaw agents add\`.`,
+    await withEnvAsync(
+      { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined },
+      async () => {
+        await expectIdentityCommandFailure(
+          options,
+          `Agent "${options.agent}" not found. Create it with \`openclaw agents add\`.`,
+        );
+      },
     );
   });
+
+  it.each([
+    ["work", "work", undefined, "openclaw --profile work agents add"],
+    ["bad/id", "work", undefined, "openclaw --profile work agents add"],
+    ["research", "default", undefined, "openclaw --profile default agents add"],
+    ["bad/id", "default", undefined, "openclaw --profile default agents add"],
+    ["work", "dev", undefined, "openclaw --profile dev agents add"],
+    ["work", undefined, "demo", "openclaw --container demo agents add"],
+  ] as const)(
+    "keeps the selected profile or container in the hint for %s (profile=%s, container=%s)",
+    async (agent, profile, container, command) => {
+      await withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container }, () =>
+        expectIdentityCommandFailure(
+          { agent, name: "Work" },
+          `Agent "${agent}" not found. Create it with \`${command}\`.`,
+        ),
+      );
+    },
+  );
 
   it("errors when an explicit identity file exceeds the size cap", async () => {
     const { workspace } = await createIdentityWorkspace();

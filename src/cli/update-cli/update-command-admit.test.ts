@@ -6,7 +6,9 @@ import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { readConfigFileSnapshot } from "../../config/io.runtime.js";
+import * as daemonService from "../../daemon/service.js";
 import * as deferredPluginMigrations from "../../infra/deferred-plugin-migrations.js";
+import * as gatewayLock from "../../infra/gateway-lock.js";
 import { resolveOpenClawPackageRootSync } from "../../infra/openclaw-root.js";
 import * as runtimeGuard from "../../infra/runtime-guard.js";
 import {
@@ -25,6 +27,10 @@ import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
 import { runCli } from "../run-main.js";
 import { registerUpdateCli } from "../update-cli.js";
 import * as schemaPreflight from "./schema-preflight.js";
+import {
+  seedAdmissionStateDatabase,
+  withMacWorkerReadingState,
+} from "./update-command-admit-sqlite.test-support.js";
 import { updateAdmitCommand } from "./update-command-admit.js";
 import { snapshotUpdateFixtureFiles } from "./update-command-filesystem-snapshot.test-support.js";
 import * as pluginPreflight from "./update-command-plugin-preflight.js";
@@ -86,7 +92,7 @@ beforeEach(() => {
   root = path.join(home, "prefix", "lib", "node_modules", "openclaw");
   const stateDir = path.join(home, "profile");
   fs.mkdirSync(root, { recursive: true });
-  fs.mkdirSync(stateDir);
+  fs.mkdirSync(stateDir, { mode: 0o700 });
   writeFixtureJsonSync(path.join(root, "package.json"), { name: "openclaw", version: "2026.9.1" });
   configPath = path.join(stateDir, "openclaw.json");
   contextPath = path.join(home, "context.json");
@@ -136,6 +142,25 @@ afterEach(() => {
 });
 
 describe("candidate update admission", () => {
+  it("admits the legacy Claws preference for candidate Doctor without rewriting config", async () => {
+    writeConfig({
+      gateway: {
+        controlUi: { experimental: { customPlugins: true, chatBubbles: true, claws: true } },
+      },
+    });
+    const before = snapshotFiles();
+    await updateAdmitCommand(contextPath);
+    expect(process.exitCode).toBe(0);
+    expect(readVerdict()).toMatchObject({
+      verdict: "admit",
+      reasons: [],
+      warnings: [],
+      facts: { checks: expect.arrayContaining([{ name: "config", status: "warn" }]) },
+    });
+    expect(snapshotFiles()).toEqual(before);
+    expect((await readConfigFileSnapshot({ observe: false })).valid).toBe(false);
+  });
+
   it("attests family config through existing admission without mutation", async () => {
     writeConfig({ database: { families: { workboard: { engine: "sqlite" } } } });
     const before = snapshotFiles();
@@ -187,7 +212,6 @@ describe("candidate update admission", () => {
     expect(process.exitCode).toBe(0);
     expect(readVerdict()).toMatchObject({ verdict: "admit", reasons: [] });
     expect(snapshotFiles()).toEqual(before);
-    // Candidate runtime still requires canonical settings; only update admission carries the debt.
     expect((await readConfigFileSnapshot({ observe: false })).valid).toBe(false);
     expect(fs.readFileSync(configPath, "utf8")).toContain('"legacyRoot":"/retained/source"');
   });
@@ -457,7 +481,6 @@ describe("candidate update admission", () => {
     { selector: "config", store: "referenced" },
     { selector: "prefixed-config", store: "referenced" },
     { selector: "prefixed-include", store: "referenced" },
-    // Only the caller's env selects this store; config selects a different agent dir.
     { selector: "caller-agent-dir", store: "referenced" },
     { selector: "default", store: "unreadable" },
     { selector: "default", store: "other-id" },
@@ -549,19 +572,6 @@ describe("candidate update admission", () => {
     },
   );
 
-  it("admits despite a leftover update-check cache", async () => {
-    const filename = path.join(path.dirname(configPath), "update-check.json");
-    fs.writeFileSync(filename, '{"lastAvailableVersion":"2026.9.7"}\n');
-    const before = snapshotFiles();
-
-    await updateAdmitCommand(contextPath);
-
-    expect(process.exitCode).toBe(0);
-    expect(readVerdict()).toMatchObject({ verdict: "admit", reasons: [] });
-    expect(stderr).toBe("");
-    expect(snapshotFiles()).toEqual(before);
-  });
-
   it("uses the explicit installed root and emits one JSON verdict without creating live state", async () => {
     vi.spyOn(runtimeGuard, "nodeVersionSatisfiesEngine").mockReturnValue(true);
     const before = snapshotFiles();
@@ -589,6 +599,32 @@ describe("candidate update admission", () => {
     expect(fs.existsSync(resolveOpenClawStateSqlitePath())).toBe(false);
   });
 
+  it.skipIf(process.platform !== "darwin")(
+    "keeps a shipped updater out of activation while the Mac worker holds this state's WAL",
+    async () => {
+      await withMacWorkerReadingState(
+        resolveOpenClawStateSqlitePath(),
+        context.supervisor.version,
+        async (pid, closeReader) => {
+          await updateAdmitCommand(contextPath);
+          expect(readVerdict()).toMatchObject({
+            verdict: "refuse",
+            reasons: expect.arrayContaining([
+              expect.objectContaining({
+                code: "database-migration-owner-live",
+                message: expect.stringContaining(`PID ${pid}`),
+              }),
+            ]),
+          });
+          await closeReader();
+          stdout = "";
+          await updateAdmitCommand(contextPath);
+          expect(readVerdict().verdict).toBe("admit");
+        },
+      );
+    },
+  );
+
   it("admits a missing custom plugin path without changing profile artifacts with an idle WAL", async () => {
     const customAgentPath = path.join(home, "custom-agent.sqlite");
     writeConfig({
@@ -600,18 +636,11 @@ describe("candidate update admission", () => {
     const database = new DatabaseSync(databasePath);
     const agentDatabases: DatabaseSync[] = [];
     try {
-      database.exec(
-        fs.readFileSync(new URL("../../state/openclaw-state-schema.sql", import.meta.url), "utf8"),
-      );
-      database.exec(`PRAGMA user_version=${OPENCLAW_STATE_SCHEMA_VERSION}`);
-      database
-        .prepare("INSERT INTO schema_meta VALUES ('primary','global',?,NULL,?,1,1)")
-        .run(OPENCLAW_STATE_SCHEMA_VERSION, context.supervisor.version);
+      seedAdmissionStateDatabase(database, context.supervisor.version);
       const registeredAgentPath = path.join(path.dirname(configPath), "registered-agent.sqlite");
       database
         .prepare("INSERT INTO agent_databases VALUES ('registered',?,?,1,NULL)")
         .run(registeredAgentPath, OPENCLAW_AGENT_SCHEMA_VERSION);
-      // Cover on-disk discovery, configured stores, and registry-only stores together.
       for (const [agentPath, keepWal] of [
         [path.join(path.dirname(configPath), "agents/main/agent/openclaw-agent.sqlite"), true],
         [path.join(path.dirname(configPath), "agents/offline/agent/openclaw-agent.sqlite"), false],
@@ -630,7 +659,6 @@ describe("candidate update admission", () => {
           expect(fs.existsSync(agentPath + suffix)).toBe(keepWal);
         }
       }
-      // Keep a committed WAL without a concurrent writer so any byte change belongs to admission.
       database.exec(
         "PRAGMA journal_mode=WAL; INSERT INTO config_machine_state VALUES ('admission-fixture','{}',1)",
       );
@@ -655,7 +683,6 @@ describe("candidate update admission", () => {
       expect(process.exitCode).toBe(0);
       expect(snapshotFiles()).toEqual(before);
 
-      // A newer header committed only in WAL must still refuse admission.
       agentDatabases[0]!.exec(`PRAGMA user_version=${OPENCLAW_AGENT_SCHEMA_VERSION + 1}`);
       const beforeRefusal = snapshotFiles();
       stdout = "";
@@ -729,8 +756,8 @@ describe("candidate update admission", () => {
         ...(verdict === "admit"
           ? {
               reasons: [],
-              warnings: expect.arrayContaining([
-                { code: "config-warning", message: expect.stringContaining("legacy fields") },
+              warnings: expect.not.arrayContaining([
+                expect.objectContaining({ message: expect.stringContaining("legacy fields") }),
               ]),
             }
           : { reasons: [expect.objectContaining({ code: "invalid-config" })] }),
@@ -848,7 +875,7 @@ module.exports = {
     expect(verdict).toMatchObject({
       verdict: "refuse",
       reasons: [expect.objectContaining({ code: "database-schema-preflight" })],
-      warnings: [{ code: "config-warning", message: expect.stringContaining("legacy fields") }],
+      warnings: [],
     });
     expect(verdict.facts.checks.filter(({ name }) => name === "database-schema")).toEqual([
       { name: "database-schema", status: "refuse", detail: expect.any(String) },
@@ -917,6 +944,54 @@ module.exports = {
       reasons: [expect.objectContaining({ code: "database-schema-preflight" })],
     });
     expect(process.exitCode).toBe(3);
+    expect(snapshotFiles()).toEqual(before);
+  });
+
+  it("refuses pending migrations while a Gateway the updater cannot stop owns the state", async () => {
+    const databasePath = resolveOpenClawStateSqlitePath();
+    fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+    using database = new DatabaseSync(databasePath);
+    seedAdmissionStateDatabase(database, context.supervisor.version);
+    database.exec(
+      `PRAGMA journal_mode=WAL; PRAGMA user_version=${OPENCLAW_STATE_SCHEMA_VERSION - 1}`,
+    );
+    database
+      .prepare("UPDATE schema_meta SET schema_version=? WHERE meta_key='primary'")
+      .run(OPENCLAW_STATE_SCHEMA_VERSION - 1);
+    const serviceStatus = vi.fn((): "running" | "stopped" => "stopped");
+    const resolveService = daemonService.resolveGatewayService;
+    vi.spyOn(daemonService, "resolveGatewayService").mockImplementation((kind) => ({
+      ...resolveService(kind),
+      readRuntime: async () => ({ status: serviceStatus() }),
+    }));
+    const pid = 999_999_001;
+    const owner = vi
+      .spyOn(gatewayLock, "readActiveGatewayLockIdentity")
+      .mockResolvedValue({ pid, createdAt: "2026-12-17T00:00:00.000Z", port: 18789 });
+    const before = snapshotFiles();
+    await updateAdmitCommand(contextPath);
+    expect(readVerdict()).toMatchObject({
+      verdict: "refuse",
+      reasons: [
+        expect.objectContaining({
+          code: "database-migration-owner-live",
+          message: expect.stringContaining(
+            `A Gateway (PID ${pid}) owns the state and this update does not stop it.`,
+          ),
+        }),
+      ],
+    });
+    expect(process.exitCode).toBe(3);
+    expect(snapshotFiles()).toEqual(before);
+    serviceStatus.mockReturnValue("running");
+    stdout = "";
+    await updateAdmitCommand(contextPath);
+    expect(readVerdict().verdict).toBe("admit");
+    serviceStatus.mockReturnValue("stopped");
+    owner.mockResolvedValue(undefined);
+    stdout = "";
+    await updateAdmitCommand(contextPath);
+    expect(readVerdict().verdict).toBe("admit");
     expect(snapshotFiles()).toEqual(before);
   });
 

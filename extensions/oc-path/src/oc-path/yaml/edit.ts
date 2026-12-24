@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   isMap,
   isScalar,
@@ -7,13 +8,14 @@ import {
   visit,
   type Document,
   type Node,
-  type Scalar,
+  Scalar,
   type ScalarTag,
 } from "yaml";
 import { OcPathEditError } from "../edit-error.js";
 import type { OcPath } from "../oc-path.js";
 import { formatOcPath } from "../oc-path.js";
 import { guardSentinel } from "../sentinel.js";
+import { sourceLineEnding } from "../source.js";
 import type { YamlAst } from "./ast.js";
 import { resolveYamlOcPath } from "./resolve.js";
 
@@ -26,13 +28,11 @@ export function setYamlOcPath(ast: YamlAst, path: OcPath, newValue: unknown): Ya
   }
   guardYamlSentinel(newValue, formatOcPath(path));
 
-  // Keep read/write addressing aligned for positional tokens and YAML key coercion.
   const match = resolveYamlOcPath(ast, path);
   if (match === null || match.kind === "root") {
     throw new OcPathEditError("unresolved");
   }
   const segments = match.path;
-  // Object-valued keys cannot retain their identity when the document is cloned.
   if (segments.some((segment) => segment !== null && typeof segment === "object")) {
     throw new OcPathEditError("unresolved");
   }
@@ -44,9 +44,16 @@ export function setYamlOcPath(ast: YamlAst, path: OcPath, newValue: unknown): Ya
   const previous = cloned.getIn(segments, true);
   if (isScalar(previous)) {
     numericSources.delete(previous);
+    if (
+      newValue === "" &&
+      previous.comment &&
+      (previous.type === Scalar.BLOCK_LITERAL || previous.type === Scalar.BLOCK_FOLDED)
+    ) {
+      previous.type = Scalar.QUOTE_DOUBLE;
+    }
   }
   cloned.setIn(segments, newValue);
-  return { kind: "yaml", raw: cloned.toString(), doc: cloned, lineCounter };
+  return { kind: "yaml", raw: stringifyDoc(cloned, ast.raw), doc: cloned, lineCounter };
 }
 
 export function insertYamlOcPath(
@@ -80,11 +87,15 @@ export function insertYamlOcPath(
       throw new OcPathEditError("unresolved");
     }
     guardSentinel(marker.key, `${formatOcPath(parentPath)}/${formatInsertionMarker(marker)}`);
-    if (cloned.hasIn([...segments, marker.key])) {
+    if (
+      parent.items.some(
+        (pair) => String(isScalar(pair.key) ? pair.key.value : pair.key) === marker.key,
+      )
+    ) {
       throw new OcPathEditError("unresolved");
     }
     cloned.setIn([...segments, marker.key], newValue);
-    return { kind: "yaml", raw: cloned.toString(), doc: cloned, lineCounter };
+    return { kind: "yaml", raw: stringifyDoc(cloned, ast.raw), doc: cloned, lineCounter };
   }
 
   if (isSeq(parent)) {
@@ -97,10 +108,34 @@ export function insertYamlOcPath(
       const idx = Math.min(marker.index, parent.items.length);
       parent.items.splice(idx, 0, cloned.createNode(newValue) as Node);
     }
-    return { kind: "yaml", raw: cloned.toString(), doc: cloned, lineCounter };
+    return { kind: "yaml", raw: stringifyDoc(cloned, ast.raw), doc: cloned, lineCounter };
   }
 
   throw new OcPathEditError("unresolved");
+}
+
+function hasSameDocumentValue(a: string, b: string): boolean {
+  try {
+    const left = parseDocument(a, { prettyErrors: false });
+    const right = parseDocument(b, { prettyErrors: false });
+    if (left.errors.length > 0 || right.errors.length > 0) {
+      return false;
+    }
+    return isDeepStrictEqual(left.toJS(), right.toJS());
+  } catch {
+    return false;
+  }
+}
+
+function stringifyDoc(doc: Document.Parsed, raw: string): string {
+  const bom = raw.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const lineEnding = sourceLineEnding(raw);
+  const text = doc.toString().replace(/\n/g, lineEnding);
+  if (raw.endsWith("\n")) {
+    return bom + text;
+  }
+  const withoutTerminator = text.slice(0, -lineEnding.length);
+  return bom + (hasSameDocumentValue(text, withoutTerminator) ? withoutTerminator : text);
 }
 
 function formatInsertionMarker(
@@ -159,7 +194,6 @@ function cloneDoc(ast: YamlAst): {
         return { ...tag, stringify: preserveSource };
       }),
   });
-  // Retain exact numeric tokens without changing the parser's Number read contract.
   visit(cloned, {
     Scalar(_key, node) {
       if (typeof node.value === "number" && node.source !== undefined) {

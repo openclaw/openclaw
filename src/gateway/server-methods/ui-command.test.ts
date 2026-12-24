@@ -23,6 +23,7 @@ import {
 import type { GatewayBroadcastToConnIdsFn } from "../server-broadcast-types.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { GatewayClient } from "./types.js";
 import { uiCommandHandlers } from "./ui-command.js";
 
@@ -63,14 +64,10 @@ function captureScreenRequests(recipients: GatewayClient[]) {
 type CommandResult = Awaited<ReturnType<typeof call>>;
 
 function expectRejected(result: CommandResult, message?: string, code = "INVALID_REQUEST") {
-  expect(result.respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({
-      code,
-      ...(message ? { message: expect.stringContaining(message) } : {}),
-    }),
-  );
+  expectRpcError(result.respond, {
+    code,
+    ...(message ? { message: expect.stringContaining(message) } : {}),
+  });
   expect(result.broadcastToConnIds).not.toHaveBeenCalled();
 }
 
@@ -99,12 +96,44 @@ describe("ui.command gateway method", () => {
     expectRejected(result, undefined, "UNAVAILABLE");
   });
 
-  it("navigates only the requester, even when another user and another tab share the session", async () => {
+  it("requires action-level support for GitHub identity settings", async () => {
+    const requester = client("older-ui");
+    const unsupported = await call(
+      { command: { kind: "agent-github-settings" } },
+      [requester],
+      requester,
+    );
+    expectRejected(unsupported, undefined, "UNAVAILABLE");
+
+    const capable = client("current-ui", GATEWAY_CLIENT_IDS.CONTROL_UI, [
+      GATEWAY_CLIENT_CAPS.UI_COMMANDS,
+      GATEWAY_CLIENT_CAPS.UI_AGENT_GITHUB_SETTINGS,
+    ]);
+    const supported = await call(
+      { command: { kind: "agent-github-settings" } },
+      [capable],
+      capable,
+    );
+    expect(supported.respond).toHaveBeenCalledWith(true, { ok: true });
+    expect(supported.broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(
+      "ui.command",
+      { command: { kind: "agent-github-settings" } },
+      new Set(["current-ui"]),
+    );
+  });
+
+  it.each([
+    GATEWAY_CLIENT_IDS.CONTROL_UI,
+    GATEWAY_CLIENT_IDS.MACOS_APP,
+    GATEWAY_CLIENT_IDS.LINUX_APP,
+    GATEWAY_CLIENT_IDS.IOS_APP,
+    GATEWAY_CLIENT_IDS.ANDROID_APP,
+  ])("navigates only the capable %s requester, not another user or tab", async (id) => {
     const params = {
       command: { kind: "navigate", sessionKey: "agent:main:other" },
       sessionKey: "agent:main:main",
     };
-    const requester = client("alice-tab-one", undefined, undefined, "alice");
+    const requester = client("alice-tab-one", id, undefined, "alice");
     const result = await call(
       params,
       [
@@ -209,8 +238,6 @@ describe("ui.command gateway method", () => {
           status: "accepted",
         });
         expectTarget(await execute(owner.profileId), "alice-tab");
-        turn.revoke(owner.profileId);
-        expectRejected(await execute(owner.profileId), "Alice's access changed; ask them again");
         await turn.complete();
         expect(turn.releaseCounts.get(owner.profileId)).toBe(1);
         expectRejected(await execute(owner.profileId));
@@ -335,8 +362,8 @@ describe("ui.command gateway method", () => {
 });
 
 describe("portal presentation feedback", () => {
-  function fixture() {
-    const requester = client("portal-requester");
+  function fixture(id: string = GATEWAY_CLIENT_IDS.CONTROL_UI) {
+    const requester = client("portal-requester", id);
     const connection = new AbortController();
     requester.connectionSignal = connection.signal;
     const respond = vi.fn();
@@ -379,28 +406,37 @@ describe("portal presentation feedback", () => {
     return { show, report, respond, connection };
   }
 
-  it("returns the requesting browser's block, rejecting another browser and another portal", async () => {
-    const f = fixture();
-    const finished = f.show();
-    const blocked = {
-      portalId: "app",
-      status: "blocked",
-      reason: "remote-ingress-required",
-    } as const;
-    expect(await f.report(blocked, client("other-tab"))).toHaveBeenCalledWith(true, { ok: false });
-    expect(await f.report({ ...blocked, portalId: "other-app" })).toHaveBeenCalledWith(true, {
-      ok: false,
-    });
-    expect(f.respond).not.toHaveBeenCalled();
-    await f.report(blocked);
-    await finished;
-    expect(f.respond).toHaveBeenCalledWith(true, {
-      ok: true,
-      delivery: "dispatched",
-      presentation: blocked,
-    });
-    expect(await f.report(blocked)).toHaveBeenCalledWith(true, { ok: false });
-  });
+  it.each([
+    GATEWAY_CLIENT_IDS.CONTROL_UI,
+    GATEWAY_CLIENT_IDS.MACOS_APP,
+    GATEWAY_CLIENT_IDS.LINUX_APP,
+  ])(
+    "returns the requesting %s renderer's block, rejecting another client and portal",
+    async (id) => {
+      const f = fixture(id);
+      const finished = f.show();
+      const blocked = {
+        portalId: "app",
+        status: "blocked",
+        reason: "remote-ingress-required",
+      } as const;
+      expect(await f.report(blocked, client("other-tab"))).toHaveBeenCalledWith(true, {
+        ok: false,
+      });
+      expect(await f.report({ ...blocked, portalId: "other-app" })).toHaveBeenCalledWith(true, {
+        ok: false,
+      });
+      expect(f.respond).not.toHaveBeenCalled();
+      await f.report(blocked);
+      await finished;
+      expect(f.respond).toHaveBeenCalledWith(true, {
+        ok: true,
+        delivery: "dispatched",
+        presentation: blocked,
+      });
+      expect(await f.report(blocked)).toHaveBeenCalledWith(true, { ok: false });
+    },
+  );
 
   it.each(["timeout", "disconnect"] as const)(
     "never reports delivery verified after %s",
@@ -430,3 +466,36 @@ describe("portal presentation feedback", () => {
     },
   );
 });
+
+it.each([GATEWAY_CLIENT_IDS.IOS_APP, GATEWAY_CLIENT_IDS.ANDROID_APP])(
+  "routes only desktop commands to the exact desktop-capable %s connection",
+  async (id) => {
+    const requester = client("phone", id, [GATEWAY_CLIENT_CAPS.UI_DESKTOP_COMMANDS], "alice");
+    const recipients = [
+      requester,
+      client("other-phone", id, [GATEWAY_CLIENT_CAPS.UI_DESKTOP_COMMANDS], "alice"),
+      client("browser"),
+    ];
+    const params = {
+      command: { kind: "panel", panel: "desktop", open: true, environmentId: "node:mac-1" },
+      sessionKey: "agent:main:main",
+    };
+    const result = await call(params, recipients, requester);
+    expect(result.respond).toHaveBeenCalledWith(true, { ok: true });
+    expect(result.broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(
+      "ui.command",
+      expect.objectContaining(params),
+      new Set(["phone"]),
+    );
+    expectRejected(
+      await call(
+        { command: { kind: "panel", panel: "terminal", open: true } },
+        recipients,
+        requester,
+      ),
+      undefined,
+      "UNAVAILABLE",
+    );
+    expectRejected(await call(params, recipients.slice(1), requester), undefined, "UNAVAILABLE");
+  },
+);

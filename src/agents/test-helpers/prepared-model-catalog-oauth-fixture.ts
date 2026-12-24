@@ -2,13 +2,13 @@ import { once } from "node:events";
 import fs from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import path from "node:path";
-import { captureClawInstallSchemaVersionFacts } from "../../claws/provenance-runtime-read.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import { loadPluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { writeConfigMachineState } from "../../state/config-machine-state-write.js";
+import { captureTemplateInstallSchemaVersionFacts } from "../../templates/provenance-runtime-read.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { acquireTestPortBlock } from "../../test-utils/port-claims.js";
 import { createOAuthRefreshFence } from "../auth-profiles/oauth-refresh-marker.js";
@@ -59,7 +59,6 @@ type HeldCatalogOAuthRefresh = {
   readRefreshFailure: () => string;
 };
 
-/** Owns a real catalog worker and a held loopback token exchange in private auth storage. */
 export async function withHeldCatalogOAuthRefresh(
   params: {
     makeTempDir: (prefix: string) => string;
@@ -160,8 +159,6 @@ api.registerProvider({
           writeConfigMachineState("auth.sharedStore", { location: "state-db" }, { env });
           noteCommittedSharedAuthStoreOwnership({ location: "state-db" }, env);
           writePersistedAuthProfileStoreRaw(authStore);
-          // Existing empty DBs and unconfigured historical peers must participate in discovery
-          // without forcing a new store or preventing the shared owner from refreshing.
           writePersistedAuthProfileStoreRaw(store(), agentDir);
           if (params.sharedStatePeers !== "empty") {
             writePersistedAuthProfileStoreRaw(authStore, peerDir);
@@ -201,7 +198,7 @@ api.registerProvider({
             request: {
               kind: "catalog",
               syntheticAuth: [],
-              clawInstallSchemaVersions: captureClawInstallSchemaVersionFacts({ env }),
+              templateInstallSchemaVersions: captureTemplateInstallSchemaVersionFacts({ env }),
             },
           },
           { signal: controller.signal, timeoutMs: 30_000 },

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -12,6 +13,37 @@ import path from "node:path";
  *   options: ExecFileSyncOptions,
  * ) => string | Uint8Array<ArrayBuffer>} ExecGhReadImpl
  */
+
+/** @type {AsyncLocalStorage<{limit: number, used: number}>} */
+const requestBudget = new AsyncLocalStorage();
+
+/**
+ * @template T
+ * @param {number} limit
+ * @param {(budget: {limit: number, used: number}) => T} operation
+ * @returns {T}
+ */
+export function withGithubRequestBudget(limit, operation) {
+  const budget = { limit, used: 0 };
+  return requestBudget.run(budget, () => operation(budget));
+}
+
+/** @param {readonly string[]} [args] */
+export function accountGithubRequest(args) {
+  const budget = requestBudget.getStore();
+  if (!budget) {
+    return;
+  }
+  if (args && (args[0] !== "api" || args.includes("--paginate"))) {
+    throw new Error("GitHub publication request budget requires explicit REST requests");
+  }
+  if (budget.used >= budget.limit) {
+    throw new Error(
+      `GitHub publication request budget exhausted (${budget.limit}); resume a smaller selection with fresh authority after the quota reset.`,
+    );
+  }
+  budget.used += 1;
+}
 
 const PLAIN_GH_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
 const ASYNC_GH_DRAIN_GRACE_MS = 1_000;
@@ -31,8 +63,8 @@ function refuseFurtherAsyncGh(cause) {
   }
 }
 
-// Share the process-wide budget across protected-writer and cache-aware reads.
 async function runGhAsync(file, args, options) {
+  accountGithubRequest(args);
   if (asyncGhRefusal) {
     throw asyncGhRefusal;
   }
@@ -66,8 +98,6 @@ async function runGhAsync(file, args, options) {
         }
         stopping = true;
         clearTimeout(timeout);
-        // Give a terminated leader's output time to reach EOF on a slow host.
-        // Forced capture closure cannot prove inherited notifier/input lifetime.
         drainTimeout = setTimeout(() => {
           const outputs = [child.stdout, child.stderr].filter(Boolean);
           if (outputs.some((pipe) => !pipe.readableEnded && !pipe.destroyed)) {
@@ -98,7 +128,6 @@ async function runGhAsync(file, args, options) {
       child.on("error", (error) => {
         failure ??= error;
       });
-      // Settle only after streams and the child close, including failure paths.
       child.on("close", (code, signal) => {
         clearTimeout(timeout);
         clearTimeout(drainTimeout);
@@ -126,8 +155,6 @@ async function runGhAsync(file, args, options) {
           resolve(stdout);
         }
       });
-      // spawn's timer ends at leader exit; a wrapper's descendants can retain
-      // its output longer. The read deadline also covers that drainage.
       if (options.timeout > 0) {
         timeout = setTimeout(() => {
           failure ??= Object.assign(
@@ -204,9 +231,7 @@ export function plainGhAuthenticatedEnv(env) {
         next.GH_TOKEN = token;
       }
     }
-  } catch {
-    // The selected CLI may have usable credentials in its own config.
-  }
+  } catch {}
   return next;
 }
 
@@ -241,8 +266,6 @@ export function resolvePlainGhBin(env = process.env, cwd = process.cwd()) {
   }
 
   if (process.versions.bun) {
-    // oxlint-disable-next-line no-warning-comments -- remove after the upstream Bun PATH fix ships.
-    // TODO(bun): remove this once Bun resolves empty PATH entries against the child cwd.
     const names =
       process.platform === "win32"
         ? (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM")
@@ -260,7 +283,6 @@ export function resolvePlainGhBin(env = process.env, cwd = process.cwd()) {
     }
   }
 
-  // child_process resolves PATH in the child cwd, including relative and empty entries.
   return "gh";
 }
 
@@ -288,6 +310,7 @@ export function resolvePlainGhBin(env = process.env, cwd = process.cwd()) {
  * @returns {string | Uint8Array<ArrayBuffer>}
  */
 export function execPlainGh(args, options = {}) {
+  accountGithubRequest(args);
   const env = plainGhAuthenticatedEnv(options.env ?? process.env);
   const ghBin = resolvePlainGhBin(env, options.cwd ?? process.cwd());
   return execFileSync(ghBin, args, {
@@ -325,6 +348,7 @@ export function execPlainGh(args, options = {}) {
  * @returns {string | Uint8Array<ArrayBuffer>}
  */
 export function execGhRead(args, options = {}, params = {}) {
+  accountGithubRequest(args);
   const execFileSyncImpl = params.execFileSyncImpl ?? execFileSync;
   return execFileSyncImpl("gh", args, {
     ...options,
@@ -336,7 +360,6 @@ export function execGhRead(args, options = {}, params = {}) {
 /** @param {NodeJS.ProcessEnv} [env] */
 function ghReadEnv(env) {
   const next = plainGhEnv(env);
-  // Cache-aware reads stay on PATH even when another caller selects an explicit binary.
   delete next.OPENCLAW_GH_BIN;
   return next;
 }
@@ -354,7 +377,6 @@ export async function execGhReadAsync(args, options = {}) {
   });
 }
 
-/** Protected-writer counterpart with the same child environment and binary selection. */
 export async function execPlainGhAsync(args, options = {}) {
   const env = plainGhAuthenticatedEnv(options.env ?? process.env);
   return runGhAsync(resolvePlainGhBin(env, options.cwd ?? process.cwd()), args, {

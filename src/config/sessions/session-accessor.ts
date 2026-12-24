@@ -1,9 +1,3 @@
-/**
- * Stable storage-neutral session and transcript access API.
- *
- * Implementations are split by entry, lifecycle, reset, and transcript ownership.
- * Runtime callers import this barrel instead of storage-specific modules.
- */
 export * from "./session-history.js";
 export {
   listSessionTranscriptInstances,
@@ -16,6 +10,7 @@ export {
   listSessionPendingInputs,
   readSessionPendingInput,
   readSessionSubmittedInput,
+  recordFailedSessionInput,
   stageSessionPendingInput,
   withSessionPendingInputPersistence,
   withSessionPendingInputRelocation,
@@ -183,10 +178,6 @@ export {
   updateSessionEntry,
   updateSessionLastRoute,
 } from "./session-accessor.entry-mutation.js";
-export {
-  recoverSessionEntryFromRestartTombstone,
-  type RestartTombstoneRecoveryResult,
-} from "./session-accessor.sqlite-recovery.js";
 export { assignSessionOwner } from "./session-accessor.sqlite-owner.js";
 export { updateSessionProfileInvolvementAsync } from "./session-involvement-store.js";
 export { MAX_SESSION_PARTICIPANTS } from "./session-entry-provenance.js";
@@ -230,7 +221,6 @@ export {
   findTranscriptEvent,
   hasSessionTranscriptMessage,
   inspectTranscriptEventsSync,
-  loadTranscriptEventRowsAfterSeqSync,
   loadTranscriptEvents,
   loadTranscriptEventsSync,
   loadTranscriptHeaderSync,
@@ -268,7 +258,6 @@ export {
   readRecentSessionTranscriptActiveEvents,
   readSessionTranscriptBoundedMessageTailPage,
   readRecentSessionTranscriptMessageEvents,
-  readSessionTranscriptActivePathEntryRelation,
   readSessionTranscriptMessageEventPage,
   readSessionTranscriptMessageEvents,
   readSessionTranscriptVisibleMessageDeltaCore,

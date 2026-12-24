@@ -1,10 +1,11 @@
 import { PassThrough } from "node:stream";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createGatewayPortalService } from "../portals/portal-service.js";
 import { portalHandlers } from "./portals.js";
 
-function fixture() {
+function fixture(config: OpenClawConfig = { tools: { profile: "full" } }) {
   const binding = {
     sessionKey: "agent:main:preview",
     agentId: "main",
@@ -73,6 +74,7 @@ function fixture() {
       params: { sessionKey: binding.sessionKey, environmentId: binding.environmentId, ...params },
       respond,
       context: {
+        getRuntimeConfig: () => config,
         workerEnvironmentService: environments,
         portalService: service,
         broadcast: f.broadcast,
@@ -86,6 +88,37 @@ function fixture() {
 }
 
 describe("session-scoped attached worker portals", () => {
+  it("reports a deployment action-policy denial as forbidden before opening a carrier", async () => {
+    const f = fixture({
+      tools: { gatewayPolicy: { allow: ["portal"], actions: { portal: ["list"] } } },
+    });
+    expect(await f.invoke("open", { port: 3000 })).toMatchObject([
+      false,
+      undefined,
+      {
+        code: "FORBIDDEN",
+        message: expect.stringContaining(
+          "Ask a Gateway admin to change the Gateway-wide tool policy.",
+        ),
+      },
+    ]);
+    expect(f.environments.openNodePortal).not.toHaveBeenCalled();
+  });
+
+  it("closes a padded owned id while rejecting a padded foreign id", async () => {
+    const f = fixture();
+    await f.invoke("open", { port: 3000 });
+    const owned = f.service.list()[0]!;
+    const foreign = await f.service.open({ targetPort: 3000 });
+    expect((await f.invoke("close", { id: ` ${foreign.id}\n` }))?.[0]).toBe(false);
+    expect((await f.invoke("close", { id: ` ${owned.id}\n` }))?.slice(0, 2)).toEqual([
+      true,
+      { closed: true },
+    ]);
+    expect((await f.invoke("list"))?.[1]).toEqual({ portals: [] });
+    expect(f.service.list()).toEqual([foreign]);
+  });
+
   it.each([
     { kind: "worker", retire: "resetSession" },
     { kind: "worker", retire: "unqualify" },
@@ -126,7 +159,6 @@ describe("session-scoped attached worker portals", () => {
       }
       expect((await f.invoke("open", { port: 3000 }))?.[1]).toEqual(scoped);
       expect(f.service.list()).toHaveLength(2);
-      // Reuse releases only the unused new carrier, leaving both original resources owned.
       expect(f.close).toHaveBeenCalledOnce();
       expect(closeGlobal).not.toHaveBeenCalled();
       f[retire]();
@@ -149,7 +181,6 @@ describe("session-scoped attached worker portals", () => {
     const next = f.service.list().find((portal) => portal.id !== first.id)!;
     expect(next.url).not.toBe(first.url);
     expect((await f.invoke("list"))?.[1]).toEqual({ portals: [next] });
-    // Environment teardown still finds every scoped prefix and the legacy worker suffix.
     await f.service.closeWorkerPortals("attached", 1);
     expect(f.service.list()).toEqual([]);
     expect(f.close).toHaveBeenCalledTimes(2);
@@ -166,12 +197,10 @@ describe("session-scoped attached worker portals", () => {
     "rejects %s before publishing a portal and releases any prepared carrier",
     async (reason, retire) => {
       const f = fixture();
-      const entered = createDeferred();
-      const finish = createDeferred();
+      const gate = createEnteredGate();
       if (retire) {
         f.environments.openNodePortal.mockImplementationOnce(async () => {
-          entered.resolve();
-          await finish.promise;
+          await gate.hold();
           return { close: f.close, connect: f.connect };
         });
       } else if (reason === "not dedicated") {
@@ -186,9 +215,9 @@ describe("session-scoped attached worker portals", () => {
         reason !== "missing admission",
       );
       if (retire) {
-        await entered.promise;
+        await gate.entered;
         f[retire]();
-        finish.resolve();
+        gate.release();
       }
       const response = await opening;
       expect(response?.[0]).toBe(false);

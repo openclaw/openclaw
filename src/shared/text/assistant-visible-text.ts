@@ -1,4 +1,3 @@
-// Assistant visible text helpers strip hidden reasoning and control marker text.
 import {
   createPlainTextToolCallBraceProbe,
   projectPlainTextToolCallBlocks,
@@ -9,12 +8,17 @@ import {
   stripRelevantMemoriesTags,
   stripAssistantInternalTraceLines,
   stripLegacyBracketToolCallBlocks,
+  scanLegacyBracketToolCallBlocks,
   plainToolCallTransform,
   stripInvisibleAssistantText,
   traceLineHeads,
   INTERNAL_TRACE_LINE_RE,
 } from "./assistant-text-transforms.js";
-import { projectLinesOutsideCode } from "./code-regions.js";
+import {
+  findCodeRegions,
+  isInsideSettledBlockCode,
+  projectLinesOutsideCode,
+} from "./code-regions.js";
 import { downgradedToolCallTextFilter } from "./downgraded-tool-call-text.js";
 import { orderInternalScaffoldingStages } from "./internal-scaffolding-stages.js";
 import { modelSpecialTokensTextFilter } from "./model-special-tokens.js";
@@ -25,6 +29,7 @@ import {
   leadingEmptyLinesTextFilter,
   trimTextFilter,
   type TextFilter,
+  type TextProjector,
 } from "./text-projection.js";
 import { toolCallXmlTextFilter } from "./tool-call-xml.js";
 
@@ -49,7 +54,6 @@ const invisibleTextFilter: TextFilter = {
       (input) => {
         if (!visible) {
           const appended = trailingHighSurrogate + (input.delta ?? input.text);
-          // A split supplementary character cannot permanently establish visibility yet.
           trailingHighSurrogate = /[\uD800-\uDBFF]$/.test(appended) ? appended.slice(-1) : "";
           visible = Boolean(
             stripInvisibleAssistantText(trailingHighSurrogate ? appended.slice(0, -1) : appended),
@@ -67,6 +71,39 @@ const invisibleTextFilter: TextFilter = {
 };
 
 const profileFilters = new Map<string, readonly TextFilter[]>();
+
+function createBoundedTagProjector(
+  transform: (text: string) => string,
+  tagPattern: RegExp,
+  requiredMarker?: RegExp,
+): TextProjector {
+  let tail = "";
+  let markerSeen = !requiredMarker;
+  let tagBoundarySeen = false;
+  let active = false;
+  return createConditionalTextProjector(transform, (input) => {
+    if (active) {
+      return true;
+    }
+    const joined = (tail + (input.delta ?? input.text)).toLowerCase().replace(/\s+/g, " ");
+    if (requiredMarker?.test(joined)) {
+      markerSeen = true;
+    }
+    const match = tagPattern.exec(joined);
+    if (match && match.index + match[0].length < joined.length) {
+      tagBoundarySeen = true;
+    }
+    tail = joined.slice(-32);
+    active = markerSeen && tagBoundarySeen;
+    return active;
+  });
+}
+
+const memoriesShape = /<\s*\/?\s*relevant[-_]memories\b/;
+const memoriesTextFilter: TextFilter = {
+  transform: stripRelevantMemoriesTags,
+  create: () => createBoundedTagProjector(stripRelevantMemoriesTags, memoriesShape),
+};
 
 export function assistantVisibleTextFilters(
   profile: AssistantVisibleTextSanitizerProfile,
@@ -89,17 +126,13 @@ export function assistantVisibleTextFilters(
   const reasoning = reasoningTagTextFilter({
     mode: preserve ? "preserve" : "strict",
     scope: profile === "final-answer-delivery" ? "leading" : "all",
-    // An unfinished stream cannot use terminal malformed-output recovery.
     recoverUnclosed: !streaming,
   });
   if (preserve) {
     const filters = orderInternalScaffoldingStages<TextFilter>({
       reasoning,
       modelTokens: modelSpecialTokensTextFilter,
-      memories: {
-        transform: stripRelevantMemoriesTags,
-        activationTokens: ["relevant-memories", "relevant_memories"],
-      },
+      memories: memoriesTextFilter,
       xml: toolCallXmlTextFilter({}, streaming),
       trace: assistantTraceTextFilter,
       legacy: legacyBracketToolCallTextFilter,
@@ -113,10 +146,7 @@ export function assistantVisibleTextFilters(
   const filters: TextFilter[] = [
     minimaxToolCallTextFilter(streaming),
     modelSpecialTokensTextFilter,
-    {
-      transform: stripRelevantMemoriesTags,
-      activationTokens: ["relevant-memories", "relevant_memories"],
-    },
+    memoriesTextFilter,
     toolCallXmlTextFilter(
       {
         stripFunctionCallsXmlPayloads: profile === "tool-progress",
@@ -136,18 +166,32 @@ export function assistantVisibleTextFilters(
   return filters;
 }
 
-// Activation is a necessary condition only; the canonical parsers still own
-// syntax, code protection, and later corrections once a marker has appeared.
+const encodedMinimaxOpen = escapeRegExp("<]minimax[>[<tool_call>");
+const minimaxShape = new RegExp(`<invoke\\b|<\\/?minimax:tool_call|${encodedMinimaxOpen}`);
+const minimaxRequires = new RegExp(`minimax:tool_call|${encodedMinimaxOpen}`);
 export function minimaxToolCallTextFilter(streaming = false): TextFilter {
+  const transform = (text: string) =>
+    stripMinimaxToolCallXml(text, { recoverUnclosed: !streaming });
   return {
-    transform: (text) => stripMinimaxToolCallXml(text, { recoverUnclosed: !streaming }),
-    activationTokens: ["minimax:tool_call", "<]minimax[>[<tool_call>"],
+    transform,
+    create: () => createBoundedTagProjector(transform, minimaxShape, minimaxRequires),
   };
 }
 
 export const legacyBracketToolCallTextFilter: TextFilter = {
   transform: stripLegacyBracketToolCallBlocks,
   activationTokens: ["TOOL_CALL", "TOOL_RESULT"],
+  checkpoint(text, boundary, context) {
+    const regions = context.codeRegions();
+    const scan = scanLegacyBracketToolCallBlocks(text, regions);
+    const prefix = scanLegacyBracketToolCallBlocks(text.slice(0, boundary), regions);
+    const retainStart = scan.pending || prefix.pending ? 0 : boundary;
+    return {
+      text: scan.text,
+      retainStart,
+      retainedOutputStart: retainStart ? prefix.text.length : 0,
+    };
+  },
 };
 
 export const assistantTraceTextFilter: TextFilter = {
@@ -185,7 +229,6 @@ export const assistantTraceTextFilter: TextFilter = {
             }
             return true;
           });
-          // The canonical transform owns code protection and corrections after activation.
           if (active) {
             return true;
           }
@@ -210,15 +253,18 @@ export const assistantTraceTextFilter: TextFilter = {
 };
 
 const plainToolCallActivationTokens = ["<parameter=", "<function=", "to="] as const;
-function createPlainToolCallTextProjector() {
+function createPlainToolCallTextProjector(preview = false) {
   const checkpoint: NonNullable<TextFilter["checkpoint"]> = (text, settleBefore, context) =>
     projectPlainTextToolCallBlocks(text, {
       resolveProtectedRanges: context.codeRegions,
       settleBefore,
+      preview,
+      isProtectionSettled: (offset) =>
+        offset < settleBefore || isInsideSettledBlockCode(offset, text, context.codeRegions()),
     });
   const activation = new RegExp(plainToolCallActivationTokens.map(escapeRegExp).join("|"), "i");
   const overlap = Math.max(...plainToolCallActivationTokens.map((token) => token.length - 1));
-  const braceProbe = createPlainTextToolCallBraceProbe();
+  const braceProbe = createPlainTextToolCallBraceProbe(preview);
   let active = false;
   let tail = "";
   return createConditionalTextProjector(
@@ -240,6 +286,21 @@ export const plainToolCallTextFilter: TextFilter = {
   create: createPlainToolCallTextProjector,
 };
 
+export const plainToolCallPreviewTextFilter: TextFilter = {
+  transform: plainToolCallTransform,
+  create: () => createPlainToolCallTextProjector(true),
+};
+
+export function hasUnsettledPlainTextToolCall(text: string): boolean {
+  if (!text) {
+    return false;
+  }
+  const projected = projectPlainTextToolCallBlocks(text, {
+    resolveProtectedRanges: findCodeRegions,
+  });
+  return projected.unsettled;
+}
+
 export function sanitizeAssistantVisibleTextWithProfile(
   text: string,
   profile: AssistantVisibleTextSanitizerProfile = "delivery",
@@ -248,18 +309,10 @@ export function sanitizeAssistantVisibleTextWithProfile(
   return applyTextFilters(text, assistantVisibleTextFilters(profile, streaming));
 }
 
-/**
- * Canonical user-visible assistant text sanitizer for delivery and history
- * extraction paths. Keeps prose, removes internal scaffolding.
- */
 export function sanitizeAssistantVisibleText(text: string): string {
   return sanitizeAssistantVisibleTextWithProfile(text, "delivery");
 }
 
-/**
- * Backwards-compatible trim wrapper.
- * Prefer sanitizeAssistantVisibleTextWithProfile for new call sites.
- */
 export function sanitizeAssistantVisibleTextWithOptions(
   text: string,
   options?: { trim?: "none" | "both" },

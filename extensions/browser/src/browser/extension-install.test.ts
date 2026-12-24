@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -36,7 +37,6 @@ async function rewriteRegistrationOrigins(manifestPath: string, origins: string[
     path: string;
     allowed_origins: string[];
   };
-  // Exercise the deployed fixed-launcher upgrade shape, not a tampered immutable file.
   const legacyPath = manifest.path.replace(/\.[a-f0-9]{64}\.sh$/u, ".sh");
   const launcher = (await fs.readFile(manifest.path, "utf8")).replace(manifest.path, legacyPath);
   const replacement = origins.map((origin) => ` '--expected-origin' '${origin}'`).join("");
@@ -57,6 +57,7 @@ async function rewriteRegistrationOrigins(manifestPath: string, origins: string[
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -85,6 +86,46 @@ describe("native host registration", () => {
     expect(observed.storeInstallRequests.some((entry) => entry.state === "requested")).toBe(false);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "installs and verifies a standalone native host without a disk entry",
+    async () => {
+      const value = await fixture();
+      const root = value.productRoot();
+      await fs.mkdir(root.userDataDir, { recursive: true, mode: 0o700 });
+      const entry = path.join(value.pluginRoot, "native-host-entry.js");
+      vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+      vi.stubGlobal("__openclawStandaloneIsEmbeddedModule", (file: string) => file === entry);
+      const deps = withAdvancingInstallClock({ ...value.deps, nativeHostPath: undefined });
+      await fs.writeFile(value.deps.nodePath, '#!/bin/sh\nprintf "%s\\n" "$BUN_BE_BUN" "$@"\n');
+      const status = await value.install({ deps });
+      const registration = status.registrations.find((item) => item.product === root.product)!;
+      expect(registration.state).toBe("owned");
+      expect(registration.issue).toBeUndefined();
+      const manifest = JSON.parse(await fs.readFile(registration.manifestPath, "utf8"));
+      const origin = manifest.allowed_origins[0];
+      const args = execFileSync(manifest.path, [origin], {
+        env: { BUN_BE_BUN: "1" },
+        encoding: "utf8",
+      })
+        .trim()
+        .split("\n");
+      expect(args.slice(0, 6)).toEqual([
+        "0",
+        entry,
+        "--manifest",
+        registration.manifestPath,
+        "--launcher",
+        manifest.path,
+      ]);
+      expect(args.at(-1)).toBe(origin);
+      vi.stubGlobal("__openclawStandaloneIsEmbeddedModule", () => false);
+      const stale = await browserExtensionStatus({ bundledDir: value.bundledDir, deps });
+      expect(stale.registrations.find((item) => item.product === root.product)?.issue).toContain(
+        "unavailable",
+      );
+    },
+  );
+
   it("retains a selected bootstrap profile in an owned repairable launcher", async () => {
     const value = await fixture();
     const root = chromeProductRoots(value.deps)[0]!;
@@ -108,10 +149,10 @@ describe("native host registration", () => {
 
   it("guides first-time setup when no browser user-data directory exists", async () => {
     const value = await fixture();
-    const status = await value.install({
-      deps: withAdvancingInstallClock(value.deps),
-    });
+    const deps = withAdvancingInstallClock(value.deps);
+    const status = await value.install({ deps });
 
+    expect(deps.now()).toBe(1_000);
     expect(status.manualSetupRequired).toBe(true);
     expect(status.registrations.every((entry) => entry.state === "missing")).toBe(true);
     expect(status.issues).toEqual([expect.stringContaining("No native host was pre-registered.")]);
@@ -527,7 +568,6 @@ describe("native host registration", () => {
         value.nativeHostPath,
         `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(executed)}, 'executed');\n`,
       );
-      // Both replacement paths stay available while the registered version disappears.
       await fs.copyFile(value.deps.nodePath, registeredDeps.nodePath);
       await fs.copyFile(value.nativeHostPath, registeredDeps.nativeHostPath);
       const chromium = value.productRoot("chromium");

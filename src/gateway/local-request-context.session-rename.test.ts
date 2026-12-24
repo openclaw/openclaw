@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { createOpenClawCodingTools } from "../agents/agent-tools.js";
 import { resolveConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import type { SandboxToolPolicy } from "../agents/sandbox/types.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../agents/test-helpers/tool-construction-plan.js";
 import { withPersonalToolTurn } from "../auto-reply/reply/personal-tool-turn.test-support.js";
 import {
   appendTranscriptMessage,
@@ -58,12 +59,11 @@ describe("guest session rename through the agent catalog", () => {
       const beforeRename = sessionToolsEntry(sessionKey)!;
       expect(beforeRename.createdActor).toEqual(original.createdActor);
       const controller = new AbortController();
-      const operatorAuthority = createAdmittedRunOperatorAuthority({
+      const operatorAuthority = createTestOperatorAuthority({
         profileId,
         scopes: ["operator.sessions.write"],
         signal: controller.signal,
         readCurrentRoleFacts: () => ({ assignedRole: "view" }),
-        assertCurrent: () => {},
       });
       await withPersonalToolTurn(
         {
@@ -85,7 +85,6 @@ describe("guest session rename through the agent catalog", () => {
           if (!tool) {
             throw new Error("sessions tool unavailable");
           }
-          // The full definition stays stable; broader actions are refused when they run (below).
           expect(tool.parameters).toHaveProperty("properties.label");
           const loopback = (
             await resolveGatewayScopedTools({
@@ -115,7 +114,7 @@ describe("guest session rename through the agent catalog", () => {
                 sessionKey: TARGET,
                 expectedSessionId: "session-tools-target-id",
               },
-              "Session-scoped writes require your own session",
+              "session is shared for this connection",
             ],
             [
               { action: "patch", label: "Stale", expectedSessionId: "replaced-session" },
@@ -151,10 +150,10 @@ describe("guest session rename through the agent catalog", () => {
               expectedSessionId: "replacement-session",
             }),
           ).rejects.toThrow("current durable session identity");
-          controller.abort(new Error("guest access revoked"));
+          controller.abort(new Error("guest run stopped"));
           await expect(
-            tool.execute("revoked", { action: "patch", label: "Revoked rename" }),
-          ).rejects.toThrow("guest access revoked");
+            tool.execute("stopped", { action: "patch", label: "Stopped rename" }),
+          ).rejects.toThrow("guest run stopped");
           expect(sessionToolsEntry(sessionKey)?.label).toBe("Research plan");
         },
       );
@@ -185,12 +184,11 @@ describe("guest session rename through the agent catalog", () => {
         const scopes = [scope];
         cfg.gateway!.roles!.definitions.view!.scopes = scopes;
         const canRename = scopes[0] !== "operator.read";
-        const operatorAuthority = createAdmittedRunOperatorAuthority({
+        const operatorAuthority = createTestOperatorAuthority({
           profileId,
           scopes,
           signal: new AbortController().signal,
           readCurrentRoleFacts: () => ({ assignedRole: "view" }),
-          assertCurrent: () => {},
         });
         await withPersonalToolTurn(
           {
@@ -227,14 +225,7 @@ describe("guest session rename through the agent catalog", () => {
               const workspaceDir = cfg.agents!.entries!.main!.workspace!;
               const nativeOptions = {
                 ...options,
-                // This catalog proof does not invoke filesystem or shell tools.
-                toolConstructionPlan: {
-                  includeBaseCodingTools: false,
-                  includeShellTools: false,
-                  includeChannelTools: false,
-                  includeOpenClawTools: true,
-                  includePluginTools: false,
-                },
+                toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
                 sandbox: {
                   enabled: true,
                   required: true as const,
@@ -284,7 +275,6 @@ describe("guest session rename through the agent catalog", () => {
                   continue;
                 }
                 if (!canRename) {
-                  // The definition stays stable across turns; the read-only caller is refused when it runs.
                   await expect(
                     tool.execute("denied", { action: "patch", label: "Read only" }),
                   ).rejects.toThrow("Only assign_owner is available to non-owner callers");
@@ -311,7 +301,6 @@ describe("guest session rename through the agent catalog", () => {
                 const label = `${scopes[0]} ${name} ${surface}`;
                 const args: Record<string, unknown> = { action: "patch", label };
                 if (name === "default" && surface === "native") {
-                  // Policy hooks can return arguments with prototype defaults.
                   delete args.label;
                   Object.setPrototypeOf(args, {
                     label,

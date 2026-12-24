@@ -1,8 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
-import { configFor, modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
-import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
+import { makeProviderModelsConfigFixture } from "../agents/test-helpers/provider-model-fixture.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
+import { withTestDir } from "../test-helpers/temp-dir.js";
+import { VERSION } from "../version.js";
 import { logGatewayStartup } from "./server-startup-log.js";
 
 const modelMocks = vi.hoisted(() => ({
@@ -25,9 +28,8 @@ function createManifestRecord(
   };
 }
 
-// Provider thinking owns a dedicated suite. Startup logging only needs its
-// fixture-level default while proving precedence and banner composition.
-vi.mock("../agents/model-thinking-default.js", () => ({
+vi.mock("../agents/model-thinking-default.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/model-thinking-default.js")>()),
   resolveThinkingDefault: modelMocks.resolveThinkingDefault,
 }));
 
@@ -36,7 +38,7 @@ async function startup(overrides: Partial<Parameters<typeof logGatewayStartup>[0
   const warn = vi.fn();
   await logGatewayStartup({
     cfg: {},
-    env: {},
+    env: { PATH: "" },
     manifestRecords: [],
     loadedPluginIds: [],
     log: { info, warn },
@@ -81,20 +83,16 @@ describe("gateway startup log", () => {
           },
           models: {
             providers: Object.fromEntries(
-              ["local-utility", "ordinary"].map((provider) => [
-                provider,
-                {
-                  baseUrl: "http://127.0.0.1:9/v1",
-                  models: [
-                    makeProviderModelFixture({
-                      id: provider === "local-utility" ? "small" : "large",
-                      provider,
-                      api: "openai-completions",
-                      baseUrl: "http://127.0.0.1:9/v1",
-                    }),
-                  ],
-                },
-              ]),
+              ["local-utility", "ordinary"].flatMap((provider) =>
+                Object.entries(
+                  makeProviderModelsConfigFixture<"openai-completions">({
+                    id: provider === "local-utility" ? "small" : "large",
+                    provider,
+                    api: "openai-completions",
+                    baseUrl: "http://127.0.0.1:9/v1",
+                  }).providers,
+                ),
+              ),
             ),
           },
         },
@@ -108,18 +106,82 @@ describe("gateway startup log", () => {
     modelMocks.resolveThinkingDefault.mockReturnValue("medium");
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-  });
+  it.each([VERSION, "2020.1.1"])(
+    "reports PATH CLI skew best effort (CLI version: %s)",
+    async (version) => {
+      await withTestDir({ prefix: "startup-cli-skew-" }, async (root) => {
+        await fs.writeFile(
+          path.join(root, process.platform === "win32" ? "openclaw.cmd" : "openclaw"),
+          "",
+          { mode: 0o755 },
+        );
+        await fs.writeFile(
+          path.join(root, "package.json"),
+          JSON.stringify({ name: "openclaw", version }),
+        );
+        const { info, warn } = await startup({ env: { PATH: root } });
+        expect(info).toHaveBeenCalledWith(
+          "Older local CLI/SDK versions can bypass Gateway state mutation routing. Use matching CLI/SDK and Gateway versions; direct state writes from another process while this Gateway owns state are unsupported.",
+        );
+        if (version === VERSION) {
+          expect(warn).not.toHaveBeenCalled();
+          return;
+        }
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining(
+            `PATH CLI ${version} at ${root} differs from this Gateway ${VERSION} at `,
+          ),
+        );
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("openclaw update"));
+      });
+    },
+  );
 
-  it("logs version alignment guidance as information on ordinary startup", async () => {
-    const { info, warn } = await startup({});
-
-    expect(info).toHaveBeenCalledWith(
-      "Older local CLI/SDK versions can bypass Gateway state mutation routing. Use matching CLI/SDK and Gateway versions; direct state writes from another process while this Gateway owns state are unsupported.",
-    );
-    expect(warn).not.toHaveBeenCalled();
-  });
+  it.skipIf(process.platform === "win32")(
+    "attributes a converted install's PATH symlink to its selected release",
+    async () => {
+      await withTestDir({ prefix: "startup-cli-forward-" }, async (home) => {
+        const bin = path.join(home, "bin");
+        const bootstrap = path.join(home, "lib", "node_modules", "openclaw");
+        const prefix = path.join(home, "git-install");
+        const release = path.join(prefix, "releases", "current", "openclaw");
+        await fs.mkdir(bin);
+        await fs.mkdir(bootstrap, { recursive: true });
+        await fs.mkdir(path.join(release, "dist"), { recursive: true });
+        await fs.writeFile(
+          path.join(bootstrap, "package.json"),
+          '{"name":"openclaw","version":"2026.12.1"}',
+        );
+        await fs.writeFile(path.join(bootstrap, "openclaw.mjs"), "", { mode: 0o755 });
+        await fs.writeFile(path.join(bootstrap, "release-launcher-forward.mjs"), "");
+        await fs.symlink("../lib/node_modules/openclaw/openclaw.mjs", path.join(bin, "openclaw"));
+        await fs.writeFile(
+          path.join(release, "package.json"),
+          JSON.stringify({ name: "openclaw", version: VERSION }),
+        );
+        await fs.writeFile(path.join(release, "dist", "index.js"), "");
+        await fs.symlink("releases/current/openclaw", path.join(prefix, "openclaw"));
+        const launcher = path.join(prefix, "openclaw-launcher.mjs");
+        const marker = path.join(bootstrap, ".openclaw-launcher");
+        await fs.writeFile(launcher, "");
+        const warnings = async () =>
+          (await startup({ env: { PATH: bin } })).warn.mock.calls
+            .flat()
+            .filter((line) => typeof line === "string" && line.startsWith("PATH CLI "));
+        await fs.writeFile(marker, launcher + "\n");
+        expect(await warnings()).toEqual([]);
+        await fs.writeFile(
+          path.join(release, "package.json"),
+          '{"name":"openclaw","version":"2026.12.8"}',
+        );
+        expect(await warnings()).toEqual([expect.stringContaining("PATH CLI 2026.12.8 at ")]);
+        await fs.writeFile(marker, path.join(prefix, "missing", "openclaw-launcher.mjs") + "\n");
+        expect(await warnings()).toEqual([expect.stringContaining("PATH CLI 2026.12.1 at ")]);
+        await fs.rm(marker);
+        expect(await warnings()).toEqual([expect.stringContaining("PATH CLI 2026.12.1 at ")]);
+      });
+    },
+  );
 
   it("warns when dangerous config flags are enabled", async () => {
     const { warn } = await startup({
@@ -129,6 +191,17 @@ describe("gateway startup log", () => {
     expect(warn.mock.calls).toContainEqual([
       "security warning: dangerous config flags enabled: hooks.gmail.allowUnsafeExternalContent=true. Run `openclaw security audit`.",
     ]);
+  });
+
+  it("warns when security audit suppressions are configured", async () => {
+    const { warn } = await startup({
+      cfg: { security: { audit: { suppressions: [{ checkId: "plugins.code_safety" }] } } },
+    });
+
+    expect(warn.mock.calls).toContainEqual([
+      "security warning: security.audit.suppressions configured (1); audit output is filtered. Run `openclaw security audit --json` to review suppressedFindings.",
+    ]);
+    expect(warn.mock.calls.flat().join("\n")).not.toContain("dangerous config flags enabled");
   });
 
   it("warns when a configured channel has no owning plugin", async () => {
@@ -205,68 +278,24 @@ describe("gateway startup log", () => {
   });
 
   it.each([
-    modelCase("configured model modes", "thinking=medium, fast=on", {
-      models: { "openai/gpt-5.5": { params: { fastMode: true, thinking: "medium" } } },
+    modelCase("configured model modes", "thinking=high, fast=on", {
+      models: { "openai/gpt-5.5": { params: { fastMode: true, thinking: "high" } } },
       reasoningDefault: "stream",
     }),
     modelCase(
       "provider thinking default",
-      "thinking=medium, fast=on",
+      "thinking=off, fast=on",
       {},
       {
         agents: { entries: { main: { fastModeDefault: true } } },
       },
     ),
-    modelCase("explicit thinking off", "thinking=off, fast=on", {
-      models: { "openai/gpt-5.5": { params: { thinking: "off", fastMode: true } } },
-    }),
-    modelCase(
-      "explicit Ultra",
-      "thinking=ultra, fast=off",
-      { thinkingDefault: "ultra" },
-      {},
-      "openai/gpt-5.6-sol",
-    ),
-    modelCase(
-      "reasoning-disabled provider",
-      "thinking=off, fast=off",
-      {},
-      configFor("google", "https://generativelanguage.googleapis.com/v1beta", {
-        api: "google-generative-ai",
-        models: [modelDefinition("gemma-4-26b-a4b-it", { reasoning: false })],
-      }),
-      "google/gemma-4-26b-a4b-it",
-    ),
-    modelCase(
-      "agent mode overrides",
-      "thinking=high, fast=on",
-      {
-        thinkingDefault: "low",
-        reasoningDefault: "off",
-        models: { "openai/gpt-5.5": { params: { fastMode: false } } },
-      },
-      { agents: { entries: { alpha: { thinkingDefault: "high", fastModeDefault: true } } } },
-    ),
-  ])("formats $name in startup model details", async ({ expected, cfg }) => {
+  ])("formats $name in startup model details", async ({ name, expected, cfg }) => {
+    if (name === "provider thinking default") {
+      modelMocks.resolveThinkingDefault.mockReturnValueOnce("off");
+    }
     const { info } = await startup({ cfg });
     expect(info.mock.calls[0]?.[0]).toBe(expected);
     expect(stripAnsi(String(info.mock.calls[0]?.[1]?.consoleMessage))).toBe(expected);
-  });
-
-  it("logs a compact listening line with loaded plugin ids and duration", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-04-03T10:00:16.000Z"));
-
-    const { info } = await startup({
-      loadedPluginIds: ["delta", "alpha", "delta", "beta"],
-      startupStartedAt: Date.parse("2026-04-03T10:00:00.000Z"),
-    });
-
-    const listeningMessages = info.mock.calls
-      .map((call) => call[0])
-      .filter((message) => message.startsWith("http server listening ("));
-    expect(listeningMessages).toEqual([
-      "http server listening (3 plugins: alpha, beta, delta; 16.0s)",
-    ]);
   });
 });

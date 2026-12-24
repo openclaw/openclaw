@@ -299,8 +299,6 @@ it.each<{
         copy(from, to, mode);
       });
       if (copyFailure) {
-        // The fixture needs a successful copy before its controlled failure;
-        // filesystem enumeration has no ordering guarantee.
         const readDirectory = fsSync.readdirSync;
         vi.spyOn(fsSync, "readdirSync").mockImplementation((directory, options) => {
           const entries = readDirectory.call(fsSync, directory, options);

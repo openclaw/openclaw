@@ -6,7 +6,9 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import { AcpRuntimeError } from "../acp/runtime/errors.js";
 import { seedCanonicalAcpSessionMeta } from "../acp/runtime/session-meta-fixture.test-support.js";
+import { createAcpMeta } from "../acp/runtime/session-meta-lifecycle.test-support.js";
 import { readAcpSessionEntry } from "../acp/runtime/session-meta.js";
 import { listRegisteredAgentHarnesses, registerAgentHarness } from "../agents/harness/registry.js";
 import { restoreRegisteredAgentHarnesses } from "../agents/harness/registry.test-support.js";
@@ -37,7 +39,10 @@ import {
   expectResetAcpState,
   resolvedAcpMeta,
 } from "./server.sessions.reset-cleanup.test-support.js";
-import { loadTranscriptRows } from "./server.sessions.store-rpc.test-helpers.js";
+import {
+  loadTranscriptRows,
+  seedLinearTranscript,
+} from "./server.sessions.store-rpc.test-helpers.js";
 import { testState, writeSessionStore } from "./test-helpers.js";
 import {
   setupGatewaySessionsHandlerTestHarness,
@@ -124,27 +129,17 @@ async function resetMainSession() {
 type ArchivedMainResetCase = {
   key: string;
   mainKey?: string;
-  reason?: InternalSessionEntry["archiveReason"];
-  tombstone?: boolean;
-  allowed: boolean;
-  locked?: boolean;
   staleIdentity?: boolean;
 };
 
 test.each<[string, ArchivedMainResetCase]>([
-  ["default Main", { key: "agent:main:main", allowed: true }],
-  ["configured Main", { key: "agent:main:inbox", mainKey: "inbox", allowed: true }],
-  ["manually archived Main", { key: "agent:main:main", reason: "manual", allowed: false }],
-  ["archived peer", { key: "agent:main:dashboard:peer", allowed: false }],
-  ["archive without tombstone", { key: "agent:main:main", tombstone: false, allowed: false }],
-  ["model-locked recovered Main", { key: "agent:main:main", locked: true, allowed: false }],
-  ["stale expected Main identity", { key: "agent:main:main", staleIdentity: true, allowed: false }],
+  ["default Main", { key: "agent:main:main" }],
+  ["configured Main", { key: "agent:main:inbox", mainKey: "inbox" }],
+  ["peer", { key: "agent:main:dashboard:peer" }],
+  ["stale expected Main identity", { key: "agent:main:main", staleIdentity: true }],
 ])(
-  "sessions.reset preserves history when restoring %s",
-  async (
-    _,
-    { key, mainKey, reason = "restart-recovery", tombstone = true, allowed, locked, staleIdentity },
-  ) => {
+  "sessions.reset refuses archived %s without changing history",
+  async (_, { key, mainKey, staleIdentity }) => {
     const { dir, storePath } = await createSessionStoreDir();
     testState.sessionConfig = mainKey ? { mainKey } : undefined;
     const sessionId = "synthetic-archived-main";
@@ -154,22 +149,7 @@ test.each<[string, ArchivedMainResetCase]>([
         [key]: {
           ...sessionStoreEntry(sessionId),
           archivedAt: 100,
-          archiveReason: reason,
-          ...(locked ? { modelSelectionLocked: true } : {}),
-          ...(tombstone
-            ? {
-                mainRestartRecovery: {
-                  cycleId: "synthetic-recovery",
-                  revision: 1,
-                  chargedAttempts: 3,
-                  tombstone: {
-                    reason: "synthetic exhausted restart recovery",
-                    recoveredSessionKey: "agent:main:dashboard:old-successor",
-                    recoveredSessionId: "synthetic-successor",
-                  },
-                },
-              }
-            : {}),
+          archiveReason: "manual",
         },
       },
     });
@@ -178,22 +158,14 @@ test.each<[string, ArchivedMainResetCase]>([
       key,
       expectedSessionId: staleIdentity ? "stale-session" : sessionId,
     });
-    expect(result.ok).toBe(allowed);
+    expect(result.ok).toBe(false);
     const entry = loadSessionEntry({ storePath, sessionKey: key });
     expect(entry?.sessionId).toBe(sessionId);
     const after = await loadTranscriptRows({ storePath, sessionKey: key, sessionId });
     expect(after.slice(0, before.length)).toEqual(before);
-    if (allowed) {
-      expect(entry?.archivedAt).toBeUndefined();
-      expect(entry?.archiveReason).toBeUndefined();
-      expect(entry?.mainRestartRecovery).toBeUndefined();
-      expect(after.slice(before.length)).toContainEqual(
-        expect.objectContaining({ type: "reset", reason: "reset" }),
-      );
-    } else {
-      expect(entry).toMatchObject({ archivedAt: 100, archiveReason: reason });
-      expect(after).toEqual(before);
-    }
+    expect(entry?.archivedAt).toBe(100);
+    expect(entry?.archiveReason).toBe("manual");
+    expect(after).toEqual(before);
   },
 );
 
@@ -259,6 +231,7 @@ test("sessions.reset preempts the controller run and clears queues", async () =>
     boardFace: "dashboard",
     boardPresentation: "expanded",
     visibility: "draft",
+    topicName: "Invoices",
   } satisfies Partial<InternalSessionEntry>;
   await upsertSessionEntryCore(
     { storePath, sessionKey: "agent:main:main" },
@@ -523,7 +496,6 @@ test("sessions.patch rejects an archive queued behind a rotated session", async 
   await writeSessionStore({
     entries: { [sessionKey]: sessionStoreEntry(initialSessionId) },
   });
-  // Resolve the lazy handler/config imports before queue ordering begins.
   await Promise.all([getSessionsHandlers(), getGatewayConfigModule()]);
   const gate = createRequestGate();
   const blocker = runExclusiveSessionLifecycle({
@@ -575,7 +547,7 @@ test("sessions.reset closes a spawned ACP child that lives in a different agent 
   testState.agentConfig = { systemAgent: { agentId: "main" } };
   for (const [agentId, sessionKey, sessionId, mode] of [
     ["main", "agent:main:main", "sess-main", "persistent"],
-    ["codex", "agent:codex:acp:cross-store-child", "sess-codex-child", "oneshot"],
+    ["codex", "agent:codex:acp:cross-store-child", "sess-codex-child", "persistent"],
   ] as const) {
     await writeSessionStore({
       agentId,
@@ -610,7 +582,6 @@ test("sessions.reset closes child ACP runtimes concurrently so stuck children do
 }) => {
   installAcpRuntimeBackendWithFreshSession();
   await seedMainSession({
-    // Both lineage fields identify direct children.
     "acp-child-1": sessionStoreEntry("sess-c1", { spawnedBy: "agent:main:main" }),
     "acp-child-2": sessionStoreEntry("sess-c2", { spawnedBy: "agent:main:main" }),
     "acp-child-3": sessionStoreEntry("sess-c3", { parentSessionKey: "agent:main:main" }),
@@ -628,10 +599,9 @@ test("sessions.reset closes child ACP runtimes concurrently so stuck children do
     "agent:main:unrelated-acp-child",
     "agent:main:acp-grandchild",
   ]) {
-    seedAcp(sessionKey, { runtimeSessionName: `runtime:${sessionKey}`, mode: "oneshot" });
+    seedAcp(sessionKey, { runtimeSessionName: `runtime:${sessionKey}` });
   }
 
-  // All children must enter cancellation before any is released.
   const childrenEntered = createDeferred();
   const releaseChildren: Array<() => void> = [];
   acpManagerMocks.cancelSession.mockImplementation(async (...args: unknown[]) => {
@@ -667,7 +637,6 @@ test("sessions.reset closes child ACP runtimes concurrently so stuck children do
     }
     const reset = await resetPromise;
     expect(reset.ok).toBe(true);
-    // Direct-child cleanup (#68916) must neither orphan children nor cascade to peers/grandchildren.
     expect(closedAcpKeys()).toEqual(
       expect.arrayContaining([
         "agent:main:main",
@@ -685,6 +654,58 @@ test("sessions.reset closes child ACP runtimes concurrently so stuck children do
       release();
     }
     await resetPromise.catch(() => {});
+  }
+});
+
+test("sessions.reset prepares finished one-shot ACP children fresh without cancelling or closing them", async () => {
+  const prepareFreshSession = installAcpRuntimeBackendWithFreshSession();
+  const finished = Array.from({ length: 10 }, (_, index) => `agent:main:acp-oneshot-${index}`);
+  const [running, persistent] = ["agent:main:acp-running", "agent:main:acp-persistent"];
+  await seedMainSession(
+    Object.fromEntries(
+      [...finished, running, persistent].map((key) => [
+        key.slice("agent:main:".length),
+        sessionStoreEntry(`sess-${key}`, { spawnedBy: "agent:main:main" }),
+      ]),
+    ),
+  );
+  seedAcp("agent:main:main");
+  for (const key of [...finished, running]) {
+    seedAcp(key, { runtimeSessionName: `runtime:${key}`, mode: "oneshot" });
+  }
+  seedCanonicalAcpSessionMeta({
+    sessionKey: running,
+    meta: { ...readAcpSessionEntry({ sessionKey: running })!.acp!, state: "running" },
+  });
+  seedAcp(persistent, { runtimeSessionName: `runtime:${persistent}` });
+  const callsFor = (mock: { mock: { calls: unknown } }, key: string) =>
+    (mock.mock.calls as Array<[{ sessionKey?: string }]>).filter(
+      ([request]) => request.sessionKey === key,
+    ).length;
+
+  for (const round of [1, 2]) {
+    acpManagerMocks.cancelSession.mockClear();
+    acpManagerMocks.closeSession.mockClear();
+    prepareFreshSession.mockClear();
+    expect((await resetMainSession()).ok).toBe(true);
+    for (const key of finished) {
+      expect([
+        callsFor(acpManagerMocks.cancelSession, key),
+        callsFor(acpManagerMocks.closeSession, key),
+        callsFor(prepareFreshSession, key),
+        readAcpSessionEntry({ sessionKey: key })?.acp?.identity?.state,
+      ]).toEqual([0, 0, round === 1 ? 1 : 0, "pending"]);
+    }
+    if (round === 1) {
+      for (const key of [running, persistent]) {
+        expect([
+          callsFor(acpManagerMocks.cancelSession, key),
+          callsFor(acpManagerMocks.closeSession, key),
+          callsFor(prepareFreshSession, key),
+          readAcpSessionEntry({ sessionKey: key })?.acp?.identity?.state,
+        ]).toEqual([1, 1, 1, "pending"]);
+      }
+    }
   }
 });
 
@@ -752,6 +773,90 @@ test.each(["already retired", "caller retired"] as const)(
     } finally {
       mutation.release();
       await outcome;
+    }
+  },
+);
+
+test.each([
+  ["SESSION_OWNER_MIGRATION_REQUIRED", "cancel"],
+  ["SESSION_OWNER_MIGRATION_REQUIRED", "close"],
+  ["SESSION_OWNER_UNSUPPORTED", "cancel"],
+  ["SESSION_OWNER_UNSUPPORTED", "close"],
+] as const)(
+  "session delete handles %s during %s without orphaning local state",
+  async (detailCode, step) => {
+    const { closeAcpRuntimeForSession } = await import("./session-reset-acp.js");
+    const { storePath } = await createSessionStoreDir();
+    const sessionKey = "agent:main:acp:residue";
+    const sessionId = "owner-repair-residue";
+    await writeSessionStore({ entries: { [sessionKey]: sessionStoreEntry(sessionId) } });
+    await seedLinearTranscript({
+      contents: ["retained fixture history"],
+      sessionId,
+      sessionKey,
+      storePath,
+    });
+    seedCanonicalAcpSessionMeta({
+      sessionKey,
+      meta: createAcpMeta({
+        backend: "acpx",
+        agent: "codex",
+        runtimeSessionName: "legacy-unqualified",
+        identity: {
+          state: "resolved",
+          acpxRecordId: sessionKey,
+          acpxSessionId: "original-backend",
+          source: "ensure",
+          lastUpdatedAt: Date.now(),
+        },
+      }),
+    });
+    const repairError = new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "owner repair required", {
+      detailCode,
+    });
+    const rejected =
+      step === "cancel" ? acpManagerMocks.cancelSession : acpManagerMocks.closeSession;
+    rejected.mockRejectedValue(repairError);
+    try {
+      const cfg = { session: { store: storePath } };
+      const before = readAcpSessionEntry({ sessionKey })?.acp;
+      expect(await loadTranscriptRows({ storePath, sessionKey, sessionId })).not.toEqual([]);
+
+      const reset = await closeAcpRuntimeForSession({
+        cfg,
+        agentId: "main",
+        sessionKey,
+        reason: "session-reset",
+      });
+      expect(reset).toMatchObject({ message: expect.stringContaining("owner repair required") });
+      expect(readAcpSessionEntry({ sessionKey })?.acp).toEqual(before);
+      expect(acpManagerMocks.forceDiscardSessionRuntime).not.toHaveBeenCalled();
+      acpManagerMocks.closeSession.mockClear();
+
+      const deleted = await directSessionReq("sessions.delete", {
+        key: sessionKey,
+        deleteTranscript: true,
+      });
+      expect(deleted).toMatchObject({ ok: true, payload: { deleted: true } });
+      expect(readAcpSessionEntry({ sessionKey })?.acp).toBeUndefined();
+      expect(loadSessionEntry({ storePath, sessionKey })).toBeUndefined();
+      expect(await loadTranscriptRows({ storePath, sessionKey, sessionId })).toEqual([]);
+      expect(threadBindingMocks.unbindThreadBindingsBySessionKey).toHaveBeenCalledWith(
+        expect.objectContaining({ targetSessionKey: sessionKey, reason: "session-delete" }),
+      );
+      expect(acpManagerMocks.forceDiscardSessionRuntime).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionKey, skipRuntimeClose: true }),
+      );
+      expect(acpRuntimeMocks.close).not.toHaveBeenCalled();
+      if (step === "cancel") {
+        expect(acpManagerMocks.closeSession).not.toHaveBeenCalled();
+      }
+      expect(await directSessionReq("sessions.delete", { key: sessionKey })).toMatchObject({
+        ok: true,
+        payload: { deleted: false },
+      });
+    } finally {
+      rejected.mockImplementation(async () => {});
     }
   },
 );

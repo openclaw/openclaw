@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
-import type { createOpenClawCodingTools } from "../agents/agent-tools.js";
+import type { createOpenClawCodingToolsInternalAsync } from "../agents/agent-tools.async.js";
+import { prepareCliMcpGrant } from "../agents/cli-runner/prepare-mcp.js";
 import type { createLazyExecTool } from "../agents/lazy-exec-tool.js";
 import type { createOpenClawTools } from "../agents/openclaw-tools.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 type CreateOpenClawToolsArg = Parameters<typeof createOpenClawTools>[0];
-type CreateOpenClawCodingToolsArg = Parameters<typeof createOpenClawCodingTools>[0];
+type CreateOpenClawCodingToolsArg = Parameters<typeof createOpenClawCodingToolsInternalAsync>[0];
 type LazyExecToolDefaults = Parameters<typeof createLazyExecTool>[0];
 type LazyExecToolPresentation = Parameters<typeof createLazyExecTool>[1];
 
@@ -43,7 +44,7 @@ vi.mock("../agents/openclaw-tools.js", () => ({
 }));
 
 // mock-isolation: Filter synthetic mediated tools without filesystem or exec initialization.
-vi.mock("../agents/agent-tools.js", () => ({
+vi.mock("../agents/agent-tools.async.js", () => ({
   createOpenClawCodingToolsInternalAsync: async (...args: Parameters<typeof codingTools>) =>
     codingTools(...args),
 }));
@@ -52,7 +53,8 @@ vi.mock("../channels/plugins/index.js", () => ({
   getLoadedChannelPlugin: getChannelPlugin,
 }));
 
-vi.mock("../agents/lazy-exec-tool.js", () => ({
+vi.mock("../agents/lazy-exec-tool.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/lazy-exec-tool.js")>()),
   createLazyExecTool: createExec,
   resolveExecToolConfig: vi.fn(() => ({})),
 }));
@@ -62,7 +64,7 @@ import { resolveGatewayScopedTools } from "./tool-resolution.js";
 type ToolOverrides = Partial<Parameters<typeof resolveGatewayScopedTools>[0]>;
 const toolNames = (result: { tools: { name: string }[] }) => result.tools.map(({ name }) => name);
 
-async function resolveTools(overrides: ToolOverrides = {}) {
+async function resolveTools(overrides: ToolOverrides) {
   return await resolveGatewayScopedTools({
     cfg: {},
     sessionKey: "agent:main:direct:test",
@@ -92,7 +94,7 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     return args;
   }
 
-  async function resolveNodeExecTools(overrides: ToolOverrides = {}) {
+  async function resolveNodeExecTools(overrides: ToolOverrides) {
     return await resolveTools({
       senderIsOwner: true,
       includeNodeExecTool: true,
@@ -169,6 +171,38 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     expect(toolNames(result)).toEqual(["automations"]);
   });
 
+  it.each([true, undefined] as const)(
+    "hands the MCP grant's wake steering eligibility (%s) to mediated exec construction",
+    async (sessionEventSteerEligible) => {
+      await resolveTools({
+        senderIsOwner: true,
+        mediatedToolNames: ["exec"],
+        ...(sessionEventSteerEligible ? { sessionEventSteerEligible } : {}),
+      });
+
+      expect(codingTools).toHaveBeenCalled();
+      for (const [options] of codingTools.mock.calls) {
+        expect(options?.sessionEventSteerEligible).toBe(sessionEventSteerEligible);
+      }
+    },
+  );
+
+  it.each([true, undefined] as const)(
+    "hands the MCP grant's prompt narrowing (%s) to mediated exec construction",
+    async (sessionEventSteerNarrowed) => {
+      await resolveTools({
+        senderIsOwner: true,
+        mediatedToolNames: ["exec"],
+        ...(sessionEventSteerNarrowed ? { sessionEventSteerNarrowed } : {}),
+      });
+
+      expect(codingTools).toHaveBeenCalled();
+      for (const [options] of codingTools.mock.calls) {
+        expect(options?.sessionEventSteerNarrowed?.()).toBe(sessionEventSteerNarrowed);
+      }
+    },
+  );
+
   it("keeps owner-only core tools visible only for owner loopback callers", async () => {
     const names = ["read", "sessions_spawn", "automations", "gateway", "plugins", "nodes"];
     createTools.mockReturnValueOnce(names.map(makeTool)).mockReturnValueOnce(names.map(makeTool));
@@ -193,6 +227,7 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
       "mobile_ui",
       "openclaw",
       "intent",
+      "session_project",
       "sessions",
     ];
     expect([args.pluginToolDenylist, args.inheritedToolDenylist]).toEqual([denied, denied]);
@@ -233,7 +268,7 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
             content: [
               {
                 type: "text",
-                text: "sessions needs the owner's authority, and this turn was not started by the owner. Do not retry sessions.",
+                text: "OpenClaw did not run sessions. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it. Do not retry sessions.",
               },
             ],
           });
@@ -248,9 +283,9 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
 
   it.each([
     ["event", "internal_system", "cron", true],
-    // The agent RPC can assert provenance but never the host-derived trigger.
     ["user", "internal_system", "cron", false],
-    ["event", "internal_system", "exec", false],
+    ["event", "internal_system", "exec", true],
+    ["event", "internal_system", "cron_failure_repair", true],
     ["event", "inter_session", "cron", false],
     [undefined, undefined, undefined, false],
   ] as const)(
@@ -341,6 +376,88 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     const presentation = createExec.mock.calls[0]?.[1];
     expect(presentation?.description).toContain("node-only");
     expect(presentation?.parameters).toHaveProperty("properties.host.enum", ["node"]);
+  });
+
+  it.each([
+    ["anthropic", "deny"],
+    ["anthropic/selected-model", "deny"],
+    ["anthropic/another-model", "full"],
+    ["another-provider", "full"],
+  ] as const)("applies the %s model ceiling to node exec", async (selector, security) => {
+    await resolveNodeExecTools({
+      cfg: {
+        tools: {
+          exec: { mode: "full" },
+          byProvider: { [selector]: { exec: { mode: "deny" } } },
+        },
+      },
+      modelProvider: "anthropic",
+      modelId: "selected-model",
+    });
+    expect(createExec.mock.calls[0]?.[0]).toMatchObject({ host: "node", security, ask: "off" });
+  });
+
+  it("caps full overrides with both global and runtime-policy-agent ceilings", async () => {
+    await resolveNodeExecTools({
+      cfg: {
+        tools: { byProvider: { anthropic: { exec: { mode: "auto" } } } },
+        agents: {
+          entries: {
+            main: { tools: { byProvider: { anthropic: { exec: { mode: "full" } } } } },
+            worker: { tools: { byProvider: { anthropic: { exec: { mode: "deny" } } } } },
+          },
+        },
+      },
+      runtimePolicySessionKey: "agent:worker:direct:test",
+      runtimePolicyAgentId: "worker",
+      execSession: { permissionMode: "full" },
+      execOverrides: { mode: "full" },
+      modelProvider: "anthropic",
+      modelId: "selected-model",
+    });
+    expect(createExec.mock.calls[0]?.[0]).toMatchObject({
+      host: "node",
+      agentId: "worker",
+      mode: "deny",
+      security: "deny",
+      ask: "off",
+    });
+  });
+
+  it.each([
+    ["full", "ask", "ask", "allowlist", "on-miss"],
+    ["full", "auto", "auto", "allowlist", "on-miss"],
+    ["full", "allowlist", "allowlist", "allowlist", "off"],
+    ["full", "full", "full", "full", "off"],
+    ["ask", "auto", "ask", "allowlist", "on-miss"],
+    ["auto", "ask", "ask", "allowlist", "on-miss"],
+    ["allowlist", "auto", "allowlist", "allowlist", "off"],
+  ] as const)("preserves node exec %s under %s", async (base, ceiling, mode, security, ask) => {
+    await resolveNodeExecTools({
+      cfg: {
+        tools: { exec: { mode: base }, byProvider: { anthropic: { exec: { mode: ceiling } } } },
+      },
+      modelProvider: "anthropic",
+      modelId: "selected-model",
+    });
+    expect(createExec.mock.calls[0]?.[0]).toMatchObject({ mode, security, ask });
+  });
+
+  it.each([
+    ["always", "auto", "allowlist"],
+    ["on-miss", "full", "full"],
+  ] as const)("retains exact node exec ask=%s under %s", async (ask, ceiling, security) => {
+    await resolveNodeExecTools({
+      cfg: {
+        tools: {
+          exec: { security: "full", ask },
+          byProvider: { anthropic: { exec: { mode: ceiling } } },
+        },
+      },
+      modelProvider: "anthropic",
+      modelId: "selected-model",
+    });
+    expect(createExec.mock.calls[0]?.[0]).toMatchObject({ mode: undefined, security, ask });
   });
 
   it.each<ToolOverrides>([
@@ -465,6 +582,26 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     }
   });
 
+  it.each([
+    { nodeExecAllowed: true, available: false },
+    { nodeExecAllowed: undefined, available: true },
+  ])(
+    "applies wildcard sender policy to a senderless capped grant: nodeExecAllowed=$nodeExecAllowed",
+    async ({ nodeExecAllowed, available }) => {
+      const result = await resolveTools({
+        cfg: { tools: { toolsBySender: { "*": { deny: ["sessions_spawn"] } } } },
+        sessionKey: "agent:main:voice:15550001234",
+        senderIsOwner: true,
+        messageProvider: "voice",
+        toolsAllow: ["read", "sessions_spawn"],
+        nodeExecAllowed,
+      });
+
+      expect(toolNames(result).includes("sessions_spawn")).toBe(available);
+      expect(toolNames(result)).toContain("read");
+    },
+  );
+
   it("does not inherit node-only exec as a generic child or cron capability", async () => {
     const result = await resolveNodeExecTools({
       cfg: { tools: { allow: ["exec", "sessions_spawn", "automations"] } },
@@ -475,6 +612,93 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     expect(readCreateToolsArgs().cronCreatorToolAllowlist).not.toContainEqual(
       expect.objectContaining({ name: "exec" }),
     );
+  });
+
+  it.each([
+    ["allows", undefined, ["sessions_spawn", "read", "edit", "exec"]],
+    ["denies", ["exec"], ["sessions_spawn", "read", "edit"]],
+  ])(
+    "lets children inherit native coding authority the parent policy %s",
+    async (_label, deny, inherited) => {
+      mockTools("sessions_spawn");
+      await resolveTools({
+        cfg: { tools: { allow: ["sessions_spawn", "read", "edit", "exec"], deny } },
+        senderIsOwner: true,
+        nativeCronCreatorToolAllowlist: ["read", "edit", "exec", "write"],
+      });
+
+      const args = readCreateToolsArgs();
+      expect(args.inheritedToolAllowlist).toEqual(inherited);
+      expect(args.inheritedToolDenylist).toEqual(deny ?? []);
+    },
+  );
+
+  it.each([
+    ["with", ["read", "exec"], ["sessions_spawn", "read", "exec"]],
+    ["without", undefined, ["sessions_spawn"]],
+  ])(
+    "caps children to a finite grant %s native authority",
+    async (_label, nativeCronCreatorToolAllowlist, inherited) => {
+      mockTools("sessions_spawn", "automations");
+      const result = await resolveTools({
+        toolsAllow: ["sessions_spawn"],
+        nativeCronCreatorToolAllowlist,
+      });
+      result.captureFinalToolAllowlists?.(new Set(["sessions_spawn"]));
+
+      expect(readCreateToolsArgs().inheritedToolAllowlist).toEqual(inherited);
+    },
+  );
+
+  it("does not turn an unrestricted CLI transport catalog into a child tool cap", async () => {
+    const names = ["sessions_spawn", "read"];
+    mockTools(...names);
+    const { mcpGrant } = prepareCliMcpGrant(
+      {
+        sessionId: "cli-parent",
+        sessionFile: "fixture.jsonl",
+        workspaceDir: "/workspace",
+        prompt: "delegate",
+        provider: "claude-cli",
+        model: "fixture",
+        runId: "cli-parent-run",
+        timeoutMs: 1000,
+      },
+      {
+        context: { sessionKey: "agent:main:direct:test", senderIsOwner: true },
+        tools: names.map(makeTool),
+        hostOwnedTools: ["read"],
+        runtimeToolsAllowPolicy: ["*"],
+        promptBuildRestrictsTools: false,
+        nativeAuthorityAllowed: false,
+        projectNativeToolAuthority: undefined,
+      },
+    );
+    expect(mcpGrant?.context.toolsAllow).toEqual(names);
+    const result = await resolveTools({
+      ...mcpGrant?.context,
+      nativeCronCreatorToolAllowlist: mcpGrant?.context.nativeCronCreatorToolAllowlist ?? undefined,
+    });
+    result.captureFinalToolAllowlists?.(new Set(names));
+    expect(readCreateToolsArgs().inheritedToolAllowlist).toEqual([]);
+  });
+
+  it("lets children, not cron jobs, inherit a harness parent's allowed native tools", async () => {
+    mockTools("sessions_spawn", "automations");
+    const result = await resolveTools({
+      cfg: { tools: { deny: ["exec"] } },
+      senderIsOwner: true,
+      toolsAllow: ["sessions_spawn", "automations"],
+      nativeSpawnToolAllowlist: ["ls", "read", "exec"],
+    });
+    result.captureFinalToolAllowlists?.(new Set(["sessions_spawn", "automations"]));
+
+    const args = readCreateToolsArgs();
+    expect(args.inheritedToolAllowlist).toEqual(["sessions_spawn", "automations", "ls", "read"]);
+    expect(args.cronCreatorToolAllowlist).toEqual([
+      { name: "sessions_spawn" },
+      { name: "automations" },
+    ]);
   });
 
   it("captures report-only authority after removing delegation launchers", async () => {

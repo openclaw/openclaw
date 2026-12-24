@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
-  readConfigFileSnapshot,
   replaceConfigFile,
   resolveConfigWriteAfterWrite,
   transformConfigFileWithRetry,
@@ -24,9 +23,13 @@ import { copyRuntimeConfigWriteApplication } from "../config/runtime-write-appli
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { composeConfigWriteAssertions } from "../config/write-authority.js";
+import { realpathViaExistingPrefixSync } from "../infra/path-containment.js";
+import { canAccess } from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { pluginCohortPublicationContext } from "../infra/update-plugin-cohort-context.js";
+import { resolveOpenClawStateDirForDatabasePath } from "../state/openclaw-state-db.paths.js";
 import { resolveDefaultPluginNpmDir, resolvePluginNpmProjectsDir } from "./install-paths.js";
-import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
+import { assertPluginConfigActivationConsent } from "./install-record-activation.js";
 import {
   loadInstalledPluginIndexInstallRecords,
   PLUGIN_INSTALLS_CONFIG_PATH,
@@ -41,7 +44,7 @@ import {
 import { readPersistedInstalledPluginIndex } from "./installed-plugin-index-store.js";
 import { RETAINED_MANAGED_NPM_KEEP_FILES_REASON } from "./managed-npm-retention-contract.js";
 import {
-  clearRetainedManagedNpmInstallMarker,
+  clearActiveRetainedManagedNpmInstallMarkers,
   markRetainedManagedNpmInstall,
   restoreRetainedManagedNpmInstallMarkers,
   resolveRetainedManagedNpmInstallPackageInfo,
@@ -49,17 +52,19 @@ import {
 } from "./managed-npm-retention.js";
 import { withPluginLifecycleLeaseAsync } from "./plugin-lifecycle-lease.js";
 import { readPluginMetadataStateRow } from "./plugin-metadata-state-worker.js";
+import type {
+  PluginSourceSnapshotIndexChange,
+  PluginSourceSnapshotPublication,
+} from "./plugin-source-snapshot.types.js";
 import { recordPluginPackageUninstallPlan } from "./uninstall-package-plan.js";
 import { planPluginUninstall } from "./uninstall.js";
 
 const retainedPublications = new WeakMap<Error, Readonly<{ current: boolean }>>();
 
-/** Recorded disposition of this failure, not authority to activate or overwrite a newer index. */
 export function getRetainedPluginInstallPublication(error: unknown) {
   return error instanceof Error ? retainedPublications.get(error) : undefined;
 }
 
-/** Find pending install records that match the base config and can be stripped as unchanged. */
 function unchangedPendingPluginInstallRecordIds(
   config: OpenClawConfig,
   baseConfig: OpenClawConfig,
@@ -72,7 +77,6 @@ function unchangedPendingPluginInstallRecordIds(
     .map(([pluginId]) => pluginId);
 }
 
-/** Remove pending plugin install records from config, optionally only for selected ids. */
 export function stripPendingPluginInstallRecords(
   config: OpenClawConfig,
   pluginIds?: Iterable<string>,
@@ -125,21 +129,12 @@ function isMissingInstallPathError(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR";
 }
 
-function resolveExistingInstallPath(installPath: string): string {
-  const resolvedPath = path.resolve(installPath);
-  try {
-    return fs.realpathSync(resolvedPath);
-  } catch (error) {
-    if (isMissingInstallPathError(error)) {
-      return resolvedPath;
-    }
-    throw error;
-  }
-}
-
 function installPathsOverlap(left: string, right: string): boolean {
-  const resolvedLeft = resolveExistingInstallPath(left);
-  const resolvedRight = resolveExistingInstallPath(right);
+  const resolvedLeft = realpathViaExistingPrefixSync(path.resolve(left));
+  const resolvedRight = realpathViaExistingPrefixSync(path.resolve(right));
+  if (!resolvedLeft || !resolvedRight) {
+    return true;
+  }
   return (
     resolvedLeft === resolvedRight ||
     isPathInside(resolvedLeft, resolvedRight) ||
@@ -249,6 +244,8 @@ async function markRetiredManagedNpmInstallRecords(params: {
   createdMarkerPaths: string[];
   prepareEffect: () => Promise<void>;
 }): Promise<void> {
+  const cohort = pluginCohortPublicationContext.getStore();
+  const retainReplacedFiles = Boolean(cohort);
   const activeInstallPaths = Object.values(params.nextInstallRecords).flatMap((record) => {
     const installPath = record.installPath?.trim();
     return installPath ? [installPath] : [];
@@ -276,20 +273,31 @@ async function markRetiredManagedNpmInstallRecords(params: {
       return;
     }
     const markerPath = resolveRetainedManagedNpmInstallMarkerPath(packageDir);
-    const markerAlreadyExisted = fs.existsSync(markerPath);
+    const markerAlreadyExisted = await canAccess(markerPath);
+    if (retainReplacedFiles && markerAlreadyExisted) {
+      return;
+    }
     const marked = await markRetainedManagedNpmInstall({
       packageDir,
       pluginId,
       assertCurrent: params.prepareEffect,
-      reason:
-        nextRecord?.source === "npm"
+      reason: retainReplacedFiles
+        ? RETAINED_MANAGED_NPM_KEEP_FILES_REASON
+        : nextRecord?.source === "npm"
           ? "replaced-by-managed-npm-generation-update"
           : nextRecord
             ? "replaced-by-plugin-source-change"
             : RETAINED_MANAGED_NPM_KEEP_FILES_REASON,
+      beforeWrite: cohort
+        ? async (contents) => {
+            const { recordPluginCohortRetentionMarker } =
+              await import("./update-cohort-recovery.js");
+            await params.prepareEffect();
+            recordPluginCohortRetentionMarker(cohort, packageDir, contents);
+          }
+        : undefined,
     });
     if (marked && !markerAlreadyExisted) {
-      // Record each marker immediately so a later filesystem failure can roll it back.
       params.createdMarkerPaths.push(markerPath);
     }
   };
@@ -316,86 +324,9 @@ async function markRetiredManagedNpmInstallRecords(params: {
   }
 }
 
-async function clearActiveRetainedManagedNpmInstallMarkers(
-  nextInstallRecords: Record<string, PluginInstallRecord>,
-  clearedMarkers: Array<{ markerPath: string; contents: string }>,
-  prepareEffect: () => Promise<void>,
-): Promise<void> {
-  for (const record of Object.values(nextInstallRecords)) {
-    if (record.source !== "npm" || !record.installPath?.trim()) {
-      continue;
-    }
-    let markerPath: string;
-    try {
-      markerPath = resolveRetainedManagedNpmInstallMarkerPath(record.installPath);
-    } catch {
-      continue;
-    }
-    let contents: string;
-    try {
-      contents = await fs.promises.readFile(markerPath, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        continue;
-      }
-      throw error;
-    }
-    // Journal before removal: the helper can refuse after deleting the marker.
-    clearedMarkers.push({ markerPath, contents });
-    await clearRetainedManagedNpmInstallMarker(record.installPath, prepareEffect);
-  }
-}
-
-/** Recheck staged enablement at its config writer, after any intervening plugin update. */
-async function assertPluginConfigActivationConsent(params: {
-  nextConfig: OpenClawConfig;
-  previousInstallRecords?: Record<string, PluginInstallRecord>;
-  nextInstallRecords?: Record<string, PluginInstallRecord>;
-}): Promise<void> {
-  const records = params.nextInstallRecords ?? (await loadInstalledPluginIndexInstallRecords());
-  if (Object.keys(records).length === 0) {
-    return;
-  }
-  const { resolvePluginMetadataSnapshot } = await import("./plugin-metadata-snapshot.js");
-  const { resolvePluginCapabilityConsent } = await import("./capability-consent.js");
-  const { resolvePluginControlPlaneWorkspace } = await import("./control-plane-workspace.js");
-  const snapshot = await readConfigFileSnapshot();
-  const metadataForConfig = (config: OpenClawConfig) =>
-    resolvePluginMetadataSnapshot({
-      config,
-      allowCurrent: false,
-      workspaceDir: resolvePluginControlPlaneWorkspace({ config }).workspaceDir,
-    });
-  const previous = metadataForConfig(snapshot.config);
-  const next = metadataForConfig(params.nextConfig);
-  const previouslyEnabled = new Set(
-    previous.index.plugins
-      .filter((plugin) => snapshot.valid && plugin.enabled)
-      .map((plugin) => plugin.pluginId),
-  );
-  for (const plugin of next.index.plugins) {
-    if (!plugin.enabled || plugin.origin === "bundled") {
-      continue;
-    }
-    const owner = resolveInstalledPluginIndexInstallOwner(plugin) ?? plugin.pluginId;
-    const record = records[owner];
-    const previousRecord = params.previousInstallRecords?.[owner];
-    const replaced =
-      params.previousInstallRecords !== undefined &&
-      (!previousRecord || record?.acceptedSurface !== undefined) &&
-      !isDeepStrictEqual(previousRecord, record);
-    // Metadata refreshes do not retroactively require consent from a running legacy install.
-    if (replaced || !previouslyEnabled.has(plugin.pluginId)) {
-      await resolvePluginCapabilityConsent({
-        config: params.nextConfig,
-        pluginId: plugin.pluginId,
-        metadata: next,
-      });
-    }
-  }
-}
-
 async function commitPluginInstallRecordsWithWriter<T extends ConfigReplaceResult | void>(params: {
+  sourceSnapshots?: readonly PluginSourceSnapshotPublication[];
+  sourceSnapshotRestorations?: readonly PluginSourceSnapshotIndexChange[];
   prepareInstallRecords: (storeOptions: InstalledPluginIndexRecordStoreOptions) => Promise<{
     previousInstallRecords: Record<string, PluginInstallRecord>;
     nextInstallRecords: Record<string, PluginInstallRecord>;
@@ -410,7 +341,6 @@ async function commitPluginInstallRecordsWithWriter<T extends ConfigReplaceResul
   indexWrite: InstalledPluginIndexWriteReceipt;
 }> {
   return await withPluginLifecycleLeaseAsync({}, async (lease) => {
-    // The lifecycle owner shares refusal with outer package settlement.
     const assertOwned = lease.assertOwned;
     const assertCurrent = composeConfigWriteAssertions(
       lease.assertCurrent,
@@ -426,8 +356,6 @@ async function commitPluginInstallRecordsWithWriter<T extends ConfigReplaceResul
     try {
       const storeOptions = { filePath: lease.databasePath };
       const prepared = await params.prepareInstallRecords(storeOptions);
-      // Preparation and lease acquisition can outlive the approving operation.
-      // The worker rechecks the live caller at transaction and commit admission.
       await params.beforePersistentEffect?.();
       await prepareEffect();
       tentativeWrite = await writePersistedInstalledPluginIndexInstallRecordsWithLease(
@@ -435,6 +363,8 @@ async function commitPluginInstallRecordsWithWriter<T extends ConfigReplaceResul
         {
           ...storeOptions,
           config: params.nextConfig,
+          sourceSnapshots: params.sourceSnapshots,
+          sourceSnapshotRestorations: params.sourceSnapshotRestorations,
           lease,
           assertCurrent: params.writeOptions?.assertConfigPathForWrite,
           onAcknowledged: (receipt) => {
@@ -444,7 +374,6 @@ async function commitPluginInstallRecordsWithWriter<T extends ConfigReplaceResul
       );
       if (params.recheckStagedActivation) {
         const nextIndex = await readPersistedInstalledPluginIndex(storeOptions);
-        // Direct installers already hold the review lease; staged setup may have waited through login.
         if (
           !nextIndex ||
           nextIndex.plugins.some((plugin) => plugin.enabled && plugin.origin !== "bundled")
@@ -459,7 +388,6 @@ async function commitPluginInstallRecordsWithWriter<T extends ConfigReplaceResul
       await markRetiredManagedNpmInstallRecords({
         previousInstallRecords: prepared.previousInstallRecords,
         nextInstallRecords: prepared.nextInstallRecords,
-        // Keep partial progress visible to the rollback path.
         createdMarkerPaths: retainedMarkerPaths,
         prepareEffect,
       });
@@ -512,7 +440,6 @@ async function commitPluginInstallRecordsWithWriter<T extends ConfigReplaceResul
         }
         throw error;
       }
-      // Revoked invokers cannot authorize new effects, but the lease still owns compensation.
       await assertOwned();
       const failures: unknown[] = [error];
       const tentative = tentativeWrite;
@@ -527,8 +454,6 @@ async function commitPluginInstallRecordsWithWriter<T extends ConfigReplaceResul
             },
           );
           if (restored) {
-            // Marker compensation belongs to the same tentative revision. A newer
-            // index owner may rely on the current marker state.
             await restoreRetainedManagedNpmInstallMarkers({
               clearedMarkerSnapshots,
               createdMarkerPaths: retainedMarkerPaths,
@@ -548,12 +473,24 @@ async function commitPluginInstallRecordsWithWriter<T extends ConfigReplaceResul
         );
       }
       throw error;
+    } finally {
+      if (tentativeWrite && params.sourceSnapshots === undefined) {
+        try {
+          const { collectInstalledPluginSourceSnapshots } =
+            await import("./plugin-source-snapshot-collection.js");
+          await collectInstalledPluginSourceSnapshots(
+            resolveOpenClawStateDirForDatabasePath(lease.databasePath),
+          );
+        } catch (error) {
+          process.emitWarning(`Plugin source snapshot collection deferred: ${String(error)}`);
+        }
+      }
     }
   });
 }
 
-/** Persist plugin install records and commit the matching config update to disk. */
 export async function commitPluginInstallRecordsWithConfig(params: {
+  sourceSnapshots?: readonly PluginSourceSnapshotPublication[];
   previousInstallRecords?: Record<string, PluginInstallRecord>;
   nextInstallRecords: Record<string, PluginInstallRecord>;
   nextConfig: OpenClawConfig;
@@ -562,6 +499,7 @@ export async function commitPluginInstallRecordsWithConfig(params: {
   beforePersistentEffect?: () => void | Promise<void>;
 }): Promise<InstalledPluginIndexWriteReceipt & { configWrite: ConfigReplaceResult }> {
   const result = await commitPluginInstallRecordsWithWriter({
+    sourceSnapshots: params.sourceSnapshots,
     prepareInstallRecords: async (storeOptions) => ({
       previousInstallRecords:
         params.previousInstallRecords ??
@@ -582,14 +520,19 @@ export async function commitPluginInstallRecordsWithConfig(params: {
   return { ...result.indexWrite, configWrite: result.committed };
 }
 
-/** Persist plugin install records without rewriting the user-authored config file. */
 export async function commitPluginInstallRecordsOnly(params: {
+  sourceSnapshots?: readonly PluginSourceSnapshotPublication[];
+  sourceSnapshotRestorations?: readonly PluginSourceSnapshotIndexChange[];
   previousInstallRecords?: Record<string, PluginInstallRecord>;
   nextInstallRecords: Record<string, PluginInstallRecord>;
   nextConfig: OpenClawConfig;
   verifyConfigFresh?: () => Promise<void>;
+  beforePersistentEffect?: () => void | Promise<void>;
 }): Promise<InstalledPluginIndexWriteReceipt> {
   const result = await commitPluginInstallRecordsWithWriter({
+    sourceSnapshots: params.sourceSnapshots,
+    sourceSnapshotRestorations: params.sourceSnapshotRestorations,
+    beforePersistentEffect: params.beforePersistentEffect,
     prepareInstallRecords: async (storeOptions) => ({
       previousInstallRecords:
         params.previousInstallRecords ??
@@ -609,10 +552,8 @@ type PluginConfigCommit = ConfigReplaceResult & {
   movedInstallRecords: boolean;
 };
 
-/** Commit config while migrating any pending install records into the install index. */
 async function commitConfigWriteWithPendingPluginInstalls(params: {
   nextConfig: OpenClawConfig;
-  /** Source snapshot whose transient records migrate below the canonical index. */
   sourceConfig?: OpenClawConfig;
   writeOptions?: ConfigWriteOptions;
   commit: ConfigCommit<ConfigReplaceResult>;
@@ -630,7 +571,6 @@ async function commitConfigWriteWithPendingPluginInstalls(params: {
     Object.keys(sourceInstallRecords).length === 0 &&
     Object.keys(nextPendingConfig.plugins?.installs ?? {}).length === 0
   ) {
-    // Setup can wait through login after review; validate and commit the current generation together.
     const committed = await withPluginLifecycleLeaseAsync({}, async (lease) => {
       await assertPluginConfigActivationConsent({ nextConfig: params.nextConfig });
       await lease.assertOwned();
@@ -682,7 +622,6 @@ async function commitConfigWriteWithPendingPluginInstalls(params: {
   };
 }
 
-/** Replace the config file after moving pending plugin install records into the install index. */
 export async function commitConfigWithPendingPluginInstalls(
   params: ConfigReplaceInput & {
     baseHash?: string;
@@ -702,7 +641,6 @@ export async function commitConfigWithPendingPluginInstalls(
   });
 }
 
-/** Transform config with retry support while preserving plugin install index consistency. */
 export async function transformConfigWithPendingPluginInstalls<T = void>(
   params: Omit<TransformConfigFileWithRetryParams<T>, "commit">,
 ): Promise<ConfigMutationResult<T>> {
@@ -730,8 +668,6 @@ export async function transformConfigWithPendingPluginInstalls<T = void>(
     };
   };
 
-  // The config lock is acquired inside the transform. Own the plugin lifecycle
-  // lease first so pending-record commits keep the canonical lock order.
   return await withPluginLifecycleLeaseAsync({}, async () => {
     return await transformConfigFileWithRetry<T>({
       ...params,

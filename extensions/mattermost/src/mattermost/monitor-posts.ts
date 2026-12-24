@@ -5,6 +5,7 @@ import {
   resolveInboundMentionDecision,
   resolveInboundSessionEnvelopeContextAsync,
   toInboundMediaFactsWithMetadata,
+  type ChannelBotLoopProtectionFacts,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveChannelImplicitMentions } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { resolveBotThreadMentionPolicy } from "openclaw/plugin-sdk/channel-mention-gating";
@@ -13,6 +14,7 @@ import {
   resolveChannelGroupsConfigPath,
 } from "openclaw/plugin-sdk/channel-policy";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
+import { mergePairLoopGuardConfig } from "openclaw/plugin-sdk/pair-loop-guard-runtime";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
 import {
   normalizeOptionalString,
@@ -20,6 +22,7 @@ import {
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { MattermostPostSchema } from "./client.js";
+import { createMattermostGroupHistory } from "./group-history.js";
 import { normalizeMattermostAllowEntry } from "./ingress-identity.js";
 import {
   formatMattermostDirectMessageDropLog,
@@ -51,7 +54,10 @@ import {
 import { sendMessageMattermost } from "./send.js";
 import { hasMattermostThreadParticipationWithPersistence } from "./thread-participation.js";
 
-export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
+export function createMattermostPostHandler(
+  monitor: MattermostMonitorContext,
+  groupHistory = createMattermostGroupHistory(),
+) {
   const { account, botUserId, botUsername, cfg, core, groupPolicy, pairing, resources } = monitor;
   const groups = resolveChannelGroups(cfg, "mattermost", account.accountId);
   const groupsConfigPath = resolveChannelGroupsConfigPath({
@@ -61,7 +67,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
     groups,
   });
   const { resolveMattermostMedia, resolveUserInfo } = resources;
-  const channelHistories = new Map<string, HistoryEntry[]>();
+  const channelHistories = groupHistory.histories;
   const historyLimit = resolvePromptHistoryLimit(
     account.config.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
     DEFAULT_GROUP_HISTORY_LIMIT,
@@ -90,10 +96,8 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       monitor.logVerboseMessage(`mattermost: drop post (self sender=${senderId})`);
       return;
     }
-    if (normalizeOptionalString(post.type) !== undefined) {
-      monitor.logVerboseMessage(
-        `mattermost: drop post (system post type=${post.type ?? "unknown"})`,
-      );
+    if (post.type?.startsWith("system_")) {
+      monitor.logVerboseMessage(`mattermost: drop post (system post type=${post.type})`);
       return;
     }
 
@@ -112,14 +116,24 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       return;
     }
     const { channelDisplay, kind, roomLabel, route, thread } = eventPlan;
+    const isBotPost = post.props?.from_bot === "true";
+    const channelBotConfig = kind === "direct" ? undefined : account.config.groups?.[channelId];
+    const wildcardBotConfig = kind === "direct" ? undefined : account.config.groups?.["*"];
+    const allowBots =
+      channelBotConfig?.allowBots ??
+      wildcardBotConfig?.allowBots ??
+      account.config.allowBots ??
+      true;
+    if (isBotPost && allowBots === false) {
+      monitor.logVerboseMessage(`mattermost: drop bot post (allowBots=false sender=${senderId})`);
+      return;
+    }
     const senderName =
       normalizeOptionalString(payload.data?.sender_name) ??
       normalizeOptionalString((await resolveUserInfo(senderId))?.username) ??
       senderId;
     const rawPostText = post.message ?? "";
     const rawText = normalizeOptionalString(rawPostText) ?? "";
-    // "@bot /new" addresses the bot, then issues a command: strip the mention before
-    // detection and CommandBody, or the leading-slash check fails and the model gets prose.
     const commandBody = normalizeMention(rawText, botUsername).trim();
     const { effectiveReplyToId, sessionKey } = thread;
     const { envelopeOptions, previousTimestamp } = await resolveInboundSessionEnvelopeContextAsync({
@@ -127,26 +141,38 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       agentId: route.agentId,
       sessionKey,
     });
-    // Flat DMs dispatch immediately. Opted-in threads have an independent session
-    // and need a recoverable context window just like room threads.
     const historyKey = kind === "direct" && !effectiveReplyToId ? null : sessionKey;
     const fileIds = uniqueStrings(normalizeTrimmedStringList(post.file_ids ?? []));
     const nativeMedia = fileIds.map(() => ({}));
     const pendingBody = formatMattermostPendingMediaText({ body: rawText, media: nativeMedia });
     const recordPendingHistory = () => {
-      const trimmed = pendingBody.trim();
+      const body = pendingBody.trim();
+      if (!historyKey || !body || !historyLimit) {
+        return;
+      }
+      const entry = {
+        sender: senderName,
+        body,
+        timestamp: post.create_at ?? undefined,
+        messageId: post.id,
+      };
+      if (
+        kind !== "direct" &&
+        allMessageIds.length === 1 &&
+        !fileIds.length &&
+        !normalizeOptionalString(post.type)
+      ) {
+        groupHistory.sources.set(entry, {
+          channelId,
+          senderId,
+          rootId: normalizeOptionalString(post.root_id),
+          editedAt: typeof post.edit_at === "number" ? post.edit_at : undefined,
+        });
+      }
       createChannelHistoryWindow({ historyMap: channelHistories }).record({
         limit: historyLimit,
-        historyKey: historyKey ?? "",
-        entry:
-          historyKey && trimmed
-            ? {
-                sender: senderName,
-                body: trimmed,
-                timestamp: post.create_at ?? undefined,
-                messageId: post.id,
-              }
-            : null,
+        historyKey,
+        entry,
       });
     };
     const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
@@ -161,6 +187,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       senderId,
       senderName,
       channelId,
+      threadId: effectiveReplyToId,
       kind,
       groupPolicy,
       readStoreAllowFrom: pairing.readAllowFromStore,
@@ -168,6 +195,13 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       hasControlCommand: isControlCommand,
       eventKind: "message",
       mayPair: true,
+      contextBinding: {
+        agentId: route.agentId,
+        sessionKey,
+        messageId: post.id,
+        nativeChannelId: channelId,
+        inboundEventKind: "user_request",
+      },
     });
     const commandAuthorized = accessDecision.commandAccess.authorized;
 
@@ -223,8 +257,6 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
         return;
       }
       if (accessDecision.ingress.reasonCode === "group_policy_not_allowlisted") {
-        // Trigger allowlists do not hide history unless context visibility opts in.
-        // Denied senders must still return before commands, sessions, or replies.
         if (
           shouldRetainMattermostSenderHistory({
             cfg,
@@ -268,8 +300,6 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       : { triggered: false, stripped: rawText };
     const oncharTriggered = oncharResult.triggered;
     const canDetectMention = Boolean(botUsername) || mentionRegexes.length > 0;
-    // Threads the bot already replied in auto-engage: follow-ups resume without
-    // a re-mention even under requireMention. Keyed by the thread root id.
     const threadAlreadyEngaged =
       kind !== "direct" && effectiveReplyToId
         ? await hasMattermostThreadParticipationWithPersistence({
@@ -325,7 +355,6 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
     });
     const mentionDecision = resolveInboundMentionDecision({
       facts: {
-        // Explicit bot-thread requirements stay closed when no mention detector is available.
         canDetectMention: canDetectMention || oncharEnabled || botThreadMentionRequired,
         wasMentioned: wasMentioned || oncharTriggered,
         implicitMentionKinds: botThreadPolicy.implicitMentionKinds,
@@ -366,15 +395,32 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       recordPendingHistory();
       return;
     }
+    if (
+      isBotPost &&
+      allowBots === "mentions" &&
+      kind !== "direct" &&
+      !wasMentioned &&
+      !oncharTriggered
+    ) {
+      monitor.logVerboseMessage(
+        `mattermost: drop bot post (allowBots=mentions, missing mention channel=${channelId} sender=${senderId})`,
+      );
+      recordPendingHistory();
+      return;
+    }
 
     const mediaList = await resolveMattermostMedia(fileIds);
     const bodySource = oncharTriggered ? oncharResult.stripped : rawText;
-    const baseText = formatMattermostInboundMediaText({
-      body: bodySource,
-      nativeMedia,
-      materializedMedia: mediaList,
-    });
-    const bodyText = normalizeMention(baseText, botUsername);
+    const formatBodyText = (body: string) =>
+      normalizeMention(
+        formatMattermostInboundMediaText({
+          body,
+          nativeMedia,
+          materializedMedia: mediaList,
+        }),
+        botUsername,
+      );
+    const bodyText = formatBodyText(bodySource);
     if (
       mediaList.length === 0 &&
       shouldDropEmptyMattermostBody({ bodyText, rawText: rawPostText, botUsername })
@@ -384,8 +430,6 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       );
       return;
     }
-    // Mention-only turns need non-empty agent text; the shared reply runner rejects empty
-    // bodies before model invocation. The guard above ensures this fallback is a bot mention.
     const bodyForAgent = bodyText || rawText;
     core.channel.activity.record({
       channel: "mattermost",
@@ -424,8 +468,6 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
             kind,
           })
         : undefined;
-    // Preserve concurrent live posts in the shared window, but do not render the
-    // trigger or a later post into this older turn's supplemental context.
     const turnHistories = new Map<string, HistoryEntry[]>(
       historyKey
         ? [
@@ -444,6 +486,12 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
           ]
         : [],
     );
+    const selectedHistory = new Set(historyKey ? turnHistories.get(historyKey) : []);
+    const capturedHistory = historyKey
+      ? createChannelHistoryWindow({ historyMap: channelHistories })
+          .capture({ historyKey, limit: historyLimit })
+          .filter((recording) => selectedHistory.has(recording.entry))
+      : [];
     let combinedBody = body;
     if (historyKey) {
       const channelHistory = createChannelHistoryWindow({ historyMap: turnHistories });
@@ -473,30 +521,30 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
             limit: historyLimit,
           })
         : undefined;
-    const ctxPayload = eventPlan.finalizeContext({
-      Body: combinedBody,
-      BodyForAgent: bodyForAgent,
-      InboundHistory: inboundHistory,
-      RawBody: commandBody,
-      CommandBody: commandBody,
-      BodyForCommands: commandBody,
-      ConversationLabel: fromLabel,
-      GroupSubject: kind !== "direct" ? channelDisplay || roomLabel : undefined,
-      SenderName: senderName,
-      MessageSid: post.id,
-      MessageSids: allMessageIds.length > 1 ? allMessageIds : undefined,
-      MessageSidFirst: allMessageIds.length > 1 ? allMessageIds[0] : undefined,
-      MessageSidLast:
-        allMessageIds.length > 1 ? allMessageIds[allMessageIds.length - 1] : undefined,
-      Timestamp: post.create_at ?? undefined,
-      WasMentioned: kind !== "direct" ? mentionDecision.effectiveWasMentioned : undefined,
-      CommandAuthorized: commandAuthorized,
-      // Tag typed text-slash control commands (e.g. ` /new`, ` /reset` sent via the regular
-      // post path rather than Mattermost's native slash UI) so the explicit-command turn
-      // exception in source-reply-delivery-mode.ts surfaces their acknowledgements under
-      // message_tool_only delivery modes (e.g. Codex harness DMs). Mirrors iMessage #82642.
-      CommandSource: commandAuthorized && isControlCommand ? ("text" as const) : undefined,
+    const ctxPayload = eventPlan.buildContext({
+      channelIngress: accessDecision,
+      messageId: post.id,
+      timestamp: post.create_at ?? undefined,
+      sender: { name: senderName, isBot: isBotPost || undefined },
+      label: fromLabel,
+      message: {
+        body: combinedBody,
+        bodyForAgent,
+        rawBody: commandBody,
+        commandBody,
+        inboundHistory,
+      },
+      commandAuthorized,
       media: await toInboundMediaFactsWithMetadata(mediaList),
+      extra: {
+        WasMentioned: kind !== "direct" ? mentionDecision.effectiveWasMentioned : undefined,
+        MessageSids: allMessageIds.length > 1 ? allMessageIds : undefined,
+        MessageSidFirst: allMessageIds.length > 1 ? allMessageIds[0] : undefined,
+        MessageSidLast:
+          allMessageIds.length > 1 ? allMessageIds[allMessageIds.length - 1] : undefined,
+        CommandSource: commandAuthorized && isControlCommand ? ("text" as const) : undefined,
+        CommandInterpretationSuppressed: oncharTriggered && !isControlCommand ? true : undefined,
+      },
     });
     const pinnedMainDmOwner =
       kind === "direct"
@@ -509,6 +557,23 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
     monitor.logVerboseMessage(
       `mattermost inbound: from=${ctxPayload.From} id=${post.id} len=${bodyText.length}`,
     );
+    const botLoopProtection: ChannelBotLoopProtectionFacts | undefined = isBotPost
+      ? {
+          scopeId: account.accountId,
+          conversationId: channelId,
+          senderId,
+          receiverId: botUserId,
+          eventId: post.id,
+          config: mergePairLoopGuardConfig(
+            account.config.botLoopProtection,
+            wildcardBotConfig?.botLoopProtection,
+            channelBotConfig?.botLoopProtection,
+          ),
+          defaultsConfig: cfg.channels?.defaults?.botLoopProtection,
+          defaultEnabled: true,
+          nowMs: post.create_at ?? undefined,
+        }
+      : undefined;
 
     await dispatchMattermostInboundTurn(monitor, {
       post,
@@ -518,8 +583,57 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       historyKey,
       historyLimit,
       channelHistories,
+      capturedHistory,
+      pendingGroupHistory: historyKey
+        ? groupHistory.pending(
+            historyKey,
+            historyLimit,
+            turnHistories.get(historyKey) ?? [],
+            inboundHistory,
+          )
+        : undefined,
       pinnedMainDmOwner,
+      botLoopProtection,
       turnAdoptionLifecycle,
+      queuedMessage:
+        kind === "direct" && allMessageIds.length === 1 && !isControlCommand
+          ? {
+              original: bodyForAgent.trim(),
+              read: async (signal) => {
+                try {
+                  const result = MattermostPostSchema.safeParse(
+                    await monitor.client.request<unknown>(`/posts/${encodeURIComponent(post.id)}`, {
+                      signal,
+                    }),
+                  );
+                  if (!result.success) {
+                    return undefined;
+                  }
+                  const latest = result.data;
+                  const latestFiles = uniqueStrings(
+                    normalizeTrimmedStringList(latest.file_ids ?? []),
+                  );
+                  if (
+                    latest.id !== post.id ||
+                    latest.user_id !== senderId ||
+                    latest.channel_id !== channelId ||
+                    normalizeOptionalString(latest.root_id) !== nativeThreadRootId ||
+                    normalizeOptionalString(latest.type) !== normalizeOptionalString(post.type) ||
+                    Boolean(latest.delete_at) ||
+                    typeof latest.message !== "string" ||
+                    latestFiles.length !== fileIds.length ||
+                    latestFiles.some((id, index) => id !== fileIds[index])
+                  ) {
+                    return undefined;
+                  }
+                  const text = latest.message.trim();
+                  return formatBodyText(text).trim() || text;
+                } catch {
+                  return undefined;
+                }
+              },
+            }
+          : undefined,
     });
   };
 }

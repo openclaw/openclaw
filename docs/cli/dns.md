@@ -33,6 +33,10 @@ openclaw dns setup --apply
 
 Without `--domain`, OpenClaw uses `discovery.wideArea.domain` from config. Setting that domain enables wide-area discovery.
 
+If no domain is configured, `--domain` is not a valid DNS name, or `--apply`
+runs off macOS or without a tailnet IP, the CLI prints the specific reason on
+stderr and exits with status `1`.
+
 The preview escapes control characters in displayed paths; the actual zone path is unchanged.
 
 Without `--apply`, the command only prints:
@@ -40,7 +44,7 @@ Without `--apply`, the command only prints:
 - Resolved discovery domain and zone file path
 - Current tailnet IPs
 - Recommended `openclaw.json` discovery config
-- Tailscale Split DNS nameserver/domain values to set in the Tailscale admin console
+- Tailscale Split DNS nameserver and domain. The nameserver uses the tailnet IPv4 address when available, otherwise IPv6.
 
 With `--apply` (macOS only, requires Homebrew CoreDNS):
 

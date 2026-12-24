@@ -1,4 +1,3 @@
-// Code Mode model matrix tests cover repeatable small-model acceptance evidence.
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -13,6 +12,7 @@ import {
   type CodeModeMatrixCellResult,
   type CodeModeMatrixTask,
 } from "../../../scripts/code-mode-model-matrix.ts";
+import { readMatrixModelAccounting } from "../../../scripts/lib/code-mode-matrix-usage.js";
 import {
   getEffectiveQaEvidenceEntries,
   projectQaEvidenceScenarioOutcomes,
@@ -32,9 +32,6 @@ const extendedTasks = [
 ] as const satisfies readonly CodeModeMatrixTask[];
 const fixtureArgs = ["--model", "fixture/model", "--mode", "code", "--repetitions", "1"];
 
-// A synthetic CLI, not a model or Code Mode runtime: exercise the real runner's
-// fixture preparation, process envelope, effect oracle, and artifact projection.
-// It consumes only task files/arguments; no provider imports or credentials.
 const fixtureCli = String.raw`
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -570,7 +567,6 @@ describe("Code Mode model matrix artifacts", () => {
           matrixResult(params.cell, {
             buildSha256: params.buildSha256,
             gitSha: params.gitSha,
-            // This envelope models mixed outer/nested terminals, not nine outer calls.
             ...(calls !== undefined
               ? {
                   toolSummary: { calls, tools: ["exec", "read", "write"] },
@@ -580,6 +576,11 @@ describe("Code Mode model matrix artifacts", () => {
             ...(outerCalls !== undefined
               ? {
                   gateway: {
+                    modelAccounting: await readMatrixModelAccounting({
+                      file: path.join(params.outputDir, "absent-model-timeline.jsonl"),
+                      joined: false,
+                      foregroundRunIds: [],
+                    }),
                     outerCalls,
                     promptSha256: "prompt123",
                     fixtureSha256: "fixture123",
@@ -610,6 +611,7 @@ describe("Code Mode model matrix artifacts", () => {
                       taskReceipts: "task-receipts.json",
                       interviewReceipts: "interview-receipts.json",
                       log: "gateway.log",
+                      modelTimeline: "absent-model-timeline.jsonl",
                     },
                   },
                 }

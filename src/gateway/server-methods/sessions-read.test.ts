@@ -24,6 +24,7 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { createSessionGoalFixture } from "../session-goal.test-support.js";
 import { closeSessionSqliteDatabasesForTest } from "../session-utils.test-support.js";
@@ -34,7 +35,7 @@ import {
   seedLinearSessionTranscript,
   setupGatewaySessionsHandlerTestHarness,
 } from "../test/server-sessions.test-helpers.js";
-import { agentsHandlers } from "./agents.js";
+import { agentListHandlers } from "./agents-list.js";
 import {
   identifiedClient,
   listSessions,
@@ -135,7 +136,7 @@ async function listAgentsViaRpc(
 ): Promise<AgentsListResult> {
   const { getRuntimeConfig } = await getGatewayConfigModule();
   const respond = vi.fn<RespondFn>();
-  await agentsHandlers["agents.list"]?.({
+  await agentListHandlers["agents.list"]?.({
     req: {} as never,
     params: {},
     respond,
@@ -174,10 +175,8 @@ async function listAgentIdsViaRpc(
 
 async function setAgentsConfig(agentsConfig: Record<string, unknown> | undefined) {
   testState.agentsConfig = agentsConfig;
-  const { clearConfigCache, clearRuntimeConfigSnapshot, getRuntimeConfig } =
-    await getGatewayConfigModule();
+  const { clearRuntimeConfigSnapshot, getRuntimeConfig } = await getGatewayConfigModule();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   return getRuntimeConfig();
 }
 
@@ -198,13 +197,11 @@ function avatarRosterConfig(agents: string[]): OpenClawConfig {
         research: { identity: { name: "Research", avatar: "avatar.png" } },
       },
     },
-    gateway: {
-      roles: {
-        definitions: {
-          reader: { agents, scopes: ["operator.read"], sessions: { others: "none" } },
-        },
-      },
-    },
+    gateway: gatewayWithRole("reader", {
+      agents,
+      scopes: ["operator.read"],
+      sessions: { others: "none" },
+    }),
   };
 }
 
@@ -330,7 +327,7 @@ afterEach(async () => {
   await closeSessionSqliteDatabasesForTest();
 });
 
-async function configureFixedSessionStore(label = "default"): Promise<string> {
+async function configureFixedSessionStore(label: string): Promise<string> {
   const storePath = path.join(requireStateDir(), `shared-sessions-${label}`, "sessions.json");
   fs.mkdirSync(path.dirname(storePath), { recursive: true });
   fs.writeFileSync(storePath, "{}\n", "utf8");
@@ -467,27 +464,80 @@ test.each([
   },
 );
 
-test("sessions.search accepts an ACP allowlist owner absent from the agent roster", async () => {
-  const agentId = "codex";
-  const sessionKey = `agent:${agentId}:acp:search-owner`;
+test.each(["acp:search-owner", "ordinary"])(
+  "sessions.search accepts an ACP allowlist owner absent from the agent roster: %s",
+  async (rest) => {
+    const agentId = "codex";
+    const sessionKey = `agent:${agentId}:${rest}`;
+    const storePath = path.join(requireStateDir(), "agents", agentId, "sessions", "sessions.json");
+    const cfg = await setAgentsConfig({ entries: { main: {} } });
+    cfg.acp = { allowedAgents: [agentId] };
+    await seedReadableSession(
+      sessionScope(sessionKey, agentId, storePath),
+      "ACP owner search needle",
+    );
+    await expectRead(
+      "sessions.search",
+      { agentId, query: "ACP owner search needle", sessionKeys: [sessionKey] },
+      { results: [expect.objectContaining({ sessionKey })] },
+    );
+    await expectInvalidRead("sessions.search", {
+      agentId,
+      query: "ACP owner search needle",
+      sessionKeys: [`agent:claude:${rest}`],
+    });
+    expect(await listAgentIdsViaRpc()).toEqual(["main"]);
+  },
+);
+
+test.each(["per-sender", "global"] as const)(
+  "sessions.search keeps configured store owners from bypassing fixed-store main aliases in %s scope",
+  async (scope) => {
+    const agentId = "codex";
+    await configureFixedSessionStore("acp-main-aliases");
+    testState.sessionConfig = { scope, mainKey: "primary" };
+    const cfg = await setAgentsConfig({
+      entries: { main: {} },
+      defaults: { sessionStore: { agentId: "main" } },
+    });
+    cfg.acp = { allowedAgents: [agentId] };
+    for (const key of [`agent:${agentId}:main`, `agent:${agentId}:primary`]) {
+      await expectInvalidRead("sessions.search", {
+        agentId,
+        query: "main alias needle",
+        sessionKeys: [key],
+      });
+    }
+  },
+);
+
+test("sessions history reads a configured ACP owner without an explicit agent id", async () => {
+  const agentId = "gemini";
+  const sessionKey = `agent:${agentId}:acp:history-owner`;
+  const sessionId = "session-acp-owner-history";
   const storePath = path.join(requireStateDir(), "agents", agentId, "sessions", "sessions.json");
-  const cfg = await setAgentsConfig({ entries: { main: {} } });
-  cfg.acp = { allowedAgents: [agentId] };
-  await seedReadableSession(
-    sessionScope(sessionKey, agentId, storePath),
-    "ACP owner search needle",
-  );
-  await expectRead(
-    "sessions.search",
-    { agentId, query: "ACP owner search needle", sessionKeys: [sessionKey] },
-    { results: [expect.objectContaining({ sessionKey })] },
-  );
-  await expectInvalidRead("sessions.search", {
+  await setAgentsConfig({ entries: { main: {} } });
+  const { getRuntimeConfig } = await getGatewayConfigModule();
+  getRuntimeConfig().acp = { allowedAgents: [agentId] };
+  await replaceSessionEntry({ agentId, sessionKey, storePath }, { sessionId, updatedAt: 42 });
+  await seedLinearSessionTranscript({
     agentId,
-    query: "ACP owner search needle",
-    sessionKeys: [`agent:claude:acp:search-owner`],
+    contents: ["ACP owner history needle"],
+    sessionId,
+    sessionKey,
+    storePath,
   });
-  expect(await listAgentIdsViaRpc()).toEqual(["main"]);
+
+  const history = await directSessionReq<{ messages: Array<{ content: unknown }> }>(
+    "chat.history",
+    { sessionKey, limit: 10 },
+  );
+  expect(history).toMatchObject({ ok: true });
+  expect(
+    history.payload?.messages.some((message) => message.content === "ACP owner history needle"),
+  ).toBe(true);
+  const rejected = await directSessionReq("chat.history", { sessionKey, agentId, limit: 10 });
+  expect(rejected).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
 });
 
 test("searches rich displayed fields before selecting a page across visible agent stores", async () => {

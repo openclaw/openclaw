@@ -1,4 +1,3 @@
-// Declaration closure rendering keeps compiler-owned dependencies in API baselines.
 import { createHash } from "node:crypto";
 import path from "node:path";
 import * as ts from "typescript/ast";
@@ -37,9 +36,6 @@ function compareText(left: string, right: string): number {
 }
 
 function addSection(sections: Sections, section: DeclarationSection): void {
-  // Sections intentionally dedupe by {name, text}: same-name byte-identical nominal declarations
-  // collapse across files because path-bearing identity would restore move churn. Silent
-  // repointing between such twins is the accepted narrow escape window.
   sections.set(`${section.name}\0${section.text}`, section);
 }
 
@@ -161,8 +157,6 @@ export function createDeclarationClosureRenderer(params: {
     project.checker.getSymbolAtLocation(node.name)?.escapedName === ts.InternalSymbolName.Global;
   const printStatement = (statement: ts.Statement) => {
     const text = printer.printNode(statement).trim();
-    // The native AST wire format drops the augmentation marker; its printer adds a module
-    // keyword. The checker still identifies the augmentation, so preserve that syntax.
     return isGlobalAugmentation(statement)
       ? text.replace(/^declare module global\b/u, "declare global")
       : text;
@@ -213,7 +207,7 @@ export function createDeclarationClosureRenderer(params: {
     if (cached) {
       return cached;
     }
-    if (!sourceFile.isDeclarationFile && !emittedSources.has(sourceFile.fileName)) {
+    if (!sourceFile.isDeclarationFile && !emittedSources.has(key)) {
       throw new Error(
         `Missing emitted declaration for ${normalizePluginSdkApiSourcePath(repoRoot, sourceFile.fileName)}`,
       );
@@ -252,13 +246,25 @@ export function createDeclarationClosureRenderer(params: {
     reference: ts.StringLiteralLikeNode,
     exportedName: string,
   ): Dependency => {
-    // Resolve the actual emitted literal, including its enclosing import attributes and
-    // import-equals syntax. The native checker owns package conditions and resolution modes.
     const symbol = project.checker.getSymbolAtLocation(reference);
     const target = symbol?.declarations
       .map((handle) => handle.resolve()?.getSourceFile())
       .find((file) => file !== undefined);
     if (!target) {
+      const statement = reference.parent;
+      if (ts.isImportDeclaration(statement) && !statement.importClause) {
+        const resolved = project.program.getResolvedModuleFromModuleSpecifier(
+          reference,
+          sourceFile.fileName,
+        );
+        if (
+          resolved &&
+          /^\.(?:[cm]?js|jsx)$/u.test(resolved.extension) &&
+          !program.getSourceFile(resolved.resolvedFileName)
+        ) {
+          return { kind: "external" };
+        }
+      }
       if (!reference.text.startsWith("node:")) {
         unresolvedDependencies.add(
           `${normalizePluginSdkApiSourcePath(repoRoot, sourceFile.fileName)} -> ${reference.text}`,
@@ -444,12 +450,16 @@ export function createDeclarationClosureRenderer(params: {
     return sections;
   };
 
-  // Fail toward recall: an unindexable declaration retains the whole declaration subtree;
-  // omitting it could let a reachable private type change escape the API baseline.
-  const recallFallback = (sourceFile: ts.SourceFile): Walk => ({
-    sections: fallbackFile(sourceFile),
-    tainted: false,
-  });
+  const fallbackRoots = new Map<string, Walk>();
+  const recallFallback = (sourceFile: ts.SourceFile): Walk => {
+    const key = canonical(sourceFile.fileName);
+    let result = fallbackRoots.get(key);
+    if (!result) {
+      result = { sections: fallbackFile(sourceFile), tainted: false };
+      fallbackRoots.set(key, result);
+    }
+    return result;
+  };
 
   const ambientContribution = (sourceFile: ts.SourceFile): Walk => {
     const key = canonical(sourceFile.fileName);
@@ -468,8 +478,6 @@ export function createDeclarationClosureRenderer(params: {
       if (dependency.kind === "failure") {
         tainted = appendWalk(sections, recallFallback(sourceFile)) || tainted;
       } else if (dependency.kind === "repo") {
-        // Side-effect imports expose only ambient globals; named declarations are unreachable by
-        // name through that edge and intentionally stay out of the closure.
         tainted = appendWalk(sections, ambientContribution(dependency.sourceFile)) || tainted;
       }
     }
@@ -588,9 +596,6 @@ export function createDeclarationClosureRenderer(params: {
     }
     active.delete(key);
     if (result?.tainted) {
-      // Back-edge results are complete only inside the current root union. Caching them can let
-      // reachable cycle changes escape the hash and make later exports entry-order sensitive.
-      // Reuse them only within this root: its union already includes the omitted back edge.
       rootReachability.set(key, result);
     } else {
       reachability.set(key, result);

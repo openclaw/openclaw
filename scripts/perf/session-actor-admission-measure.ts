@@ -1,16 +1,5 @@
-/**
- * Native MessageChannel cost of actor admission using synthetic Team-shaped entries.
- * Use --synthetic for a 32 KiB skills prompt without opening a database, or seed
- * --state-dir with team-shape-stress.ts and mock turns first; never pass live state.
- * node --import ./scripts/tsx.mjs scripts/perf/session-actor-admission-measure.ts \
- *   --synthetic --mode timing [--owner <baseline-command.ts>]
- * Repeat in alternating order with --mode allocation (collected objects included).
- * Setup reads one full actor snapshot outside measurement; 5,000 measured sends
- * exercise the production projection and native clone in one isolate. CPU includes
- * sender and receiver; this is owner transport cost, not whole-Gateway latency.
- */
 import assert from "node:assert/strict";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
@@ -21,6 +10,7 @@ import { serialize } from "node:v8";
 import { MessageChannel, receiveMessageOnPort } from "node:worker_threads";
 import { projectSessionActorAuthority } from "../../src/config/sessions/session-actor-command.js";
 import type { SessionActorHotState } from "../../src/config/sessions/session-actor-contract.js";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -36,7 +26,10 @@ assert(
   "Choose --synthetic or --state-dir <synthetic-state>",
 );
 assert(values.mode === "timing" || values.mode === "allocation");
-const project: typeof projectSessionActorAuthority = values.owner
+type Snapshot =
+  | ReturnType<typeof projectSessionActorAuthority>
+  | { target: SessionActorHotState["target"]; entryReference: string };
+const project: (...args: Parameters<typeof projectSessionActorAuthority>) => Snapshot = values.owner
   ? (await import(pathToFileURL(path.resolve(values.owner)).href)).projectSessionActorAuthority
   : projectSessionActorAuthority;
 async function readState(): Promise<Pick<SessionActorHotState, "target" | "entry" | "writeToken">> {
@@ -103,7 +96,6 @@ async function readState(): Promise<Pick<SessionActorHotState, "target" | "entry
   }
 }
 const state = await readState();
-const reference = { entry: state.entry, writeToken: state.writeToken };
 const { port1, port2 } = new MessageChannel();
 const inspector = new Session();
 const pauses: number[] = [];
@@ -114,30 +106,26 @@ const observer = new PerformanceObserver((list) => {
 });
 const envelope = () => ({
   stage: "transaction",
-  facts: { kind: "session-actor-admission", snapshot: project(state, reference) },
+  facts: { kind: "session-actor-admission", snapshot: project(state, state) },
 });
 function send(verify = false) {
   port1.postMessage(envelope(), []);
   const reply = receiveMessageOnPort(port2);
   assert(reply);
-  const snapshot: ReturnType<typeof projectSessionActorAuthority> = reply.message.facts.snapshot;
-  let entry;
-  if ("entryReference" in snapshot) {
-    assert.equal(snapshot.entryReference, reference.writeToken);
-    entry = reference.entry;
-  } else {
-    entry = snapshot.entry;
+  const snapshot: Snapshot = reply.message.facts.snapshot;
+  const target = snapshot === true ? state.target : snapshot.target;
+  let entry = state.entry;
+  if (snapshot !== true) {
+    if ("entryReference" in snapshot) {
+      assert.equal(snapshot.entryReference, state.writeToken);
+    } else {
+      entry = snapshot.entry;
+    }
   }
   assert.equal(entry?.sessionId, state.entry?.sessionId);
   if (verify) {
-    assert.deepEqual(
-      { target: snapshot.target, entry },
-      { target: state.target, entry: state.entry },
-    );
+    assert.deepEqual({ target, entry }, { target: state.target, entry: state.entry });
   }
-}
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((sum, child) => sum + allocated(child), 0);
 }
 try {
   send(true);
@@ -146,12 +134,7 @@ try {
   }
   await setImmediate();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 1024,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 1024);
   }
   observer.observe({ entryTypes: ["gc"] });
   const iterations = 5000;
@@ -174,7 +157,7 @@ try {
       entryBytes: serialize(state.entry).byteLength,
       cpuMs: (used.user + used.system) / 1000,
       elapsedMs,
-      sampledAllocatedBytes: profile ? allocated(profile.profile.head) : undefined,
+      sampledAllocatedBytes: profile ? sumSampledHeapBytes(profile.profile.head) : undefined,
       gc: {
         count: pauses.length,
         totalMs: pauses.reduce((a, b) => a + b, 0),

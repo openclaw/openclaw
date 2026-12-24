@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { statRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { z } from "zod";
 import { hasErrnoCode } from "./errno.js";
 
@@ -17,7 +18,7 @@ const location = z.discriminatedUnion("engine", [
   z.strictObject({
     engine: z.literal("postgres"),
     anchorPath: absolutePath,
-    namespace: z.string().regex(/^[a-z_][a-z0-9_]*$/),
+    namespace: z.string().regex(/^[a-z_][a-z0-9_-]*$/),
   }),
 ]);
 const target = z.strictObject({
@@ -47,8 +48,8 @@ const manifestSchema = z
     outcome: z.enum(["ported", "rolled-back"]).optional(),
     root: z.strictObject({
       stateDir: absolutePath,
-      dev: z.string().regex(/^\d+$/),
-      ino: z.string().regex(/^\d+$/),
+      dev: z.string().regex(/^-?\d+$/),
+      ino: z.string().regex(/^-?\d+$/),
     }),
     direction: z.strictObject({
       from: z.enum(["sqlite", "postgres"]),
@@ -81,7 +82,6 @@ export type DatabasePortRecoveryIntent = {
   action: "resume" | "rollback";
 };
 
-/** Port recovery requires durable directories and atomic replacement of existing SQLite files. */
 export function assertDatabasePortPlatformSupported(): void {
   if (process.platform === "win32") {
     throw new Error(
@@ -105,22 +105,18 @@ function refusal(stateDir: string): DatabasePortRecoveryError {
 }
 
 function readManifest(stateDir: string): DatabasePortManifest | undefined {
-  let raw: string;
   try {
-    // One syscall when absent; O_NOFOLLOW also refuses a dangling manifest symlink.
-    raw = fs.readFileSync(databasePortManifestPath(stateDir), {
+    const filePath = databasePortManifestPath(stateDir);
+    statRegularFileSync(filePath);
+    const raw = fs.readFileSync(filePath, {
       encoding: "utf8",
       flag: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
     });
+    return manifestSchema.parse(JSON.parse(raw));
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) {
       return undefined;
     }
-    throw refusal(stateDir);
-  }
-  try {
-    return manifestSchema.parse(JSON.parse(raw));
-  } catch {
     throw refusal(stateDir);
   }
 }
@@ -151,7 +147,6 @@ function assertRoot(stateDir: string, manifest: DatabasePortManifest): void {
   }
 }
 
-/** Called only after physical custody has been acquired. */
 export function assertDatabasePortRecoveryAllowed(
   stateDir: string,
   intent: DatabasePortRecoveryIntent,
@@ -195,7 +190,6 @@ function ensurePrivateDirectory(directory: string): void {
   assertPrivate(directory, true);
 }
 
-/** Private recovery artifacts and manifest revisions share one durable publication primitive. */
 export function writeDatabasePortArtifact(
   filePath: string,
   contents: string | Buffer,
@@ -237,7 +231,6 @@ function writeAtomic(filePath: string, manifest: DatabasePortManifest, assertCus
   writeDatabasePortArtifact(filePath, `${JSON.stringify(manifest)}\n`, assertCustody, true);
 }
 
-/** The caller holds offline custody; every revision is durable before returning. */
 export function writeDatabasePortManifest(
   stateDir: string,
   input: DatabasePortManifest,

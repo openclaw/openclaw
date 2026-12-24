@@ -1,8 +1,10 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import type { QueueMode } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { collectTextContentBlocks } from "../../agents/content-blocks.js";
 import type { ExecPolicyOverrides } from "../../agents/exec-defaults.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import { resolveReplyCompletion } from "../../agents/reply-completion.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -43,10 +45,10 @@ import type { CommandDispatchParams } from "./commands-types.js";
 import type { buildStatusReply } from "./commands.js";
 import { isDirectiveOnly } from "./directive-handling.directive-only.js";
 import type { InlineDirectives } from "./directive-handling.parse.js";
-import { extractExplicitGroupId } from "./group-id.js";
 import { stripMentions, stripStructuralPrefixes } from "./mentions.js";
 import { getStandaloneSlashCommandName } from "./reply-inline.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
+import { captureInboundRequesterOrigin } from "./reply-tool-authority-inbound.js";
 import { createSkillCommandLoaders } from "./skill-command-loaders.js";
 import type { TypingController } from "./typing.js";
 
@@ -131,8 +133,6 @@ export async function handleInlineActions(
     skillFilter?: string[];
   },
 ): Promise<InlineActionResult> {
-  // Native directive results also carry turn-local fast mode; commands resolve their own status.
-  const commandParams = { ...params, resolvedFastMode: undefined };
   const {
     ctx,
     sessionCtx,
@@ -204,7 +204,6 @@ export async function handleInlineActions(
     ) {
       const runState = resolveReplyOperationRunState(opts);
       if (runState) {
-        // The stop owner cancelled this queued input; no answer remains due.
         runState.replyCompletion = resolveReplyCompletion(
           runState.replyCompletion?.expectation ?? "required",
           "blocked",
@@ -302,15 +301,15 @@ export async function handleInlineActions(
     }
 
     const dispatch = skillInvocation.command.dispatch;
-    if (dispatch?.kind === "tool") {
+    if (dispatch?.kind === "tool" && !model) {
+      return {
+        kind: "reply",
+        reply: markCommandReplyForDelivery({ text: NO_MODEL_CONFIGURED_MESSAGE }),
+      };
+    }
+    if (dispatch?.kind === "tool" && model) {
       const rawArgs = (skillInvocation.args ?? "").trim();
       const { resolveSkillDispatchTools } = await skillToolDispatchRuntimeLoader.load();
-      const { hasAnyAuthProfileStoreSourceAsync } =
-        await import("../../agents/auth-profiles/source-check.js");
-      const authSourceAgentDir = agentDir?.trim();
-      const authProfileStoreSource = authSourceAgentDir
-        ? await hasAnyAuthProfileStoreSourceAsync(authSourceAgentDir)
-        : false;
       const authorizedTools = await resolveSkillDispatchTools({
         message: {
           surface: ctx.Surface,
@@ -329,7 +328,6 @@ export async function handleInlineActions(
         cfg,
         agentId,
         agentDir,
-        authProfileStoreSource,
         sessionEntry: targetSessionEntry,
         sessionKey,
         workspaceDir,
@@ -338,7 +336,7 @@ export async function handleInlineActions(
         senderIsOwner: command.senderIsOwner,
         senderId: command.senderId,
         currentChannelId: command.channelId,
-        groupId: extractExplicitGroupId(ctx.From),
+        requesterOrigin: captureInboundRequesterOrigin(ctx, sessionKey, command.senderId),
         skillCommand: {
           name: skillInvocation.command.name,
           ...(skillInvocation.command.skillFile
@@ -352,7 +350,10 @@ export async function handleInlineActions(
         },
       });
 
-      const tool = authorizedTools.find((candidate) => candidate.name === dispatch.toolName);
+      const tool = authorizedTools.find(
+        (candidate) =>
+          candidate.name === dispatch.toolName && isAgentToolExecutionAvailable(candidate),
+      );
       if (!tool) {
         return finishCommand({ text: `❌ Tool not available: ${dispatch.toolName}` });
       }
@@ -382,7 +383,6 @@ export async function handleInlineActions(
                 })
               : null;
           opts.abortSignal?.throwIfAborted();
-          // Tool commands leave transcript persistence with ordinary reply dispatch.
           notifyPreparedAgentRunStart(opts, {
             runId: opts.runId,
             options: {
@@ -392,11 +392,8 @@ export async function handleInlineActions(
             transcriptStart,
           });
         }
-        // The execution owner can observe revocation while arming cancellation.
         await opts?.awaitSessionDiffBaseline?.();
         opts?.abortSignal?.throwIfAborted();
-        opts?.operatorAuthority?.assertCurrent();
-        command.assertOwnerCurrent?.();
         const result = asOptionalObjectRecord(
           await tool.execute(toolCallId, toolArgs, opts?.abortSignal),
         );
@@ -422,6 +419,7 @@ export async function handleInlineActions(
       const rewrittenBody = expandBundleCommandPromptTemplate(
         skillInvocation.command.promptTemplate,
         skillInvocation.args,
+        skillInvocation.command.bundleFormat,
       );
       updateAgentBody(rewrittenBody);
     }
@@ -454,7 +452,6 @@ export async function handleInlineActions(
     await opts.onBlockReply(payload);
   };
 
-  // Standalone commands use ordinary dispatch even when the prompt contains extra context.
   const inlineCommand =
     !isExplicitFollowup &&
     allowTextCommands &&
@@ -490,7 +487,8 @@ export async function handleInlineActions(
   if (handleInlineStatus) {
     const { buildStatusReply } = await commandsRuntimeLoader.load();
     const inlineStatusReply = await buildStatusReply({
-      ...commandParams,
+      ...params,
+      resolvedFastMode: undefined,
       sessionEntry: targetSessionEntry,
       parentSessionKey: targetSessionEntry?.parentSessionKey ?? ctx.ParentSessionKey,
       ...(await resolveModelLevels()),
@@ -506,11 +504,9 @@ export async function handleInlineActions(
     const { handleCommands } = await commandsRuntimeLoader.load();
     await opts?.awaitSessionDiffBaseline?.();
     opts?.abortSignal?.throwIfAborted();
-    opts?.operatorAuthority?.assertCurrent();
-    commandInput.assertOwnerCurrent?.();
     const result = await handleCommands({
-      ...commandParams,
-      // Command handlers mutate the continuation context and retain the dispatch context.
+      ...params,
+      resolvedFastMode: undefined,
       ctx: sessionCtx,
       rootCtx: ctx,
       command: commandInput,

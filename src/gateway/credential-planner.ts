@@ -13,13 +13,6 @@ export type GatewayCredentialPlan = ReturnType<typeof createGatewayCredentialPla
 
 export const trimToUndefined = normalizeOptionalString;
 
-/**
- * Like trimToUndefined but also rejects unresolved env var placeholders (e.g. `${VAR}`).
- * This prevents literal placeholder strings like `${OPENCLAW_GATEWAY_TOKEN}` from being
- * accepted as valid credentials when the referenced env var is missing.
- * Note: legitimate credential values containing literal `${UPPER_CASE}` patterns will
- * also be rejected, but this is an extremely unlikely edge case.
- */
 export function trimCredentialToUndefined(value: unknown): string | undefined {
   const trimmed = trimToUndefined(value);
   if (trimmed && containsEnvVarReference(trimmed)) {
@@ -77,10 +70,12 @@ export function createGatewayCredentialPlan(params: {
   const remoteToken = resolveInput("gateway.remote.token", remote?.token);
   const remotePassword = resolveInput("gateway.remote.password", remote?.password);
 
-  // The local token surface is disabled by password/none/trusted-proxy modes so
-  // token refs do not get resolved for auth modes that cannot consume them.
   const localTokenCanWin =
     authMode !== "password" && authMode !== "none" && authMode !== "trusted-proxy";
+  const localPasswordCanWin =
+    authMode === "password" ||
+    authMode === "trusted-proxy" ||
+    (authMode !== "token" && authMode !== "none" && !(envToken || localToken.configured));
   const tokenCanWin = Boolean(envToken || localToken.configured || remoteToken.configured);
   const passwordCanWin =
     authMode === "password" ||
@@ -95,11 +90,7 @@ export function createGatewayCredentialPlan(params: {
   const remoteUrlConfigured = Boolean(trimToUndefined(remote?.url));
   const tailscaleRemoteExposure =
     gateway?.tailscale?.mode === "serve" || gateway?.tailscale?.mode === "funnel";
-  // Remote credential surfaces are considered active when the gateway is used
-  // remotely or when local auth may be borrowed for a published Tailscale URL.
   const remoteConfiguredSurface = remoteMode || remoteUrlConfigured || tailscaleRemoteExposure;
-  // Remote credentials may borrow local auth credentials only when the remote
-  // surface exists but no explicit remote/env candidate can satisfy the mode.
   const remoteTokenFallbackActive = localTokenCanWin && !envToken && !localToken.configured;
   const remotePasswordFallbackActive =
     authMode !== "trusted-proxy" && !envPassword && !localPassword.configured && passwordCanWin;
@@ -114,7 +105,7 @@ export function createGatewayCredentialPlan(params: {
     remoteToken,
     remotePassword,
     localTokenCanWin,
-    localPasswordCanWin: passwordCanWin,
+    localPasswordCanWin,
     localTokenSurfaceActive,
     tokenCanWin,
     passwordCanWin,

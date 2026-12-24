@@ -2,36 +2,30 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import memoryCore from "../../extensions/memory-core/index.js";
+import { captureFreshDoctorMigrationTables } from "../../src/commands/doctor-migration-backup.js";
 import {
   inspectCronJobsForDoctor,
   repairCronJobsForDoctor,
 } from "../../src/commands/doctor/cron/store-repair.js";
 import type { OpenClawConfig } from "../../src/config/types.js";
-import { CronService, type CronEvent } from "../../src/cron/service.js";
-import { createNoopLogger } from "../../src/cron/service.test-harness.js";
 import { getCronJobsStoreRevision } from "../../src/cron/store.js";
 import type { CronStoredJob } from "../../src/cron/types.js";
 import type { EngineConnection } from "../../src/infra/sql-connection.js";
 import * as sqliteSnapshot from "../../src/infra/sqlite-snapshot.js";
 import { createPluginDoctorStateMigrationContext } from "../../src/infra/state-migrations.plugin-doctor-context.js";
 import type { PluginDoctorRepairAuthority } from "../../src/infra/state-migrations.types.js";
-import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
-import { createPluginRuntimeMock } from "../../src/plugin-sdk/test-helpers/plugin-runtime-mock.js";
+import { runWithDoctorMigrationBackup } from "../../src/infra/update-doctor-migration-attribution.js";
 import type {
   PluginDoctorCronInventory,
   PluginDoctorCronJob,
 } from "../../src/plugins/doctor-contract-module.js";
-import { listPluginDoctorStateMigrationEntries } from "../../src/plugins/doctor-contract-registry.js";
-import { createEmptyPluginRegistry } from "../../src/plugins/registry.js";
-import { startPluginServices, type PluginServicesHandle } from "../../src/plugins/services.js";
+import { readPluginDoctorContracts } from "../../src/plugins/doctor-contract-registry.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
 } from "../../src/state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
-import { createTestGatewayScheduler } from "../../src/test-utils/gateway-scheduler-clock.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -171,11 +165,13 @@ function makeAuthority(): PluginDoctorRepairAuthority {
   };
 }
 
-function getDreamingMigration({ scope }: Fixture) {
-  const entry = listPluginDoctorStateMigrationEntries({
+async function getDreamingMigration({ scope }: Fixture) {
+  const entries = await readPluginDoctorContracts({
     ...scope,
     pluginIds: ["memory-core"],
-  }).find(({ migration }) => migration.id === "memory-core-dreaming-cron");
+    surface: "stateMigrations",
+  });
+  const entry = entries.find(({ migration }) => migration.id === "memory-core-dreaming-cron");
   if (!entry) {
     throw new Error("Missing registered memory-core dreaming cron migration");
   }
@@ -196,90 +192,6 @@ function migrationInput({ state, scope }: Fixture) {
   };
 }
 
-function createPausedCronService(fixture: Fixture) {
-  const logger = createNoopLogger();
-  const mutations: Array<Pick<CronEvent, "jobId" | "action">> = [];
-  const scheduler = createTestGatewayScheduler();
-  const cron = new CronService({
-    scheduler,
-    storePath: fixture.activeStore,
-    cronEnabled: true,
-    defaultAgentId: "main",
-    log: logger,
-    nowMs: () => 1_800_000_000_200,
-    enqueueSystemEvent: vi.fn(),
-    runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
-    onEvent(event) {
-      if (event.action === "added" || event.action === "updated" || event.action === "removed") {
-        mutations.push({ jobId: event.jobId, action: event.action });
-      }
-    },
-  });
-  // CRUD can arm an unstarted service; suspend automatic ticks during convergence proof.
-  cron.pauseScheduling();
-  return { cron, logger, mutations, scheduler };
-}
-
-async function runRegisteredDreamingService(
-  config: OpenClawConfig,
-  cron: CronService,
-  logger: ReturnType<typeof createNoopLogger>,
-  scheduler: ReturnType<typeof createTestGatewayScheduler>,
-) {
-  const registry = createEmptyPluginRegistry();
-  const starts: Array<{ mock: { results: Array<{ value: unknown }> } }> = [];
-  const backgroundTasks: Promise<unknown>[] = [];
-  const api = createTestPluginApi({
-    id: "memory-core",
-    config,
-    logger,
-    runtime: createPluginRuntimeMock({ config: { current: () => config } }),
-    registerService(service) {
-      // Boot-path starts log failures instead of rejecting; observe them here.
-      starts.push(vi.spyOn(service, "start"));
-      registry.services.push({
-        pluginId: "memory-core",
-        origin: "bundled",
-        source: "memory-core/index.ts",
-        id: service.id,
-        service,
-      });
-    },
-  });
-  api.lifecycle.runInBackgroundContext = (run) => {
-    const result = run();
-    if (result instanceof Promise) {
-      backgroundTasks.push(result);
-    }
-    return result;
-  };
-  memoryCore.register(api);
-  if (!registry.services.some(({ id }) => id === "memory-core-dreaming")) {
-    throw new Error("Memory Core did not register its dreaming service");
-  }
-  let services: PluginServicesHandle | undefined;
-  try {
-    // Gateway boot starts services without the hot-reload candidate deadline.
-    services = await startPluginServices({
-      scheduler,
-      registry,
-      config,
-      getCronService: () => cron,
-      onHandle(handle) {
-        services = handle;
-      },
-    });
-    const settled = await Promise.allSettled(
-      starts.flatMap(({ mock }) => mock.results.map(({ value }) => value)),
-    );
-    expect(settled.filter(({ status }) => status === "rejected")).toEqual([]);
-    await Promise.all(backgroundTasks);
-    expect(logger.error).not.toHaveBeenCalled();
-  } finally {
-    await services?.stop({ strict: true });
-  }
-}
-
 function afterBackup(callback: () => void) {
   const actual = sqliteSnapshot.createVerifiedSqliteSnapshot;
   return vi
@@ -292,9 +204,9 @@ function afterBackup(callback: () => void) {
 }
 
 async function listBackups(databasePath: string) {
-  const prefix = `${path.basename(databasePath)}.doctor-cron-`;
+  const prefix = `${path.basename(databasePath)}.pre-startup-migration-`;
   return (await fs.readdir(path.dirname(databasePath)))
-    .filter((name) => name.startsWith(prefix))
+    .filter((name) => name.startsWith(prefix) && name.endsWith(".bak"))
     .map((name) => path.join(path.dirname(databasePath), name))
     .toSorted();
 }
@@ -355,7 +267,7 @@ describe("host Cron Doctor repair", () => {
   it("runs the registered memory-core migration with recoverable backup and an idempotent second pass", async () => {
     await withCronFixture(async (fixture) => {
       const { state, activeStore, retiredStore, databasePath } = fixture;
-      const migration = getDreamingMigration(fixture);
+      const migration = await getDreamingMigration(fixture);
       seedCronStoreInCurrentDatabase(fixture.untouchedStore, {
         version: 1,
         jobs: [
@@ -405,57 +317,13 @@ describe("host Cron Doctor repair", () => {
       }
       expect(result.changes.join("\n")).toContain(backupPath);
       const after = readRows(fixture.db());
-      const survivor = after.jobs.find(
-        (row) => row.store_key === activeStore && row.job_id === "survivor",
-      );
-      expect(survivor).toMatchObject({
-        job_id: "survivor",
-        sort_order: 17,
-        state_json: runtimeJson,
-        runtime_updated_at_ms: 1_800_000_000_999,
-      });
-      expect(JSON.parse(String(survivor?.job_json))).toMatchObject({
-        id: "survivor",
-        declarationKey: "memory-core:memory-dreaming-promotion",
-        sessionTarget: "isolated",
-        payload: { kind: "agentTurn", lightContext: true },
-        delivery: { mode: "none" },
-      });
-      const inactiveSurvivor = after.jobs.find(
-        (row) => row.store_key === retiredStore && row.job_id === "retired",
-      );
-      const previousInactiveSurvivor = before.jobs.find(
-        (row) => row.store_key === retiredStore && row.job_id === "retired",
-      );
-      expect(inactiveSurvivor).toMatchObject({
-        store_key: retiredStore,
-        job_id: "retired",
-        sort_order: previousInactiveSurvivor?.sort_order,
-        state_json: previousInactiveSurvivor?.state_json,
-        runtime_updated_at_ms: previousInactiveSurvivor?.runtime_updated_at_ms,
-      });
-      expect(JSON.parse(String(inactiveSurvivor?.job_json))).toMatchObject({
-        declarationKey: "memory-core:memory-dreaming-promotion",
-        sessionTarget: "isolated",
-        payload: { kind: "agentTurn", lightContext: true },
-        delivery: { mode: "none" },
-      });
       const unaffected = (row: Record<string, unknown>) =>
         !(
           row.store_key === activeStore && ["survivor", "duplicate"].includes(String(row.job_id))
         ) && !(row.store_key === retiredStore && row.job_id === "retired");
       for (const table of ["jobs", "scratch", "authority"] as const) {
-        expect(after[table].filter(unaffected)).toEqual(before[table].filter(unaffected));
-        expect(
-          after[table].some((row) => row.store_key === activeStore && row.job_id === "duplicate"),
-        ).toBe(false);
+        expect(after[table]).toEqual(before[table].filter(unaffected));
       }
-      expect(after.scratch.filter((row) => row.store_key === activeStore)).toEqual(
-        before.scratch.filter((row) => row.store_key === activeStore && row.job_id !== "duplicate"),
-      );
-      expect(after.scratch.filter((row) => row.store_key === retiredStore)).toEqual(
-        before.scratch.filter((row) => row.store_key === retiredStore),
-      );
       const committedRevisions = revisions(fixture);
       expect(committedRevisions.active).toBeGreaterThan(previousRevisions.active);
       expect(committedRevisions.retired).toBeGreaterThan(previousRevisions.retired);
@@ -488,13 +356,13 @@ describe("host Cron Doctor repair", () => {
   });
 
   it.each([true, false])(
-    "repairs phase-only partitions with dreaming enabled=%s and retains their original backup",
+    "retires phase-only partitions with dreaming enabled=%s and retains their original backup",
     async (enabled) => {
       await withCronFixture(async (fixture) => {
         fixture.scope.config = {
           plugins: { entries: { "memory-core": { config: { dreaming: { enabled } } } } },
         };
-        const migration = getDreamingMigration(fixture);
+        const migration = await getDreamingMigration(fixture);
         const phaseRows = [
           { store: fixture.activeStore, id: "survivor", phase: "light" },
           { store: fixture.activeStore, id: "duplicate", phase: "rem" },
@@ -531,56 +399,8 @@ describe("host Cron Doctor repair", () => {
         const after = readRows(fixture.db());
         const selected = (row: Record<string, unknown>) =>
           phaseRows.some(({ store, id }) => row.store_key === store && row.job_id === id);
-        const removed = (row: Record<string, unknown>) =>
-          selected(row) && (!enabled || row.job_id === "duplicate");
         for (const table of ["jobs", "scratch", "authority"] as const) {
-          expect(after[table].filter((row) => !selected(row))).toEqual(
-            before[table].filter((row) => !selected(row)),
-          );
-          expect(after[table].some(removed)).toBe(false);
-        }
-        if (enabled) {
-          for (const { store, id } of phaseRows.filter((row) => row.id !== "duplicate")) {
-            const original = before.jobs.find(
-              (row) => row.store_key === store && row.job_id === id,
-            );
-            const survivor = after.jobs.find((row) => row.store_key === store && row.job_id === id);
-            expect(survivor).toMatchObject({
-              store_key: store,
-              job_id: id,
-              sort_order: original?.sort_order,
-              state_json: original?.state_json,
-              runtime_updated_at_ms: original?.runtime_updated_at_ms,
-            });
-            const originalDefinition = JSON.parse(String(original?.job_json));
-            const definition = JSON.parse(String(survivor?.job_json));
-            expect(definition).toMatchObject({
-              declarationKey: "memory-core:memory-dreaming-promotion",
-              name: "Memory Dreaming Promotion",
-              description: "[managed-by=memory-core.short-term-promotion] keep operator note",
-              enabled: originalDefinition.enabled,
-              createdAtMs: originalDefinition.createdAtMs,
-              schedule: originalDefinition.schedule,
-              wakeMode: originalDefinition.wakeMode,
-              sessionTarget: "isolated",
-              payload: {
-                kind: "agentTurn",
-                message: "__openclaw_memory_core_short_term_promotion_dream__",
-                lightContext: true,
-                timeoutSeconds: 90,
-                toolsAllow: ["read"],
-              },
-              delivery: { mode: "none", bestEffort: true },
-            });
-            expect(definition.payload).not.toHaveProperty("text");
-          }
-          for (const table of ["scratch", "authority"] as const) {
-            expect(after[table]).toEqual(before[table].filter((row) => !removed(row)));
-          }
-        } else {
-          for (const table of ["jobs", "scratch", "authority"] as const) {
-            expect(after[table]).toEqual(before[table].filter((row) => !selected(row)));
-          }
+          expect(after[table]).toEqual(before[table].filter((row) => !selected(row)));
         }
         const backups = await listBackups(fixture.databasePath);
         expect(backups).toHaveLength(1);
@@ -601,234 +421,39 @@ describe("host Cron Doctor repair", () => {
     },
   );
 
-  it.each([
-    { layout: "inactive only", activeDreaming: false, enabled: true },
-    { layout: "active and inactive", activeDreaming: true, enabled: true },
-    { layout: "active and inactive", activeDreaming: true, enabled: false },
-  ])(
-    "keeps $layout history and authored lookalikes after Doctor and runtime dreaming enabled=$enabled",
-    async ({ activeDreaming, enabled }) => {
-      await withCronFixture(
-        async (fixture) => {
-          const { activeStore, retiredStore } = fixture;
-          const migration = getDreamingMigration(fixture);
-          const authoredPayloadOptions = { model: "openai/gpt-4.1-mini", timeoutSeconds: 90 };
-          runOpenClawStateWriteTransaction(({ db }) => {
-            db.prepare(`UPDATE cron_jobs SET payload_kind = 'agentTurn',
-              job_json = json_set(job_json, '$.sessionTarget', 'isolated', '$.payload', json(?))
-              WHERE (store_key = ? AND job_id = 'survivor')
-                 OR (store_key = ? AND job_id = 'retired')`).run(
-              JSON.stringify({
-                kind: "agentTurn",
-                message: "__openclaw_memory_core_short_term_promotion_dream__",
-                ...authoredPayloadOptions,
-              }),
-              activeStore,
-              retiredStore,
-            );
-          });
-          const taggedBeforeDoctor = readRows(fixture.db()).jobs.find(
-            (row) => row.store_key === activeStore && row.job_id === "authored-lookalike",
-          );
-          expect(taggedBeforeDoctor).toBeDefined();
-          const migrated = await migration.migrateLegacyState(migrationInput(fixture));
-          expect(migrated.changes.length).toBeGreaterThan(0);
-          expect(migrated.warnings).toEqual(
-            expect.arrayContaining([expect.stringMatching(/authored-lookalike.*review.*manually/)]),
-          );
-          const beforeRuntime = readRows(fixture.db());
-          expect(
-            beforeRuntime.jobs.filter(
-              (row) => row.store_key === activeStore && row.job_id === "authored-lookalike",
-            ),
-          ).toEqual([taggedBeforeDoctor]);
-          expect(
-            beforeRuntime.jobs.filter(
-              (row) =>
-                row.store_key === activeStore &&
-                JSON.parse(String(row.job_json)).declarationKey ===
-                  "memory-core:memory-dreaming-promotion",
-            ),
-          ).toHaveLength(activeDreaming ? 1 : 0);
-          const migratedSurvivors = beforeRuntime.jobs.filter(
-            (row) =>
-              (row.store_key === activeStore && row.job_id === "survivor") ||
-              (row.store_key === retiredStore && row.job_id === "retired"),
-          );
-          expect(migratedSurvivors).toHaveLength(activeDreaming ? 2 : 1);
-          for (const row of migratedSurvivors) {
-            expect(JSON.parse(String(row.job_json)).payload).toMatchObject({
-              kind: "agentTurn",
-              message: "__openclaw_memory_core_short_term_promotion_dream__",
-              lightContext: true,
-              ...authoredPayloadOptions,
-            });
-          }
-          const retiredRevision = getCronJobsStoreRevision(retiredStore);
-          const inactive = (row: Record<string, unknown>) => row.store_key !== activeStore;
-          const authoredBefore = beforeRuntime.jobs.find(
-            (row) => row.store_key === activeStore && row.job_id === "operator",
-          );
-          const { cron, logger, mutations, scheduler } = createPausedCronService(fixture);
-          try {
-            const config: OpenClawConfig = {
-              plugins: {
-                entries: {
-                  "memory-core": {
-                    config: { dreaming: { enabled, frequency: "15 4 * * *", timezone: "UTC" } },
-                  },
-                },
-              },
-            };
-            await runRegisteredDreamingService(config, cron, logger, scheduler);
-            expect(mutations).toEqual(
-              enabled
-                ? [
-                    {
-                      jobId: activeDreaming ? "survivor" : expect.any(String),
-                      action: activeDreaming ? "updated" : "added",
-                    },
-                  ]
-                : [{ jobId: "survivor", action: "removed" }],
-            );
-            expect(logger.warn).toHaveBeenCalledWith(
-              expect.stringContaining(
-                "cron jobs authored-lookalike retain historical dreaming tags",
-              ),
-            );
-            const jobs = await cron.list({ includeDisabled: true });
-            const managed = jobs.filter(
-              (job) => job.declarationKey === "memory-core:memory-dreaming-promotion",
-            );
-            expect(managed).toHaveLength(enabled ? 1 : 0);
-            if (enabled) {
-              expect(managed[0]).toMatchObject({
-                enabled: !activeDreaming,
-                sessionTarget: "isolated",
-                schedule: { kind: "cron", expr: "15 4 * * *", tz: "UTC" },
-                payload: { kind: "agentTurn", lightContext: true },
-                delivery: { mode: "none" },
-              });
-              if (activeDreaming) {
-                expect(managed[0]?.id).toBe("survivor");
-                expect(managed[0]?.payload).toMatchObject(authoredPayloadOptions);
-              } else {
-                expect(managed[0]?.id).not.toBe("retired");
-              }
-            }
-            expect(jobs.some((job) => job.id === "operator")).toBe(true);
-            const afterRuntime = readRows(fixture.db());
-            const authoredAfter = afterRuntime.jobs.find(
-              (row) => row.store_key === activeStore && row.job_id === "operator",
-            );
-            expect(JSON.parse(String(authoredAfter?.job_json))).toEqual(
-              JSON.parse(String(authoredBefore?.job_json)),
-            );
-            const taggedAfter = afterRuntime.jobs.find(
-              (row) => row.store_key === activeStore && row.job_id === "authored-lookalike",
-            );
-            expect(JSON.parse(String(taggedAfter?.job_json))).toEqual(
-              JSON.parse(String(taggedBeforeDoctor?.job_json)),
-            );
-            for (const table of ["jobs", "scratch", "authority"] as const) {
-              expect(afterRuntime[table].filter(inactive)).toEqual(
-                beforeRuntime[table].filter(inactive),
-              );
-            }
-            expect(getCronJobsStoreRevision(retiredStore)).toBe(retiredRevision);
-            mutations.length = 0;
-            await runRegisteredDreamingService(config, cron, logger, scheduler);
-            expect(mutations).toEqual([]);
-            expect(readRows(fixture.db())).toEqual(afterRuntime);
-          } finally {
-            cron.stop();
-            await scheduler.stop();
-          }
-        },
-        {
-          activeDreaming,
-          additionalActiveJobs: [
-            makeJob("authored-lookalike", {
-              description: "[managed-by=memory-core.short-term-promotion] operator note",
-              schedule: { kind: "every", everyMs: 60_000, anchorMs: 1_800_000_000_000 },
-              sessionTarget: "isolated",
-              payload: { kind: "agentTurn", message: "Summarize my authored project notes." },
-              delivery: { mode: "none" },
-            }),
-          ],
-        },
-      );
-    },
-  );
-
-  it("requires Doctor for a declared legacy payload before runtime converges the same job", async () => {
+  it("retires dreaming after an earlier Doctor repair without losing either recovery image", async () => {
     await withCronFixture(async (fixture) => {
-      const migration = getDreamingMigration(fixture);
-      const declarationKey = "memory-core:memory-dreaming-promotion";
-      runOpenClawStateWriteTransaction(({ db }) => {
-        db.prepare(`UPDATE cron_jobs
-          SET declaration_key = ?, job_json = json_set(job_json, '$.declarationKey', ?)
-          WHERE store_key = ? AND job_id = 'survivor'`).run(
-          declarationKey,
-          declarationKey,
-          fixture.activeStore,
-        );
-      });
-      const { cron, logger, mutations, scheduler } = createPausedCronService(fixture);
-      try {
-        // Admit existing schedules before isolating the dreaming reconciliation's mutations.
-        await cron.list({ includeDisabled: true });
-        const before = readRows(fixture.db());
-        const previousRevisions = revisions(fixture);
-        const original = before.jobs.find(
-          (row) => row.store_key === fixture.activeStore && row.job_id === "survivor",
-        );
-        const config: OpenClawConfig = {
-          plugins: {
-            entries: {
-              "memory-core": {
-                config: { dreaming: { enabled: true, frequency: "15 4 * * *", timezone: "UTC" } },
-              },
-            },
-          },
-        };
-        await runRegisteredDreamingService(config, cron, logger, scheduler);
-        expect(mutations).toEqual([]);
-        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("openclaw doctor --fix"));
-        expect(readRows(fixture.db())).toEqual(before);
-        expect(revisions(fixture)).toEqual(previousRevisions);
-        expect(await listBackups(fixture.databasePath)).toEqual([]);
-
-        const repaired = await migration.migrateLegacyState(migrationInput(fixture));
-        const backups = await listBackups(fixture.databasePath);
-        expect(backups).toHaveLength(1);
-        expect(repaired.changes.join("\n")).toContain(backups[0]);
-        const migrated = readRows(fixture.db()).jobs.find(
-          (row) => row.store_key === fixture.activeStore && row.job_id === "survivor",
-        );
-        expect(migrated).toMatchObject({
-          job_id: "survivor",
-          sort_order: original?.sort_order,
-          state_json: original?.state_json,
-          runtime_updated_at_ms: original?.runtime_updated_at_ms,
-        });
-        expect(JSON.parse(String(migrated?.job_json))).toMatchObject({
-          declarationKey,
-          sessionTarget: "isolated",
-          payload: { kind: "agentTurn", lightContext: true },
-        });
-        await runRegisteredDreamingService(config, cron, logger, scheduler);
-        expect(mutations).toEqual([{ jobId: "survivor", action: "updated" }]);
-        const managed = (await cron.list({ includeDisabled: true })).filter(
-          (job) => job.declarationKey === declarationKey,
-        );
-        expect(managed).toMatchObject([
-          { id: "survivor", enabled: false, payload: { kind: "agentTurn" } },
+      await runWithDoctorMigrationBackup(captureFreshDoctorMigrationTables, async () => {
+        const original = readRows(fixture.db());
+        const inventory = await inspectCronJobsForDoctor(fixture.scope);
+        const first = await repairCronJobsForDoctor(fixture.scope, makeAuthority(), inventory, [
+          changeDescription(findJob(inventory, fixture.activeStore, "operator")),
         ]);
-      } finally {
-        cron.stop();
-        await scheduler.stop();
-      }
+        const repaired = readRows(fixture.db());
+        const migration = await getDreamingMigration(fixture);
+        const result = await migration.migrateLegacyState(migrationInput(fixture));
+        expect(result.changes.join("\n")).toContain("Retired 3 managed dreaming cron row(s)");
+        expect(readRows(fixture.db()).jobs).toEqual(
+          repaired.jobs.filter(
+            (row) =>
+              !(
+                row.store_key === fixture.activeStore &&
+                ["survivor", "duplicate"].includes(String(row.job_id))
+              ) && !(row.store_key === fixture.retiredStore && row.job_id === "retired"),
+          ),
+        );
+        const backups = await listBackups(fixture.databasePath);
+        expect(backups).toHaveLength(2);
+        expect(backups).toContain(first.backupPath);
+        for (const backupPath of backups) {
+          const backup = new DatabaseSync(backupPath, { readOnly: true });
+          try {
+            expect(readRows(backup)).toEqual(backupPath === first.backupPath ? original : repaired);
+          } finally {
+            backup.close();
+          }
+        }
+      });
     });
   });
 

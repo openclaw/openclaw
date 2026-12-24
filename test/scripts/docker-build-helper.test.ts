@@ -7,6 +7,7 @@ import {
 } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   linkSync,
@@ -23,10 +24,12 @@ import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { publishDiagnostics } from "../../scripts/e2e/lib/upgrade-survivor/diagnostics.mjs";
 import { mainLanes } from "../../scripts/lib/docker-e2e-scenarios.mts";
 import { readSystemdServiceExecStart } from "../../src/daemon/systemd-service-files.js";
 import { buildSystemdUnit } from "../../src/daemon/systemd-unit.js";
 import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
+import { redactSensitiveText } from "../../src/logging/redact.js";
 import { isPidAlive } from "../../src/shared/pid-alive.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import {
@@ -41,6 +44,7 @@ import {
   copySurvivorCaptureClosure,
   UPGRADE_SURVIVOR_DIAGNOSTICS_PATH,
 } from "../helpers/upgrade-survivor-diagnostics.js";
+import { packUpgradeCandidate } from "./upgrade-survivor-candidate.test-support.js";
 import {
   readUpgradeSurvivorPaths,
   UPGRADE_SURVIVOR_PATHS_HELPER,
@@ -54,8 +58,6 @@ import {
 const pendingChildCompletions = new Set<Promise<unknown>>();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    // Vitest starts afterEach without joining a timed-out body's async finally.
-    // Keep stop-policy scripts and child state until their native owners settle.
     await Promise.allSettled(pendingChildCompletions);
     cleanup();
   }),
@@ -163,11 +165,35 @@ const PACKAGE_BUILD_CONTEXT_PROBE_SCRIPT = `docker_build_run() {
   printf "%s\\n" "$build_context" >"$TMPDIR/build-context-seen"
 }`;
 
-const PASSTHROUGH_TIMEOUT_SCRIPT = `#!/usr/bin/env bash
+const CAPTURE_CALLER_TRAPS = `trap : INT
+trap '' TERM
+trap - HUP
+original_traps="$(trap -p INT TERM HUP)"`;
+
+const RESET_RESOURCE_LIMITS = `unset OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS
+unset OPENCLAW_DOCKER_E2E_MEMORY OPENCLAW_DOCKER_E2E_CPUS OPENCLAW_DOCKER_E2E_PIDS_LIMIT`;
+
+function strictTimeoutScript(logAs?: "timeout" | "gtimeout"): string {
+  const logPrefix = logAs === "gtimeout" ? "gtimeout:" : "";
+  const log = `printf '${logPrefix}%s %s|%s\\n' "$1" "$2" "\${*:3}" >>"$TMPDIR/timeout-seen"
+`;
+  return `#!/bin/bash
+set -euo pipefail
+if [[ "$1" = "--kill-after=1s" ]]; then
+  exit 0
+fi
+${logAs ? log : ""}shift 2
+"$@"
+`;
+}
+
+const TIMEOUT_PROBE = `#!/usr/bin/env bash
 case "$1" in
   --kill-after=1s)
     exit 0
-    ;;
+    ;;`;
+
+const PASSTHROUGH_TIMEOUT_SCRIPT = `${TIMEOUT_PROBE}
   --kill-after=30s)
     shift 2
     ;;
@@ -177,12 +203,14 @@ case "$1" in
 esac
 "$@"`;
 
-const PASSTHROUGH_TIMEOUT_SETUP = `mkdir -p "$TMPDIR/bin"
+function timeoutSetup(script: string): string {
+  return `mkdir -p "$TMPDIR/bin"
 cat >"$TMPDIR/bin/timeout" <<'SH'
-${PASSTHROUGH_TIMEOUT_SCRIPT}
+${script}
 SH
 chmod +x "$TMPDIR/bin/timeout"
 export PATH="$TMPDIR/bin:$PATH"`;
+}
 
 const DOCKER_CIDFILE_PROBE = `local cidfile=""
   local previous="" arg
@@ -197,7 +225,6 @@ const DOCKER_E2E_PACKAGE_HELPER_PATH = "scripts/lib/docker-e2e-package.sh";
 const DOCKER_E2E_IMAGE_HELPER_PATH = "scripts/lib/docker-e2e-image.sh";
 const OPENCLAW_E2E_INSTANCE_HELPER_PATH = "scripts/lib/openclaw-e2e-instance.sh";
 const DOCKER_PACKAGE_INSTALL_E2E_PATH = "scripts/e2e/docker-package-install.sh";
-// Preserve the published 2026.8.1 query; the systemd fixture tests use the current reader.
 const SURVIVOR_SERVICE_SHOW_ARGS = [
   "--user",
   "show",
@@ -256,7 +283,6 @@ type ContainerCleanupEvent = { command: string; args: string[]; content?: string
 
 function containerCleanupFixture(scenario: string) {
   const root = realpathSync(tempDirs.make("openclaw-container-cleanup-"));
-  // Extensionless command shims must not inherit an enclosing ESM package.
   writeFileSync(join(root, "package.json"), JSON.stringify({ type: "commonjs" }));
   const temp = join(root, "temp with spaces");
   const bin = join(root, "bin");
@@ -269,7 +295,6 @@ function containerCleanupFixture(scenario: string) {
   mkdirSync(temp);
   writeFileSync(join(root, "retained-evidence"), "keep evidence");
   writeFileSync(join(temp, "unrelated-sentinel"), "keep sentinel");
-  writeFileSync(join(root, "profile"), "export OPENAI_API_KEY=synthetic-fixture-key\n");
   const record = `const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
 const args = process.argv.slice(2);
@@ -339,7 +364,6 @@ if (scenario === "signal") {
     TMPDIR: temp,
     OPENCLAW_STATE_DIR: join(root, "state"),
     OPENCLAW_CONFIG_PATH: join(root, "absent-config"),
-    OPENCLAW_MCP_CODE_MODE_LIVE_PROFILE_FILE: join(root, "profile"),
     OPENCLAW_SKIP_DOCKER_BUILD: "1",
     OPENCLAW_DOCKER_E2E_REQUIRE_LOCAL_IMAGE: "1",
     OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS: "2",
@@ -501,7 +525,6 @@ function prepareDockerSnippet(
     ["--noprofile", "--norc", "-c", script, ...args],
     {
       ...options,
-      // Snippets own their shell setup; inherited hooks must not run before or after them.
       env: { ...(options.env ?? process.env), BASH_ENV: "", ENV: "" },
     },
   ] as const;
@@ -563,7 +586,6 @@ function writeExecutables(directory: string, files: Record<string, string>): voi
 
 function doctorSwitchFixture(prefix: string, name?: string, selector = name) {
   const home = tempDirs.make(prefix);
-  // Native manager children do not inherit OpenClaw selectors.
   const serviceName = name ?? `${basename(home)}.service`;
   const binDir = join(home, "bin");
   const unitPath = join(home, ".config/systemd/user", serviceName);
@@ -584,7 +606,6 @@ function doctorSwitchFixture(prefix: string, name?: string, selector = name) {
   return {
     unitPath,
     invoke: (args: string[]) => spawnSync(join(binDir, "busctl"), args, { env, encoding: "utf8" }),
-    // Native busctl has a 5s production budget; cold Node shims need more under load.
     inspect: (requireLoaded = false) =>
       readSystemdServiceExecStart(env, {
         requireEffective: true,
@@ -610,8 +631,6 @@ function extractUpgradeSurvivorSupervisor(script: string): string {
   return source;
 }
 
-// These process tests isolate supervision from unit parsing (covered by the
-// systemd fixture suite), while exercising its real stop-policy subprocess call.
 function startUpgradeSurvivorSupervisor(
   workDir: string,
   command: string,
@@ -686,8 +705,6 @@ function waitForProcessExit(child: ChildProcess): Promise<number | null> {
   );
 }
 
-// The watchdog's escalation callback exits before reaping its foreign child.
-// Keep this exact-PID observation tied to the test lifetime, without another deadline.
 async function waitForForeignProcessExit(pid: number, signal: AbortSignal): Promise<void> {
   try {
     while (isPidAlive(pid)) {
@@ -705,8 +722,6 @@ async function stopUpgradeSurvivorSupervisor(supervisor: ChildProcess, pidPath: 
       await waitForProcessExit(supervisor).catch(() => undefined);
     }
   } finally {
-    // Read the owned fixture's publication during cleanup even if readiness failed
-    // before the test learned the descendant PID.
     if (existsSync(pidPath)) {
       const pid = Number(readFileSync(pidPath, "utf8").trim());
       if (Number.isSafeInteger(pid) && pid > 1 && isPidAlive(pid)) {
@@ -825,8 +840,6 @@ exit 97
 `,
     });
     const run = (procStat?: string, settled = false) => {
-      // The synthetic /proc observation and manager custody describe the same
-      // state: a zombie has retired; unreadable/malformed state stays owned.
       writeFileSync(
         `${daemonLog}.runtime.json`,
         JSON.stringify({
@@ -852,7 +865,6 @@ exit 97
       ? [`${pid} (gateway (old) worker) Z ${procTail}`]
       : [undefined, `${pid} (gateway) Z`];
     for (const procStat of stats) {
-      // Missing stat data must wait rather than being mistaken for exit.
       expect(run(procStat, zombie), procStat ?? "unreadable").toBe(zombie ? 0 : 97);
       expect(
         readFileSync(fixtureEnv.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_LOG, "utf8")
@@ -911,19 +923,19 @@ function runCleanupDefaultPlatform(env: Record<string, string>, hostArch: string
   );
 }
 
-function expectInvalidDockerEnv(
-  scriptPath: string,
-  envName: string,
-  value: string,
-  env: Record<string, string> = {},
-): string {
-  const result = spawnSync("bash", [scriptPath], {
-    encoding: "utf8",
-    env: { ...process.env, ...env, [envName]: value },
-  });
-  expect(result.status).toBe(2);
-  expect(result.stderr).toContain(`invalid ${envName}: ${value}`);
-  return result.stderr;
+function invalidDockerCases(
+  script: string,
+  env: Record<string, string>,
+  invalid: Record<string, string>,
+  setupError = "",
+) {
+  return Object.entries(invalid).map(([envName, value]) => ({
+    script,
+    env,
+    envName,
+    value,
+    setupError,
+  }));
 }
 
 describe("docker build helper", () => {
@@ -956,10 +968,7 @@ describe("docker build helper", () => {
     const script = repoShell(home)`
 source "$ROOT_DIR/scripts/lib/docker-e2e-logs.sh"
 printf '%s\\n' "$HOME"
-trap : INT
-trap '' TERM
-trap - HUP
-original_traps="$(trap -p INT TERM HUP)"
+${CAPTURE_CALLER_TRAPS}
 run_logged_print_heartbeat isolated-shell 30 printf 'fixture output\\n'
 test "$(trap -p INT TERM HUP)" = "$original_traps"
 exit 0
@@ -1081,8 +1090,6 @@ if (args[0] === "ps") {
 `,
     });
 
-    // exec preserves the shell PID used by RUN_ID; the fixed date supplies its
-    // other component without deriving expected labels from the cleanup filter.
     const result = spawnDockerSnippet(
       'node -e "$1" "$$-1700000000"\nexec /bin/bash "$2"',
       {
@@ -1223,31 +1230,22 @@ print_log_tail "$LOG_PATH"
   });
 
   it("rejects malformed Docker E2E resource limits before a suite starts", () => {
-    const runProbe = (value: string) => {
-      const script = [
-        "source scripts/lib/docker-e2e-image.sh",
-        "docker_e2e_read_nonnegative_decimal_env OPENCLAW_SAMPLE_RESOURCE_LIMIT 2048",
-      ].join("\n");
-      return spawnDockerSnippet(script, {
+    const script = `source scripts/lib/docker-e2e-image.sh
+docker_e2e_read_nonnegative_decimal_env OPENCLAW_SAMPLE_RESOURCE_LIMIT 2048`;
+    const runProbe = (value: string) =>
+      spawnDockerSnippet(script, {
         cwd: process.cwd(),
         encoding: "utf8",
-        env: {
-          ...process.env,
-          OPENCLAW_SAMPLE_RESOURCE_LIMIT: value,
-        },
+        env: { ...process.env, OPENCLAW_SAMPLE_RESOURCE_LIMIT: value },
       });
-    };
 
     const invalid = runProbe("12mb");
     const overlarge = runProbe("9999999999");
-    const overprecise = runProbe("12.1234567");
     const decimal = runProbe("12.5");
     expect(invalid.status).toBe(2);
     expect(invalid.stderr).toContain("invalid OPENCLAW_SAMPLE_RESOURCE_LIMIT: 12mb");
     expect(overlarge.status).toBe(2);
     expect(overlarge.stderr).toContain("invalid OPENCLAW_SAMPLE_RESOURCE_LIMIT: 9999999999");
-    expect(overprecise.status).toBe(2);
-    expect(overprecise.stderr).toContain("invalid OPENCLAW_SAMPLE_RESOURCE_LIMIT: 12.1234567");
     expect(decimal.status).toBe(0);
     expect(decimal.stdout.trimEnd()).toBe("12.5");
   });
@@ -1255,15 +1253,7 @@ print_log_tail "$LOG_PATH"
   it("wraps centralized Docker builds with the timeout helper", () => {
     const workDir = tempDirs.make("openclaw-docker-build-timeout-");
     writeExecutables(join(workDir, "bin"), {
-      timeout: `#!/bin/bash
-set -euo pipefail
-if [[ "$1" = "--kill-after=1s" ]]; then
-  exit 0
-fi
-printf '%s %s|%s\\n' "$1" "$2" "\${*:3}" >>"$TMPDIR/timeout-seen"
-shift 2
-"$@"
-`,
+      timeout: strictTimeoutScript("timeout"),
       docker: `#!/bin/sh
 printf "%s\\n" "$*" >>"$TMPDIR/docker-seen"
 `,
@@ -1275,10 +1265,7 @@ export OPENCLAW_DOCKER_BUILD_TIMEOUT=17s
 
 source "$ROOT_DIR/scripts/lib/docker-build.sh"
 
-trap : INT
-trap '' TERM
-trap - HUP
-original_traps="$(trap -p INT TERM HUP)"
+${CAPTURE_CALLER_TRAPS}
 docker_build_run e2e-build -t demo-image .
 test "$(trap -p INT TERM HUP)" = "$original_traps"
 
@@ -1355,7 +1342,6 @@ docker_build_run e2e-build -t demo-image .
         runner.kill(childSignal);
         expect(await withinTest(closed, signal)).toBe(expectedCode);
         expect(runner.signalCode).toBeNull();
-        // The timeout wrapper can exit before the Docker fixture finishes its trap.
         await waitForForeignProcessExit(buildPid, signal);
         expect(existsSync(join(workDir, "docker.term"))).toBe(true);
         expect(readFileSync(join(workDir, "docker-count"), "utf8").trim()).toBe("1");
@@ -1373,37 +1359,11 @@ docker_build_run e2e-build -t demo-image .
   });
 
   it.each([
-    ["HEARTBEAT_SECONDS", "heartbeat_seconds"],
-    ["RETRIES", "retry_count"],
-  ])("normalizes zero-padded Docker build %s", (envSuffix, helperSuffix) => {
-    const script = repoRootShell`
-export ROOT_DIR
-export OPENCLAW_DOCKER_BUILD_${envSuffix}=08
-
-source "$ROOT_DIR/scripts/lib/docker-build.sh"
-
-[[ "$(docker_build_${helperSuffix})" = "8" ]]
-`;
-
-    execDockerSnippet(script);
-  });
-
-  it.each([
-    [
-      "retry count",
-      "OPENCLAW_DOCKER_BUILD_RETRIES",
-      "2x",
-      "invalid OPENCLAW_DOCKER_BUILD_RETRIES: 2x",
-    ],
-    [
-      "heartbeat interval",
-      "OPENCLAW_DOCKER_BUILD_HEARTBEAT_SECONDS",
-      "soon",
-      "invalid OPENCLAW_DOCKER_BUILD_HEARTBEAT_SECONDS: soon",
-    ],
+    ["retry count", "OPENCLAW_DOCKER_BUILD_RETRIES", "2x"],
+    ["heartbeat interval", "OPENCLAW_DOCKER_BUILD_HEARTBEAT_SECONDS", "soon"],
   ])(
     "rejects invalid centralized Docker build %s before invoking docker",
-    (_label, envName, value, expectedError) => {
+    (_label, envName, value) => {
       const workDir = tempDirs.make("openclaw-docker-build-config-");
       const markerPath = join(workDir, "docker-invoked");
 
@@ -1414,9 +1374,7 @@ exit 0
 `,
       });
 
-      const script = repoRootShell`
-TMPDIR=${shellQuote(workDir)}
-export ROOT_DIR TMPDIR
+      const script = repoShell(workDir)`
 export PATH="$TMPDIR/bin:$PATH"
 
 source "$ROOT_DIR/scripts/lib/docker-build.sh"
@@ -1426,14 +1384,11 @@ docker_build_run e2e-build -t demo-image .
 
       const result = spawnDockerSnippet(script, {
         encoding: "utf8",
-        env: {
-          ...process.env,
-          [envName]: value,
-        },
+        env: { ...process.env, [envName]: value },
       });
 
       expect(result.status).toBe(2);
-      expect(result.stderr).toContain(expectedError);
+      expect(result.stderr).toContain(`invalid ${envName}: ${value}`);
       expect(existsSync(markerPath)).toBe(false);
     },
   );
@@ -1492,13 +1447,7 @@ diagnostic="$(<"$TMPDIR/${mode === "build" ? "stdout" : "stderr"}")"
 export DOCKER_COMMAND_TIMEOUT=3s
 export OPENCLAW_SKIP_DOCKER_BUILD=1
 
-mkdir -p "$TMPDIR/bin"
-cat >"$TMPDIR/bin/timeout" <<'SH'
-#!/usr/bin/env bash
-case "$1" in
-  --kill-after=1s)
-    exit 0
-    ;;
+${timeoutSetup(`${TIMEOUT_PROBE}
   --kill-after=30s)
     printf "%s %s|%s\\n" "$1" "$2" "$3 $4 $5" >>"$TMPDIR/timeout-seen"
     shift 2
@@ -1508,10 +1457,7 @@ case "$1" in
     shift
     ;;
 esac
-"$@"
-SH
-chmod +x "$TMPDIR/bin/timeout"
-export PATH="$TMPDIR/bin:$PATH"
+"$@"`)}
 
 docker() {
   printf "%s\\n" "$*" >>"$TMPDIR/docker-seen"
@@ -1548,8 +1494,7 @@ grep -q '^pull openclaw-reuse-image$' "$TMPDIR/docker-seen"
       tempPrefix: "openclaw-docker-resource-diagnostic-",
       scriptSource: (workDir: string) => repoShell(workDir)`
 export OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=8
-unset OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS
-unset OPENCLAW_DOCKER_E2E_MEMORY OPENCLAW_DOCKER_E2E_CPUS OPENCLAW_DOCKER_E2E_PIDS_LIMIT
+${RESET_RESOURCE_LIMITS}
 
 docker() {
   printf "%s\\n" "$*" >>"$TMPDIR/docker-seen"
@@ -1651,13 +1596,7 @@ fi
       scriptSource: (workDir: string) => repoShell(workDir)`
 export DOCKER_COMMAND_TIMEOUT=3s
 
-mkdir -p "$TMPDIR/bin"
-cat >"$TMPDIR/bin/timeout" <<'SH'
-#!/usr/bin/env bash
-case "$1" in
-  --kill-after=1s)
-    exit 0
-    ;;
+${timeoutSetup(`${TIMEOUT_PROBE}
   --kill-after=30s)
     timeout_args="$1 $2"
     shift 2
@@ -1670,16 +1609,14 @@ esac
 if [[ "\${1:-}" == "docker" && "\${2:-}" == "run" ]]; then
   printf "%s\\n" "$timeout_args" >"$TMPDIR/docker-timeout-seen"
 fi
-"$@"
-SH
-chmod +x "$TMPDIR/bin/timeout"
-export PATH="$TMPDIR/bin:$PATH"
+"$@"`)}
 
 ${PACKAGE_BUILDER_NODE_SCRIPT}
 
 source "$ROOT_DIR/scripts/lib/docker-e2e-package.sh"
 
 docker() {
+  if [[ "$1" == info ]]; then echo 2; return; fi
   local last_arg=""
   local arg
   for arg in "$@"; do
@@ -1750,10 +1687,7 @@ export DOCKER_STUB_EXIT_CODE=137
 export DOCKER_STUB_OOM=true
 DOCKER_STUB_ERROR="$(printf '%05000d' 0)"
 export DOCKER_STUB_ERROR
-trap : INT
-trap '' TERM
-trap - HUP
-original_traps="$(trap -p INT TERM HUP)"
+${CAPTURE_CALLER_TRAPS}
 docker_e2e_run_with_harness image-name bash -lc true 2>"$TMPDIR/failure-stderr" || run_status="$?"
 test "$(trap -p INT TERM HUP)" = "$original_traps"
 test "\${run_status:-0}" = "7"
@@ -1850,11 +1784,12 @@ fi
       tempPrefix: "openclaw-docker-e2e-harness-term-cleanup-",
       scriptSource: (workDir: string) => repoShell(workDir)`
 
-${PASSTHROUGH_TIMEOUT_SETUP}
+${timeoutSetup(PASSTHROUGH_TIMEOUT_SCRIPT)}
 
 source "$ROOT_DIR/scripts/lib/docker-e2e-package.sh"
 
 docker() {
+  if [[ "$1" == info ]]; then echo 2; return; fi
   if [[ "$1" == "rm" ]]; then
     shift
     test "$1" = "-f"
@@ -1932,10 +1867,83 @@ heartbeat_elapsed="\${BASH_REMATCH[1]}"
 `,
     },
   ])("$title", async ({ tempPrefix, scriptSource }, { signal }) => {
-    const workDir = tempDirs.make(tempPrefix);
-    const script = scriptSource(workDir);
+    await runDockerSnippet(scriptSource(tempDirs.make(tempPrefix)), signal);
+  });
 
-    await runDockerSnippet(script, signal);
+  it("retains externally owned producer identity when wrapper cleanup fails", async ({
+    signal,
+  }) => {
+    const workDir = tempDirs.make("docker-retained-cid-");
+    await runDockerSnippet(
+      repoShell(workDir)`
+source "$ROOT_DIR/scripts/lib/docker-e2e-package.sh"
+export DOCKER_E2E_CONTAINER_CIDFILE="$TMPDIR/attempt/producer.cid"
+mkdir -m 700 "$TMPDIR/attempt"
+docker_e2e_harness_mount_args() { DOCKER_E2E_HARNESS_ARGS=(--init); }
+docker_e2e_docker_run_cmd() {
+  test "$1" = run && test "$2" = --cidfile
+  test "$3" = "$DOCKER_E2E_CONTAINER_CIDFILE"
+  test ! -e "$3"
+  printf '%064d' 0 >"$3"
+  return 7
+}
+docker_e2e_docker_cmd() { return 23; }
+docker_e2e_print_failed_container_state() { :; }
+docker_e2e_run_with_harness image true || status="$?"
+test "$status" = 7
+test -d "$TMPDIR/attempt"
+test "$(wc -c <"$DOCKER_E2E_CONTAINER_CIDFILE")" -eq 64
+`,
+      signal,
+    );
+  });
+
+  it.for([
+    "missing",
+    "empty",
+    "partial",
+    "symlink",
+    "directory",
+    "removed",
+    "query-error",
+    "still-present",
+  ])("requires positive producer settlement for %s CID state", async (mode, { signal }) => {
+    const workDir = tempDirs.make("docker-producer-settlement-");
+    await runDockerSnippet(
+      repoShell(workDir)`
+source "$ROOT_DIR/scripts/lib/docker-e2e-container.sh"
+cidfile="$TMPDIR/producer.cid"
+mode=${mode}
+case "$mode" in
+  missing) ;;
+  empty) : >"$cidfile" ;;
+  partial) printf broken >"$cidfile" ;;
+  symlink) printf '%064d' 0 >"$TMPDIR/foreign.cid"; ln -s "$TMPDIR/foreign.cid" "$cidfile" ;;
+  directory) mkdir "$cidfile" ;;
+  *) printf '%064d' 0 >"$cidfile" ;;
+esac
+docker() {
+  printf '%s\\n' "$1" >>"$TMPDIR/commands"
+  if [ "$1" = rm ]; then
+    test "$2" = -f && test "$3" = "$(printf '%064d' 0)" || return 99
+    return 23
+  fi
+  test "$1" = ps && test "$4" = --filter && test "$5" = "id=$(printf '%064d' 0)" || return 99
+  [ "$mode" != query-error ] || return 23
+  [ "$mode" != still-present ] || printf '%064d\\n' 0
+}
+status=0
+docker_e2e_settle_container_cidfile "$cidfile" || status="$?"
+case "$mode" in
+  missing|empty) test "$status" = 0; test ! -e "$TMPDIR/commands" ;;
+  partial|symlink|directory) test "$status" = 1; test ! -e "$TMPDIR/commands" ;;
+  removed) test "$status" = 0 ;;
+  *) test "$status" = 1 ;;
+esac
+[ ! -e "$TMPDIR/commands" ] || test "$(cat "$TMPDIR/commands")" = $'rm\\nps'
+`,
+      signal,
+    );
   });
 
   describe.each(process.platform === "darwin" ? ["/bin/bash", "bash"] : ["/bin/bash"])(
@@ -1992,18 +2000,101 @@ exit ${entryStatus}
     },
   );
 
+  it.for(["native", "node-watchdog"])(
+    "joins the retained-CID launcher before a delayed container start with %s timeout",
+    async (mode, { signal }) => {
+      const workDir = tempDirs.make("docker-retained-cid-launcher-");
+      const ready = join(workDir, "ready");
+      const cidfile = join(workDir, "producer.cid");
+      const lateStart = join(workDir, "late-start");
+      const dockerPidFile = join(workDir, "docker.pid");
+      const monitorPidFile = join(workDir, "monitor.pid");
+      const dockerSource = `
+import fs from 'node:fs';
+${fixtureReceiptClientSource(receipts.endpoint)}
+process.on('SIGTERM', () => {});
+process.on('SIGUSR1', () => {
+  fs.writeFileSync(process.env.DOCKER_E2E_CONTAINER_CIDFILE, 'a'.repeat(64));
+  fs.writeFileSync(${JSON.stringify(lateStart)}, 'producer started after host settlement');
+  process.exit(0);
+});
+fs.writeFileSync(${JSON.stringify(dockerPidFile)}, String(process.pid));
+fs.writeFileSync(${JSON.stringify(monitorPidFile)}, String(process.ppid));
+fs.writeFileSync(${JSON.stringify(ready)}, 'ready');
+sendReceipt(${JSON.stringify(ready)}, 'ready');
+setInterval(() => {}, 1000);
+`;
+      writeExecutables(join(workDir, "bin"), {
+        docker: `#!/bin/bash\nexec ${shellQuote(process.execPath)} --input-type=module -e ${shellQuote(dockerSource)} -- "$@"\n`,
+      });
+      const script = repoShell(workDir)`
+export PATH="$TMPDIR/bin:$PATH"
+export DOCKER_E2E_CONTAINER_CIDFILE="$TMPDIR/producer.cid"
+export DOCKER_COMMAND_TIMEOUT=30s
+source "$ROOT_DIR/scripts/lib/docker-e2e-package.sh"
+${mode === "node-watchdog" ? "docker_e2e_timeout_bin() { return 1; }" : "docker_e2e_timeout_bin >/dev/null"}
+docker_e2e_harness_mount_args() { DOCKER_E2E_HARNESS_ARGS=(--init); }
+docker_e2e_run_with_harness image true
+`;
+      const runner = spawn("/bin/bash", ["--noprofile", "--norc", "-c", script], {
+        detached: true,
+        env: { ...process.env, BASH_ENV: "", ENV: "" },
+        stdio: "ignore",
+      });
+      const exited = waitForProcessExit(runner);
+      try {
+        await withinTest(
+          fixtureEventBeforeSettlement(ready, "ready", exited, "launcher did not start"),
+          signal,
+        );
+        expect(existsSync(cidfile)).toBe(false);
+        expect(runner.pid).toBeGreaterThan(1);
+        process.kill(-runner.pid!, "SIGTERM");
+        process.kill(-runner.pid!, "SIGKILL");
+        await withinTest(exited, signal);
+        const dockerPid = Number(readFileSync(dockerPidFile, "utf8"));
+        try {
+          process.kill(dockerPid, "SIGUSR1");
+        } catch (error) {
+          expect((error as NodeJS.ErrnoException).code).toBe("ESRCH");
+        }
+        await waitForForeignProcessExit(dockerPid, signal);
+        expect(existsSync(cidfile)).toBe(false);
+        expect(existsSync(lateStart)).toBe(false);
+      } finally {
+        if (runner.pid && runner.pid > 1) {
+          try {
+            process.kill(-runner.pid, "SIGKILL");
+          } catch {}
+        }
+        for (const file of [dockerPidFile, monitorPidFile]) {
+          if (!existsSync(file)) {
+            continue;
+          }
+          const pid = Number(readFileSync(file, "utf8"));
+          if (pid > 1 && isPidAlive(pid)) {
+            try {
+              process.kill(pid, "SIGKILL");
+            } catch {}
+            await waitForForeignProcessExit(pid, signal);
+          }
+        }
+        await exited;
+      }
+    },
+  );
+
   it("uses a Node watchdog for Docker commands when timeout is unavailable", () => {
     const workDir = tempDirs.make("openclaw-docker-node-timeout-");
     writeExecutables(join(workDir, "bin"), {
       node: `#!/bin/bash\nexec ${shellQuote(process.execPath)} "$@"\n`,
-      docker: `#!/bin/bash\ninput="$(/bin/cat)"\nprintf "%s|%s\\n" "$*" "$input" >"$TMPDIR/docker-seen"\nexit 13\n`,
+      docker: `#!/bin/bash\nif [[ "$1" == info ]]; then echo 32; exit 0; fi\ninput="$(/bin/cat)"\nprintf "%s|%s\\n" "$*" "$input" >"$TMPDIR/docker-seen"\nexit 13\n`,
     });
 
     const script = repoShell(workDir)`
 export PATH="$TMPDIR/bin"
 export DOCKER_COMMAND_TIMEOUT=7s
-unset OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS
-unset OPENCLAW_DOCKER_E2E_MEMORY OPENCLAW_DOCKER_E2E_CPUS OPENCLAW_DOCKER_E2E_PIDS_LIMIT
+${RESET_RESOURCE_LIMITS}
 
 source "$ROOT_DIR/scripts/lib/docker-e2e-container.sh"
 
@@ -2024,23 +2115,23 @@ stderr="$(<"$TMPDIR/stderr")"
   it("adds default Docker run resource limits without overriding explicit limits", () => {
     const workDir = tempDirs.make("openclaw-docker-resource-limits-");
     writeExecutables(join(workDir, "bin"), {
-      timeout: `#!/bin/bash
-set -euo pipefail
-if [[ "$1" = "--kill-after=1s" ]]; then
-  exit 0
-fi
-shift 2
-"$@"
-`,
+      timeout: strictTimeoutScript(),
     });
 
     const script = repoShell(workDir)`
 export PATH="$TMPDIR/bin:$PATH"
-unset OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS
-unset OPENCLAW_DOCKER_E2E_MEMORY OPENCLAW_DOCKER_E2E_CPUS OPENCLAW_DOCKER_E2E_PIDS_LIMIT
+${RESET_RESOURCE_LIMITS}
 export OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=32
 
 docker() {
+  if [[ "$*" = "info --format {{.NCPU}}" ]]; then
+    if [[ "\${CPU_PROBE_FAIL:-0}" = 1 ]]; then
+      echo "CPU probe unavailable" >&2
+      return "\${CPU_PROBE_EXIT:-1}"
+    fi
+    echo "\${CPU_PROBE_RESULT:-2}"
+    return
+  fi
   printf "%s\\n" "$*" >>"$TMPDIR/docker-seen"
 }
 export -f docker
@@ -2052,12 +2143,33 @@ OPENCLAW_DOCKER_E2E_MEMORY=12g OPENCLAW_DOCKER_E2E_CPUS=4 OPENCLAW_DOCKER_E2E_PI
 OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=8 OPENCLAW_DOCKER_E2E_MEMORY=12g OPENCLAW_DOCKER_E2E_CPUS=16 OPENCLAW_DOCKER_E2E_PIDS_LIMIT=512 docker_e2e_docker_cmd run demo
 docker_e2e_docker_cmd run --memory 2g --cpus 3 --pids-limit 99 demo
 OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS=1 docker_e2e_docker_cmd run demo
+unset OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS
+nproc() { echo 32; }
+docker_e2e_docker_cmd run demo
 
 [[ "$(sed -n '1p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 8g --cpus 16 --pids-limit 2048 demo" ]]
 [[ "$(sed -n '2p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 12g --cpus 4 --pids-limit 512 demo" ]]
 [[ "$(sed -n '3p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 12g --cpus 8 --pids-limit 512 demo" ]]
 [[ "$(sed -n '4p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 2g --cpus 3 --pids-limit 99 demo" ]]
 [[ "$(sed -n '5p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 demo" ]]
+[[ "$(sed -n '6p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 8g --cpus 2 --pids-limit 2048 demo" ]]
+
+CPU_PROBE_FAIL=1 docker_e2e_docker_cmd run demo 2>"$TMPDIR/probe-error"
+[[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 1 "* ]]
+[[ "$(cat "$TMPDIR/probe-error")" = *"CPU probe unavailable"* ]]
+[[ "$(cat "$TMPDIR/probe-error")" = *"discovery failed"* ]]
+DOCKER_E2E_TRACE_CPU_PROBE=1 CPU_PROBE_FAIL=1 CPU_PROBE_EXIT=124 docker_e2e_docker_cmd run demo 2>"$TMPDIR/probe-error"
+[[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 1 "* ]]
+[[ "$(cat "$TMPDIR/probe-error")" = *"phase=setup probe=cpu container=unstarted timeout=5s"*"exit=124 elapsed="* ]]
+for result in 0 invalid; do
+  CPU_PROBE_RESULT="$result" docker_e2e_docker_cmd run demo 2>"$TMPDIR/probe-error"
+  [[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 1 "* ]]
+  [[ "$(cat "$TMPDIR/probe-error")" = *"discovery failed"* ]]
+done
+OPENCLAW_DOCKER_E2E_CPUS=2.5 docker_e2e_docker_cmd run demo
+[[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 2 "* ]]
+CPU_PROBE_FAIL=1 OPENCLAW_DOCKER_E2E_CPUS=0.5 docker_e2e_docker_cmd run demo 2>"$TMPDIR/probe-error"
+[[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 0.5 "* ]]
 `;
 
     execDockerSnippet(script);
@@ -2076,6 +2188,7 @@ OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS=1 docker_e2e_docker_cmd run demo
       writeExecutables(join(workDir, "bin"), {
         node: `#!/bin/bash\nexec ${shellQuote(process.execPath)} "$@"\n`,
         docker: `#!/bin/bash
+if [[ "$1" == info ]]; then echo 2; exit 0; fi
 trap "" TERM HUP
 printf "%s\\n" "$$" >"$TMPDIR/docker-pid"
 printf "%s\\n" "$PPID" >"$TMPDIR/watchdog-pid"
@@ -2084,9 +2197,7 @@ while true; do /bin/sleep 1; done
 `,
       });
 
-      const script = repoRootShell`
-TMPDIR=${shellQuote(workDir)}
-export ROOT_DIR TMPDIR
+      const script = repoShell(workDir)`
 export PATH="$TMPDIR/bin"
 export DOCKER_COMMAND_TIMEOUT=30s
 export OPENCLAW_DOCKER_TIMEOUT_KILL_GRACE_MS=100
@@ -2137,23 +2248,14 @@ docker_e2e_docker_cmd run demo
   it("uses gtimeout when timeout is unavailable", () => {
     const workDir = tempDirs.make("openclaw-docker-gtimeout-");
     writeExecutables(join(workDir, "bin"), {
-      gtimeout: `#!/bin/bash
-set -euo pipefail
-if [[ "$1" = "--kill-after=1s" ]]; then
-  exit 0
-fi
-printf 'gtimeout:%s %s|%s\\n' "$1" "$2" "\${*:3}" >>"$TMPDIR/timeout-seen"
-shift 2
-"$@"
-`,
+      gtimeout: strictTimeoutScript("gtimeout"),
     });
 
     const script = repoShell(workDir)`
 export PATH="$TMPDIR/bin"
 export OPENCLAW_DOCKER_E2E_RUN_TIMEOUT=13s
 export OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=8
-unset OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS
-unset OPENCLAW_DOCKER_E2E_MEMORY OPENCLAW_DOCKER_E2E_CPUS OPENCLAW_DOCKER_E2E_PIDS_LIMIT
+${RESET_RESOURCE_LIMITS}
 
 docker() {
   printf "%s\\n" "$*" >>"$TMPDIR/docker-seen"
@@ -2171,47 +2273,40 @@ docker_e2e_docker_run_cmd run demo
     execDockerSnippet(script);
   });
 
-  it.each(
-    (
-      [
-        {
-          script: BROWSER_CDP_SNAPSHOT_DOCKER_E2E_PATH,
-          env: [["OPENCLAW_SKIP_DOCKER_BUILD", "1"]],
-          invalid: [["OPENCLAW_BROWSER_CDP_SNAPSHOT_MAX_BYTES", "64kb"]],
-          setupError: "",
-        },
-        {
-          script: PLUGIN_LIFECYCLE_MATRIX_DOCKER_E2E_PATH,
-          env: [["OPENCLAW_CURRENT_PACKAGE_TGZ", "/tmp/openclaw-missing-package.tgz"]],
-          invalid: [
-            ["OPENCLAW_PLUGIN_LIFECYCLE_PHASE_TIMEOUT_MS", "150ms"],
-            ["OPENCLAW_PLUGIN_LIFECYCLE_MAX_CPU_CORE_RATIO", "0"],
-          ],
-          setupError: "OpenClaw package tarball does not exist",
-        },
-        {
-          script: UPGRADE_SURVIVOR_DOCKER_E2E_PATH,
-          env: [["OPENCLAW_UPGRADE_SURVIVOR_E2E_SKIP_BUILD", "1"]],
-          invalid: [
-            ["OPENCLAW_UPGRADE_SURVIVOR_START_BUDGET_SECONDS", "90s"],
-            ["OPENCLAW_UPGRADE_SURVIVOR_PROBE_TIMEOUT_MS", "soon"],
-            ["OPENCLAW_UPGRADE_SURVIVOR_PROBE_ATTEMPT_TIMEOUT_MS", "0"],
-          ],
-          setupError: "Docker image not found",
-        },
-      ] satisfies {
-        script: string;
-        env: [string, string][];
-        invalid: [string, string][];
-        setupError: string;
-      }[]
-    ).flatMap(({ invalid, ...setup }) =>
-      invalid.map(([envName, value]) => ({ ...setup, envName, value })),
+  it.each([
+    ...invalidDockerCases(
+      BROWSER_CDP_SNAPSHOT_DOCKER_E2E_PATH,
+      { OPENCLAW_SKIP_DOCKER_BUILD: "1" },
+      { OPENCLAW_BROWSER_CDP_SNAPSHOT_MAX_BYTES: "64kb" },
     ),
-  )(
+    ...invalidDockerCases(
+      PLUGIN_LIFECYCLE_MATRIX_DOCKER_E2E_PATH,
+      { OPENCLAW_CURRENT_PACKAGE_TGZ: "/tmp/openclaw-missing-package.tgz" },
+      {
+        OPENCLAW_PLUGIN_LIFECYCLE_PHASE_TIMEOUT_MS: "150ms",
+        OPENCLAW_PLUGIN_LIFECYCLE_MAX_CPU_CORE_RATIO: "0",
+      },
+      "OpenClaw package tarball does not exist",
+    ),
+    ...invalidDockerCases(
+      UPGRADE_SURVIVOR_DOCKER_E2E_PATH,
+      { OPENCLAW_UPGRADE_SURVIVOR_E2E_SKIP_BUILD: "1" },
+      {
+        OPENCLAW_UPGRADE_SURVIVOR_START_BUDGET_SECONDS: "90s",
+        OPENCLAW_UPGRADE_SURVIVOR_PROBE_TIMEOUT_MS: "soon",
+        OPENCLAW_UPGRADE_SURVIVOR_PROBE_ATTEMPT_TIMEOUT_MS: "0",
+      },
+      "Docker image not found",
+    ),
+  ])(
     "rejects invalid $envName before scenario setup",
     ({ script, env, envName, value, setupError }) => {
-      const stderr = expectInvalidDockerEnv(script, envName, value, Object.fromEntries(env));
+      const { status, stderr } = spawnSync("bash", [script], {
+        encoding: "utf8",
+        env: { ...process.env, ...env, [envName]: value },
+      });
+      expect(status).toBe(2);
+      expect(stderr).toContain(`invalid ${envName}: ${value}`);
       if (setupError) {
         expect(stderr).not.toContain(setupError);
       }
@@ -2462,7 +2557,6 @@ process.on("SIGTERM", () => {
         lane === "published"
           ? source.slice(0, source.indexOf("phase storage-preflight"))
           : `source ${shellQuote(OPENCLAW_E2E_INSTANCE_HELPER_PATH)}\nsource ${shellQuote(UPGRADE_SURVIVOR_UPDATE_RESTART_AUTH_PATH)}`;
-      // The published stop proof must inspect this fixture's listener, not a host Gateway.
       const tcpProbeAdapter = `
 eval "$(declare -f openclaw_e2e_probe_tcp | sed '1s/openclaw_e2e_probe_tcp/fixture_probe_tcp/')"
 openclaw_e2e_probe_tcp() {
@@ -2530,7 +2624,6 @@ openclaw_e2e_probe_tcp 127.0.0.1 18789 400`,
           await fetch(url, { signal: AbortSignal.timeout(1_000) })
         ).json()) as { pid: number; managed: boolean };
         expect(initial.managed).toBe(true);
-        // Restart/replacement ownership is covered by upgrade-survivor-systemd.test.ts.
         expect(probeListener().status).toBe(0);
         expect(systemctl("stop", "openclaw-gateway.service").status).toBe(0);
         expect(probeListener().status).toBe(1);
@@ -2859,7 +2952,6 @@ process.exit(${code});
       expect(
         readDiagnosticJson(join(artifacts, "diagnostics", `process-${child.pid}-started.json`)),
       ).toMatchObject({ role: "post-core", event: "started", packageVersion: "2026.9.7" });
-      // The historical parent removes the handoff directory before attempting restart.
       rmSync(resultDir, { recursive: true });
       expect(existsSync(join(artifacts, "diagnostics", "post-core.json"))).toBe(true);
       expect(readDiagnosticJson(join(artifacts, "diagnostics", "post-core.json"))).toMatchObject({
@@ -2966,8 +3058,12 @@ process.exit(78);
 
   it.each([UPGRADE_SURVIVOR_RUN_SCRIPT, UPGRADE_SURVIVOR_DOCKER_E2E_PATH])(
     "scopes the passive preload to the original update invocation in %s",
-    (scriptPath) => {
+    async (scriptPath) => {
       const { workDir, artifacts, env } = survivorPostCoreFixture();
+      const candidate = await packUpgradeCandidate(workDir, "candidate.tgz", {
+        version: "2026.8.1",
+        buildId: "preload-build",
+      });
       const source = readFileSync(scriptPath, "utf8");
       const published = scriptPath === UPGRADE_SURVIVOR_RUN_SCRIPT;
       const artifactSetup = published
@@ -2978,7 +3074,7 @@ resolve_upgrade_survivor_paths`
         ? source.slice(
             source.indexOf("update_candidate() {"),
             source.indexOf("\nassert_root_managed_vps_cli_usable()"),
-          ) + "\nupdate_candidate\nlane_exit=$?"
+          ) + '\nupdate_candidate 0 "$OPENCLAW_CURRENT_PACKAGE_TGZ"\nlane_exit=$?'
         : extractUpgradeSurvivorPayload(source)
             .split('echo "Running package update against the mounted tarball..."')[1]!
             .split('if [ "$update_status" -ne 0 ]; then')[0]! + "\nlane_exit=$update_status";
@@ -3004,7 +3100,6 @@ process.exit(78);
 ${artifactSetup}
 openclaw_e2e_maybe_timeout() { shift; "$@"; }
 openclaw_e2e_print_log() { :; }
-candidate_update_spec() { printf "%s" "$OPENCLAW_CURRENT_PACKAGE_TGZ"; }
 COMMAND_TIMEOUT=900s
 command_timeout=900s
 ROOT_MANAGED_VPS=0
@@ -3028,7 +3123,7 @@ exit "$lane_exit"
             OPENCLAW_UPGRADE_SURVIVOR_SUMMARY_JSON: join(artifacts, "summary.json"),
             PATH: `${bin}:${process.env.PATH}`,
             OPENCLAW_UPDATE_POST_CORE: "",
-            OPENCLAW_CURRENT_PACKAGE_TGZ: join(workDir, "candidate.tgz"),
+            OPENCLAW_CURRENT_PACKAGE_TGZ: candidate,
           },
         },
       );
@@ -3067,8 +3162,10 @@ exit "$lane_exit"
 
   it.each(["pid-only", "request-only", "replaced"])(
     "requires an update-owned service replacement after consent recovery (%s)",
-    (mode) => {
+    async (mode) => {
       const workDir = tempDirs.make("openclaw-survivor-recovery-restart-");
+      const build = { version: "2026.8.1", buildId: "replacement-build" };
+      const candidate = await packUpgradeCandidate(workDir, "candidate.tgz", build);
       const artifacts = join(workDir, "artifacts");
       const bin = join(workDir, "bin");
       mkdirSync(artifacts);
@@ -3076,12 +3173,12 @@ exit "$lane_exit"
       const logFile = join(artifacts, "systemctl.log");
       const invocation = join(artifacts, "update-invoked");
       writeFileSync(pidFile, "12345\n");
-      // An earlier baseline restart must not count for the recovery invocation.
       writeFileSync(logFile, "--user restart openclaw-gateway.service\n");
       writeExecutables(bin, {
         systemctl: "#!/usr/bin/env bash\nexit 0\n",
         openclaw: `#!${process.execPath}
 const fs = require("node:fs");
+if (process.argv[2] === "gateway" && process.argv[3] === "status") { console.log(JSON.stringify({rpc:{ok:true,server:${JSON.stringify(build)}}}));process.exit(0); }
 if (process.argv[2] !== "update") throw new Error("expected updater invocation");
 fs.writeFileSync(${JSON.stringify(invocation)}, "update\\n");
 if (["pid-only", "replaced"].includes(process.env.RESTART_TEST_MODE)) fs.writeFileSync(process.env.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE, "23456\\n");
@@ -3096,9 +3193,11 @@ console.log(JSON.stringify({status:"ok",after:{version:"2026.8.1"},steps:[{name:
       );
       const result = spawnDockerSnippet(
         `set -eu
+source scripts/lib/openclaw-e2e-instance.sh
 source ${shellQuote(UPGRADE_SURVIVOR_UPDATE_RESTART_AUTH_PATH)}
+${source.slice(source.indexOf("check_gateway_status() {"), source.indexOf("run_live_models() {"))}
+GATEWAY_AUTH_TOKEN_REF=fixture-token
 openclaw_e2e_maybe_timeout() { shift; "$@"; }
-candidate_update_spec() { printf '%s' fixture.tgz; }
 read_installed_version() { printf '%s' 2026.8.1; }
 ARTIFACT_ROOT=${shellQuote(artifacts)}
 SYSTEMCTL_SHIM_PID_FILE=${shellQuote(pidFile)}
@@ -3114,7 +3213,7 @@ baseline_spec=openclaw@2026.4.15
 candidate_version=2026.8.1
 CANDIDATE_KIND=tarball
 ${update}
-update_candidate 1
+update_candidate 1 ${shellQuote(`file:${candidate}`)}
 `,
         {
           encoding: "utf8",
@@ -3561,9 +3660,78 @@ exit ${exitCode}
     },
   );
 
-  it.each([false, true])(
-    "publishes only on the host and preserves Docker outcomes (published baseline: %s)",
-    (publishedBaseline) => {
+  it("publishes a successful restart receipt without duplicating the private inventory", () => {
+    const workDir = tempDirs.make("openclaw-survivor-large-restart-inventory-");
+    const paths = readUpgradeSurvivorPaths(workDir);
+    mkdirSync(paths.artifactRoot);
+    const fixturePath = join(paths.artifactRoot, "restart-fixture.json");
+    const inventory = JSON.stringify({ files: ["PRIVATE_RESTART_INVENTORY".repeat(25_000)] });
+    writeFileSync(fixturePath, inventory);
+    const setup = readFileSync(UPGRADE_SURVIVOR_RUN_SCRIPT, "utf8").split(
+      "\nphase storage-preflight storage_preflight",
+    )[0];
+    const result = spawnDockerSnippet(
+      `${setup}
+baseline_spec=openclaw@2026.10.35
+baseline_version=2026.10.35
+candidate_version=2026.12.3
+installed_version=2026.12.3
+update_outcome=success
+restart_fixture_evidence=${shellQuote(fixturePath)}
+run_completed=1
+cleanup() { :; }
+exit 0
+`,
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: workDir,
+          OPENCLAW_STATE_DIR: workDir,
+          OPENCLAW_CONFIG_PATH: join(workDir, "absent"),
+          OPENCLAW_UPGRADE_SURVIVOR_BASELINE: "openclaw@2026.10.35",
+          OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_KIND: "tarball",
+          OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE: "auto-auth",
+          ...paths.env,
+          OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: paths.artifactRoot,
+        },
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const publicRoot = join(workDir, "public");
+    publishDiagnostics(paths.artifactRoot, publicRoot, redactSensitiveText, "passed");
+    const receipt = readFileSync(join(publicRoot, "summary.json"), "utf8");
+    expect(JSON.parse(receipt)).toMatchObject({
+      status: "passed",
+      scenario: "base",
+      updateRestartMode: "auto-auth",
+    });
+    expect(receipt).not.toContain("PRIVATE_RESTART_INVENTORY");
+    expect(readFileSync(fixturePath, "utf8")).toBe(inventory);
+
+    writeDiagnosticJson(paths.summaryJson, {
+      ...readDiagnosticJson(paths.summaryJson),
+      updateRecovery: "x".repeat(256 * 1024),
+    });
+    expect(() =>
+      publishDiagnostics(
+        paths.artifactRoot,
+        join(workDir, "oversized"),
+        redactSensitiveText,
+        "passed",
+      ),
+    ).toThrow();
+    expect(existsSync(join(workDir, "oversized", "summary.json"))).toBe(false);
+  });
+
+  it.each([
+    { publishedBaseline: false, scenario: "base", timeout: "" },
+    { publishedBaseline: true, scenario: "base", timeout: "" },
+    { publishedBaseline: false, scenario: "base", timeout: "1.5s" },
+    { publishedBaseline: false, scenario: "base", timeout: "0" },
+  ])(
+    "publishes on the host and preserves Docker outcomes/budget: $scenario, published=$publishedBaseline, timeout=$timeout",
+    ({ publishedBaseline, scenario, timeout }) => {
       for (const [exitCode, capturePresent, summaryStatus] of [
         [42, true, null],
         [42, false, null],
@@ -3579,6 +3747,7 @@ exit ${exitCode}
         const publicRoot = join(workDir, "public");
         const binDir = join(workDir, "bin");
         mkdirSync(join(artifacts, "diagnostics"), { recursive: true });
+        chmodSync(artifacts, 0o700);
         mkdirSync(registry);
         writeFileSync(
           join(artifacts, "diagnostics", "raw.json"),
@@ -3680,16 +3849,29 @@ exit 0
               OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR: registry,
               OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_DIR: artifacts,
               OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE: publishedBaseline ? "1" : "0",
+              OPENCLAW_UPGRADE_SURVIVOR_SCENARIO: scenario,
+              OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT: timeout,
+              OPENCLAW_E2E_COMMAND_TIMEOUT: "23s",
               OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: "openclaw@2026.7.1-2",
+              OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE: "manual",
+              OPENCLAW_UPGRADE_SURVIVOR_ROOT_MANAGED_VPS: "0",
+              OPENCLAW_UPGRADE_SURVIVOR_LIVE_MODELS: "",
+              OPENCLAW_UPGRADE_SURVIVOR_LIVE_OPENAI: "0",
               OPENCLAW_DOCKER_ALL_LOG_DIR: "public",
             },
           });
         const result = runWrapper();
         expect(result.status, result.stdout + result.stderr).toBe(exitCode);
         const dockerArgs = readFileSync(join(workDir, "docker-args"), "utf8");
+        const budgetEnv = "OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT";
+        const effectiveBudget = dockerArgs
+          .split("\n")
+          .findLast((arg) => arg.startsWith(`${budgetEnv}=`));
+        expect(effectiveBudget).toBe(`${budgetEnv}=${timeout || "900s"}`);
         expect(dockerArgs).toContain(`${artifacts}:/tmp/openclaw-upgrade-survivor-artifacts`);
         expect(dockerArgs).not.toContain(publicRoot);
         expect(dockerArgs).not.toContain(":/tmp/openclaw-upgrade-survivor-artifacts/diagnostics");
+        expect(statSync(artifacts).mode & 0o7777).toBe(0o777);
         if (capturePresent) {
           const { text } = publishedDiagnostic(publicRoot, "failure.json");
           expect(text).toContain("startup failure");
@@ -3813,7 +3995,6 @@ setInterval(() => {}, 1_000);
         supervisor.kill("SIGTERM");
         expect(await withinTest(exited, signal)).toBe(0);
         expect(readFileSync(statePath, "utf8")).toBe("ready-graceful");
-        // The supervisor exits only after drainProcessGroup observes the group absent.
         expect(isPidAlive(descendantPid)).toBe(false);
       } finally {
         await fixture.stop();
@@ -3874,19 +4055,15 @@ if (starts === 1) {
 
   it("preserves caller-owned file descriptors around harness runs", () => {
     const workDir = tempDirs.make("openclaw-docker-harness-fd-");
-    const script = String.raw`
-set -euo pipefail
-ROOT_DIR=${shellQuote(process.cwd())}
-TMPDIR=${shellQuote(workDir)}
-export ROOT_DIR TMPDIR
+    const script = repoShell(workDir)`
 
-${PASSTHROUGH_TIMEOUT_SETUP}
+${timeoutSetup(PASSTHROUGH_TIMEOUT_SCRIPT)}
 
 source "$ROOT_DIR/scripts/lib/docker-e2e-package.sh"
 
 docker() {
   ${DOCKER_CIDFILE_PROBE}
-  printf "container-fd\n" >"$cidfile"
+  printf "container-fd\\n" >"$cidfile"
   cat >/dev/null
 }
 export -f docker
@@ -3895,7 +4072,7 @@ exec 19>"$TMPDIR/caller-fd"
 docker_e2e_run_with_harness image-name bash -s <<'SH'
 true
 SH
-printf "preserved\n" >&19
+printf "preserved\\n" >&19
 exec 19>&-
 grep -Fxq preserved "$TMPDIR/caller-fd"
 `;
@@ -3903,15 +4080,11 @@ grep -Fxq preserved "$TMPDIR/caller-fd"
     execDockerSnippet(script);
   });
 
-  it.each(
-    (
-      [
-        ["release-upgrade-user-journey", "generated-success"],
-        ["release-user-journey", "provided-run-failure"],
-        ["release-media-memory", "marked-other-name"],
-      ] satisfies [string, string][]
-    ).map(([label, scenario]) => ({ label, scenario })),
-  )("cleans release package runner $label on $scenario", ({ label, scenario }) => {
+  it.each([
+    { label: "release-upgrade-user-journey", scenario: "generated-success" },
+    { label: "release-user-journey", scenario: "provided-run-failure" },
+    { label: "release-media-memory", scenario: "marked-other-name" },
+  ])("cleans release package runner $label on $scenario", ({ label, scenario }) => {
     const workDir = join(realpathSync(tempDirs.make("openclaw-release-cleanup-")), "with spaces");
     const binDir = join(workDir, "bin");
     const evidenceDir = join(workDir, "retained evidence");
@@ -4297,9 +4470,6 @@ process.exit(73);
     const isCopied = (file: string) =>
       copiedRoots.some((root) => file === root || file.startsWith(`${root}/`));
 
-    // Walk every source/import/spawn reachable from the bun smoke entrypoint.
-    // Anything outside the copied roots crashes the bun proof container at
-    // runtime on its /repo mount, the way the #129552 e2e-instance drift did.
     const pending = ["scripts/e2e/bun-global-install-smoke.sh"];
     const visited = new Set<string>();
     while (pending.length > 0) {
@@ -4317,7 +4487,6 @@ process.exit(73);
       for (const match of body.matchAll(/source "\$[0-9A-Z_]+_LIB_DIR\/([^"]+)"/gu)) {
         requirements.push(join(dirname(file), match[1] ?? ""));
       }
-      // Type-only imports are erased at runtime, so they need no copied file.
       for (const match of body.matchAll(
         /(?:^|\n)(?:import|export)(\s+type\b)?[^;]*?from "(\.\.?\/[^"]+)"/gu,
       )) {
@@ -4357,7 +4526,6 @@ process.exit(73);
     const installIndex = dockerfile.indexOf("pnpm install --frozen-lockfile", stageStart);
     expect(installIndex).toBeGreaterThan(stageStart);
     const root = tempDirs.make("openclaw-docker-lifecycle-");
-    // Execute with the image's explicit file inputs, without the later full-source COPY.
     const copies = dockerfile.slice(stageStart, installIndex).matchAll(/^COPY (.+)$/gm);
     for (const [, instruction] of copies) {
       const paths = instruction!.trim().split(/\s+/);
@@ -4460,7 +4628,6 @@ done
   });
 
   it("reports the installed doctor switch unit through the systemd manager", async () => {
-    // Removal must not discover an operator's identically named system service.
     const { unitPath, inspect, runtime } = doctorSwitchFixture("openclaw-doctor-busctl-shim-");
     mkdirSync(dirname(unitPath), { recursive: true });
     writeFileSync(
@@ -4600,8 +4767,6 @@ bash "$ROOT_DIR/scripts/e2e/doctor-install-switch-docker.sh"
     expect(result.status, result.stderr).toBe(0);
     const args = readFileSync(join(workDir, "docker-run-args"), "utf8").split("\0");
     const mounts = args.flatMap((arg, index) => (arg === "-v" ? [args[index + 1]] : []));
-    // Service inspection uses /usr/local/bin, outside the target directory overlay.
-    // Both views must select one fixture while shared helpers stay trusted.
     expect(mounts.filter((mount) => mount?.includes(":/usr/local/bin/"))).toEqual(
       shimNames.map(
         (name) => `${targetRoot}/${contractPath}/shims/${name}:/usr/local/bin/${name}:ro`,

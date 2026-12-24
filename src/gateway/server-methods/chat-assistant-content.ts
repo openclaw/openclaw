@@ -9,13 +9,14 @@ import {
 import type { ReplyDispatchOperation } from "../../auto-reply/reply/reply-dispatcher.types.js";
 import { createOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { collectReplyMediaEntries } from "../../infra/outbound/reply-media-entries.js";
+import type { OutboundMediaAccess } from "../../media/load-options.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { renderQrPngDataUrl } from "../../media/qr-image.js";
 import { renderQrTerminal } from "../../media/qr-terminal.js";
 import {
   combineNonStreamingReplyParts,
   trimTextPreservingCode,
-} from "../../shared/text/text-projection.js";
+} from "../../shared/text/trim-code-text.js";
 import { stripInlineDirectiveTagsForDelivery } from "../../utils/directive-tags.js";
 import {
   buildManagedMediaFailureBlock,
@@ -109,6 +110,7 @@ type AssistantReplyContentParams = {
   agentId?: string;
   payloads: ReplyPayload[];
   managedMediaLocalRoots?: Parameters<typeof createManagedOutgoingMediaBlocks>[0]["localRoots"];
+  mediaAccess?: OutboundMediaAccess;
   includeSensitiveMedia?: boolean;
   includeSensitiveDisplay?: boolean;
   onManagedMediaPrepareError?: (message: string) => void;
@@ -212,8 +214,6 @@ export async function buildAssistantReplyContentFromInputs(
     } else if (typeof payload.text === "string" && payload.text.trim().length > 0) {
       strippedTextPayloadCount += 1;
     }
-    // Display text may merge across payloads. Transcript captions and directives
-    // stay attached to their source payload instead of matching display slots.
     const transcriptText = params.transcriptMediaMessage?.payloadTexts[entry.sourceIndex] ?? text;
     if (transcriptText) {
       persistedContent.push({
@@ -248,6 +248,7 @@ export async function buildAssistantReplyContentFromInputs(
       ...(params.agentId ? { agentId: params.agentId } : {}),
       items: prepareOutgoingMediaFromReplyPayload(payload, metadataSource),
       localRoots: params.managedMediaLocalRoots,
+      mediaAccess: params.mediaAccess,
       continueOnPrepareError: true,
       onPrepared: (item, blocks) => {
         for (const url of [item.url, ...(sourceMedia.get(item.url.trim()) ?? [])]) {
@@ -265,7 +266,17 @@ export async function buildAssistantReplyContentFromInputs(
         }
       }
     }
-    const mediaContent = [...mediaBlocks, ...mediaFailures.map(buildManagedMediaFailureBlock)];
+    const failureSources = getReplyPayloadMetadata(payload)?.assistantMediaFailureSources;
+    const failureBlocks = mediaFailures.map((failure) => {
+      const block = buildManagedMediaFailureBlock(failure);
+      const source = failureSources?.get(failure);
+      if (source && failure.code === "unsupported-format") {
+        const key = normalizeMediaReferenceForComparison(source);
+        mediaBySource.set(key, [...(mediaBySource.get(key) ?? []), block]);
+      }
+      return block;
+    });
+    const mediaContent = [...mediaBlocks, ...failureBlocks];
     content.push(...mediaContent);
     persistedContent.push(...mediaContent);
   }

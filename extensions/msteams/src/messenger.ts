@@ -1,13 +1,17 @@
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
-import type { ChunkMode } from "openclaw/plugin-sdk/reply-chunking";
+import {
+  loadOutboundMediaFromUrl,
+  type OutboundMediaLoadOptions,
+} from "openclaw/plugin-sdk/outbound-media";
+import { chunkMarkdownTextWithMode, type ChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import {
   resolveSendableOutboundReplyParts,
   type ReplyPayload,
 } from "openclaw/plugin-sdk/reply-payload";
 import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
+import { isBlockedHostnameOrIp } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import type { MarkdownTableMode, MSTeamsReplyStyle } from "../runtime-api.js";
 import type { MSTeamsAccessTokenProvider } from "./attachments/types.js";
 import type { MSTeamsSdkCloudOptions } from "./cloud.js";
@@ -18,7 +22,7 @@ import { formatMSTeamsMarkdown } from "./format.js";
 import { buildTeamsFileInfoCard } from "./graph-chat.js";
 import {
   getDriveItemProperties,
-  requireMSTeamsSharePointSiteId,
+  resolveMSTeamsSharePointSiteId,
   uploadAndShareSharePoint,
 } from "./graph-upload.js";
 import { normalizeMSTeamsConversationId } from "./inbound.js";
@@ -33,9 +37,8 @@ import {
   buildMSTeamsAdaptiveCardActivity,
   buildMSTeamsMessageActivity,
 } from "./message-activity.js";
-import { setPendingUploadActivityId } from "./pending-uploads.js";
+import { setPendingUploadActivityIdFs } from "./pending-uploads-fs.js";
 import { buildMSTeamsPresentationCard } from "./presentation.js";
-import { getMSTeamsRuntime } from "./runtime.js";
 import { sendMSTeamsActivityWithReference } from "./sdk-proactive.js";
 import type { MSTeamsActivityLike } from "./sdk-types.js";
 import type { MSTeamsApp } from "./sdk.js";
@@ -45,10 +48,6 @@ import {
   type MSTeamsSendHandoff,
 } from "./send-handoff.js";
 
-/**
- * A rendered message that preserves media vs text distinction.
- * When mediaUrl is present, it will be sent as a Bot Framework attachment.
- */
 export type MSTeamsRenderedMessage = {
   text?: string;
   mediaUrl?: string;
@@ -63,7 +62,6 @@ export function buildConversationReference(ref: StoredConversationReference) {
   if (!conversationId) {
     throw new Error("Invalid stored reference: missing conversation.id");
   }
-  // Legacy imported rows may only carry `bot`; see StoredConversationReference.bot.
   const agent = ref.agent ?? ref.bot;
   if (agent == null || !agent.id) {
     throw new Error("Invalid stored reference: missing agent.id");
@@ -72,10 +70,6 @@ export function buildConversationReference(ref: StoredConversationReference) {
   if (!user?.id) {
     throw new Error("Invalid stored reference: missing user.id");
   }
-  // Bot Framework proactive sends require `tenantId` on the outbound activity
-  // so the connector routes to the correct Azure AD tenant; otherwise it rejects
-  // with HTTP 403. Prefer the explicit top-level `ref.tenantId` (captured from
-  // `channelData.tenant.id` inbound) and fall back to `conversation.tenantId`.
   const tenantId = ref.tenantId ?? ref.conversation?.tenantId;
   const aadObjectId = ref.aadObjectId ?? user.aadObjectId;
   return {
@@ -117,11 +111,7 @@ export function renderReplyPayloadsToMessages(
     }
 
     if (reply.text) {
-      const chunks = getMSTeamsRuntime().channel.text.chunkMarkdownTextWithMode(
-        reply.text,
-        chunkLimit,
-        chunkMode,
-      );
+      const chunks = chunkMarkdownTextWithMode(reply.text, chunkLimit, chunkMode);
       for (const chunk of chunks) {
         const text = chunk.trim();
         if (text) {
@@ -157,13 +147,11 @@ export async function sendMSTeamsMessages(
       classification: ReturnType<typeof classifyMSTeamsSendError>;
     }) => void;
     onMessageSent?: (messageId: string, messageIndex: number) => Promise<void> | void;
-    /** Token provider for SharePoint uploads in group chats/channels */
     tokenProvider?: MSTeamsAccessTokenProvider;
-    /** SharePoint site ID for file uploads in group chats/channels */
     sharePointSiteId?: string;
-    /** Max media size in bytes. Default: 100MB. */
     mediaMaxBytes?: number;
-    /** Enable the Teams feedback loop (thumbs up/down) on sent messages. */
+    mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
+    mediaLocalRoots?: readonly string[];
     feedbackLoopEnabled?: boolean;
     serviceUrlBoundary?: MSTeamsSdkCloudOptions;
   } & MSTeamsSendHandoff,
@@ -196,7 +184,6 @@ export async function sendMSTeamsMessages(
         Object.assign(activity, buildMSTeamsAdaptiveCardActivity(msg.adaptiveCard));
       }
 
-      // Mark as AI-generated so Teams renders the "AI generated" badge.
       activity.channelData = {
         feedbackLoopEnabled: options?.feedbackLoopEnabled ?? false,
       };
@@ -208,11 +195,14 @@ export async function sendMSTeamsMessages(
 
         if (isLocalPath(msg.mediaUrl)) {
           const maxBytes = mediaMaxBytes ?? MSTEAMS_MAX_MEDIA_BYTES;
-          const media = await loadWebMedia(msg.mediaUrl, maxBytes);
+          const media = await loadOutboundMediaFromUrl(msg.mediaUrl, {
+            maxBytes,
+            mediaAccess: params.mediaAccess,
+            mediaLocalRoots: params.mediaLocalRoots,
+          });
           contentType = media.contentType ?? contentType;
           fileName = media.fileName ?? fileName;
 
-          // Teams only accepts base64 data URLs for images
           const conversationType = normalizeOptionalLowercaseString(
             conversationRef.conversation?.conversationType,
           );
@@ -228,7 +218,7 @@ export async function sendMSTeamsMessages(
           ) {
             const conversationId = conversationRef.conversation?.id ?? "unknown";
             assertMSTeamsSendHandoff(options);
-            const { activity: consentActivity, uploadId } = prepareFileConsentActivity({
+            const { activity: consentActivity, uploadId } = await prepareFileConsentActivity({
               media: { buffer: media.buffer, filename: fileName, contentType },
               conversationId,
               description: msg.text || undefined,
@@ -238,12 +228,18 @@ export async function sendMSTeamsMessages(
           }
 
           if (!isPersonal && !isImage) {
-            // Non-images in group chats/channels require SharePoint because an
-            // application token has no signed-in `/me/drive` to fall back to.
-            const siteId = requireMSTeamsSharePointSiteId(sharePointSiteId);
             if (!tokenProvider) {
               throw new Error("MS Teams Graph token provider unavailable for SharePoint file send");
             }
+            const siteId = await resolveMSTeamsSharePointSiteId({
+              ...options,
+              siteId: sharePointSiteId,
+              accountId: params.accountId,
+              app: params.app,
+              conversationRef,
+              tokenProvider,
+              serviceUrlBoundary: params.serviceUrlBoundary,
+            });
             const chatId = conversationRef.conversation?.id;
 
             const uploaded = await uploadAndShareSharePoint({
@@ -269,9 +265,21 @@ export async function sendMSTeamsMessages(
             return { activity };
           }
 
-          // Image (any chat): use base64 (works for images in all conversation types)
           const base64 = media.buffer.toString("base64");
           contentUrl = `data:${media.contentType};base64,${base64}`;
+        } else if (!contentUrl.startsWith("data:")) {
+          const url = URL.parse(contentUrl);
+          if (
+            !url ||
+            !["https:", "http:"].includes(url.protocol) ||
+            url.username ||
+            url.password ||
+            isBlockedHostnameOrIp(url.hostname)
+          ) {
+            throw new Error(
+              "Teams attachment rejected. Use a public HTTP or HTTPS URL and remove any embedded username or password.",
+            );
+          }
         }
 
         activity.attachments = [
@@ -291,8 +299,6 @@ export async function sendMSTeamsMessages(
       response = await retryAsync(
         async () => {
           assertMSTeamsSendHandoff(params);
-          // Retry failed preparation, but keep its successful I/O and SharePoint work
-          // out of subsequent provider retries.
           prepared ??= await buildActivity();
 
           assertMSTeamsSendHandoff(params);
@@ -338,10 +344,9 @@ export async function sendMSTeamsMessages(
     const messageId = extractMessageId(response) ?? "unknown";
     await params.onMessageSent?.(messageId, messageIndex);
 
-    // Store the activity ID so the accept handler can replace the consent card in-place
     const pendingUploadId = prepared?.pendingUploadId;
     if (pendingUploadId && messageId !== "unknown") {
-      setPendingUploadActivityId(pendingUploadId, messageId);
+      await setPendingUploadActivityIdFs(pendingUploadId, messageId);
     }
 
     return messageId;
@@ -362,8 +367,6 @@ export async function sendMSTeamsMessages(
       );
     }
     const isChannel = params.conversationRef.conversation?.conversationType === "channel";
-    // `threadId` is canonical; older stored references only carry `activityId`.
-    // Top-level replies deliberately omit the stored thread root.
     const threadActivityId =
       params.replyStyle === "thread" && isChannel
         ? (params.conversationRef.threadId ?? params.conversationRef.activityId)

@@ -34,7 +34,7 @@ title: "OpenClaw"
   <Card title="Get Started" href="/start/getting-started" icon="rocket">
     Install OpenClaw and bring up the Gateway in minutes.
   </Card>
-  <Card title="Run Onboarding" href="/start/wizard" icon="list-checks">
+  <Card title="Run Onboarding" href="/start/onboarding#cli-onboarding" icon="list-checks">
     Guided setup with `openclaw onboard` and pairing flows.
   </Card>
   <Card title="Connect a Channel" href="/channels" icon="message-circle">
@@ -46,9 +46,6 @@ title: "OpenClaw"
 </Columns>
 
 ## Browse docs
-
-Mobile browsers may show the section menu without the full desktop tab bar. Use
-these hub links to reach the same top-level docs areas from the page body.
 
 <Columns>
   <Card title="Get started" href="/start/getting-started" icon="rocket">
@@ -93,7 +90,7 @@ these hub links to reach the same top-level docs areas from the page body.
 
 OpenClaw is a **self-hosted gateway** that connects your favorite chat apps — Discord, Google Chat, iMessage, Matrix, Microsoft Teams, Signal, Slack, Telegram, WhatsApp, Zalo, and more via channel plugins — to AI coding agents. You run a single Gateway process on your own machine (or a server), and it becomes the bridge between your messaging apps and an always-available AI assistant.
 
-**Who is it for?** Developers, power users, and teams who want an AI assistant they can message from anywhere — without giving up control of their data or relying on a hosted service. The same gateway runs as a personal assistant on one laptop or as a shared [team deployment](/start/teams); configuration is the only difference.
+**Who is it for?** Developers, power users, and teams who want an AI assistant they can message from anywhere — without giving up control of their data or relying on a hosted service. The same gateway runs as a personal claw on one laptop or as a shared [multiplayer claw](/start/multiplayer); configuration is the only difference.
 
 **What makes it different?**
 
@@ -104,7 +101,7 @@ OpenClaw is a **self-hosted gateway** that connects your favorite chat apps — 
 
 The full architecture case — a trusted gateway, untrusted execution, policy enforced by code, and how one product spans personal and team use — is in [Why OpenClaw](/start/why-openclaw).
 
-**What do you need?** Node 26 (recommended), or another supported release: Node 24.22.1+ or Node 26.12.1+. You also need an API key from your chosen provider and 5 minutes. For best quality and security, use the strongest latest-generation model available.
+**What do you need?** [Node 24.16.0+ on 24.x or Node 26.1.0+](/install/node) with a WAL-reset-safe linked SQLite library. Node 26 is recommended. For security, Node 24.24.0+ on 24.x or Node 26.15.1+ is strongly recommended. You also need an API key from your chosen provider and 5 minutes. For best quality and security, use the strongest latest-generation model available.
 
 ## How it works
 
@@ -118,7 +115,7 @@ flowchart LR
   B --> G["iOS and Android nodes"]
 ```
 
-The Gateway is the single source of truth for sessions, routing, and channel connections.
+The Gateway holds the sessions, routing, and channel connections.
 
 ## Key capabilities
 
@@ -175,19 +172,19 @@ The Gateway is the single source of truth for sessions, routing, and channel con
 
   </Step>
   <Step title="Complete onboarding">
-    Onboarding offers **Quick start** and **Custom setup**. Quick start reuses
-    detected AI access, verifies it with a real completion, and opens the web
-    dashboard with a Gateway in the foreground. Custom setup walks the full
-    guided flow. `openclaw onboard --classic` opens the classic step-by-step
-    wizard instead.
+    **Quick start** uses the AI access you already have, tests it, offers to keep the
+    Gateway running in the background, and opens the web dashboard. **Custom setup** walks
+    you through every choice.
 
   </Step>
   <Step title="Install the Gateway service">
-    Quick start leaves the Gateway in the foreground. Press **Ctrl+C**, then
-    install the background service:
+    Skip this step if you accepted Quick start's background question. Otherwise,
+    press **Ctrl+C**, then install the background service and wait for it to be
+    ready:
 
     ```bash
     openclaw gateway install
+    openclaw gateway start
     ```
 
   </Step>
@@ -220,7 +217,7 @@ Open the browser Control UI after the Gateway starts.
 
 Config lives at `~/.openclaw/openclaw.json`.
 
-- If you **do nothing**, OpenClaw uses the bundled OpenClaw agent runtime; DMs share the agent's main session, and each group chat gets its own session.
+- If you **do nothing**, DMs share the agent's main session, and each group chat gets its own session.
 - If you want to lock it down, start with `channels.whatsapp.allowFrom` and (for groups) mention rules.
 
 Example:
@@ -237,7 +234,9 @@ Example:
 }
 ```
 
-## Start here
+<a id="start-here" />
+
+## Learn more
 
 <Columns>
   <Card title="Docs hubs" href="/start/hubs" icon="book-open">
@@ -249,20 +248,6 @@ Example:
   <Card title="Remote access" href="/gateway/remote" icon="globe">
     SSH and tailnet access patterns.
   </Card>
-  <Card title="Channels" href="/channels" icon="message-square">
-    Channel-specific setup for Discord, Feishu, Microsoft Teams, Telegram, WhatsApp, and more.
-  </Card>
-  <Card title="Nodes" href="/nodes" icon="smartphone">
-    iOS and Android nodes with pairing, camera, screen, and device actions.
-  </Card>
-  <Card title="Help" href="/help" icon="life-buoy">
-    Common fixes and troubleshooting entry point.
-  </Card>
-</Columns>
-
-## Learn more
-
-<Columns>
   <Card title="Full feature list" href="/concepts/features" icon="list">
     Complete channel, routing, and media capabilities.
   </Card>

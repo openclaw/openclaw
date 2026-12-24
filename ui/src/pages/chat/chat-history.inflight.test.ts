@@ -1,12 +1,17 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
+import { boundInFlightRunSnapshotForChatHistory } from "../../../../src/gateway/chat-history-budget.js";
+import { projectInFlightRunSnapshot } from "../../../../src/gateway/chat-inflight-snapshot.js";
+import { createChatRunState } from "../../../../src/gateway/server-chat-state.js";
 import {
   projectAgentHistoryActivity,
   projectAgentToolActivity,
 } from "../../../../src/infra/agent-activity-events.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { jsonUtf8Bytes } from "../../../../src/infra/json-utf8-bytes.js";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { extractText } from "../../lib/chat/message-extract.ts";
-import type { ChatHistoryResponse, ChatHistoryResult } from "./chat-history-snapshot.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import type { ChatHistoryDeltaResult, ChatHistoryResult } from "./chat-history-snapshot.ts";
 import {
   activeHistory,
   createState,
@@ -22,6 +27,7 @@ import {
   type TestState,
 } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { makeRequestMock } from "./chat-host.test-support.ts";
 import {
   admitChatSubmission,
   readChatSessionProjectionScope,
@@ -33,8 +39,10 @@ import {
   reconcileChatRunLifecycle,
 } from "./run-lifecycle.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
+import { applyChatCacheSnapshot } from "./session-message-cache.ts";
+import { resetToolStream } from "./tool-stream-state.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
-import { buildInitialChatSubmission } from "./user-message-content.ts";
+import { buildLocalUserMessage, buildInitialChatSubmission } from "./user-message-content.ts";
 
 function assistant(
   state: TestState,
@@ -67,19 +75,15 @@ function activeSnapshot(
   runId = "active-run",
   text = "",
   messages: ChatHistoryResult["messages"] = [],
-) {
-  const result = activeHistory(runId);
-  result.inFlightRun!.text = text;
-  result.messages = messages;
-  return result;
+): ChatHistoryResult {
+  return { ...activeHistory(runId), messages, inFlightRun: { runId, text } };
 }
 
 it.each([
   ["waiting_for_model", "First result.", "slot"],
   ["waiting_for_state", "", undefined],
 ] as const)("restores %s without a retry or a new run", async (phase, text, waitReason) => {
-  const history = activeHistory("run-live");
-  history.inFlightRun!.text = text;
+  const history = activeSnapshot("run-live", text);
   history.inFlightRun!.events = [
     event(3, "run_status", { phase, ...(waitReason ? { reason: waitReason } : {}) }),
   ];
@@ -98,6 +102,35 @@ it.each([
   expect(state.chatRunError).toBeFalsy();
   expect(request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
 });
+
+it.each(["original", "replacement"])(
+  "keeps previous results separate from startup in the %s transcript",
+  async (sessionId) => {
+    const history = activeSnapshot("next");
+    history.sessionInfo!.sessionId = sessionId;
+    const state = createState(history);
+    state.currentSessionId = "original";
+    handleAgentEvent(
+      state,
+      event(3, "tool", {
+        phase: "result",
+        name: "exec",
+        toolCallId: "report",
+        result: "Missing template",
+        isError: true,
+      }),
+    );
+    resetToolStream(state, { preserveResults: true });
+    expect(state.chatToolMessages).toHaveLength(1);
+    adoptStartedChatRun(state, "next", 1000);
+    const waiting = { state: "status", phase: "starting_model", runId: "next" } as const;
+    state.chatRunStartup = waiting;
+    await loadChatHistory(state);
+    expect(state.currentSessionId).toBe(sessionId);
+    expect(state.chatToolMessages).toHaveLength(sessionId === "original" ? 1 : 0);
+    expect(state.chatRunStartup).toEqual(waiting);
+  },
+);
 
 it("retires an interrupted run after missing its live terminal", async () => {
   const history = activeHistory("run-interrupted");
@@ -159,6 +192,227 @@ it("restores cleared activity alongside an owned run's current text", async () =
     runId: "run-live",
     toolCallId: "call-reconnected",
   });
+});
+
+const SWATCH_RUN = "run-live";
+const SWATCH_OPENING = "Amber marks the first swatch.";
+const SWATCH_SUFFIX = " The tool returned amber.";
+
+function swatchRows(...texts: string[]) {
+  const imported = (id: string, content: unknown[]) => ({
+    role: "assistant",
+    provider: "claude-cli",
+    content,
+    __openclaw: { id, importedFrom: "claude-cli", cliSessionId: "swatches", externalId: id },
+  });
+  return [
+    message("user", "Read the swatches.", { id: "input", idempotencyKey: SWATCH_RUN + ":user" }),
+    ...texts.flatMap((text, i) => [
+      imported("text-" + i, [{ type: "text", text }]),
+      imported("call-" + i, [{ type: "toolcall", id: "read-" + i, name: "read" }]),
+    ]),
+  ];
+}
+
+it.each(["full", "bounded", "without input"])(
+  "restores both native tool boundaries on a %s page",
+  async (page) => {
+    const parts = [SWATCH_OPENING, "Cobalt marks the next swatch."];
+    const runId = SWATCH_RUN;
+    const chatRunState = createChatRunState();
+    const buffer = (text: string) =>
+      chatRunState.updateBuffer(runId, { itemId: "assistant", text });
+    for (const [i] of parts.entries()) {
+      buffer(parts.slice(0, i + 1).join("\n\n"));
+      const start = toolEvent("read-" + i);
+      start.seq += i;
+      start.data.textLengthBeforeTool = chatRunState.resolveBuffer(runId).text.length;
+      chatRunState.recordProgressEvent(runId, start);
+    }
+    const text = [...parts, "Final result."].join("\n\n");
+    buffer(text);
+    const snapshot = projectInFlightRunSnapshot({ chatRunState, runId, startedAtMs: 1000 });
+    const rows = swatchRows(...parts).slice(page === "without input" ? 1 : 0);
+    const maxBytes = jsonUtf8Bytes(rows) + jsonUtf8Bytes({ ...snapshot, events: [] });
+    const run =
+      page === "bounded"
+        ? boundInFlightRunSnapshotForChatHistory({ snapshot, messages: rows, maxBytes })
+        : snapshot;
+    if (page === "bounded") {
+      expect(run?.events).toEqual([]);
+      expect(jsonUtf8Bytes(rows) + jsonUtf8Bytes(run)).toBeLessThanOrEqual(maxBytes);
+    }
+    const state = createState({ ...activeHistory(runId), messages: rows, inFlightRun: run });
+    vi.stubGlobal("window", globalThis);
+    try {
+      await loadChatHistory(state);
+      expect(renderedText(state).filter(Boolean)).toEqual(
+        [page !== "without input" && "Read the swatches.", ...parts, "Final result."].filter(
+          Boolean,
+        ),
+      );
+      assistant(state, runId, text + "\n\n" + SWATCH_OPENING);
+      expect(tail(state)?.trim()).toBe("Final result.\n\n" + SWATCH_OPENING);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+it.each([
+  ["cumulative", ""],
+  ["cumulative", SWATCH_SUFFIX],
+  ["cold", SWATCH_OPENING + SWATCH_SUFFIX],
+  ["commentary", ""],
+  ["commentary", SWATCH_OPENING + SWATCH_SUFFIX],
+  ["independent", SWATCH_OPENING],
+  ["independent", SWATCH_OPENING + SWATCH_SUFFIX],
+  ["retired", SWATCH_OPENING],
+  ["retired", SWATCH_OPENING + SWATCH_SUFFIX],
+])("keeps each occurrence in full and bounded %s history with reply %j", async (mode, reply) => {
+  const rows = mode === "cold" ? swatchRows() : swatchRows(SWATCH_OPENING);
+  const chatRunState = createChatRunState();
+  const runId = SWATCH_RUN;
+  const buffer = (text: string) => chatRunState.updateBuffer(runId, { itemId: "assistant", text });
+  const start = toolEvent("read-0");
+  const cumulative = mode === "cumulative" || mode === "cold";
+  if (cumulative || mode === "retired") {
+    buffer(SWATCH_OPENING);
+    start.data.textLengthBeforeTool = chatRunState.resolveBuffer(runId).text.length;
+  } else if (mode === "commentary") {
+    chatRunState.recordProgressEvent(
+      runId,
+      event(1, "item", {
+        kind: "preamble",
+        itemId: "commentary-1",
+        phase: "end",
+        progressText: SWATCH_OPENING,
+      }),
+    );
+  }
+  chatRunState.recordProgressEvent(runId, start);
+  const raw = (cumulative ? SWATCH_OPENING : "") + reply;
+  if (mode === "retired") {
+    chatRunState.retireBuffer(runId, ["assistant"]);
+    chatRunState.updateBuffer(runId, { itemId: "later-reply", text: reply });
+  } else if (reply) {
+    buffer(raw);
+  }
+  const snapshot = projectInFlightRunSnapshot({ chatRunState, runId, startedAtMs: 1000 });
+  if (mode === "retired") {
+    expect(snapshot.text).toBe(reply);
+    expect(snapshot.events?.[0]?.data).toMatchObject({
+      textLengthBeforeTool: SWATCH_OPENING.length,
+    });
+    expect(snapshot.events?.[0]?.data.bufferEnd).toBeUndefined();
+  }
+  const maxBytes = jsonUtf8Bytes(rows) + jsonUtf8Bytes({ ...snapshot, events: [] });
+  const bounded = boundInFlightRunSnapshotForChatHistory({ snapshot, messages: rows, maxBytes });
+  expect(bounded?.events).toEqual([]);
+  expect(jsonUtf8Bytes(rows) + jsonUtf8Bytes(bounded)).toBeLessThanOrEqual(maxBytes);
+  for (const run of [snapshot, bounded]) {
+    const history = activeSnapshot(SWATCH_RUN, "", rows);
+    history.inFlightRun = run;
+    const state = createState(history);
+    await (run === snapshot ? loadWithTools(state) : loadChatHistory(state));
+    const hasOpening = mode !== "cold" || run === snapshot;
+    const visible = (hasOpening ? reply : raw).trim();
+    expect(renderedText(state).filter(Boolean)).toEqual(
+      ["Read the swatches.", hasOpening && SWATCH_OPENING, visible].filter(Boolean),
+    );
+    expect(tail(state)?.trim() ?? "").toBe(visible);
+    assistant(state, SWATCH_RUN, raw + "\n\nResult.");
+    expect(tail(state)?.trim()).toBe((visible + "\n\nResult.").trim());
+  }
+});
+
+it.each([
+  [SWATCH_OPENING + " New answer.", false],
+  [SWATCH_OPENING + "\n\nCobalt.", true],
+  [SWATCH_OPENING + "\n\nCobalt.", false],
+] as const)(
+  "keeps a reply that repeats imported text (reply %j, events evicted: %s)",
+  async (reply, evicted) => {
+    const history = activeSnapshot(SWATCH_RUN, reply, swatchRows(SWATCH_OPENING, "Cobalt."));
+    if (evicted) {
+      history.inFlightRun!.events = [];
+    }
+    const state = createState(history);
+    await loadChatHistory(state);
+    expect(tail(state)).toBe(reply);
+  },
+);
+
+it("does not apply a stale tool span to a newer live reply with the same opening", async () => {
+  const history = activeSnapshot(SWATCH_RUN, SWATCH_OPENING, swatchRows(SWATCH_OPENING));
+  const start = toolEvent("read-0");
+  start.data.bufferEnd = SWATCH_OPENING.length;
+  history.inFlightRun!.events = [start];
+  const { state, response } = delayed(history);
+  const reply = SWATCH_OPENING + SWATCH_SUFFIX;
+  vi.stubGlobal("window", globalThis);
+  try {
+    assistant(state, SWATCH_RUN, SWATCH_OPENING, { seq: 1 });
+    const loading = loadChatHistory(state);
+    assistant(state, SWATCH_RUN, reply, { seq: 2, replace: true, deltaText: reply });
+    response.resolve(history);
+    await loading;
+    expect(tail(state)).toBe(reply);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("resolves a bounded prefix on its wire page before filling a held history gap", async () => {
+  const rows = swatchRows(SWATCH_OPENING);
+  const history = activeSnapshot(SWATCH_RUN, "", rows);
+  history.sessionInfo!.sessionId = "swatches";
+  const earlier = message("assistant", "Earlier turn.", { id: "earlier", seq: 1 });
+  const held = { messages: [earlier], sessionInfo: history.sessionInfo, totalMessages: 1 };
+  const state = createState(history);
+  vi.spyOn(state.client!, "request")
+    .mockResolvedValueOnce({ ...held, deltaCursor: "prior" })
+    .mockResolvedValueOnce({ kind: "reset" })
+    .mockResolvedValueOnce({
+      ...history,
+      inFlightRun: { runId: SWATCH_RUN, text: "", textFromMessage: 1, events: [] },
+      hasMore: true,
+      nextOffset: rows.length,
+      totalMessages: rows.length + 1,
+      olderCursor: "before-swatch",
+    })
+    .mockResolvedValueOnce(held);
+  await loadChatHistory(state);
+  await loadChatHistory(state);
+  expect(state.chatMessages).toEqual([earlier, ...rows]);
+  assistant(state, SWATCH_RUN, SWATCH_OPENING + "\n\nResult.");
+  expect(tail(state)?.trim()).toBe("Result.");
+});
+
+it("does not bind an earlier start to a later history buffer without an imported call", async () => {
+  const opening = "Amber.";
+  const reply = "Amber. New page.";
+  const snapshot = activeSnapshot("run-live", reply);
+  const start = toolEvent("native-read");
+  start.data.textLengthBeforeTool = opening.length;
+  snapshot.inFlightRun!.events = [start];
+  const state = createState(snapshot);
+  await loadWithTools(state);
+  expect(tail(state)).toBe(reply);
+  expect(renderedText(state).filter((text) => text?.includes(opening))).toEqual([reply]);
+});
+
+it("retains unchanged stream segments when history replaces the live text", async () => {
+  const snapshot = activeSnapshot("run-live", "Before refresh.");
+  const state = createState(snapshot);
+  await loadChatHistory(state);
+  const segments = state.chatStreamSegments;
+  snapshot.inFlightRun!.text = "After refresh.";
+
+  await loadChatHistory(state);
+
+  expect(state.chatStream).toBe("After refresh.");
+  expect(state.chatStreamSegments).toBe(segments);
 });
 
 it("keeps live tool authority until history records its outcome, not just its call", async () => {
@@ -355,6 +609,71 @@ it("preserves independent unkeyed preamble occurrences through steer then histor
 });
 
 it.each([
+  { seq: 6, eventSeq: 30, visible: 1 },
+  { seq: 8, eventSeq: 32, visible: 2 },
+  { seq: 1, eventSeq: 32, visible: 2 },
+])(
+  "retires only live text covered by history (source $seq, connection $eventSeq)",
+  async ({ seq, eventSeq, visible }) => {
+    const runId = "active-run";
+    const saved = message("assistant", "Same answer.", { id: "saved", seq: 2, runId });
+    const result = activeSnapshot(runId, "", [saved]);
+    result.inFlightRun!.textThroughEventSeq = 31;
+    const { state, response, request } = delayed(result);
+    request
+      .mockReturnValueOnce(response.promise)
+      .mockRejectedValue(new Error("History is offline"));
+    state.chatRunId = runId;
+    const loading = loadChatHistory(state);
+    emit(
+      state,
+      runId,
+      { state: "delta", seq, replace: true, message: message("assistant", "Same answer.") },
+      eventSeq,
+    );
+    response.resolve(result);
+    await loading;
+    expect(state.chatMessages).toEqual([saved]);
+    expect(renderedText(state)).toEqual(Array.from({ length: visible }, () => "Same answer."));
+    assistant(state, runId, "New reply.", { seq: 9, replace: true });
+    expect(renderedText(state)).toEqual(["Same answer.", "New reply."]);
+  },
+);
+
+it("preserves a replacement execution whose first delta arrives after history returns", async () => {
+  const runId = "reused-source";
+  const text = "Same answer.";
+  const result = activeSnapshot(runId, "", [
+    message("assistant", text, { id: "saved", seq: 2, runId }),
+  ]);
+  result.inFlightRun!.textThroughEventSeq = 31;
+  const { state, response } = delayed(result);
+  state.chatRunId = runId;
+  const preparing = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const progress = await import("./chat-history-progress.ts");
+  const restore = progress.prepareHistoryStream;
+  using held = vi.spyOn(progress, "prepareHistoryStream");
+  held.mockImplementationOnce(async (...args) => {
+    preparing.resolve();
+    await resume.promise;
+    return restore(...args);
+  });
+  const pending = loadChatHistory(state);
+  response.resolve(result);
+  await preparing.promise;
+  emit(
+    state,
+    runId,
+    { state: "delta", seq: 1, replace: true, message: message("assistant", text) },
+    32,
+  );
+  resume.resolve();
+  await pending;
+  expect(renderedText(state)).toEqual([text, text]);
+});
+
+it.each([
   ["missed replacement", "", "Saved.", "New.", true],
   ["shorter replacement", "Same.\n\nSame.", "Same.\n\nSame.", "Same.", true],
   ["ordered live baseline", "Buffered. And live.", undefined, "Buffered.", false],
@@ -431,28 +750,49 @@ it("retains newer live startup progress through delayed history", async () => {
 });
 
 describe("chat history run ownership recovery", () => {
-  it("retires a stale run from a fresh idle delta after another run completed", async () => {
-    const initial = activeHistory("run-missed-terminal");
-    initial.sessionInfo!.sessionId = "same-session";
-    initial.deltaCursor = "before-completion";
-    const sessionInfo = {
-      ...initial.sessionInfo!,
-      hasActiveRun: false,
-      activeRunIds: [],
-      lastRunId: "run-completed-later",
-      status: "done" as const,
+  function idleHistory(lastRunId: string, sessionId = "same-session"): ChatHistoryResult {
+    return {
+      messages: [],
+      sessionInfo: {
+        key: "main",
+        kind: "direct",
+        updatedAt: 1,
+        sessionId,
+        hasActiveRun: false,
+        activeRunIds: [],
+        lastRunId,
+        status: "done",
+      },
     };
-    const completed: ChatHistoryResponse = {
+  }
+
+  async function loadMissedTerminal(
+    next: ChatHistoryResult,
+    abortResponse: unknown = { aborted: false },
+  ) {
+    const initial = activeSnapshot("run-missed-terminal", "The old response.");
+    initial.sessionInfo!.sessionId = "same-session";
+    initial.deltaCursor = "before";
+    const delta: ChatHistoryDeltaResult = {
+      ...next,
       kind: "delta",
       messages: [],
-      sessionInfo,
-      deltaCursor: "after-completion",
+      deltaCursor: "after",
     };
-    const request = vi.fn().mockResolvedValueOnce(initial).mockResolvedValueOnce(completed);
+    const request = makeRequestMock({
+      "chat.history": delta,
+      "chat.abort": abortResponse,
+      "sessions.abort": abortResponse,
+    }).mockResolvedValueOnce(initial);
     const state = createState(initial);
-    state.client = { request } as unknown as GatewayBrowserClient;
+    state.client = createTestGatewayClient(request);
     await loadChatHistory(state);
     expect(state.chatRunId).toBe("run-missed-terminal");
+    return { state, request };
+  }
+
+  it("retires a stale run from a fresh idle delta after another run completed", async () => {
+    const { state } = await loadMissedTerminal(idleHistory("run-completed-later"));
     state.chatMessage = "An unsent draft";
 
     await loadChatHistory(state);
@@ -466,47 +806,49 @@ describe("chat history run ownership recovery", () => {
     });
   });
 
+  it("follows the only replacement run before it has a stream snapshot", async () => {
+    const next = activeHistory("resumed");
+    next.sessionInfo!.sessionId = "same-session";
+    delete next.inFlightRun;
+    const { state } = await loadMissedTerminal(next);
+
+    await loadChatHistory(state);
+
+    expect(state.chatRunId).toBe("resumed");
+    expect(renderedText(state)).not.toContain("The old response.");
+    assistant(state, "resumed", "Continuing the review.");
+    expect(state.chatStream).toBe("Continuing the review.");
+  });
+
+  it("does not guess the replacement from concurrent runs without a snapshot", async () => {
+    const next = activeHistory("resumed");
+    next.sessionInfo!.sessionId = "same-session";
+    next.sessionInfo!.activeRunIds = ["resumed", "other"];
+    delete next.inFlightRun;
+    const { state } = await loadMissedTerminal(next);
+
+    await loadChatHistory(state);
+
+    expect(state.chatRunId).toBe("run-missed-terminal");
+    expect(state.chatStream).toBe("The old response.");
+  });
+
   it("recovers stale Stop ownership from a fresh delta without aborting the replacement run", async () => {
-    const initial = activeHistory("run-missed-terminal");
-    initial.sessionInfo!.sessionId = "same-session";
-    initial.inFlightRun!.text = "The old response.";
-    initial.deltaCursor = "before-replacement";
-    const replacement = activeHistory("run-current");
+    const replacement = activeSnapshot("run-current", "The current response.");
     replacement.sessionInfo!.sessionId = "same-session";
     replacement.sessionInfo!.lastRunId = "run-current";
-    replacement.inFlightRun!.text = "The current response.";
-    const recovered: ChatHistoryResponse = {
-      ...replacement,
-      kind: "delta",
-      messages: [],
-      sessionInfo: replacement.sessionInfo!,
-      deltaCursor: "after-replacement",
-    };
-    let response: ChatHistoryResponse = initial;
-    const request = vi.fn((method: string) => {
-      if (method === "chat.abort") {
-        return Promise.resolve({ aborted: false });
-      }
-      if (method === "chat.history") {
-        return Promise.resolve(response);
-      }
-      throw new Error(`Unexpected method: ${method}`);
-    });
+    const { state, request } = await loadMissedTerminal(replacement);
     const abortCalls = () => request.mock.calls.filter(([method]) => method.endsWith(".abort"));
-    const state = Object.assign(createState(initial), {
+    Object.assign(state, {
       refreshCurrentChat: async () => {
         await loadChatHistory(state);
       },
     });
-    state.client = { request } as unknown as GatewayBrowserClient;
-    await loadChatHistory(state);
-    expect(state.chatRunId).toBe("run-missed-terminal");
-    response = recovered;
 
     await handleAbortChat(state, { preserveDraft: true });
 
     expect(abortCalls()).toEqual([
-      ["chat.abort", { sessionKey: "main", runId: "run-missed-terminal" }],
+      ["chat.abort", { sessionKey: "main", runId: "run-missed-terminal", userInitiated: true }],
     ]);
     expect(state.chatRunId).toBe("run-current");
     expect(state.chatStream).toBe("The current response.");
@@ -516,9 +858,106 @@ describe("chat history run ownership recovery", () => {
     await handleAbortChat(state, { preserveDraft: true });
 
     expect(abortCalls()).toEqual([
-      ["chat.abort", { sessionKey: "main", runId: "run-missed-terminal" }],
-      ["chat.abort", { sessionKey: "main", runId: "run-current" }],
+      ["chat.abort", { sessionKey: "main", runId: "run-missed-terminal", userInitiated: true }],
+      ["chat.abort", { sessionKey: "main", runId: "run-current", userInitiated: true }],
     ]);
+  });
+
+  it.each(["completed", "replacement"] as const)(
+    "reconciles a session Stop without a run ID from %s history",
+    async (outcome) => {
+      const next =
+        outcome === "completed"
+          ? idleHistory("run-missed-terminal")
+          : activeSnapshot("run-current", "The current response.");
+      next.sessionInfo!.sessionId = "same-session";
+      const { state, request } = await loadMissedTerminal(next, {
+        ok: true,
+        status: "aborted",
+        abortedRunId: null,
+      });
+      state.chatMessage = "Keep this draft";
+      Object.assign(state, { refreshCurrentChat: () => loadChatHistory(state) });
+
+      await handleAbortChat(state, { preserveDraft: true, scope: "session" });
+
+      expect(request.mock.calls.filter(([method]) => method.endsWith(".abort"))).toEqual([
+        ["sessions.abort", { key: "main", userInitiated: true }],
+      ]);
+      expect(request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(2);
+      expect(state.chatRunId).toBe(outcome === "completed" ? null : "run-current");
+      expect(state.chatStream).toBe(outcome === "completed" ? null : "The current response.");
+      expect(state.chatMessage).toBe("Keep this draft");
+    },
+  );
+
+  it("issues a post-Stop read without cancelling a sibling pane's older request", async () => {
+    const initial = activeSnapshot("run-missed-terminal", "Old response");
+    initial.sessionInfo!.sessionId = "same-session";
+    const stale = createDeferred<ChatHistoryResult>();
+    const refreshStarted = createDeferred();
+    let historyReads = 0;
+    const request = makeRequestMock({
+      "chat.history": () => {
+        historyReads++;
+        return historyReads <= 2
+          ? initial
+          : historyReads === 3
+            ? stale.promise
+            : idleHistory("run-missed-terminal");
+      },
+      "sessions.abort": { ok: true, status: "aborted", abortedRunId: null },
+    });
+    const client = createTestGatewayClient(request);
+    const first = createState(initial);
+    const second = createState(initial);
+    first.client = client;
+    second.client = client;
+    second.sessions = first.sessions;
+    await loadChatHistory(first);
+    await loadChatHistory(second);
+    second.chatMessage = "Keep this draft";
+    second.refreshCurrentChat = () => {
+      const pending = loadChatHistory(second, { supersedeInFlight: true, fresh: true });
+      refreshStarted.resolve();
+      return pending.then(() => undefined);
+    };
+    let firstReadFinished = false;
+    const olderRead = loadChatHistory(first).finally(() => {
+      firstReadFinished = true;
+    });
+    const stopped = handleAbortChat(second, { preserveDraft: true, scope: "session" });
+    try {
+      await refreshStarted.promise;
+      await vi.waitFor(() => expect(historyReads).toBe(4));
+      await stopped;
+      expect(firstReadFinished).toBe(false);
+      expect(first.chatRunId).toBe("run-missed-terminal");
+      expect(second.chatRunId).toBeNull();
+      expect(second.chatMessage).toBe("Keep this draft");
+      expect(request.mock.calls.filter(([method]) => method.endsWith(".abort"))).toEqual([
+        ["sessions.abort", { key: "main", userInitiated: true }],
+      ]);
+    } finally {
+      stale.resolve(initial);
+      await Promise.all([olderRead, stopped]);
+    }
+  });
+
+  it("shares concurrent ordinary refreshes across panes", async () => {
+    const history = idleHistory("run-missed-terminal");
+    const { state: first, request, response } = delayed(history);
+    const second = createState(history);
+    second.client = first.client;
+    second.sessions = first.sessions;
+    const firstRead = loadChatHistory(first, { supersedeInFlight: true });
+    const secondRead = loadChatHistory(second, { supersedeInFlight: true });
+    try {
+      expect(request).toHaveBeenCalledOnce();
+    } finally {
+      response.resolve(history);
+      await Promise.all([firstRead, secondRead]);
+    }
   });
 
   it.each([
@@ -528,22 +967,11 @@ describe("chat history run ownership recovery", () => {
     "pending send",
     "late consumer",
   ])("retains local ownership across %s during idle history", async (change) => {
-    const history = activeHistory("run-history");
-    history.sessionInfo!.sessionId = "same-session";
-    delete history.inFlightRun;
-    Object.assign(history.sessionInfo!, {
-      hasActiveRun: false,
-      activeRunIds: [],
-      lastRunId: "run-history",
-      status: "done",
-    });
-    if (change === "replacement session") {
-      history.sessionInfo!.sessionId = "different-session";
-    }
+    const snapshotOnly = change === "replacement session";
+    const history = idleHistory("run-history", snapshotOnly ? "different-session" : "same-session");
     const { state, request, response: pending } = delayed(history);
     state.currentSessionId = "same-session";
     adoptStartedChatRun(state, "run-owned", 1);
-    const snapshotOnly = change === "replacement session";
     if (snapshotOnly) {
       state.chatStream = "Still locally owned.";
     }
@@ -581,4 +1009,45 @@ describe("chat history run ownership recovery", () => {
       expect(first.chatRunId).toBeNull();
     }
   });
+});
+
+it("reconciles cached identical steers by send identity after reload", async () => {
+  const runId = "active-run";
+  const state = createState(activeSnapshot(runId));
+  const sends = ["a", "b"];
+  const cached = sends.map((sendId) =>
+    buildLocalUserMessage({
+      text: "Keep going",
+      runId: sendId,
+      steerTargetRunId: runId,
+      createdAt: 1,
+      sender: { id: "owner" },
+    }),
+  );
+  applyChatCacheSnapshot(state, {
+    messages: cached,
+    sessionId: "session-one",
+    pagination: state.chatHistoryPagination,
+  });
+  const receipts = sends.map((sendId, index) =>
+    message("user", "Keep going", {
+      id: `durable-${sendId}`,
+      seq: index + 1,
+      idempotencyKey: `${sendId}:user`,
+    }),
+  );
+  for (const [index, receipt] of receipts.entries()) {
+    publish(state, runId, { message: receipt });
+    publish(state, runId, {
+      message: {
+        ...receipt,
+        __openclaw: { ...receipt["__openclaw"], steerTargetRunId: runId },
+      },
+    });
+    expect(renderedText(state)).toEqual(["Keep going", "Keep going"]);
+    expect(state.chatMessages.slice(0, index + 1)).toMatchObject(receipts.slice(0, index + 1));
+  }
+  vi.spyOn(state.client!, "request").mockResolvedValue({ messages: receipts });
+  await loadChatHistory(state);
+  expect(state.chatMessages).toEqual(receipts);
 });

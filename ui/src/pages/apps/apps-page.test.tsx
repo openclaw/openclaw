@@ -74,7 +74,6 @@ function mountApps(
     sessionKey: options.sessionKey ?? "agent:main:one",
     hello: gatewayHelloForMethods(["mcp.app.discover"]),
   });
-  // The fixture supplies the discovery, navigation and selection capabilities used here.
   const context = {
     gateway,
     navigate: vi.fn(),
@@ -153,12 +152,35 @@ it("loads app view and conversation alongside discovery, retries errors, and ret
   );
   const pane = container.querySelector("openclaw-chat-pane")!;
   expect(pane.className).toBe("mcp-app-conversation");
+  expect(container.querySelector(".hub-page-header")).toBeNull();
+  expect(mounted.queryByRole("button", { name: "Close app" })).toBeNull();
   expect(pane.paneId).toBe("plugin-app");
+  expect(pane.active).toBe(true);
   expect(pane.presentationId).toBe("plugin-app:agent:main:one");
   setSearch("?server=parts&tool=library&path=/updated");
   await waitForSolid(() => expect(pane.mcpAppLaunch?.deepLink).toBe("/updated"));
   expect(container.querySelector("openclaw-chat-pane")).toBe(pane);
   expect(container.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("does not suggest sign-in when no session was available for discovery", async () => {
+  const mounted = mountApps(Promise.resolve(), { sessionKey: "" });
+  mounted.setSearch("?plugin=issues&tool=show");
+  await waitForSolid(() => expect(mounted.getByRole("alert").textContent).not.toContain("sign in"));
+  expect(mounted.request).not.toHaveBeenCalled();
+});
+
+it("offers sign-in recovery for a missing app but not for a bad link to an available app", async () => {
+  const mounted = mountApps(Promise.resolve());
+  mounted.setSearch("?plugin=issues&tool=show");
+  await waitForSolid(() => expect(mounted.getByRole("alert").textContent).toContain("new chat"));
+  expect(mounted.container.querySelector("openclaw-chat-pane")).toBeNull();
+  mounted.setSearch("?server=parts&tool=unknown");
+  await waitForSolid(() =>
+    expect(mounted.getByRole("alert").textContent).toBe(
+      "OpenClaw couldn’t open an app from this link.",
+    ),
+  );
 });
 
 it("discovers the session's agent while selection is switching", async () => {
@@ -191,7 +213,7 @@ afterEach(() => {
 });
 
 describe("AppsPage", () => {
-  it("names the page with one level-one heading above the hero", () => {
+  it("names the page with one level-one heading", () => {
     const provider = createSolidApplicationContextProvider({
       gateway: createApplicationGateway().gateway,
       agentSelection: {
@@ -207,6 +229,7 @@ describe("AppsPage", () => {
     const page = getQueriesForElement(container);
     expect(page.getByRole("heading", { level: 1, name: "Apps" })).toBeTruthy();
     expect(container.querySelectorAll("h1")).toHaveLength(1);
-    expect(page.getByRole("heading", { level: 2, name: "Take OpenClaw everywhere" })).toBeTruthy();
+    expect(page.getByRole("heading", { name: "Plugins and ClawHub" })).toBeTruthy();
+    expect(page.getByText("Chrome extension")).toBeTruthy();
   });
 });

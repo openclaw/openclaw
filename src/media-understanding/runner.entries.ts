@@ -1,15 +1,24 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { MediaUnderstandingSkipError } from "../../packages/media-understanding-common/src/errors.js";
 import { normalizeMediaExecutionProviderId } from "../../packages/media-understanding-common/src/provider-id.js";
+import type {
+  AudioTranscriptionResult,
+  MediaAttachment,
+  MediaUnderstandingCapability,
+  MediaUnderstandingModelDecision,
+  MediaUnderstandingOutput,
+} from "../../packages/media-understanding-common/src/types.js";
 import {
   estimateBase64Size,
   resolveVideoMaxBase64Bytes,
 } from "../../packages/media-understanding-common/src/video.js";
+import { resolveImageCompressionModelPolicy } from "../agents/image-compression-policy.js";
 import type { RuntimeMsgContext as MsgContext, TemplateContext } from "../auto-reply/templating.js";
 import { applyTemplate } from "../auto-reply/templating.js";
 import { formatCliCommand } from "../cli/command-format.js";
@@ -33,7 +42,7 @@ import { resolveOfficialExternalPluginRepairHint } from "../plugins/official-ext
 import { runExec } from "../process/exec.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import { assertRuntimeMediaRequestSecretOwnerAvailable } from "../secrets/runtime-media-secret-owner.js";
-import { MediaAttachmentCache } from "./attachments.cache.js";
+import { maxBytesError, MediaAttachmentCache } from "./attachments.cache.js";
 import { resolveCliOutput } from "./cli-output.js";
 import { CLI_OUTPUT_MAX_BUFFER, MIN_AUDIO_FILE_BYTES } from "./defaults.constants.js";
 import {
@@ -48,25 +57,25 @@ import {
 import {
   assertMediaExecutionCurrent,
   executeProviderRequest,
+  resolveAudioModelBearerEntry,
+  resolveMediaRequestHeaders,
+  type ResolveModelBearerToken,
   resolveProviderExecutionAuth,
   resolveProviderRequestContext,
   type MediaExecutionContext,
 } from "./provider-execution.js";
 import { getMediaUnderstandingProvider, normalizeMediaProviderId } from "./provider-registry.js";
-import { resolveCliModelEntry, resolveEntryRunOptions } from "./resolve.js";
+import type { MediaUnderstandingProvider } from "./provider-types.js";
+import {
+  resolveCliModelEntry,
+  resolveEntryRunOptions,
+  type ResolveImageModelRequest,
+  resolveImageRequestEndpoint,
+} from "./resolve.js";
 import { isTranscriptArtifactText } from "./transcription-text.js";
-import type {
-  AudioTranscriptionResult,
-  AudioTranscriptionRequest,
-  MediaAttachment,
-  MediaUnderstandingCapability,
-  MediaUnderstandingDecision,
-  MediaUnderstandingModelDecision,
-  MediaUnderstandingOutput,
-  MediaUnderstandingProvider,
-} from "./types.js";
+import type { AudioTranscriptionRequest } from "./types.js";
 
-function trimOutput(text: string, maxChars?: number): string {
+export function trimOutput(text: string, maxChars?: number): string {
   const trimmed = text.trim();
   if (!maxChars || trimmed.length <= maxChars) {
     return trimmed;
@@ -77,37 +86,46 @@ function trimOutput(text: string, maxChars?: number): string {
 type ProviderQuery = Record<string, string | number | boolean | string[]>;
 
 function resolveProviderQuery(
-  params: Pick<Parameters<typeof runProviderEntry>[0], "config" | "entry"> & {
+  params: Pick<Parameters<typeof runProviderEntry>[0], "config" | "entry" | "request"> & {
     providerId: string;
   },
 ): ProviderQuery | undefined {
   const { providerId, config, entry } = params;
   const query: ProviderQuery = {};
-  for (const [key, value] of Object.entries({
-    ...config?.providerOptions?.[providerId],
-    ...entry.providerOptions?.[providerId],
-  })) {
-    if (value !== undefined) {
-      // Preserve assignment semantics for prototype-named query keys.
-      query[key] = value;
+  const layers = [config?.providerOptions?.[providerId], entry.providerOptions?.[providerId]];
+  for (const options of layers) {
+    if (!options) {
+      continue;
     }
-  }
-  if (providerId === "deepgram") {
-    for (const [input, output] of [
-      ["detectLanguage", "detect_language"],
-      ["smartFormat", "smart_format"],
-    ] as const) {
-      const value = query[input];
+    for (const [key, value] of Object.entries(options)) {
       if (value !== undefined) {
-        query[output] = value;
-        delete query[input];
+        query[key] = value;
       }
     }
+    if (providerId === "deepgram") {
+      for (const [input, output] of [
+        ["detectLanguage", "detect_language"],
+        ["smartFormat", "smart_format"],
+      ] as const) {
+        const value = options[input];
+        if (value !== undefined) {
+          query[output] = value;
+          delete query[input];
+        }
+      }
+    }
+  }
+  if (providerId === "deepgram" && params.request?.modelOverride) {
+    delete query.model;
+  }
+  if (providerId === "deepgram" && params.request?.language?.trim()) {
+    delete query.detect_language;
+    delete query.language;
+    delete query.language_hint;
   }
   return Object.keys(query).length > 0 ? query : undefined;
 }
 
-/** Builds the normalized decision record for one provider or CLI model attempt. */
 export function buildModelDecision(params: {
   entry: MediaUnderstandingModelConfig;
   entryType: "provider" | "cli";
@@ -142,71 +160,12 @@ export function buildModelDecision(params: {
   };
 }
 
-export type MediaRequestOverrides = Pick<AudioTranscriptionRequest, "prompt" | "language">;
-
-/** Formats a compact operator-facing summary of a media-understanding decision. */
-export function formatDecisionSummary(decision: MediaUnderstandingDecision): string {
-  const { attachments } = decision;
-  const total = attachments.length;
-  const success = attachments.filter((entry) => entry.chosen?.outcome === "success").length;
-  const chosen = attachments.find((entry) => entry.chosen)?.chosen;
-  const provider = chosen?.provider?.trim();
-  const model = chosen?.model?.trim();
-  const modelLabel = provider
-    ? model && model !== provider
-      ? `${provider}/${model}`
-      : provider
-    : undefined;
-  const backendLabel = chosen?.observedBackend
-    ? ` observed=${chosen.observedBackend}`
-    : chosen?.requestedBackend
-      ? ` requested=${chosen.requestedBackend}`
-      : "";
-  const reason = findDecisionReason(decision, decision.outcome === "failed" ? "failed" : undefined);
-  const shortReason = summarizeDecisionReason(reason);
-  const countLabel = total > 0 ? ` (${success}/${total})` : "";
-  const viaLabel = modelLabel ? ` via ${modelLabel}${backendLabel}` : "";
-  const reasonLabel = shortReason ? ` reason=${shortReason}` : "";
-  return `${decision.capability}: ${decision.outcome}${countLabel}${viaLabel}${reasonLabel}`;
-}
-
-/** Returns the first non-empty attempt reason, optionally filtered by outcome. */
-export function findDecisionReason(
-  decision: MediaUnderstandingDecision,
-  outcome?: MediaUnderstandingModelDecision["outcome"],
-): string | undefined {
-  for (const attachment of decision.attachments) {
-    for (const attempt of attachment.attempts) {
-      if (outcome && attempt.outcome !== outcome) {
-        continue;
-      }
-      if (!attempt.reason?.trim()) {
-        continue;
-      }
-      return attempt.reason;
-    }
-  }
-  return undefined;
-}
-
-/** Trims provider/runtime error prefixes into a stable human-readable reason. */
-export function normalizeDecisionReason(reason?: string): string | undefined {
-  const trimmed = reason?.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  const normalized = trimmed.replace(/^(?:Error|ProviderHttpError):\s*/i, "").trim();
-  return normalized || undefined;
-}
-
-/** Produces the short reason token used in status and decision summary output. */
-export function summarizeDecisionReason(reason?: string): string | undefined {
-  const normalized = normalizeDecisionReason(reason);
-  if (!normalized) {
-    return undefined;
-  }
-  return normalized.split(/:|\s+\[request_id=/)[0]?.trim() || undefined;
-}
+export type MediaRequestOverrides = Pick<AudioTranscriptionRequest, "prompt" | "language"> & {
+  modelOverride?: ProviderModelRef;
+  timeoutMs?: number;
+  resolveModelRequest?: ResolveImageModelRequest;
+  resolveModelBearerToken?: ResolveModelBearerToken;
+};
 
 function assertMinAudioSize(params: { size: number; attachmentIndex: number }): void {
   if (params.size >= MIN_AUDIO_FILE_BYTES) {
@@ -223,7 +182,6 @@ function formatMissingProviderHint(providerId: string): string {
   if (!trimmed) {
     return "";
   }
-  // Channel-only and non-media providers must not receive media-plugin install hints.
   const providerEntry = listOfficialExternalProviderCatalogEntries().find((entry) => {
     const manifest = getOfficialExternalPluginCatalogManifest(entry);
     const mediaProviders = manifest?.contracts?.mediaUnderstandingProviders ?? [];
@@ -251,6 +209,7 @@ export async function runProviderEntry(params: {
   providerRegistry: Map<string, MediaUnderstandingProvider>;
   assertCurrent?: () => void;
   config?: MediaUnderstandingConfig;
+  configuredModelIndex?: number;
   secretOwnerId?: string;
   request?: MediaRequestOverrides;
   execution?: MediaExecutionContext;
@@ -267,8 +226,35 @@ export async function runProviderEntry(params: {
   if (params.secretOwnerId) {
     assertSecretOwnerAvailable("capability", params.secretOwnerId);
   }
-  const { maxBytes, maxChars, timeoutMs, prompt, hasConfiguredPrompt } =
+  const { maxBytes, maxChars, timeoutMs, prompt, hasExplicitPrompt } =
     resolveEntryRunOptions(params);
+
+  const sectionRequest = params.config?.request;
+  const resolveSectionRequest = async () => {
+    if (!sectionRequest || !params.request?.resolveModelRequest) {
+      return params.config;
+    }
+    const entryHeaders = new Set(
+      Object.keys(entry.request?.headers ?? {}).map((name) => name.toLowerCase()),
+    );
+    const headerNames = Object.keys(
+      resolveMediaRequestHeaders(
+        entry.request?.auth ?? sectionRequest.auth,
+        sectionRequest.headers,
+      ) ?? {},
+    ).filter((name) => !entryHeaders.has(name.toLowerCase()));
+    const useBearer = !entry.request?.auth && sectionRequest.auth?.mode === "authorization-bearer";
+    const useHeader = !entry.request?.auth && sectionRequest.auth?.mode === "header";
+    return {
+      ...params.config,
+      request: await params.request.resolveModelRequest(
+        { request: sectionRequest },
+        headerNames,
+        useBearer,
+        useHeader,
+      ),
+    };
+  };
 
   if (capability === "image") {
     if (!params.agentDir) {
@@ -282,6 +268,7 @@ export async function runProviderEntry(params: {
       attachmentIndex: params.attachmentIndex,
       maxBytes,
       timeoutMs,
+      signal: params.execution?.signal,
     });
     const normalizedMedia = await normalizeImageDescriptionInput({
       buffer: media.buffer,
@@ -295,29 +282,33 @@ export async function runProviderEntry(params: {
         ...normalizedMedia,
         fileName: media.fileName,
         maxBytes,
-        cfg,
-        provider: requestProviderId,
-        model: modelId,
-        agentDir: params.agentDir,
-        workspaceDir: params.workspaceDir,
+        modelPolicy: await resolveImageCompressionModelPolicy({
+          cfg,
+          provider: requestProviderId,
+          model: modelId,
+          agentDir: params.agentDir,
+          workspaceDir: params.workspaceDir,
+        }),
       });
     } catch (error) {
       if (error instanceof ImageOptimizationLimitError) {
-        throw new MediaUnderstandingSkipError(
-          "maxBytes",
-          `Attachment ${params.attachmentIndex + 1} exceeds maxBytes ${error.maxBytes}`,
-        );
+        throw maxBytesError({ attachmentIndex: params.attachmentIndex, maxBytes: error.maxBytes });
       }
       throw error;
     }
     const provider = getMediaUnderstandingProvider(requestProviderId, params.providerRegistry);
     const imageInput = {
+      requestEndpoint: await resolveImageRequestEndpoint(
+        params.config,
+        entry,
+        params.request?.resolveModelRequest,
+      ),
       buffer: optimizedMedia.buffer,
       fileName: optimizedMedia.fileName ?? media.fileName,
       mime: optimizedMedia.mime,
       model: modelId,
       provider: requestProviderId,
-      prompt: params.request?.prompt ?? prompt,
+      prompt,
       timeoutMs,
       signal: params.execution?.signal,
       profile: entry.profile,
@@ -348,9 +339,24 @@ export async function runProviderEntry(params: {
     );
   }
 
-  // Resolve proxy-aware fetch from env vars (HTTPS_PROXY, HTTP_PROXY, etc.)
-  // so provider HTTP calls are routed through the proxy when configured.
   const fetchFn = resolveProxyFetchFromEnv();
+  const resolveEntryRequest = async () =>
+    params.request?.resolveModelRequest && entry.request
+      ? {
+          ...entry,
+          request: await params.request.resolveModelRequest(
+            entry,
+            Object.keys(
+              resolveMediaRequestHeaders(
+                entry.request.auth ?? sectionRequest?.auth,
+                entry.request.headers,
+              ) ?? {},
+            ),
+            capability !== "audio" && entry.request.auth?.mode === "authorization-bearer",
+            entry.request.auth?.mode === "header",
+          ),
+        }
+      : entry;
 
   if (capability === "audio") {
     if (!provider.transcribeAudio && !provider.transcribeAudioWithContext) {
@@ -360,13 +366,20 @@ export async function runProviderEntry(params: {
       attachmentIndex: params.attachmentIndex,
       maxBytes,
       timeoutMs,
+      signal: params.execution?.signal,
     });
     assertMinAudioSize({ size: media.size, attachmentIndex: params.attachmentIndex });
     const audioLanguage = params.request?.language ?? entry.language ?? params.config?.language;
-    // STT prompts are spelling/context hints; injected instructions can be echoed on silence.
-    const audioPrompt = params.request?.prompt ?? (hasConfiguredPrompt ? prompt : undefined);
+    const audioPrompt = hasExplicitPrompt ? prompt : undefined;
+    const { requestEntry, authEntry } = await resolveAudioModelBearerEntry(
+      await resolveEntryRequest(),
+      params.configuredModelIndex,
+      params.request?.resolveModelBearerToken,
+    );
     const transport = resolveProviderRequestContext({
       ...params,
+      config: await resolveSectionRequest(),
+      entry: requestEntry,
       providerId,
     });
     const providerQuery = resolveProviderQuery({
@@ -423,6 +436,7 @@ export async function runProviderEntry(params: {
       );
       const auth = await resolveProviderExecutionAuth({
         ...params,
+        entry: authEntry,
         providerId,
         provider,
       });
@@ -460,6 +474,7 @@ export async function runProviderEntry(params: {
     attachmentIndex: params.attachmentIndex,
     maxBytes,
     timeoutMs,
+    signal: params.execution?.signal,
   });
   const estimatedBase64Bytes = estimateBase64Size(media.size);
   const maxBase64Bytes = resolveVideoMaxBase64Bytes(maxBytes);
@@ -476,6 +491,8 @@ export async function runProviderEntry(params: {
   });
   const { baseUrl, headers, request } = resolveProviderRequestContext({
     ...params,
+    config: await resolveSectionRequest(),
+    entry: await resolveEntryRequest(),
     providerId,
   });
   const model =
@@ -537,6 +554,7 @@ export async function runCliEntry(
     attachmentIndex,
     maxBytes,
     timeoutMs,
+    signal: params.execution?.signal,
   });
   if (capability === "audio") {
     const stat = await fs.stat(attachmentPath);
@@ -593,7 +611,7 @@ export async function runCliEntry(
       MediaDir: path.dirname(mediaPath),
       OutputDir: outputDir,
       OutputBase: outputBase,
-      Prompt: params.request?.prompt ?? prompt,
+      Prompt: prompt,
       ...(capability === "audio" && language ? { Language: language } : {}),
       MaxChars: maxChars,
     };

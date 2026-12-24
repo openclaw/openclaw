@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkerAdmissionHandshake } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { NODE_WORKER_ENVIRONMENT_STOP_COMMAND } from "../../infra/node-commands.js";
@@ -19,6 +19,16 @@ import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import * as support from "./service.test-support.js";
 import { testState } from "./service.test-support.js";
 import { createWorkerTunnelManager } from "./tunnel.js";
+import { gitInit } from "./workspace-recovery.test-support.js";
+
+const switches = vi.hoisted(() => ({ portals: true, nodes: true }));
+vi.mock(import("../../infra/gateway-subsystems.js"), async (original) => ({
+  ...(await original()),
+  gatewaySubsystems: switches,
+}));
+afterEach(() => {
+  switches.nodes = true;
+});
 
 describe("worker environment runtime upgrades", () => {
   support.setupWorkerEnvironmentServiceSuite();
@@ -43,6 +53,7 @@ describe("worker environment runtime upgrades", () => {
     state: "idle" | "attached" = "attached",
     bootstrapReceipt: WorkerAdmissionHandshake = support.BOOTSTRAP_RECEIPT,
     targetReceipt: WorkerAdmissionHandshake = currentReceipt,
+    providerId = "fake",
   ) {
     const environmentId = "worker-runtime-upgrade";
     type Transition = Parameters<typeof testState.store.transition>[0];
@@ -54,7 +65,7 @@ describe("worker environment runtime upgrades", () => {
     const node = transport === "node";
     await testState.store.createIntent({
       environmentId,
-      providerId: "fake",
+      providerId,
       profileId: "development",
       profileSnapshot: { settings: { region: "test", desktop: true } },
       provisionOperationId: `provision:${environmentId}`,
@@ -140,6 +151,7 @@ describe("worker environment runtime upgrades", () => {
       });
       const service = support.createService(
         support.createProvider({
+          id: providerId,
           supportedExecutionModes: ["worker-turn", "remote-exec"],
           ...provider,
         }),
@@ -187,6 +199,48 @@ describe("worker environment runtime upgrades", () => {
       },
     };
   }
+
+  it.each(["attached", "idle"] as const)(
+    "preserves an optional-enrollment %s node lease and its credential while nodes are off",
+    async (state) => {
+      switches.nodes = false;
+      const h = await setupUpgrade("node", state);
+      const previous = h.readEnvironment();
+      await h.service.reconcileOnce();
+      expect(h.stop).not.toHaveBeenCalled();
+      expect(h.nodeTunnelManager.stop).not.toHaveBeenCalled();
+      expect(h.ensureNodeWorkerBundle).not.toHaveBeenCalled();
+      expect(h.readCredential()).toEqual(h.oldCredential);
+      expect(testState.prepareInstallation).toHaveBeenCalledWith("bundle");
+      expect(h.readEnvironment()).toEqual({ ...previous, sharedHost: false });
+    },
+  );
+
+  it("leaves a paired device on its recorded build after a Gateway update", async () => {
+    const h = await setupUpgrade("node", "attached", undefined, undefined, "device");
+    await h.service.reconcileOnce();
+    expect(testState.prepareInstallation).not.toHaveBeenCalled();
+    expect(h.ensureNodeWorkerBundle).not.toHaveBeenCalled();
+    expect(h.events).toEqual([]);
+    h.expectRetained({ bootstrapReceipt: h.environment.bootstrapReceipt, lastError: null });
+  });
+
+  it("does not rotate a matching node credential while nodes are off", async () => {
+    switches.nodes = false;
+    const h = await setupUpgrade("node", "idle", currentReceipt);
+    await h.service.reconcileOnce();
+    expect(h.readCredential()).toEqual(h.oldCredential);
+    expect(h.events).toEqual([]);
+  });
+
+  it("refreshes an SSH lease from the same provider while nodes are off", async () => {
+    switches.nodes = false;
+    const h = await setupUpgrade("ssh");
+    await h.service.reconcileOnce();
+    expect(h.events).toEqual(["stopped", "installed"]);
+    expect(h.ensureNodeWorkerBundle).not.toHaveBeenCalled();
+    h.expectRetained({ bootstrapReceipt: installedReceipt });
+  });
 
   it("upgrades the node idle runtime while retaining its machine and workspace", async () => {
     const h = await setupUpgrade("node", "idle");
@@ -279,10 +333,7 @@ describe("worker environment runtime upgrades", () => {
     installWorkerPlacementReconcileGuard({
       placements: h.placements,
       environments: h.service,
-      dispatch: {
-        resumeProvisioning: unsupported("Attached runtime refresh does not provision"),
-        hasPendingPlacementLifecycleOperation: () => false,
-      },
+      dispatch: { isPlacementOperationInFlight: () => false },
       isStopping: h.service.isStopping,
     });
     const reconciling = h.service.reconcileOnce();
@@ -346,7 +397,7 @@ describe("worker environment runtime upgrades", () => {
   it.each(["unchanged build", "same-version build"] as const)(
     "recovers published Gateway Stop state after restart with %s",
     async (change) => {
-      // v2026.9.6 placement-reclaim persists these shapes; current admission owns the schema.
+      await gitInit(testState.root);
       const releasedReceipt = {
         ...currentReceipt,
         ...support.BOOTSTRAP_RECEIPT,
@@ -393,6 +444,7 @@ describe("worker environment runtime upgrades", () => {
               }),
             ],
       );
+      await gitInit(testState.root);
       const fixture = await createHarness(testState.stateDb, restarted.placements, {
         workspacePath: testState.root,
       });
@@ -471,6 +523,7 @@ describe("worker environment runtime upgrades", () => {
           expect(publicationAuthority).toContain(false);
           expect(publicationAuthority).not.toContain(true);
         }
+        expect(recovery.reportWorkspaceResultRecoveryFailure).not.toHaveBeenCalled();
         expect(h.install).toHaveBeenCalledTimes(unchanged ? 0 : 1);
         expect(h.destroy).toHaveBeenCalledOnce();
         expect(h.provision).not.toHaveBeenCalled();

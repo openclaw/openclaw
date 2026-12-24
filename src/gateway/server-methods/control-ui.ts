@@ -27,6 +27,7 @@ import {
   type ControlUiGitHubSessionIdentity,
 } from "../github-public-api.js";
 import { prepareGitHubReaderIdentity } from "../github-reader-identity.js";
+import { operatorSessionCap } from "../operator-role-policy.js";
 import { resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId } from "../session-request-agent.js";
 import { withReadySessionRows } from "../session-row-prepared-read.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
@@ -51,7 +52,6 @@ async function prepareControlUiGitHubIdentity(
   { context, client, signal, hasCurrentClientAuthority }: GatewayRequestHandlerOptions,
   agentId: string,
 ) {
-  // Nested plugin requests may decorate the client; transport authority retains its owner.
   const assertActive = () => {
     if (
       signal?.aborted ||
@@ -113,8 +113,11 @@ function createGitHubReadHandler<
     }
     const startedAt = performance.now();
     let preparedAt: number | undefined;
+    let oauthCheckMs = 0;
+    let tokenReadMs = 0;
+    const sessionRead = params.sessionKey !== undefined || params.githubHost !== undefined;
     try {
-      if (params.sessionKey !== undefined || params.githubHost !== undefined) {
+      if (sessionRead) {
         await withControlUiSessionGitHubRead(
           options,
           resolved.agentId,
@@ -124,13 +127,23 @@ function createGitHubReadHandler<
         );
         return;
       }
-      const { identity, assertSelected } = await prepareControlUiGitHubIdentity(
-        options,
-        resolved.agentId,
-      );
+      const prepared = await prepareControlUiGitHubIdentity(options, resolved.agentId);
+      const { identity, assertSelected } = prepared;
+      oauthCheckMs = prepared.oauthCheckMs;
       assertSelected();
       preparedAt = performance.now();
-      const result = await load(target, identity, undefined, params.refresh === true, section);
+      const timedIdentity = identity && {
+        ...identity,
+        async revalidate() {
+          const checkStartedAt = performance.now();
+          try {
+            await identity.revalidate();
+          } finally {
+            tokenReadMs += performance.now() - checkStartedAt;
+          }
+        },
+      };
+      const result = await load(target, timedIdentity, undefined, params.refresh === true, section);
       assertSelected();
       respond(true, result, undefined);
     } catch (error) {
@@ -138,18 +151,23 @@ function createGitHubReadHandler<
         error instanceof GitHubReadRequestInactiveError
           ? { message: error.message, retryable: false }
           : error instanceof GitHubIdentityError
-            ? // Retained reader content requires current authority, even when a
-              // later identity-verification attempt could succeed.
-              { message: error.message, retryable: false }
+            ? { message: error.message, retryable: false }
             : gitHubPublicApi.formatControlUiGitHubPreviewError(error);
       respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, message, details));
     } finally {
       const finishedAt = performance.now();
-      if (method === "controlUi.githubPreview" && finishedAt - startedAt >= 500) {
-        context.logGateway?.info("Slow GitHub preview handler", {
-          identityMs: Math.round((preparedAt ?? finishedAt) - startedAt),
-          loadMs: preparedAt === undefined ? 0 : Math.round(finishedAt - preparedAt),
-        });
+      if (finishedAt - startedAt >= 500 && (method === "controlUi.githubPreview" || !sessionRead)) {
+        context.logGateway?.info(
+          method === "controlUi.githubPreview"
+            ? "Slow GitHub preview handler"
+            : "Slow GitHub detail handler",
+          {
+            identityMs: Math.round((preparedAt ?? finishedAt) - startedAt),
+            oauthCheckMs,
+            loadMs: preparedAt === undefined ? 0 : Math.round(finishedAt - preparedAt),
+            tokenReadMs: Math.round(tokenReadMs),
+          },
+        );
       }
     }
   };
@@ -221,8 +239,20 @@ async function withControlUiSessionPreview(
   const preview = previewOwner.ok
     ? projection.readPreview({ key: sessionKey, agentId: previewOwner.agentId })
     : null;
-  if (preview !== undefined) {
-    const entryFilter = createSessionListEntryFilter({ client, cfg: previewConfig });
+  if (
+    preview !== undefined &&
+    !(
+      operatorSessionCap(client, previewConfig) === "invited" &&
+      projection.needsMembershipPreparation()
+    )
+  ) {
+    const entryFilter = createSessionListEntryFilter({
+      client,
+      cfg: previewConfig,
+      membership: previewOwner.ok
+        ? projection.readMembership({ key: sessionKey, agentId: previewOwner.agentId })
+        : undefined,
+    });
     consume(
       preview && (!entryFilter || entryFilter(preview.sessionKey, preview.entry)) ? preview : null,
     );
@@ -240,8 +270,11 @@ async function withControlUiSessionPreview(
       const record = owner.ok
         ? read.describe({ key: sessionKey, agentId: owner.agentId })
         : undefined;
-      // Hover previews follow list visibility, including after asynchronous preparation.
-      const entryFilter = createSessionListEntryFilter({ client, cfg });
+      const entryFilter = createSessionListEntryFilter({
+        client,
+        cfg,
+        membership: record?.membership,
+      });
       if (!record || (entryFilter && !entryFilter(record.key, record.entry))) {
         consume(null);
         return;
@@ -299,8 +332,6 @@ async function prepareCheckDetailsSession(
   if (!sourceRequest.ok) {
     return null;
   }
-  // Internal reads share the durable/memory lifetime owner; missing clients
-  // still obey role visibility and never acquire system-actor authority.
   const fields = [
     "repositoryWorkspaceId",
     "worktree",
@@ -494,9 +525,7 @@ export const controlUiHandlers: GatewayRequestHandlers = {
           binding.assertCurrent?.();
           assertReadAuthority?.();
           identityCurrent = true;
-        } catch {
-          // The read owner reports retired selections and grants as assertion failures.
-        }
+        } catch {}
         if (signal?.aborted || !identityCurrent) {
           throw new gitHubPublicApi.ControlUiGitHubError(409, "Session changed; reopen CI details");
         }
@@ -567,7 +596,6 @@ export const controlUiHandlers: GatewayRequestHandlers = {
       );
       return;
     }
-    // The owner records the replace-set now; preparation and guarded updates settle later.
     void subscriptions
       .replace(
         connId,

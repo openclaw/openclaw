@@ -1,4 +1,8 @@
-import type { BedrockClient, ListInferenceProfilesCommandOutput } from "@aws-sdk/client-bedrock";
+import type {
+  BedrockClient,
+  FoundationModelSummary,
+  ListInferenceProfilesCommandOutput,
+} from "@aws-sdk/client-bedrock";
 import { resolveAwsSdkEnvVarName } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { LiveModelCatalogHttpError } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import type {
@@ -8,6 +12,7 @@ import type {
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   resolveClaudeModelIdentity,
+  supportsClaude1MContext,
   supportsClaudeAdaptiveThinking,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
@@ -22,33 +27,18 @@ import {
   runBedrockControlPlaneRequest,
   type BedrockControlPlaneSdk,
 } from "./control-plane.js";
-import { isClaude5BedrockModel, resolveBedrockNativeThinkingLevelMap } from "./thinking-policy.js";
+import {
+  AMAZON_ERGO_ID,
+  isClaude5BedrockModel,
+  resolveBedrockNativeThinkingLevelMap,
+} from "./thinking-policy.js";
 
 const DEFAULT_REFRESH_INTERVAL_SECONDS = 3600;
 const DEFAULT_CONTEXT_WINDOW = 32_000;
 const DEFAULT_MAX_TOKENS = 4096;
 
-/**
- * Bedrock's ListFoundationModels and GetFoundationModel APIs return no token
- * limit information — only model ID, name, modalities, and lifecycle status.
- * There is currently no Bedrock API to discover context windows or max output
- * tokens programmatically.
- *
- * This map provides correct context window values for known models so that
- * session management, compaction thresholds, and context overflow detection
- * work correctly. If AWS adds token metadata to the API in the future, this
- * table should become a fallback rather than the primary source.
- *
- * Inference profile prefixes (us., eu., ap., global.) are stripped before lookup.
- *
- * Sources: https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html
- *          https://platform.claude.com/docs/en/about-claude/models
- */
 const KNOWN_CONTEXT_WINDOWS: Record<string, number> = {
   "anthropic.claude-3-7-sonnet-20250219-v1:0": 200_000,
-  "anthropic.claude-opus-4-7": 1_000_000,
-  "anthropic.claude-opus-4-6-v1": 1_000_000,
-  "anthropic.claude-sonnet-4-6": 1_000_000,
   "anthropic.claude-sonnet-4-5-20250929-v1:0": 200_000,
   "anthropic.claude-sonnet-4-20250514-v1:0": 200_000,
   "anthropic.claude-opus-4-5-20251101-v1:0": 200_000,
@@ -56,6 +46,7 @@ const KNOWN_CONTEXT_WINDOWS: Record<string, number> = {
   "anthropic.claude-haiku-4-5-20251001-v1:0": 200_000,
   "anthropic.claude-3-5-haiku-20241022-v1:0": 200_000,
   "anthropic.claude-3-haiku-20240307-v1:0": 200_000,
+  [AMAZON_ERGO_ID]: 1_048_568,
   "amazon.nova-premier-v1:0": 1_000_000,
   "amazon.nova-pro-v1:0": 300_000,
   "amazon.nova-lite-v1:0": 300_000,
@@ -97,16 +88,14 @@ const KNOWN_CONTEXT_WINDOWS: Record<string, number> = {
   "qwen.qwen3-coder-30b-a3b-v1:0": 256_000,
   "qwen.qwen3-32b-v1:0": 128_000,
   "qwen.qwen3-vl-235b-a22b": 128_000,
+  "xai.grok-4.6": 500_000,
 };
 
 function resolveKnownContextWindow(modelId: string): number | undefined {
   const stripped = modelId.replace(/^(?:us|eu|ap|apac|au|jp|global)\./, "");
   const candidates = [modelId, stripped];
   for (const candidate of candidates) {
-    if (isClaude5BedrockModel({ id: candidate })) {
-      return 1_000_000;
-    }
-    if (/(?:^|[/.:])anthropic\.claude-opus-4[.-]8(?:$|[-.:/])/i.test(candidate)) {
+    if (isClaude5BedrockModel({ id: candidate }) || supportsClaude1MContext({ id: candidate })) {
       return 1_000_000;
     }
     if (KNOWN_CONTEXT_WINDOWS[candidate] !== undefined) {
@@ -137,6 +126,15 @@ const DEFAULT_COST = {
   cacheWrite: 0,
 };
 
+const BEDROCK_COSTS = new Map<string, ModelDefinitionConfig["cost"]>([
+  ["anthropic.claude-opus-5-6", { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }],
+  ["us.anthropic.claude-opus-5-6", { input: 4.4, output: 22, cacheRead: 0.22, cacheWrite: 5.5 }],
+  ["anthropic.claude-sonnet-5-6", { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }],
+  ["us.anthropic.claude-sonnet-5-6", { input: 2.2, output: 11, cacheRead: 0.11, cacheWrite: 2.75 }],
+  ["global.amazon.ergo-1.0", { input: 1, output: 3, cacheRead: 0.03, cacheWrite: 1.25 }],
+  ["us.amazon.ergo-1.0", { input: 1.1, output: 3.3, cacheRead: 0.033, cacheWrite: 1.375 }],
+]);
+
 type InferenceProfileSummary = NonNullable<
   ListInferenceProfilesCommandOutput["inferenceProfileSummaries"]
 >[number];
@@ -148,9 +146,10 @@ type BedrockDiscoveryCacheEntry = {
 
 const discoveryCache = new Map<string, BedrockDiscoveryCacheEntry>();
 
-/**
- * All pages must succeed before discovery can cache a complete catalog.
- */
+function supportsOnDemandInference(inferenceTypes: readonly string[] | undefined): boolean {
+  return !inferenceTypes?.length || inferenceTypes.includes("ON_DEMAND");
+}
+
 async function fetchInferenceProfileSummaries(
   client: BedrockClient,
   createListInferenceProfilesCommand: BedrockControlPlaneSdk["createListInferenceProfilesCommand"],
@@ -171,7 +170,6 @@ async function fetchInferenceProfileSummaries(
   return profiles;
 }
 
-/** Public discovery is advisory by default; catalog owners opt into strict acquisition. */
 export async function discoverBedrockModels(params: {
   region: string;
   discoveryMode?: "strict";
@@ -188,6 +186,37 @@ export async function discoverBedrockModels(params: {
   const maxTokens = Math.floor(params.config?.defaultMaxTokens ?? DEFAULT_MAX_TOKENS);
   const defaultContextWindow = contextWindow > 0 ? contextWindow : DEFAULT_CONTEXT_WINDOW;
   const defaultMaxTokens = maxTokens > 0 ? maxTokens : DEFAULT_MAX_TOKENS;
+  function foundationDefinition(
+    id: string,
+    summary?: FoundationModelSummary,
+  ): ModelDefinitionConfig {
+    const input = (summary?.inputModalities ?? [])
+      .map(normalizeOptionalLowercaseString)
+      .filter((modality) => modality === "text" || modality === "image");
+    const hint = summary ? normalizeLowercaseStringOrEmpty(`${id} ${summary.modelName ?? ""}`) : "";
+    const thinkingLevelMap = resolveBedrockNativeThinkingLevelMap(id);
+    const claude5 = isClaude5BedrockModel({ id });
+    const ergo = id === AMAZON_ERGO_ID;
+    return {
+      id,
+      name: summary?.modelName?.trim() || id,
+      reasoning:
+        ergo ||
+        supportsClaudeAdaptiveThinking({ id }) ||
+        hint.includes("reasoning") ||
+        hint.includes("thinking"),
+      input: input.length
+        ? [...new Set(input)]
+        : !summary && claude5
+          ? ["text", "image"]
+          : ["text"],
+      cost: BEDROCK_COSTS.get(id) ?? DEFAULT_COST,
+      contextWindow: resolveKnownContextWindow(id) ?? defaultContextWindow,
+      maxTokens: ergo ? 131_072 : claude5 ? 128_000 : defaultMaxTokens,
+      ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+    };
+  }
+
   const cacheKey = JSON.stringify({
     region: params.region,
     discoveryMode: params.discoveryMode,
@@ -254,31 +283,14 @@ export async function discoverBedrockModels(params: {
         ) {
           continue;
         }
-        const input = (summary.inputModalities ?? [])
-          .map(normalizeOptionalLowercaseString)
-          .filter((modality) => modality === "text" || modality === "image");
-        const reasoningHint = normalizeLowercaseStringOrEmpty(
-          `${summary.modelId ?? ""} ${summary.modelName ?? ""}`,
-        );
-        const id = summary.modelId?.trim() ?? "";
-        const thinkingLevelMap = resolveBedrockNativeThinkingLevelMap(id);
-        const def: ModelDefinitionConfig = {
-          id,
-          name: summary.modelName?.trim() || id,
-          reasoning:
-            supportsClaudeAdaptiveThinking({ id: summary.modelId }) ||
-            reasoningHint.includes("reasoning") ||
-            reasoningHint.includes("thinking"),
-          input: input.length > 0 ? [...new Set(input)] : ["text"],
-          cost: DEFAULT_COST,
-          contextWindow: resolveKnownContextWindow(id) ?? defaultContextWindow,
-          maxTokens: isClaude5BedrockModel({ id }) ? 128_000 : defaultMaxTokens,
-          ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
-        };
-        discovered.push(def);
+        const def = foundationDefinition(summary.modelId.trim(), summary);
         const normalizedId = normalizeLowercaseStringOrEmpty(def.id);
-        seenIds.add(normalizedId);
         foundationModels.set(normalizedId, def);
+        if (!supportsOnDemandInference(summary.inferenceTypesSupported)) {
+          continue;
+        }
+        discovered.push(def);
+        seenIds.add(normalizedId);
       }
 
       for (const profile of profileSummaries) {
@@ -289,7 +301,6 @@ export async function discoverBedrockModels(params: {
           continue;
         }
 
-        // Apply provider filter: check if any of the underlying models match.
         if (providerFilter.length > 0) {
           const models = profile.models ?? [];
           const matchesFilter = models.some((m) => {
@@ -303,7 +314,6 @@ export async function discoverBedrockModels(params: {
           }
         }
 
-        // Look up the underlying foundation model to inherit its capabilities.
         const baseModelId =
           /foundation-model\/(.+)$/.exec(profile.models?.[0]?.modelArn ?? "")?.[1] ??
           (profile.type === "SYSTEM_DEFINED"
@@ -312,34 +322,20 @@ export async function discoverBedrockModels(params: {
         if (isKnownClaudeMythosPreviewModelId(baseModelId ?? profile.inferenceProfileId)) {
           continue;
         }
-        const baseModel = baseModelId
-          ? foundationModels.get(normalizeLowercaseStringOrEmpty(baseModelId))
-          : undefined;
-        const knownThinkingLevelMap = resolveBedrockNativeThinkingLevelMap(
-          baseModelId ?? profile.inferenceProfileId,
-        );
-        const contractModelId = baseModelId ?? profile.inferenceProfileId;
-        const claude5 = isClaude5BedrockModel({ id: contractModelId });
-        const canonicalClaudeId = resolveClaudeModelIdentity({ id: baseModelId });
-
+        const baseModel =
+          foundationModels.get(normalizeLowercaseStringOrEmpty(baseModelId)) ??
+          foundationDefinition(baseModelId ?? profile.inferenceProfileId);
+        const canonicalModelId =
+          baseModelId === AMAZON_ERGO_ID
+            ? baseModelId
+            : resolveClaudeModelIdentity({ id: baseModelId });
         const definition: ModelDefinitionConfig = {
+          ...baseModel,
           id: profile.inferenceProfileId,
           name: profile.inferenceProfileName?.trim() || profile.inferenceProfileId,
-          reasoning:
-            baseModel?.reasoning ??
-            supportsClaudeAdaptiveThinking({ id: baseModelId ?? profile.inferenceProfileId }),
-          input: baseModel?.input ?? (claude5 ? ["text", "image"] : ["text"]),
-          cost: baseModel?.cost ?? DEFAULT_COST,
-          contextWindow:
-            baseModel?.contextWindow ??
-            resolveKnownContextWindow(contractModelId) ??
-            defaultContextWindow,
-          maxTokens: baseModel?.maxTokens ?? (claude5 ? 128_000 : defaultMaxTokens),
-          ...(baseModel?.thinkingLevelMap || knownThinkingLevelMap
-            ? { thinkingLevelMap: baseModel?.thinkingLevelMap ?? knownThinkingLevelMap }
-            : {}),
-          ...(canonicalClaudeId.startsWith("claude-")
-            ? { params: { canonicalModelId: canonicalClaudeId } }
+          cost: BEDROCK_COSTS.get(profile.inferenceProfileId) ?? baseModel.cost,
+          ...(canonicalModelId === AMAZON_ERGO_ID || canonicalModelId.startsWith("claude-")
+            ? { params: { canonicalModelId } }
             : {}),
         };
         const normalizedId = normalizeLowercaseStringOrEmpty(definition.id);
@@ -349,9 +345,6 @@ export async function discoverBedrockModels(params: {
         }
       }
 
-      // Sort: global cross-region profiles first (recommended for most users —
-      // better capacity, automatic failover, no data sovereignty constraints),
-      // then remaining profiles/models alphabetically.
       return discovered.toSorted((a, b) => {
         const aGlobal = a.id.startsWith("global.") ? 0 : 1;
         const bGlobal = b.id.startsWith("global.") ? 0 : 1;
@@ -367,7 +360,6 @@ export async function discoverBedrockModels(params: {
       }
       throw error;
     } finally {
-      // Discovery owns the short-lived control-plane client and its socket agents.
       client.destroy();
     }
   })().catch((error: unknown) => {
@@ -388,7 +380,6 @@ export async function discoverBedrockModels(params: {
   return discoveryPromise;
 }
 
-/** Public resolution keeps advisory null results; strict catalog callers retain acquired empties. */
 export async function resolveImplicitBedrockProvider(params: {
   pluginConfig?: { discovery?: BedrockDiscoveryConfig };
   discoveryMode?: "strict";

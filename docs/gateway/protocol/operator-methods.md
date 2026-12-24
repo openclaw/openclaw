@@ -1,5 +1,5 @@
 ---
-summary: "Operator helper methods, exec approvals, and agent delivery fallback"
+summary: "Operator methods for commands, tools, skills, models, exec approvals, and agent delivery"
 read_when:
   - Building an operator surface on top of the Gateway
   - Resolving exec approvals from a client
@@ -9,348 +9,210 @@ sidebarTitle: "Operator methods"
 doc-schema-version: 1
 ---
 
-Methods an operator client calls on behalf of a person: helper reads, exec approval resolution, and delivery behavior for agent runs.
+Methods a client calls on behalf of a person: commands, tools, skills, models, exec approvals, and reply delivery.
 
 ## Operator helper methods
 
-- `commands.list` (`operator.read`) fetches the runtime command inventory for
-  an agent.
-  - `agentId` is optional; omit it to read the default agent workspace.
-  - `scope` controls which surface the primary `name` targets: `text` returns
-    the primary text command token without the leading `/`; `native` and the
-    default `both` path return provider-aware native names when available.
-  - `textAliases` carries exact slash aliases such as `/model` and `/m`.
-  - `nativeName` carries the provider-aware native command name when one
-    exists.
-  - `provider` is optional and only affects native naming plus native plugin
-    command availability.
-  - `includeArgs=false` omits serialized argument metadata from the response.
-- `tools.catalog` (`operator.read`) fetches the runtime tool catalog for an
-  agent. The response includes grouped tools and provenance metadata:
-  - `source`: `core` or `plugin`
-  - `pluginId`: plugin owner when `source="plugin"`
-  - `optional`: whether a plugin tool is optional
-- `tools.effective` (`operator.read`) fetches a prospective tool preview for a
-  session.
-  - `sessionKey` is required.
-  - The gateway derives trusted runtime context from the session server-side
-    instead of accepting caller-supplied auth or delivery context.
-  - The response is a session-scoped server-derived projection from saved
-    settings, including core, plugin, channel, and already-discovered MCP
-    server tools. It is not the exact tool inventory of an active run: run
-    authority, credentials, discovery, and final run policy can change which
-    tools are offered. Absence from this preview does not establish that a tool
-    is disabled, and inclusion does not guarantee execution access.
-  - The projection can use cached inventory while refreshing it. Unsaved UI
-    edits are not inputs, and saved or runtime changes may not appear immediately.
-  - A saved `toolOverrides.webSearch=false` excludes core `web_search`. Changing
-    this override selects the matching preview instead of reusing the other
-    state's cached inventory.
-  - `tools.effective` is read-only for MCP: it may project a warm session MCP
-    catalog through the final tool policy, but does not create MCP runtimes,
-    connect transports, or issue `tools/list`. If no matching warm catalog
-    exists, the response may include a notice such as `mcp-not-yet-connected`,
-    `mcp-not-yet-listed`, or `mcp-stale-catalog`.
-  - Effective tool entries use `source="core"`, `source="plugin"`,
-    `source="channel"`, or `source="mcp"`.
-- `tools.invoke` (`operator.write`) invokes one available tool through the
-  same gateway policy path as `/tools/invoke`.
-  - `name` is required. `args`, `sessionKey`, `agentId`, `confirm`, and
-    `idempotencyKey` are optional.
-  - If both `sessionKey` and `agentId` are present, the resolved session agent
-    must match `agentId`.
-  - Owner-only core wrappers such as `cron`, `gateway`, and `nodes` require
-    owner/admin identity (`operator.admin`) even though `tools.invoke` itself
-    is `operator.write`.
-  - The response is an SDK-facing envelope with `ok`, `toolName`, optional
-    `output`, and typed `error` fields. Approval or policy refusals return
-    `ok:false` in the payload rather than bypassing the gateway tool policy
-    pipeline.
-- `skills.status` (`operator.read`) fetches the visible skill inventory for an
-  agent.
-  - `agentId` is optional; omit it to read the default agent workspace.
-  - The response includes eligibility, missing requirements, config checks,
-    and sanitized install options without exposing raw secret values.
-- `skills.files.get({ agentId?, path })` (`operator.read`) reads the current
-  `SKILL.md` of an installed skill. `path` is absolute, home-relative, or relative
-  to the selected agent's workspace; it must match a discovered skill. The
-  response contains `path`, `name`, and full UTF-8 `content`. Reads stay inside
-  that skill's directory and use the configured skill-file byte limit. Unknown
-  agents, unavailable files, paths outside the installed inventory, and oversized
-  files return `INVALID_REQUEST`. The method does not read arbitrary host files.
-- `skills.search` and `skills.detail` (`operator.read`) return ClawHub
-  discovery metadata. `skills.detail({ slug, version? })` accepts the publisher-qualified
-  `installRef` from search and reads that release's card and scan summary. See
-  [Skill registry details](/gateway/protocol/operator-methods#skill-registry-details).
-- `skills.upload.begin`, `skills.upload.chunk`, and `skills.upload.commit`
-  (`operator.admin`) stage a private skill archive before installing it. This
-  is a separate admin upload path for trusted clients, not the normal ClawHub
-  skill install flow, and is disabled by default unless
-  `skills.install.allowUploadedArchives` is enabled.
-  - `skills.upload.begin({ kind: "skill-archive", slug, sizeBytes, sha256?, force?, idempotencyKey? })`
-    creates an upload bound to that slug and force value.
-  - `skills.upload.chunk({ uploadId, offset, dataBase64 })` appends bytes at
-    the exact decoded offset.
-  - `skills.upload.commit({ uploadId, sha256? })` verifies the final size and
-    SHA-256. Commit only finalizes the upload; it does not install the skill.
-  - Uploaded skill archives are zip archives containing a `SKILL.md` root. The
-    archive's internal directory name never selects the install target.
-- `skills.install` (`operator.admin`) has three modes:
-  - ClawHub mode: `{ source: "clawhub", slug, version?, force? }` installs a
-    skill folder into the default agent workspace `skills/` directory.
-  - Upload mode: `{ source: "upload", uploadId, slug, force?, sha256?, timeoutMs? }`
-    installs a committed upload into the default agent workspace
-    `skills/<slug>` directory. The slug and force value must match the
-    original `skills.upload.begin` request. Rejected unless
-    `skills.install.allowUploadedArchives` is enabled; the setting does not
-    affect ClawHub installs.
-  - Gateway installer mode: `{ name, installId, timeoutMs? }` runs a declared
-    `metadata.openclaw.install` action on the gateway host. Older clients may
-    still send `dangerouslyForceUnsafeInstall`; this field is deprecated,
-    accepted only for protocol compatibility, and ignored. Use
-    `security.installPolicy` for operator-owned install decisions.
-- `skills.update` (`operator.admin`) has two modes:
-  - ClawHub mode updates one tracked slug or all tracked ClawHub installs in
-    the default agent workspace. Updates that would replace a skill directory
-    whose installed files no longer match the recorded install digests are
-    refused; the per-skill failure in `details.results` carries
-    `code: "force_required"`. Retry with the optional `force: true` parameter
-    to replace such a skill anyway.
-  - Config mode patches `skills.entries.<skillKey>` values such as `enabled`,
-    `apiKey`, and `env`.
+| Method                                                                           | Scope            | Purpose                                                                                                                                                                              |
+| -------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`commands.list`](#commands)                                                     | `operator.read`  | List an agent's commands.                                                                                                                                                            |
+| [`tools.catalog`](#tools)                                                        | `operator.read`  | List every tool an agent can have.                                                                                                                                                   |
+| [`tools.effective`](#tools)                                                      | `operator.read`  | Preview the tools a session would get.                                                                                                                                               |
+| [`tools.invoke`](#tools)                                                         | `operator.write` | Run one tool.                                                                                                                                                                        |
+| [`skills.status`](#skills)                                                       | `operator.read`  | List an agent's skills and missing requirements.                                                                                                                                     |
+| [`skills.files.get`](#skills)                                                    | `operator.read`  | Read an installed skill's `SKILL.md`.                                                                                                                                                |
+| [`skills.categories`, `skills.search`, `skills.detail`](#skill-registry-details) | `operator.read`  | Browse ClawHub skills.                                                                                                                                                               |
+| [`skills.install`, `skills.update`](#install-and-update-skills)                  | `operator.admin` | Install, update, or configure skills.                                                                                                                                                |
+| [`skills.upload.begin`, `.chunk`, `.commit`](#install-and-update-skills)         | `operator.admin` | Stage a private skill archive.                                                                                                                                                       |
+| `models.authStatus`                                                              | `operator.read`  | Show provider sign-ins and usage. `refresh: true` re-reads sign-ins and refetches usage; `refreshUsage: true` waits for due usage.                                                   |
+| `models.authLogout`                                                              | `operator.admin` | Remove sign-ins for the required `provider`, narrowed by `profileIds`. `revoke: true` needs one listed OAuth profile and provider support; if revocation fails, the profile is kept. |
+
+### Commands
+
+`commands.list` parameters:
+
+| Parameter     | Effect                                                                                                                                                                                          |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agentId`     | Omit for the default agent.                                                                                                                                                                     |
+| `sessionKey`  | Uses the skills pinned to that session. Without it, the list previews the caller's enabled personal and shared Library defaults.                                                                |
+| `projectId`   | Without `sessionKey` only. Previews a registered project's `skills/` and `.agents/skills/` if the client can create a session there for this agent. Otherwise the agent's own list is returned. |
+| `scope`       | Which surface `name` targets. `text` returns the text command without the leading `/`. `native` and the default `both` return native names when available.                                      |
+| `provider`    | Affects native names and native plugin commands only.                                                                                                                                           |
+| `includeArgs` | `false` omits argument metadata.                                                                                                                                                                |
+
+Each command can include `textAliases` (exact slash aliases such as `/model` and `/m`) and
+`nativeName`.
+
+### Tools
+
+`tools.catalog` returns tools in groups. Each has a `source` (`core` or `plugin`). Plugin
+tools also have `pluginId` and `optional`. A plugin tool can appear in a built-in group such
+as Memory; use `pluginId` to see which plugin provides it.
+
+`tools.effective` requires `sessionKey` and previews the tools for that session from saved
+settings. `source` is `core`, `plugin`, `channel`, or `mcp`.
+
+- It is a preview, not proof of access. A run can offer different tools. See [Codex pre-turn verification](/plugins/codex-harness/commands#verify-tool-access-before-a-codex-turn).
+- Recent changes may not appear immediately.
+- It does not connect to MCP servers. If their tools are not loaded yet, the response includes a notice: `mcp-not-yet-connected`, `mcp-not-yet-listed`, or `mcp-stale-catalog`.
+- GitHub tools can appear before credentials are checked. Seeing them does not grant publish or merge rights.
+
+`tools.invoke` follows the same policy as [`/tools/invoke`](/gateway/tools-invoke-http-api).
+`name` is required. `args`, `sessionKey`, `agentId`, `confirm`, and `idempotencyKey` are
+optional.
+
+- If you send both `sessionKey` and `agentId`, they must refer to the same agent.
+- Owner-only tools such as `cron`, `gateway`, and `nodes` also require `operator.admin`.
+- Call configured MCP tools as `<server>__<tool>`. See [Configured MCP tools](/gateway/tools-invoke-http-api#configured-mcp-tools).
+- The response contains `ok`, `toolName`, and optional `output` or `error`. A policy or approval refusal returns `ok: false`.
+
+### Skills
+
+`skills.status` returns eligibility, missing requirements, config checks, and install
+options, without secret values. An agent-prefixed `sessionKey` selects that agent's
+workspace; an `agentId` sent with it must match. Omit both to use
+`agents.defaults.systemAgent.agentId`, or the only configured agent.
+
+`skills.files.get({ agentId?, path })` returns `path`, `name`, and the full `content` of an
+installed skill's `SKILL.md`. `path` is absolute, home-relative, or relative to the agent's
+workspace, and must match an installed skill. Unknown agents, missing files, files outside
+installed skills, and oversized files return `INVALID_REQUEST`.
+
+### Install and update skills
+
+`skills.install` has three modes:
+
+| Mode              | Parameters                                                          | Effect                                                                                              |
+| ----------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| ClawHub           | `{ source: "clawhub", slug, version?, force? }`                     | Installs a skill into the default agent workspace's `skills/` directory.                            |
+| Upload            | `{ source: "upload", uploadId, slug, force?, sha256?, timeoutMs? }` | Installs a committed upload into `skills/<slug>`. `slug` and `force` must match the upload request. |
+| Gateway installer | `{ name, installId, timeoutMs? }`                                   | Runs an install action that the skill declares, on the Gateway host.                                |
+
+`dangerouslyForceUnsafeInstall` is deprecated and ignored. Use `security.installPolicy` to
+control installs.
+
+Uploads are disabled by default. Set `skills.install.allowUploadedArchives` to allow them.
+The archive is a zip file with `SKILL.md` at its root:
+
+1. `skills.upload.begin({ kind: "skill-archive", slug, sizeBytes, sha256?, force?, idempotencyKey? })` creates the upload.
+2. `skills.upload.chunk({ uploadId, offset, dataBase64 })` appends bytes at the exact decoded offset.
+3. `skills.upload.commit({ uploadId, sha256? })` checks the size and SHA-256. It does not install the skill.
+
+`skills.update` has two modes:
+
+- **ClawHub** updates one slug or all ClawHub skills in the default agent workspace. A skill whose files you changed is not replaced: its entry in `details.results` has `code: "force_required"`. Retry with `force: true` to overwrite your changes.
+- **Config** patches `skills.entries.<skillKey>` values such as `enabled`, `apiKey`, and `env`.
 
 ### `models.list` views
 
-`models.list` accepts an optional `view` parameter
-(`src/agents/model-catalog-visibility.ts`):
+`models.list` (`operator.read`) accepts an optional `view`:
 
-- Omitted or `"default"`: if `agents.defaults.modelPolicy.allow` is configured, the
-  response is the allowed catalog, including dynamically discovered models
-  for `provider/*` entries. Otherwise the response is the full gateway
-  catalog.
-- `"configured"`: a compact catalog that also retains configured defaults and
-  fallbacks for current-model controls. These metadata rows are not necessarily
-  permitted manual choices. Published rows matched by `provider/*` remain
-  included. Without an allowlist, configured and authenticated rows remain visible.
-- `"provider-config"`: source-authored `models.providers.*.models` inventory,
-  independent of picker allowlists. Rows include public model capabilities and
-  route-aware availability, but omit provider endpoints, auth material, and
-  runtime request configuration.
-- `"all"`: full gateway catalog, bypassing `agents.defaults.modelPolicy.allow`. Use for
-  diagnostics/discovery UIs, not normal model pickers.
+| `view`                 | Returns                                                                                                                                            |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| omitted or `"default"` | The models allowed by `agents.defaults.modelPolicy.allow`, including discovered models that match `provider/*`. Without an allowlist, every model. |
+| `"configured"`         | A compact list for pickers. It also contains configured defaults and fallbacks, which are not always allowed as manual choices.                    |
+| `"provider-config"`    | The models written in `models.providers.*.models`, regardless of allowlists. Omits endpoints, auth material, and request settings.                 |
+| `"all"`                | Every model, ignoring the allowlist. Use it for diagnostics, not for normal pickers.                                                               |
 
-Outside the `"provider-config"` view, rows that the
-[recommended models list](/concepts/recommended-models) names for their provider
-carry `recommended: true`. Each provider's recommended rows come before its other
-rows, in list order, after the session's selected model. Pickers may collapse the
-remaining rows behind an "All models" control.
+Other parameters:
 
-Clients that advertise `model-selection-policy` in connect `caps` receive
-`manualSelectionAllowed` on every `models.list` row. The same fact appears in
-their initial `models.snapshot`. Filter rows with `false` only when deriving
-manual choices; keep the complete catalog for current-model capabilities and
-readiness. Scoped configured reads also retain known metadata for the current
-session model, without changing its selection or granting permission.
+| Parameter              | Effect                                                                                                               |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `sessionKey`           | Uses the session's saved agent and account. A conflicting `agentId` is rejected.                                     |
+| `authProfileId`        | Previews one of the caller's own accounts for a new draft. Cannot be combined with `sessionKey`.                     |
+| `provider`             | Returns one provider. An unknown ID returns `INVALID_REQUEST`; run `openclaw models list --all` to see provider IDs. |
+| `refresh: true`        | Asks providers for their models before answering. Cannot be combined with `preparedOnly`.                            |
+| `preparedOnly: true`   | Returns what is already known without starting discovery.                                                            |
+| `includeDetails: true` | Adds input modalities and whether the endpoint is `local`.                                                           |
 
-The fact is independent of `available` and does not authorize a session write.
-The server checks the current policy again when a model is selected. Capless
-connections retain the previous row shape. Generic client libraries do not opt
-in: a proxy forwarding a capable connection must support its negotiated row
-shape, or use a capless context for an older closed-schema consumer.
+Row fields:
 
-Ordinary requests read the published catalog while the owner acquires native
-inventory in the background. If the owner is not
-published yet, the request reports that the model catalog is not ready. A result
-whose owner becomes stale during projection is rejected with `UNAVAILABLE`,
-`retryable: true`, and `retryAfterMs: 0`. The Control UI shares one retry across
-catalog consumers, retaining cancellation and any explicit request deadline.
+| Field                            | Meaning                                                                                                                                                                                                                       |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `recommended: true`              | The model is on the [recommended models list](/concepts/recommended-models). A provider's recommended rows come first. Not set in `"provider-config"`.                                                                        |
+| `available`                      | `false` means known to be unavailable. Omitted when readiness is unknown.                                                                                                                                                     |
+| `contextWindow`, `contextTokens` | The model's maximum and the budget in effect, when known.                                                                                                                                                                     |
+| `manualSelectionAllowed`         | Sent to clients that advertise the `model-selection-policy` capability, also in `models.snapshot`. Hide `false` rows from manual choices, but keep them to describe the current model. The Gateway checks again on selection. |
 
-- `preparedOnly: true` and the `"provider-config"` view do not request native
-  inventory acquisition.
-- `refresh: true` requests provider acquisition before reading the new published
-  generation. Concurrent refreshes share the owner build. A failed acquisition
-  retains compatible rows and reports its `providerOutcomes`; successful empty
-  acquisition remains empty.
-- `provider: "<id>"` filters the published result through the captured provider
-  aliases. Unknown provider IDs return `INVALID_REQUEST` with the rejected ID.
-  Omit the filter or run `openclaw models list --all` to list models and their
-  provider IDs.
-- Rows include `contextWindow` (the model's maximum) and the effective
-  `contextTokens` budget when those values are known, so pickers can show the
-  active budget without session metadata.
-- `includeDetails: true` also includes available input modalities and a `local`
-  endpoint classification. It does not expose endpoint URLs, headers,
-  credentials, costs or runtime request parameters.
+Handle these results:
 
-An unchanged catalog renewal emits `chat.metadata.changed` with
-`modelCatalogChanged: false` and `modelCatalogStatusChanged: true`. The Control UI
-refreshes only cached receipts that still contain `pendingProviders`; settled
-catalogs remain reusable. Inventory, availability, and account changes still
-invalidate affected catalogs.
+- `UNAVAILABLE` with `retryable: true`: the model list is not ready or just changed. Retry after `retryAfterMs`, or once startup finishes.
+- `refreshFailed: true`: discovery failed, but the returned rows are still usable. `refreshFailures` names the failing `acquisition` (`"provider"` or `"native"`) and `provider` when known.
+- `pendingProviders`: discovery is still running for these providers, so the list is not complete.
+- An empty list without `refreshFailed` or `pendingProviders` means the provider has no models.
+- `accountSelection` describes the account in use. Another person's private account is never identified.
 
-The Control UI shares the initial `models.snapshot` with matching configured
-catalog readers. If bootstrap does not deliver it within one second, readers
-fall back to `models.list`. A late bootstrap snapshot can still settle a pending
-read, but cannot overwrite a completed fallback result. This wait precedes
-the ordinary per-RPC timeout; explicit refreshes and sub-second timeout budgets
-bypass it. Cached catalogs, including pending discovery results,
-remain reusable until a catalog or session-model change invalidates their scope
-or a reported cooldown expires. A different session or account requires its own
-projection; returning to a cached scope does not fetch it again.
+Refetch when `chat.metadata.changed` arrives. `modelCatalogChanged: false` means the models
+themselves did not change. An `agentId` limits the change to that agent.
 
-For a conversation picker, pass `sessionKey` to read the session's saved
-agent and saved account selection. A conflicting `agentId` is rejected. The
-viewer's current account default does not replace a saved session's selection.
-For a new draft, `authProfileId` previews a retained account owned by the
-identified caller with `operator.read` access. It does not save an account
-default. `sessionKey` and `authProfileId` are mutually exclusive.
+Check `hello-ok.features.capabilities` before you use these on older Gateways:
 
-Saved-session metadata and draft previews stay current across unrelated session
-creations and writes. Before publishing, the Gateway rechecks the selected
-session's identity and saved metadata, runtime configuration, and current
-access authority. Recreating a row with identical session facts does not invalidate
-the read. `chat.metadata` also tolerates title, activity, and ordinary preference
-updates to the selected row when its metadata inputs and access facts remain
-unchanged. Account, model, runtime, lifecycle, and access changes still invalidate
-an in-flight metadata read.
+| Capability                     | Covers                                                      |
+| ------------------------------ | ----------------------------------------------------------- |
+| `published-model-catalog`      | `refresh`, `preparedOnly`, `provider`, and `includeDetails` |
+| `session-scoped-model-catalog` | `sessionKey`, `authProfileId`, and `accountSelection`       |
 
-Session and identified-account results include `accountSelection` display facts
-with the models. Collaborators do not receive another person's private account
-locator. The `provider-config` view remains shared authored inventory and omits
-account selection. `refreshFailed: true` reports a failed acquisition while
-compatible rows remain usable; recovery clears it. A successful empty catalog
-remains empty.
-
-The Gateway advertises `session-scoped-model-catalog` for this contract.
-`chat.metadata` remains available to legacy clients. Clients that read models
-directly can pass `includeModels: false` to skip the duplicate catalog, account
-selection, and runtime-selection projection. Commands and swarm availability
-remain available. Compact responses include an opaque `revision`; pass it as
-`ifRevision` on a later compact read to receive `unchanged: true` instead of
-another command list. The revision describes prepared command and swarm facts.
-The bundled Control UI reads these agent-scoped facts without a session or
-account selection and retains them across session activity. Session-scoped model
-results and full session rows can carry `sessionModelRevision`, an opaque token
-for the saved model, account, runtime, and lifecycle inputs. The UI keeps its
-catalog when that token matches; missing tokens and explicit `catalogChanged`
-notifications retain an authoritative read. Shared catalog, auth, config, and
-connection changes invalidate independently. Harness-owned, model-locked sessions
-omit this token because their native owner can replace a private model binding
-independently of the saved row. Native clients that also support older Gateways retain the default
-request shape. Opening a conversation picker
-performs a passive read, without a model-cache timer or implicit provider refresh.
-Metadata refresh publishes model-owner facts without preparing every agent's
-commands and model projections. Requests prepare their agent's metadata on demand;
-a slow agent does not delay other agents. Retained commands and projections are
-bounded and do not retain completed requests' session documents. Account selection
-is projected for the current session even when its model catalog is shared.
-Provider renewal with unchanged inventory and auth metadata preserves cached metadata
-without broadcasting `chat.metadata.changed`. Discovery progress alone does not
-invalidate metadata; catalog changes and `refreshFailed` transitions still do.
-Discovery progress retires shared RPC response bytes without rebuilding metadata
-or sending another client broadcast.
-Shared model or account replacement still gates these reads, and history
-uses only already-prepared catalogs without starting or waiting for preparation.
-The Models settings page uses `preparedOnly: true` for its initial load, then
-requests `refresh: true` the first time a primary, utility, or fallback model
-picker opens for the current core-data snapshot. Pending opens share that page's request; completed reopens read the
-current published catalog without acquiring providers again. Explicit **Retry**
-requests a new acquisition. Replacing core settings data, the page, agent, or
-Gateway resets this request state. Core data reloads after configuration changes,
-so the next picker open can discover models from newly configured providers.
-Usable choices remain available when refresh fails.
-This replaces the former five-minute automatic refresh policy; elapsed time alone
-does not make a reopened Settings picker refresh. The Gateway shares concurrent
-provider acquisition.
-
-`preparedOnly: true` and `refresh: true` remain mutually exclusive.
-
-The WebSocket dispatcher shares identical `cron.list`, `cron.status`, `sessions.list`,
-`models.list`, and `chat.metadata` responses between eligible human connections.
-Each request still checks its own current authority. Sharing keys separate user
-and profile identity, scopes, client capabilities, and request parameters,
-including agent, session, and account selection. Explicit model refreshes,
-synthetic callers, and cron reads with restricted session visibility do not share.
-Session, cron, and model metadata broadcasts retire the relevant responses before
-clients can refetch. Config, access, and session-row revisions also fence reuse.
-These methods currently use a one-second absolute ceiling; this bounds
-personal model metadata changes that do not publish a broadcast. This adds no
-client polling or provider refresh. Session catalogs and workboard reads do not use this response-sharing owner.
-
-The running cron owner retains immutable job read views and aggregate status until
-a committed revision, loaded store replacement, or scheduler mutation changes them.
-Each list request still applies its current visibility filters. Delivery previews
-keep their session and configuration dependencies; a cron revision alone does not
-make them reusable. Passive cron readers retain their store refresh behavior.
-
-The Gateway advertises these published-read and details controls as
-`published-model-catalog`. Clients that require this contract must check the
-capability before sending the new fields; an older Gateway requires an update
-or restart, not a silent local fallback. The model CLI uses this contract for
-`models list` and `models list --refresh`.
+`chat.metadata` returns the same models together with commands. Send
+`includeModels: false` to skip the models. That response includes a `revision`; send it as
+`ifRevision` next time to receive `unchanged: true` instead of the full command list. A
+session's `sessionModelRevision` changes when its model, account, or runtime changes.
 
 ## Skill registry details
 
-Use the exact `installRef` from `skills.search` when requesting details. For example:
+`skills.categories({})` returns `{ categories: [{ slug, label, description?, icon? }] }`
+from the configured ClawHub registry. A registry without categories returns an empty list.
+Check that the Gateway advertises `skills.categories` before you offer category filters.
+
+`skills.search({ query?, category?, cursor?, limit? })` returns `{ results, nextCursor? }`.
+`limit` is 1–100.
+
+| Request                          | Results                         |
+| -------------------------------- | ------------------------------- |
+| No query or category             | Trending skills                 |
+| Category only                    | ClawHub skills in that category |
+| Text, optionally with a category | Search matches, not paginated   |
+
+Send `nextCursor` back as `cursor` with the same filter for the next page. Rows can include
+`categories`, an array of category slugs.
+
+`skills.detail({ slug, version? })` takes the exact `installRef` from `skills.search`:
 
 ```json
 { "slug": "@example-publisher/example-skill", "version": "1.2.0" }
 ```
 
-Omitting `version` selects the latest published release. The response retains
-`skill`, `latestVersion`, `metadata`, and `owner`, and adds `registry`, `source`,
-`installRef`, and `selectedRelease`. `latestVersion` and `metadata` always describe
-the listing's latest release; `selectedRelease`, `card`, and `security` describe
-the requested release. Publisher and release mismatches never substitute another
-skill or version.
+Without `version`, you get the latest release.
 
-`card` contains full card text when its `status` is `available`. Otherwise it has
-`status: "unavailable"` and a `reason`. `security` reports `scanStatus`,
-`hasWarnings`, `hasScanResult`, and any scan time, summary, or VirusTotal URL.
-Missing scans are explicitly unavailable. Optional release or card failures leave
-basic listing metadata readable and appear in the affected section or `warnings`.
+| Response field                                | Contents                                                                                                                                          |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `skill`, `owner`, `latestVersion`, `metadata` | The listing and its latest release                                                                                                                |
+| `registry`, `source`, `installRef`            | Where the skill comes from                                                                                                                        |
+| `selectedRelease`                             | The release you asked for                                                                                                                         |
+| `card`                                        | Full card text when `status` is `available`; otherwise `status: "unavailable"` and a `reason`                                                     |
+| `security`                                    | `scanStatus`, `hasWarnings`, `hasScanResult`, and any scan time, summary, or VirusTotal URL                                                       |
+| `requirements`                                | Setup keys and operating systems the latest release declares. Binary requirements are not included. Use `skills.status` to check your own system. |
+| `downloadability`                             | `unavailable` for missing or removed releases, otherwise `unknown`, with a reason                                                                 |
+| `warnings`                                    | Sections that could not be loaded                                                                                                                 |
 
-`requirements` reports the latest release's registry setup keys, operating
-systems, and systems when available. Its `scope: "registry-setup"` and `note`
-explain that setup keys combine environment and configuration requirements and do
-not include binary requirements. Structured requirements for older releases are
-unavailable because ClawHub only publishes these facts for latest. These are
-registry declarations, not checks of a local agent's eligibility; use
-`skills.status` for local requirements and configuration checks.
-
-`downloadability` is independent of card availability, listing visibility, and
-scan results. Missing or removed releases are `unavailable`; other skill releases
-are `unknown` because ClawHub does not publish an exact-release artifact
-availability assertion. Both states include a reason. Installation still performs
-its own resolution, integrity, and policy checks.
-
-External `skills-sh:` references remain install-only. `skills.detail` rejects
-them rather than returning a native registry skill with the same slug.
+`skills.detail` rejects external `skills-sh:` references. You can only install them.
 
 ## Exec approvals
 
-- When an exec request needs approval, the gateway broadcasts
-  `exec.approval.requested`.
-- Operator clients resolve by calling `exec.approval.resolve` (requires
-  `operator.approvals`).
-- For `host=node`, `exec.approval.request` must include `systemRunPlan`
-  (prepared `argv`/`cwd`/`rawCommand`/session metadata). Requests missing
-  `systemRunPlan` are rejected.
-- After approval, forwarded `node.invoke system.run` calls reuse that
-  stored `systemRunPlan` as the authoritative command/cwd/session context.
-- If a caller mutates `command`, `rawCommand`, `cwd`, `agentId`, or
-  `sessionKey` between prepare and the final approved `system.run` forward,
-  the gateway rejects the run instead of trusting the mutated payload.
+- The Gateway broadcasts `exec.approval.requested` when a command needs approval. Clients with `operator.approvals` answer with `exec.approval.resolve`.
+- For `host=node`, `exec.approval.request` must include `systemRunPlan` (`argv`, `cwd`, `rawCommand`, and session metadata). Requests without it are rejected.
+- The approved plan is what runs. If `command`, `rawCommand`, `cwd`, `agentId`, or `sessionKey` changes after the plan was prepared, the Gateway rejects the run.
 
 ## Agent delivery fallback
 
-- `agent` requests can include `deliver=true` to request outbound delivery.
-- `bestEffortDeliver=false` (the default) keeps strict behavior: unresolved or
-  internal-only delivery targets return `INVALID_REQUEST`.
-- `bestEffortDeliver=true` allows fallback to session-only execution when no
-  external deliverable route can be resolved (for example internal/webchat
-  sessions or ambiguous multi-channel configs).
-- Final `agent` results may include `result.deliveryStatus` when delivery was
-  requested, using the same `sent`, `suppressed`, `partial_failed`, and
-  `failed` statuses documented for
-  [`openclaw agent --json --deliver`](/cli/agent#json-delivery-status).
+Set `deliver=true` on an `agent` request to send the reply to a channel.
+`bestEffortDeliver` decides what happens when no external destination can be resolved, for
+example in webchat sessions or when several channels match:
+
+| `bestEffortDeliver` | Result                                             |
+| ------------------- | -------------------------------------------------- |
+| `false` (default)   | The request fails with `INVALID_REQUEST`.          |
+| `true`              | The agent runs and the reply stays in the session. |
+
+The final result can include `result.deliveryStatus`: `sent`, `suppressed`,
+`partial_failed`, or `failed`. See
+[`openclaw agent --json --deliver`](/cli/agent#json-delivery-status).

@@ -1,4 +1,3 @@
-// Synthetic owner-boundary proof; run only on an approved benchmark host.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -7,7 +6,12 @@ import { constants, monitorEventLoopDelay, PerformanceObserver } from "node:perf
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { GATEWAY_GC_TRACE_MARKER, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
+import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
+import {
+  summarizeDurationTails as distribution,
+  summarizeFlatEventLoopDelay,
+} from "../lib/perf-duration-distribution.ts";
+import { createGcSummarizer, recordGcCollections } from "../lib/perf-gc-collections.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -68,14 +72,9 @@ async function run(index: number) {
 }
 await run(-1);
 const profilePath = path.join(directory, "main-isolate");
-const marker = (phase: string) =>
-  fs.writeSync(
-    1,
-    `${GATEWAY_GC_TRACE_MARKER}${JSON.stringify({ phase, pid: process.pid, profilePath })}\n`,
-  );
-marker("identify-start");
+writeGatewayGcTraceMarker("identify-start", profilePath);
 global.gc();
-marker("identify-stop");
+writeGatewayGcTraceMarker("identify-stop", profilePath);
 const originalSync = fs.fsyncSync;
 const sleeper = new Int32Array(new SharedArrayBuffer(4));
 let syncCalls = 0;
@@ -95,29 +94,11 @@ const loop = monitorEventLoopDelay({ resolution: 10 });
 const collections: Array<{ kind: number; ms: number }> = [];
 let begin = Infinity;
 let end = Infinity;
-const record: PerformanceObserverCallback = (entries) => {
-  for (const entry of entries.getEntries()) {
-    if (entry.startTime < begin || entry.startTime >= end) {
-      continue;
-    }
-    const detail = entry.toJSON().detail as { kind: number };
-    collections.push({ kind: detail.kind, ms: entry.duration });
-  }
-};
-type PerformanceObserverCallback = ConstructorParameters<typeof PerformanceObserver>[0];
-const observer = new PerformanceObserver(record);
+const observer = new PerformanceObserver((entries) =>
+  recordGcCollections(entries.getEntries(), collections, begin, end),
+);
 observer.observe({ entryTypes: ["gc"] });
 loop.enable();
-function distribution(samples: number[]) {
-  const sorted = samples.toSorted((a, b) => a - b);
-  return {
-    samples: sorted.length,
-    totalMs: sorted.reduce((sum, ms) => sum + ms, 0),
-    maxMs: sorted.at(-1) ?? 0,
-    p95Ms: sorted[Math.ceil(sorted.length * 0.95) - 1] ?? null,
-    p99Ms: sorted[Math.ceil(sorted.length * 0.99) - 1] ?? null,
-  };
-}
 try {
   console.log("FSYNC_READY", JSON.stringify({ startAt, pid: process.pid }));
   if (startAt) {
@@ -127,7 +108,7 @@ try {
   loop.reset();
   const latencies: number[] = [];
   const cpuStart = process.cpuUsage();
-  marker("heap-start");
+  writeGatewayGcTraceMarker("heap-start", profilePath);
   begin = performance.now();
   for (let index = 0; index < operations; index++) {
     const started = performance.now();
@@ -136,17 +117,12 @@ try {
     await delay(Math.max(0, begin + (index + 1) * intervalMs - performance.now()));
   }
   end = performance.now();
-  marker("heap-stop");
+  writeGatewayGcTraceMarker("heap-stop", profilePath);
   const cpu = process.cpuUsage(cpuStart);
   loop.disable();
   await nextTurn();
   observer.disconnect();
-  const gc = (kind?: number) =>
-    distribution(
-      collections
-        .filter((entry) => kind === undefined || entry.kind === kind)
-        .map((entry) => entry.ms),
-    );
+  const gc = createGcSummarizer(collections, distribution);
   const result = {
     scope:
       "Real container scratch and playback cache owners; injected synchronous fsync delay, not Gateway throughput",
@@ -168,12 +144,7 @@ try {
     promotion: values["gc-log"]
       ? readGatewayGcTrace(path.resolve(values["gc-log"]), profilePath)
       : null,
-    eventLoop: {
-      samples: loop.count,
-      p95Ms: loop.percentile(95) / 1e6,
-      p99Ms: loop.percentile(99) / 1e6,
-      maxMs: loop.max / 1e6,
-    },
+    eventLoop: summarizeFlatEventLoopDelay(loop),
   };
   fs.writeFileSync(path.join(directory, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
   console.log(JSON.stringify(result, null, 2));

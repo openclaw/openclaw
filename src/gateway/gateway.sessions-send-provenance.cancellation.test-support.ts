@@ -6,7 +6,6 @@ import {
   configureProofCollaboration,
   createScenario,
   expectProofIdle,
-  FOLLOWUP_REPLY,
   humanReplies,
   proofDeliveries,
   runHuman,
@@ -24,9 +23,9 @@ export async function verifyCollaborativeCancellation(signal: AbortSignal) {
   const { enqueueMessageInjection } =
     await import("../auto-reply/reply/message-injection-authority.js");
   const contracts = await import("../sessions/session-controller.contracts.js");
-  const previousSetting = getRuntimeConfig().messages?.queue?.allowCollaborativeSteering;
+  const previousQueue = getRuntimeConfig().messages?.queue;
   try {
-    await configureProofCollaboration(true, true);
+    await configureProofCollaboration({ allowCollaborativeSteering: true }, true);
     for (const phase of ["preparation", "injection", "queued"] as const) {
       for (const cancel of ["source", "incumbent"] as const) {
         const id = `collaborative_cancel_${phase}_${cancel}`;
@@ -106,7 +105,6 @@ export async function verifyCollaborativeCancellation(signal: AbortSignal) {
                     queuedTarget[contracts.replyMessageInjectionTargetOwner].backendIdentity,
                   );
                   const pending = begin(...args);
-                  // Bob is behind the real FIFO blocker, before his first preparation.
                   entered.resolve();
                   return pending;
                 }
@@ -130,7 +128,6 @@ export async function verifyCollaborativeCancellation(signal: AbortSignal) {
                 expect(fingerprint).toBe(operation.toolAuthorityFingerprint);
                 held = true;
                 entered.resolve();
-                // Pause the real result, never substitute policy or queue acceptance.
                 await resume.promise;
               }
               return fingerprint;
@@ -155,7 +152,6 @@ export async function verifyCollaborativeCancellation(signal: AbortSignal) {
             expect(operation.abortByUser()).toBe(true);
           }
           resume.resolve();
-          // The first sink effect is already sent; its HTTP producer must settle.
           scenario.releaseIncumbent.resolve();
           const [aliceResult, bobResult] = await Promise.all([aliceOutcome, bobOutcome]);
           await queuedPreparation;
@@ -168,6 +164,7 @@ export async function verifyCollaborativeCancellation(signal: AbortSignal) {
           expect(
             proofDeliveries(`${scenario.recipient}-incumbent`).map((entry) => entry.text),
           ).toEqual(incumbentTexts);
+          expect(replies.filter((reply) => reply.sender === "bob")).toEqual([]);
           if (cancel === "source") {
             expect(aliceResult.error).toBeUndefined();
             if (bobResult.error !== undefined) {
@@ -175,19 +172,14 @@ export async function verifyCollaborativeCancellation(signal: AbortSignal) {
             }
             expect(bobResult.result?.deferredToActiveRun).toBeUndefined();
             expect([scenario.sourceRequests, scenario.targetRequests]).toEqual([[], []]);
-            expect(replies.filter((reply) => reply.sender === "bob")).toEqual([]);
           } else {
             expect(bobResult.error, id).toBeUndefined();
             expect(bobResult.result?.deferredToActiveRun).toBe("followup");
-            expect(replies).toContainEqual({
-              sender: "bob",
-              text: FOLLOWUP_REPLY,
-            });
             expect(scenario.accepted).toMatchObject({ status: "accepted" });
             expect(scenario.sourceRequests.length).toBeGreaterThan(0);
             expect(scenario.targetRequests.length).toBeGreaterThan(0);
-            expect(scenario.targetRequests[1]?.output).toMatch(
-              /^(Tool message not found|message is not available in this turn\.)/,
+            expect(scenario.targetRequests[1]?.output).toContain(
+              "message cannot send on this turn",
             );
           }
         } finally {
@@ -197,6 +189,6 @@ export async function verifyCollaborativeCancellation(signal: AbortSignal) {
       }
     }
   } finally {
-    await configureProofCollaboration(previousSetting);
+    await configureProofCollaboration(previousQueue);
   }
 }

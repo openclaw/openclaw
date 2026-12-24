@@ -14,8 +14,8 @@ const subagentRegistryMocks = vi.hoisted(() => ({
 
 export { subagentRegistryMocks };
 
-vi.mock("../server-recovery-runtime-context.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../server-recovery-runtime-context.js")>()),
+vi.mock("../server-lifecycle-runtime-context.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server-lifecycle-runtime-context.js")>()),
   bindGatewayLifecycleRequest: () => subagentRegistryMocks.registryCallGateway,
 }));
 
@@ -64,7 +64,6 @@ vi.mock(
       maybeWakeRequesterAfterAllChildrenSettled: (
         ...args: Parameters<typeof actual.maybeWakeRequesterAfterAllChildrenSettled>
       ) => {
-        // Cleanup publication precedes this detached wake's worker reads and final release.
         const observeRelease = captureGatewayRootWorkReleaseObserver();
         if (observeRelease) {
           const released = new Promise<void>((resolve) => {
@@ -81,7 +80,6 @@ vi.mock(
   },
 );
 
-// Handler fixtures own no browser sessions or standalone plugin runtime.
 vi.mock("../../browser-lifecycle-cleanup.js", () => ({
   cleanupBrowserSessionsForLifecycleEnd: async () => {},
 }));

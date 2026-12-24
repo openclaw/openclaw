@@ -129,6 +129,19 @@ describe("headless Code Mode", () => {
     }
   });
 
+  it("uses Code Mode search defaults without an embedded chat profile", async () => {
+    const tools = Array.from({ length: 9 }, (_, index) =>
+      fakeTool(`fixture_${index}`, async () => jsonResult({})),
+    );
+    const result = await complete(
+      tools,
+      `return [(await catalog.search("fixture")).length,
+               (await catalog.search("fixture", { limit: 9 })).length];`,
+    );
+    expect(result.value).toEqual([8, 9]);
+    expectToolCalls(0, ...tools);
+  });
+
   it("completes multi-round tool calls without publishing active runs", async () => {
     const first = fakeTool("headless_first", async () => {
       expect(testing.activeRuns.size).toBe(0);
@@ -315,36 +328,61 @@ describe("headless Code Mode", () => {
     expect(result.error).toContain("module access is disabled");
   });
 
-  it("injects deeply frozen trigger state and emits replacement state through json", async () => {
-    const result = await complete(
-      [],
-      `
+  it.each(["node", "quickjs"] as const)(
+    "%s injects detached, normalized, deeply frozen trigger state",
+    async (executor) => {
+      const state = {
+        "": 7,
+        count: 4,
+        nested: { stable: true, list: [null, { keep: 3 }] },
+        nonfinite: Number.NaN,
+      };
+      const ctx = createHeadlessCodeModeHarness([], { codeMode: { executor } });
+      for (let iteration = 0; iteration < 2; iteration++) {
+        const result = expectCompleted(
+          await runCodeModeScriptHeadless({
+            ctx,
+            code: `
           json({
             fire: true,
             frozen: Object.isFrozen(trigger) &&
               Object.isFrozen(trigger.state) &&
-              Object.isFrozen(trigger.state.nested),
+              Object.isFrozen(trigger.state.nested) &&
+              Object.isFrozen(trigger.state.nested.list) &&
+              Object.isFrozen(trigger.state.nested.list[1]),
             emptyKey: trigger.state[""],
+            values: [trigger.state.nonfinite, trigger.state.nested.list[0], trigger.state.nested.list[1].keep],
             state: { count: trigger.state.count + 1 },
           });
+          try { trigger.state.nested.list[1].keep = 99; } catch {}
           return "done";
         `,
-      {
-        extraNamespaces: [
-          triggerNamespace([
-            ["state", { kind: "value", value: { "": 7, count: 4, nested: { stable: true } } }],
-          ]),
-        ],
-      },
-    );
+            extraNamespaces: [triggerNamespace([["state", { kind: "value", value: state }]])],
+          }),
+        );
 
-    expect(result.output).toEqual([
-      {
-        type: "json",
-        value: { fire: true, frozen: true, emptyKey: 7, state: { count: 5 } },
-      },
-    ]);
-  });
+        expect(result.output).toEqual([
+          {
+            type: "json",
+            value: {
+              fire: true,
+              frozen: true,
+              emptyKey: 7,
+              values: [null, null, 3],
+              state: { count: 5 },
+            },
+          },
+        ]);
+        expect(state).toEqual({
+          "": 7,
+          count: 4,
+          nested: { stable: true, list: [null, { keep: 3 }] },
+          nonfinite: Number.NaN,
+        });
+        expect(Object.isFrozen(state.nested.list[1])).toBe(false);
+      }
+    },
+  );
 
   it("keeps an injected namespace while calling a colliding tool by its advertised global", async () => {
     const tool = fakeTool("trigger", async () => jsonResult({ owner: "tool" }));
@@ -426,7 +464,6 @@ describe("headless Code Mode", () => {
   it.each([false, true])("enforces the wall deadline with abortable tool=%s", async (abortable) => {
     const fixture = deadlineFixture(abortable ? 30_000 : null, 15_000, abortable);
 
-    // Advance the shared deadline only after the real worker reaches the tool leg.
     await fixture.started.promise;
     await vi.advanceTimersByTimeAsync(15_000);
     const result = expectFailed(await fixture.result);
@@ -476,9 +513,13 @@ describe("headless Code Mode", () => {
         additionalProperties: false,
       },
     };
-    const result = await fail([strict], "return await headless_strict({ value: 42 });", {
-      wallClockMs: 120_000,
-    });
+    const result = await fail(
+      [strict],
+      "return await headless_strict({ value: { invalid: true } });",
+      {
+        wallClockMs: 120_000,
+      },
+    );
     expect(result.error).toContain("value");
     expect(result.toolCallCount).toBe(1);
     expect(strict.execute).not.toHaveBeenCalled();

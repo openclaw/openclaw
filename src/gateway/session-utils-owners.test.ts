@@ -57,6 +57,9 @@ const ownerFacet = (id: string, label: string, type: "human" | "agent" = "human"
   id,
   identity: { type: type === "human" ? "profile" : "agent", id },
   label,
+  ...(type === "human"
+    ? { avatarUrl: "/api/users/" + encodeURIComponent(id) + "/avatar?v=42" }
+    : {}),
 });
 const adaOwner = {
   ...ownerFacet("profile-ada", "Ada"),
@@ -103,9 +106,10 @@ afterEach(() => {
   getUserProfileDisplay.mockClear();
 });
 
-it.each([true, false])(
-  "filters subagent sessions before pagination and people facets when excludeSubagents is %s",
-  async (excludeSubagents) => {
+it.each([false, true, "keys"] as const)(
+  "filters subagent sessions before pagination and people facets with filter %s",
+  async (filter) => {
+    const excludeSubagents = filter === true;
     const store: Record<string, SessionEntry> = {
       "agent:main:dashboard:grouped": session("grouped-conversation", 7, {
         spawnedBy: "agent:main:discussion",
@@ -137,9 +141,27 @@ it.each([true, false])(
       cfg: { agents: { entries: { main: {} } } },
       storePath: "/tmp/openclaw-session-activity-subagents",
       store,
-      opts: { excludeSubagents, includePeople: true, limit: 2 },
+      opts: {
+        ...(filter === "keys" ? { excludeSubagentKeys: true } : { excludeSubagents }),
+        includePeople: true,
+        limit: 2,
+      },
     });
 
+    if (filter === "keys") {
+      expect(keys(result)).toEqual(["agent:main:dashboard:grouped", "agent:main:legacy-child"]);
+      expect(result).toMatchObject({
+        totalCount: 5,
+        peopleSessionCount: 5,
+        nextOffset: 2,
+        hasMore: true,
+      });
+      expect(result.people?.map((person) => [person.identity.id, person.sessionCount])).toEqual([
+        ["profile-ada", 4],
+        ["profile-bob", 1],
+      ]);
+      return;
+    }
     expect(keys(result)).toEqual(
       excludeSubagents
         ? ["agent:main:dashboard:grouped", "agent:main:discussion"]
@@ -320,6 +342,24 @@ it("filters immutable creator and effective owner separately while preserving pr
   }
 });
 
+it("serializes an owner-only row without participant metadata", async () => {
+  const store = {
+    "agent:main:owner-only": ownedSession("session-owner-only", 1, "profile-ada", {
+      participants: [profileParticipant("profile-ada")],
+      participantCount: 1,
+    }),
+  };
+  const query = queryFor("/synthetic/owner-only-wire", store);
+  const result = await listSessionFixture(query);
+  const row = findRow(result, ":owner-only");
+  expect(row?.owner?.actor.identity).toEqual({ type: "profile", id: "profile-ada" });
+  expect(row?.createdActor?.identity).toEqual(row?.owner?.actor.identity);
+  const wire = JSON.stringify(row);
+  expect(wire).not.toContain('"participants":');
+  expect(wire).not.toContain('"expandedParticipants":');
+  expect(wire).not.toContain('"participantCount":');
+});
+
 it("deduplicates participants in order, excludes the owner, and filters sessions involving the viewer", async () => {
   const store: Record<string, SessionEntry> = {
     "agent:main:owned": ownedSession("session-owned", 3, "profile-ada", {
@@ -425,7 +465,6 @@ it("associates a required spawn creator without inventing profile contributions 
     }),
     [childKey]: child,
   };
-  // Spawn and sandbox metadata cannot qualify an unverified creator as a profile.
   store["agent:main:unqualified"] = session("unqualified", 2, {
     createdVia: "spawn",
     sandbox: "required",
@@ -443,6 +482,7 @@ it("associates a required spawn creator without inventing profile contributions 
     id: "former",
     identity: { type: "profile", id: "current" },
     label: "Current",
+    avatarUrl: "/api/users/current/avatar?v=1",
   };
   expect(all.sessions.find((row) => row.key === childKey)).toMatchObject({
     createdActor: creator,
@@ -460,7 +500,11 @@ it("associates a required spawn creator without inventing profile contributions 
   expect(unqualified?.owner).toBeUndefined();
   const involving = await listSessionFixture({ ...query, involvingActorId: "current" });
   expect(keys(involving)).toEqual(["agent:main:historical", childKey]);
-  const current = { ...profileParticipant("current"), label: "Current" };
+  const current = {
+    ...profileParticipant("current"),
+    label: "Current",
+    avatarUrl: "/api/users/current/avatar?v=1",
+  };
   expect(involving.sessions[0]?.participants).toEqual([current]);
   expect(involving.people).toEqual([{ ...current, sessionCount: 2 }]);
   const ownerFirst = await listSessionFixture({
@@ -470,7 +514,6 @@ it("associates a required spawn creator without inventing profile contributions 
   });
   expect(ownerFirst.sessions[0]?.key).toBe(childKey);
 
-  // Reassignment must not erase the creator's Activity association or fabricate their input.
   child.owner = { actor: { type: "agent", id: "main" } };
   const associated = await listSessionFixture({
     ...query,

@@ -1,4 +1,4 @@
-import { MessageChannel, receiveMessageOnPort, type Transferable } from "node:worker_threads";
+import type { Transferable } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { Result } from "@openclaw/normalization-core/result";
 import { isSessionActorCommand } from "../config/sessions/session-actor-command.js";
@@ -12,6 +12,7 @@ import {
 import {
   SQLITE_WORKER_OPERATION_CLEANUP,
   SQLITE_WORKER_PREPARE_ADMITTED,
+  SQLITE_WORKER_WAL_CHECKPOINT,
   SqliteWorkerOpenRefusedError,
   type SqliteWorkerCommand,
   type SqliteWorkerPreparedBackend,
@@ -23,8 +24,10 @@ import {
 } from "../infra/sqlite-worker-identity.js";
 import {
   requestSqliteWorkerOperationAdmission,
+  withSqliteWorkerOperationAdmissionAsync,
   type SqliteWorkerAdmissionRequest,
 } from "../infra/sqlite-worker-operation-admission.js";
+import { currentSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-settlement.js";
 import { withAgentCreationClaimWitness } from "./agent-creation-claim.js";
 import { withAgentDeletionWorkerCleanup } from "./agent-deletion-cleanup.worker.js";
 import { readAgentDeletionJournalStatusInDatabase } from "./agent-deletion-journal.read.js";
@@ -32,6 +35,7 @@ import { retainAgentDatabase } from "./openclaw-agent-db-borrower.js";
 import type {
   OpenClawAgentDatabase,
   OpenClawAgentDatabaseRegistrationCommit,
+  OpenClawAgentDatabaseRegistrationObserver,
 } from "./openclaw-agent-db-contract.js";
 import { readOpenClawAgentDatabaseIdentity } from "./openclaw-agent-db-identity.js";
 import { prepareOpenClawAgentDatabaseWorkerLease } from "./openclaw-agent-db-lease.js";
@@ -43,9 +47,13 @@ import {
 import {
   getOpenClawAgentDatabaseIfOpen,
   openOpenClawAgentDatabase,
+  openOpenClawAgentDatabaseInWorker,
   runOpenClawAgentWriteTransaction,
 } from "./openclaw-agent-db.js";
-import { createAgentDatabaseExecutionCloser } from "./openclaw-agent-execution-close.js";
+import {
+  createAgentDatabaseExecutionCloser,
+  prepareCreatedAgentDatabaseBackend,
+} from "./openclaw-agent-execution-close.js";
 import type {
   AgentDatabaseFileExecutionIdentity,
   AgentDatabaseExecutionOpen,
@@ -54,6 +62,8 @@ import type {
 } from "./openclaw-agent-execution-contract.js";
 import {
   createAgentDatabaseDomainOwner,
+  bindAgentDatabasePhysicalSources,
+  acceptAgentDatabaseNativeFile,
   requestRestrictedAgentDatabaseAdmission,
   type AgentDatabaseAdmissionRestriction,
 } from "./openclaw-agent-execution-domain.js";
@@ -63,7 +73,11 @@ import {
   prepareAgentNativeBindingOperation,
   type RegisteredAgentWorkerOperations,
 } from "./openclaw-agent-execution-operations.js";
-import { readAgentDatabaseRequestPreparation } from "./openclaw-agent-execution-preparation.js";
+import {
+  agentDatabaseStartupInspectionSignal,
+  readAgentDatabaseRequestPreparation,
+  prepareAgentDatabaseSharedOwner,
+} from "./openclaw-agent-execution-preparation.js";
 import { prepareAgentTranscript } from "./openclaw-agent-execution-transcript.worker.js";
 import type { AgentWorkerOperationContext } from "./openclaw-agent-operation-context.js";
 import {
@@ -80,26 +94,9 @@ export function createSqliteWorkerBackend(
   input: AgentDatabaseExecutionOpen,
   opening: { databasePath: string },
 ): SqliteWorkerPreparedBackend<AgentDatabaseOperations> {
-  const backend = openAgentDatabaseBackend(input, opening, true);
-  try {
-    backend.execute({ type: "database.prepareWrite", input: undefined });
-    backend.assertSettled?.();
-    return backend;
-  } catch (error) {
-    try {
-      backend.closeAfterFailedOpen();
-    } catch (cleanupError) {
-      throw createSqliteLifecycleAggregateError(
-        [error, cleanupError],
-        "Agent creation and cleanup failed",
-        error,
-      );
-    }
-    throw error;
-  }
+  return prepareCreatedAgentDatabaseBackend(openAgentDatabaseBackend(input, opening, true));
 }
 
-/** The broker supplies a private admission channel before invoking this native factory. */
 export const openExistingSqliteWorkerBackend: (
   input: AgentDatabaseFileExecutionOpen,
   opening: { databasePath: string; existingIdentity?: string },
@@ -113,10 +110,26 @@ function openAgentDatabaseBackend(
   if (opening.databasePath !== input.databasePath) {
     throw new Error("Agent database open does not match its captured execution owner");
   }
+  bindAgentDatabasePhysicalSources(readAgentDatabaseRequestPreparation());
+  let admittedFileIdentity =
+    input.creatingIdentity?.key ??
+    opening.existingIdentity ??
+    readDatabasePathIdentitySync(input.databasePath).key;
+  let admittedFileBirthtime =
+    input.creatingIdentity?.birthtime ?? input.expectedIdentity?.birthtime;
   let nativeOpenStarted = false;
   const admitOpen = () => {
+    if (!nativeOpenStarted) {
+      assertFileIdentity();
+    }
     try {
-      requestSqliteWorkerOperationAdmission({ stage: "open", facts: input });
+      requestSqliteWorkerOperationAdmission({
+        stage: "open",
+        facts: {
+          ...input,
+          creating: !nativeOpenStarted && admittedFileIdentity.startsWith("path:"),
+        },
+      });
     } catch (error) {
       if (nativeOpenStarted) {
         throw error;
@@ -124,13 +137,7 @@ function openAgentDatabaseBackend(
       throw new SqliteWorkerOpenRefusedError(error);
     }
   };
-  admitOpen();
   const options = { agentId: input.agentId, path: input.databasePath, env: input.environment };
-  let admittedFileIdentity =
-    input.creatingIdentity?.key ??
-    opening.existingIdentity ??
-    readDatabasePathIdentitySync(input.databasePath).key;
-  let admittedFileBirthtime = input.creatingIdentity?.birthtime;
   const assertFileIdentity = () => {
     try {
       if (!database && input.expectedIdentity) {
@@ -158,7 +165,6 @@ function openAgentDatabaseBackend(
         );
       }
     } catch (error) {
-      // Only factory preparation can certify that no agent handle was opened.
       if (preparingCreation && !database) {
         throw new SqliteWorkerOpenRefusedError(error);
       }
@@ -171,8 +177,10 @@ function openAgentDatabaseBackend(
   let releaseBorrow: (() => void) | undefined;
   let identity: AgentDatabaseFileExecutionIdentity | undefined;
   let openingFailure: { error: unknown } | undefined;
-  let startupJournalRequested = false;
+  let relayedCheckpointAtNs = 0n;
+  admitOpen();
   type RequestPreparation = ReturnType<typeof readAgentDatabaseRequestPreparation>;
+  let startup: RequestPreparation | undefined;
   let publicationPreparation: RequestPreparation | undefined;
   const openShared = () => {
     if (!shared) {
@@ -185,10 +193,10 @@ function openAgentDatabaseBackend(
     }
     return shared;
   };
-  const withPreparation = <T>(preparation: RequestPreparation, run: () => T): T => {
-    startupJournalRequested = preparation.startupJournal;
+  const withPreparation = <T>(preparation: RequestPreparation | undefined, run: () => T): T => {
+    startup = preparation;
     try {
-      return preparation.deletion
+      return preparation?.deletion
         ? withAgentDeletionWorkerCleanup(
             preparation.deletion,
             {
@@ -203,7 +211,7 @@ function openAgentDatabaseBackend(
           )
         : run();
     } finally {
-      startupJournalRequested = false;
+      startup = undefined;
     }
   };
   const readDeletionJournal = () =>
@@ -211,66 +219,54 @@ function openAgentDatabaseBackend(
       expectDefined(shared, "Agent execution shared-state owner").db,
       input.agentId,
     ) !== "absent";
-  const openClaimedWriter = (refreshSchema = false) => {
+  function* openClaimedWriterSteps(
+    refreshSchema = false,
+    transactionAdmissionFollows = false,
+  ): Generator<
+    {
+      lease: ReturnType<typeof prepareOpenClawAgentDatabaseWorkerLease>;
+      observer: OpenClawAgentDatabaseRegistrationObserver;
+    },
+    OpenClawAgentDatabase,
+    OpenClawAgentDatabase
+  > {
     let validation: OpenClawAgentDatabaseValidation | undefined;
     if (!database) {
-      // Promotion needs the current command's source authority before any durable open work.
       admitOpen();
-      assertFileIdentity();
       const sharedDatabase = openShared();
       const lease = prepareOpenClawAgentDatabaseWorkerLease(options, sharedDatabase, input.leaseId);
-      const { port1, port2 } = new MessageChannel();
-      try {
-        requestSqliteWorkerOperationAdmission(
-          {
-            stage: "prepare",
-            facts: {
-              kind: "shared-owner",
-              identity: requireOpenClawStateDatabaseIdentity(sharedDatabase),
-              lease: lease.receipt,
-              validationPort: port2,
-            },
-          },
-          [port2],
-        );
-        // The host posts before granting admission; shared revocation remains live after transfer.
-        // SAFETY: this private port receives only the host's typed validation receipt.
-        const preparation = receiveMessageOnPort(port1)?.message as {
-          validation?: OpenClawAgentDatabaseValidation;
-          integrityRevoked: boolean;
+      if (input.shutdownCheckpoint) {
+        if (!opening.existingIdentity) {
+          throw new Error("A shutdown checkpoint cannot create an agent database");
+        }
+        lease.existingIdentity = {
+          key: opening.existingIdentity,
+          birthtime: admittedFileBirthtime,
         };
-        lease.validation = preparation.validation;
-        lease.integrityRevoked = preparation.integrityRevoked;
-        lease.startupRepair = startupJournalRequested
-          ? maintenance.repairStartupIntegrity.bind(undefined, lease.receipt)
-          : undefined;
-      } catch (error) {
-        throw new SqliteWorkerOpenRefusedError(error);
-      } finally {
-        port1.close();
-        port2.close();
       }
+      prepareAgentDatabaseSharedOwner(sharedDatabase, lease);
       assertFileIdentity();
       let registration: OpenClawAgentDatabaseRegistrationCommit | undefined;
       let openingResult: Result<OpenClawAgentDatabase, unknown>;
       try {
-        // Admission callbacks inside the opener may run after its native handle exists.
         nativeOpenStarted = true;
-        const opened = openOpenClawAgentDatabase(options, lease, {
-          starting: () =>
-            requestSqliteWorkerOperationAdmission({
-              stage: "prepare",
-              facts: { kind: "agent-registration-start", lease: lease.receipt },
-            }),
-          committed(receipt) {
-            registration = receipt;
+        const opened = yield {
+          lease,
+          observer: {
+            starting: () =>
+              requestSqliteWorkerOperationAdmission({
+                stage: "prepare",
+                facts: { kind: "agent-registration-start", lease: lease.receipt },
+              }),
+            committed(receipt) {
+              registration = receipt;
+            },
           },
-        });
+        };
         database = opened;
         releaseBorrow = retainAgentDatabase(opened.db);
         openingResult = { ok: true, value: opened };
       } catch (error) {
-        // An explicit pre-open refusal cannot retain a native handle.
         if (!(error instanceof SqliteWorkerOpenRefusedError)) {
           materializeErrorStack(error);
           openingFailure = { error };
@@ -298,67 +294,103 @@ function openAgentDatabaseBackend(
         throw openingResult.error;
       }
       const opened = openingResult.value;
-      const nativeIdentity = readOpenClawAgentDatabaseIdentity(opened);
-      const openedFileIdentity = `file:${nativeIdentity.identity}`;
-      if (
-        admittedFileIdentity.startsWith("file:") &&
-        (openedFileIdentity !== admittedFileIdentity ||
-          (admittedFileBirthtime !== undefined &&
-            nativeIdentity.birthtime !== admittedFileBirthtime))
-      ) {
-        throw new Error("Agent writer differs from its admitted physical file");
-      }
-      if (
-        input.expectedIdentity &&
-        nativeIdentity.identity !== input.expectedIdentity.physicalIdentity
-      ) {
-        throw new Error("Agent writer differs from its expected physical file");
-      }
-      admittedFileIdentity = openedFileIdentity;
-      admittedFileBirthtime = nativeIdentity.birthtime;
-      identity = {
-        kind: "file",
-        physicalIdentity: nativeIdentity.identity,
-        birthtime: nativeIdentity.birthtime,
-        incarnation: nativeIdentity.incarnation,
-        nativeLocation: nativeIdentity.filename,
-      };
+      identity = acceptAgentDatabaseNativeFile(
+        input,
+        admittedFileIdentity,
+        admittedFileBirthtime,
+        readOpenClawAgentDatabaseIdentity(opened),
+      );
+      admittedFileIdentity = `file:${identity.physicalIdentity}`;
+      admittedFileBirthtime = identity.birthtime;
       validation = getOpenClawAgentDatabaseValidation(opened);
     }
     if (!database || !database.db.isOpen || getOpenClawAgentDatabaseIfOpen(options) !== database) {
       throw new Error("Agent execution lost its retained native database");
     }
-    // A fresh open already admitted the schema; publication below still checks its live receipt.
     if (refreshSchema && !validation) {
       validation = refreshOpenClawAgentDatabaseSchema(database, admitOpen);
     }
-    requestSqliteWorkerOperationAdmission({
-      stage: "prepare",
-      facts: {
-        identity,
-        validation,
-        ...(startupJournalRequested ? { agentDeletionJournalPresent: readDeletionJournal() } : {}),
-      },
-    });
+    if (!transactionAdmissionFollows || validation !== undefined) {
+      requestSqliteWorkerOperationAdmission({
+        stage: "prepare",
+        facts: {
+          identity,
+          validation,
+          ...(startup?.startupJournal
+            ? { agentDeletionJournalPresent: readDeletionJournal() }
+            : {}),
+        },
+      });
+    }
     return database;
+  }
+  const openClaimedWriter = (refreshSchema = false, transactionAdmissionFollows = false) => {
+    const steps = openClaimedWriterSteps(refreshSchema, transactionAdmissionFollows);
+    let step = steps.next();
+    while (!step.done) {
+      try {
+        step = steps.next(
+          openOpenClawAgentDatabase(options, step.value.lease, step.value.observer),
+        );
+      } catch (error) {
+        step = steps.throw(error);
+      }
+    }
+    return step.value;
   };
-  const openWriter = (refreshSchema = false) =>
+  const prepareStartupWriter = async (preparation: RequestPreparation) => {
+    const signal = agentDatabaseStartupInspectionSignal(
+      expectDefined(preparation.startupCancellation, "Startup inspection cancellation"),
+    );
+    startup = preparation;
+    const steps = openClaimedWriterSteps(true);
+    try {
+      let step = steps.next();
+      while (!step.done) {
+        try {
+          step = steps.next(
+            await openOpenClawAgentDatabaseInWorker(
+              options,
+              step.value.lease,
+              step.value.observer,
+              signal,
+            ),
+          );
+        } catch (error) {
+          step = steps.throw(error);
+        }
+      }
+    } finally {
+      startup = undefined;
+    }
+  };
+  const openWriter = (refreshSchema = false, transactionAdmissionFollows = false) =>
     input.creationClaim
       ? withAgentCreationClaimWitness(input.creationClaim, admitOpen, () =>
-          openClaimedWriter(refreshSchema),
+          openClaimedWriter(refreshSchema, transactionAdmissionFollows),
         )
-      : openClaimedWriter(refreshSchema);
+      : openClaimedWriter(refreshSchema, transactionAdmissionFollows);
   const admit = (
     stage: "prepare" | "transaction" | "commit",
     publication?: unknown,
     transferList?: Transferable[],
     requestAdmission?: AgentDatabaseAdmissionRestriction,
   ) => {
+    if (stage !== "prepare") {
+      const operation = currentSqliteWorkerOperationAdmission.getStore();
+      if (operation) {
+        operation.owner.databaseIdentity ??= {
+          databasePath: input.databasePath,
+          key: admittedFileIdentity,
+          birthtime: admittedFileBirthtime,
+        };
+      }
+    }
     const request: SqliteWorkerAdmissionRequest = {
       stage,
       facts: {
         identity,
-        ...(startupJournalRequested ? { agentDeletionJournalPresent: readDeletionJournal() } : {}),
+        ...(startup?.startupJournal ? { agentDeletionJournalPresent: readDeletionJournal() } : {}),
         ...(publication ? { publication } : {}),
       },
     };
@@ -371,14 +403,14 @@ function openAgentDatabaseBackend(
     diagnosticContext?: SqliteTransactionOptions["diagnosticContext"],
     singleStatement = false,
   ): T => {
-    const opened = openWriter();
+    const opened = openWriter(false, !singleStatement);
+    if (!singleStatement) {
+      admit("transaction");
+    }
     return runOpenClawAgentWriteTransaction(
       (current) => {
         if (current.db !== opened.db) {
           throw new Error(`${owner} lost its canonical database owner`);
-        }
-        if (!singleStatement) {
-          admit("transaction");
         }
         return write(current);
       },
@@ -471,11 +503,7 @@ function openAgentDatabaseBackend(
       return undefined;
     }
     if (command.type === "database.walMaintenance") {
-      return (
-        openWriter().walMaintenance.maintainPeriodic?.(command.input, admit) ?? {
-          reclaimedPages: 0,
-        }
-      );
+      return maintenance.maintainPeriodic(command.input);
     }
     return registry.execute(command, context);
   };
@@ -519,17 +547,10 @@ function openAgentDatabaseBackend(
       }
       const preparing = registry.prepare(command.type);
       if (command.type === "session.turn.prepare" || command.type === "session.turn.commit") {
-        const predicate = command.input.options.sessionTurnMutation?.routingPredicate;
         const voice =
           command.type === "session.turn.commit" && command.input.options.voiceTranscript;
-        // Command preparation also runs after the registry is warm and before BEGIN.
         return Promise.all([
           preparing,
-          predicate
-            ? import("../config/sessions/session-turn-predicate.js").then((turn) =>
-                turn.prepareSessionTurnRoutingDependencies(predicate),
-              )
-            : undefined,
           voice
             ? import("../config/sessions/session-turn.worker.js").then((turn) =>
                 turn.prepareVoiceTranscriptCommit(),
@@ -569,6 +590,19 @@ function openAgentDatabaseBackend(
       return preparing;
     },
     [SQLITE_WORKER_PREPARE_ADMITTED](command) {
+      bindAgentDatabasePhysicalSources(readAgentDatabaseRequestPreparation());
+      if (command.type === "database.prepareWrite") {
+        const preparation = readAgentDatabaseRequestPreparation();
+        if (preparation.startupCancellation) {
+          const scope = expectDefined(
+            currentSqliteWorkerOperationAdmission.getStore(),
+            "Startup preparation admission",
+          );
+          return withSqliteWorkerOperationAdmissionAsync(scope.owner, () =>
+            prepareStartupWriter(preparation),
+          );
+        }
+      }
       if (command.type !== "database.domain.publish") {
         return undefined;
       }
@@ -583,7 +617,7 @@ function openAgentDatabaseBackend(
       }
       if (command.type === "database.domain.publish") {
         try {
-          withPreparation(publicationPreparation ?? { startupJournal: false }, () =>
+          withPreparation(publicationPreparation, () =>
             domain.cleanupPublication(command.input.id),
           );
         } finally {
@@ -591,9 +625,35 @@ function openAgentDatabaseBackend(
         }
       }
     },
+    [SQLITE_WORKER_WAL_CHECKPOINT](command) {
+      if (!database || !identity) {
+        return undefined;
+      }
+      const observedAtNs = database.walMaintenance.checkpointObservedAtNs;
+      if (observedAtNs === undefined || observedAtNs <= relayedCheckpointAtNs) {
+        return undefined;
+      }
+      if (command.type === "database.walMaintenance") {
+        relayedCheckpointAtNs = observedAtNs;
+        return undefined;
+      }
+      const checkpoint = database.walMaintenance.checkpointSnapshot;
+      if (!checkpoint) {
+        return undefined;
+      }
+      relayedCheckpointAtNs = observedAtNs;
+      return {
+        identity: {
+          key: `file:${identity.physicalIdentity}`,
+          canonicalPath: identity.nativeLocation,
+          birthtime: identity.birthtime,
+        },
+        incarnation: identity.incarnation,
+        checkpoint,
+      };
+    },
     assertSettled() {
       if (openingFailure) {
-        // A failed promotion requires native retirement, including custody retained by the opener.
         throw openingFailure.error;
       }
       domain.assertSettled();
@@ -613,6 +673,7 @@ function openAgentDatabaseBackend(
     execute(command) {
       assertOpen();
       assertFileIdentity();
+      bindAgentDatabasePhysicalSources(readAgentDatabaseRequestPreparation());
       if (command.type === "database.domain.publish") {
         if (publicationPreparation === undefined) {
           throw new Error("Agent publication lost its request-local preparation facts");

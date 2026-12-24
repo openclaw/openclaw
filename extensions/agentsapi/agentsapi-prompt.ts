@@ -7,14 +7,13 @@ import {
   buildCredentialSafetyPrompt,
   buildDelegationGuidanceSection,
   buildHarnessVisibleReplyGuidance,
-  buildSkillWorkshopPromptSection,
   buildTemporalContextText,
   buildUiPresentationPrompt,
   embeddedAgentLog,
+  listToolPromptGuidance,
   prepareAgentWorkspaceContext,
   prepareWatchedSessionsHarnessContext,
   resolveMainSessionDelegationMode,
-  SKILL_WORKSHOP_TOOL_NAME,
   type AgentHarnessAttemptParamsV2,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { AgentsApiEnvironment } from "./config.js";
@@ -47,21 +46,18 @@ const INLINE_IMAGE_INPUT_CAPABILITY_NOTICE =
 const OMITTED_IMAGE_REPLY_GUIDANCE =
   "Continue the task without claiming to have viewed the omitted images.";
 
-// The attachment owner prepared originals, so the model can inspect their execution paths.
 const IMAGE_RECOVERY_WITH_PREPARED_ATTACHMENTS = [
   INLINE_IMAGE_INPUT_CAPABILITY_NOTICE,
   "Original attachments are available at the prepared execution paths above. Use any supplied text or inspect those files with available tools to try another approach.",
   OMITTED_IMAGE_REPLY_GUIDANCE,
 ].join(" ");
 
-// No execution paths are confirmed for the current originals, even if an upload began.
 const IMAGE_RECOVERY_WITHOUT_PREPARED_ATTACHMENTS = [
   INLINE_IMAGE_INPUT_CAPABILITY_NOTICE,
   "No confirmed execution paths are available for this message's original attachments. Use supplied text or available tools that can access the originals, or ask for a text description if the image is necessary and remains inaccessible.",
   OMITTED_IMAGE_REPLY_GUIDANCE,
 ].join(" ");
 
-/** The native session owns this snapshot until OpenClaw resets its binding. */
 export async function buildAgentsApiInstructions(
   params: AgentHarnessAttemptParamsV2,
   tools: readonly AgentToolParam.AgentToolConfigParamFunction[],
@@ -75,8 +71,6 @@ export async function buildAgentsApiInstructions(
     workspaceDir,
     toolNames,
   });
-  // Use the same loader, privacy rules, personal-user selection and budgets as Codex.
-  // Preparation failure must remain retryable before a native session is bound.
   const workspace = await prepareAgentWorkspaceContext({
     scope: "full",
     workspaceDir,
@@ -100,7 +94,7 @@ export async function buildAgentsApiInstructions(
     params.disableTools !== true &&
     params.delegationCapability !== "report_only" &&
     params.sourceReplyDeliveryMode !== "message_tool_only";
-  return joinSections([
+  const instructions = joinSections([
     environment.type === "openai_hosted"
       ? OPENAI_HOSTED_ENVIRONMENT_INSTRUCTIONS
       : `${SELF_HOSTED_ENVIRONMENT_INSTRUCTIONS}\n\nYour executor workspace directory is ${JSON.stringify(environment.workspace_directory)}.`,
@@ -125,9 +119,7 @@ export async function buildAgentsApiInstructions(
           ...workspace.memoryReferenceFiles.map((file) => `- ${file.path}`),
         ].join("\n\n")
       : undefined,
-    toolNames.has(SKILL_WORKSHOP_TOOL_NAME)
-      ? buildSkillWorkshopPromptSection().join("\n")
-      : undefined,
+    listToolPromptGuidance(toolNames).join("\n\n"),
     delegationAvailable
       ? buildDelegationGuidanceSection({
           mode: resolveMainSessionDelegationMode(params),
@@ -148,8 +140,6 @@ export async function buildAgentsApiInstructions(
           messageTool,
         })
       : undefined,
-    // Without Gateway control tools, omit the shared builder's CLI setup hint:
-    // the hosted VM cannot configure the Gateway with a local OpenClaw CLI.
     buildCredentialSafetyPrompt(
       toolNames.has("openclaw") || toolNames.has("gateway")
         ? { controlToolsAvailable: true }
@@ -158,6 +148,9 @@ export async function buildAgentsApiInstructions(
     params.gitCoauthorPrompt,
     params.extraSystemPrompt,
   ]);
+  // The native session retains its initial instructions. Keep model guidance
+  // inside the replaceable prompt, before history or per-turn input is added.
+  return params.runtimePlan?.prompt.formatModelProfileInstructions?.(instructions) ?? instructions;
 }
 
 export async function buildAgentsApiTurnInput(
@@ -169,11 +162,8 @@ export async function buildAgentsApiTurnInput(
   assertCurrent: () => void,
   attachmentFeedback?: string,
 ): Promise<string> {
-  // Deduplicate only after prompt hooks; a replacement prompt still needs
-  // the workspace owner's freshly prepared executor paths.
   const attachmentNote =
     environmentType === "self_hosted" && prompt.endsWith(`\n\n${mappingText}`) ? "" : mappingText;
-  /** Current facts use the existing input carrier, not immutable session instructions. */
   async function buildAgentsApiTurnContext(): Promise<string | undefined> {
     if (!shouldIncludeAgentHarnessRuntimeContext(params)) {
       return undefined;
@@ -182,6 +172,7 @@ export async function buildAgentsApiTurnInput(
     return joinSections([
       "OpenClaw runtime context for this turn (replaces earlier runtime facts):",
       buildTemporalContextText({
+        userMessage: params.userTurnTranscriptRecorder?.message,
         configuredTimezone: params.config?.agents?.defaults?.userTimezone,
         sessionStatusAvailable: toolNames.has("session_status"),
       }),

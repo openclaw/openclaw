@@ -1,7 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { DecisionBatchV2 } from "./types-v2.js";
 
-/** Callers admit their supported question kinds before encoding the wire names. */
 export function encodeSystemOneQuestions(batch: DecisionBatchV2) {
   return Object.fromEntries(
     Object.entries(batch.questions).map(([id, question]) => [
@@ -11,8 +10,11 @@ export function encodeSystemOneQuestions(batch: DecisionBatchV2) {
   );
 }
 
-/** Decode native estimates without normalizing distributions or recomputing scores. */
-export function decodeSystemOneResponse(batch: DecisionBatchV2, response: unknown): unknown {
+export function decodeSystemOneResponse(
+  batch: DecisionBatchV2,
+  response: unknown,
+  options?: { readonly confidence: "optional" },
+): unknown {
   const root = asOptionalRecord(response);
   const answers = asOptionalRecord(root?.answers);
   const usage = asOptionalRecord(root?.usage);
@@ -33,6 +35,9 @@ export function decodeSystemOneResponse(batch: DecisionBatchV2, response: unknow
       if (!answer) {
         return [id, undefined];
       }
+      if (answer.type === "refusal") {
+        return [id, { type: "error", code: "provider-error", providerCode: "refusal" }];
+      }
       if (answer.type === "noul") {
         return [id, { type: "boolean", probabilityTrue: answer.noul }];
       }
@@ -40,13 +45,17 @@ export function decodeSystemOneResponse(batch: DecisionBatchV2, response: unknow
         return [id, undefined];
       }
       if (
-        typeof answer.confidence !== "number" ||
-        !Number.isFinite(answer.confidence) ||
-        answer.confidence < 0 ||
-        answer.confidence > 1
+        (answer.type === "box" ||
+          options?.confidence !== "optional" ||
+          answer.confidence != null) &&
+        (typeof answer.confidence !== "number" ||
+          !Number.isFinite(answer.confidence) ||
+          answer.confidence < 0 ||
+          answer.confidence > 1)
       ) {
         return [id, undefined];
       }
+      const confidence = answer.confidence === undefined ? {} : { confidence: answer.confidence };
       if (answer.type === "box") {
         return [id, { type: "box", box: answer.box, confidence: answer.confidence }];
       }
@@ -57,7 +66,7 @@ export function decodeSystemOneResponse(batch: DecisionBatchV2, response: unknow
             type: "choice",
             choice: answer.choice,
             probabilities: answer.probabilities,
-            confidence: answer.confidence,
+            ...confidence,
           },
         ];
       }
@@ -70,14 +79,13 @@ export function decodeSystemOneResponse(batch: DecisionBatchV2, response: unknow
       ) {
         return [id, undefined];
       }
-      // Wire score maps use zero-based rubric positions, not object insertion order.
       return [
         id,
         {
           type: "score",
           score: answer.score,
           probabilities: question.criteria.map((_, index) => probabilities[String(index)]),
-          confidence: answer.confidence,
+          ...confidence,
         },
       ];
     }),

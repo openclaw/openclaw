@@ -7,6 +7,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { readConfigMachineState } from "../state/config-machine-state.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { captureEnv, deleteTestEnvValue } from "../test-utils/env.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { buildUpdateResultPayload, type UpdateResultPayload } from "./update-result-payload.js";
 import * as outcomeTelemetry from "./update-result-telemetry.js";
@@ -48,7 +49,6 @@ function fixture(config: unknown = {}) {
   const directory = tempDirs.make("update-result-");
   const configPath = path.join(directory, "openclaw.json");
   fs.writeFileSync(configPath, JSON.stringify(config));
-  // An explicit environment keeps policy independent of the test runner's CI variable.
   const env: NodeJS.ProcessEnv = {
     OPENCLAW_STATE_DIR: directory,
     OPENCLAW_CONFIG_PATH: configPath,
@@ -93,7 +93,6 @@ function settledRun(): UpdateRunRecord {
 
 const payload = () => buildUpdateResultPayload(settledRun(), "linux", "x64")!;
 
-/** A run whose updater died after verification, ready for the interrupted-completion owner. */
 function interruptedCompletion(env: NodeJS.ProcessEnv) {
   const candidate = { version: "2026.9.19", buildId: "interrupted-candidate" };
   const { dead: driver } = deadDriverFixture();
@@ -125,7 +124,6 @@ function interruptedCompletion(env: NodeJS.ProcessEnv) {
   return run;
 }
 
-/** Make every later bookkeeping write fail inside the update transaction. */
 async function rejectBookkeepingWrites(env: NodeJS.ProcessEnv) {
   await closeOpenClawStateDatabaseAsync();
   const db = new DatabaseSync(resolveOpenClawStateSqlitePath(env));
@@ -145,7 +143,6 @@ type ReceivedRequest = {
   body: string;
 };
 
-/** A real loopback receiver; only its responses are synthetic. */
 async function withReceiver(
   respond: (request: IncomingMessage, response: ServerResponse) => void | Promise<void>,
   run: (endpoint: string, requests: ReceivedRequest[]) => Promise<void>,
@@ -347,7 +344,6 @@ describe("ledger admission and at-most-once claims", () => {
       expect(claims()).toEqual({ eligible: [run.runId], attempted: [] });
       const reported: UpdateResultPayload[] = [];
       const report = (value: UpdateResultPayload) => {
-        // A fresh reader sees the committed terminal row and the consumed claim.
         expect(getUpdateRun(run.runId, { env })?.status).toBe(status);
         expect(claims()).toMatchObject({ eligible: [], attempted: [run.runId] });
         reported.push(value);
@@ -482,7 +478,6 @@ describe("worker-owned settlement", () => {
     const dispatch = vi
       .spyOn(outcomeTelemetry, "sendUpdateResultTelemetry")
       .mockImplementation(async () => {
-        // The host receives the claim only after the worker committed it.
         expect(claims()).toMatchObject({ eligible: [], attempted: [run.runId] });
       });
     const finished = await finishUpdateRunAsync(run.runId, { status: "failed" }, { env });
@@ -532,8 +527,6 @@ describe("failed bookkeeping never fails the update write", () => {
     expect(claims()).toEqual({ eligible: [settled.runId], attempted: [] });
   });
 
-  // Worker creation verifies the whole schema and refuses this fixture's trigger; the
-  // worker runs the same admission function the sync case above exercises.
   it("commits worker settlement without sending", async () => {
     const { env, claims } = fixture();
     const settled = await createUpdateRunAsync({ trigger: "api" }, { env });
@@ -561,13 +554,14 @@ describe("failed bookkeeping never fails the update write", () => {
 });
 
 describe("bounded transport", () => {
+  let environment: ReturnType<typeof captureEnv>;
   beforeEach(() => {
-    // The sender stays offline under the test runner unless a case opts into real requests.
-    vi.stubEnv("VITEST", undefined);
-    vi.stubEnv("NODE_ENV", undefined);
+    environment = captureEnv(["VITEST", "NODE_ENV"]);
+    deleteTestEnvValue("VITEST");
+    deleteTestEnvValue("NODE_ENV");
   });
   afterEach(() => {
-    vi.unstubAllEnvs();
+    environment.restore();
   });
 
   it("posts the exact body only after a capable HEAD, with fixed headers", async () => {
@@ -636,9 +630,7 @@ describe("bounded transport", () => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
     vi.spyOn(AbortSignal, "timeout").mockImplementation(() => timeout(20));
     await withReceiver(
-      () => {
-        // Never respond.
-      },
+      () => {},
       async (endpoint, requests) => {
         await expect(
           sendUpdateResultTelemetry(payload(), {
@@ -653,7 +645,6 @@ describe("bounded transport", () => {
   it("bounds a stalled POST by the deadline that started before the probe", async () => {
     const { env } = fixture();
     const timeout = AbortSignal.timeout.bind(AbortSignal);
-    // Only the first deadline is short; a fresh per-request deadline would hold the POST.
     vi.spyOn(AbortSignal, "timeout")
       .mockImplementationOnce(() => timeout(100))
       .mockImplementation(() => timeout(10_000));

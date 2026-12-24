@@ -34,7 +34,6 @@ for (const mode of ["stop", "restart", "graceful"] as const) {
             import("./server-methods/core-handlers.js"),
             import("./server-methods/lazy-core-handlers.js"),
           ]);
-          // Lazy module transformation belongs to fixture setup, outside the RPC deadline.
           await prepareGatewayRequestHandler(coreGatewayHandlers["sessions.create"]!);
         });
       },
@@ -197,8 +196,7 @@ for (const mode of ["stop", "restart", "graceful"] as const) {
         });
 
         if (mode === "graceful") {
-          // Freeze only the grace budget; keep the real polling and cleanup.
-          vi.useFakeTimers({ toFake: ["Date"] });
+          vi.useFakeTimers({ toFake: ["performance"] });
           try {
             grace = waitForGatewayActiveWork(5_000, {
               onSnapshot: (snapshot) => {
@@ -223,7 +221,7 @@ for (const mode of ["stop", "restart", "graceful"] as const) {
         });
         await drainEntered.promise;
         await expect(
-          runtime.recovery.dispatchAgent({
+          runtime.lifecycle.dispatchAgent({
             message: "must not enter during shutdown",
             sessionKey: "main",
             idempotencyKey: `${runId}-late`,
@@ -275,7 +273,6 @@ for (const mode of ["stop", "restart", "graceful"] as const) {
         release();
         await Promise.allSettled([request, grace]);
         if (runSignal) {
-          // A started command must publish its original terminal tail before fixture restoration.
           await terminalObserved.promise;
         }
         await Promise.allSettled([closing]);

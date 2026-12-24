@@ -5,17 +5,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 
 const spawnMock = vi.hoisted(() => vi.fn());
-const getActiveSkillEnvKeysCore = vi.hoisted(() => vi.fn<() => string[]>(() => []));
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
   spawn: spawnMock,
 }));
 // mock-isolation: The spawn fixture must not mutate the host PATH.
 vi.mock("../infra/path-env.js", () => ({ ensureOpenClawCliOnPath: vi.fn() }));
-// mock-isolation: Supply synthetic skill keys without loading an admitted run's environment.
-vi.mock("../skills/runtime/env-overrides.js", () => ({
-  getActiveSkillEnvKeysCore,
-}));
 vi.mock("../secrets/provider-env-vars.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../secrets/provider-env-vars.js")>()),
   listKnownProviderAuthEnvVarNamesCore: () => ["ACP_FIXTURE_API_KEY"],
@@ -53,7 +48,6 @@ async function expectInvocation(
 
 beforeEach(() => {
   process.env = { PATH: "/usr/bin:/bin" };
-  getActiveSkillEnvKeysCore.mockReset().mockReturnValue([]);
   spawnMock.mockReset().mockImplementation(() => {
     throw stopBeforeHandshake;
   });
@@ -83,13 +77,10 @@ it.each([
   standalone(server === "default" ? "/$bunfs/root/openclaw" : undefined);
   process.env = {
     PATH: "/usr/bin",
-    SKILL_SECRET: "skill-fixture",
-    OPENCLAW_SHELL: "skill-overridden",
+    OPENCLAW_SHELL: "host-shell",
     ACP_FIXTURE_API_KEY: "provider-fixture",
     OPENCLAW_API_KEY: "keep-me",
   };
-  getActiveSkillEnvKeysCore.mockReturnValue(["SKILL_SECRET", "OPENCLAW_SHELL"]);
-
   await expectInvocation(
     {
       serverCommand:

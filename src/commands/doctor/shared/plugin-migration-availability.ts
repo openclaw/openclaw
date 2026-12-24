@@ -13,7 +13,10 @@ import { resolvePluginDoctorContractArtifact } from "../../../plugins/doctor-con
 import { createInstalledPluginIndexScopeLookup } from "../../../plugins/installed-plugin-index-scope-lookup.js";
 import { resolveInstalledPluginIndexStateDatabaseOptions } from "../../../plugins/installed-plugin-index-store-path.js";
 import { loadManifestMetadataSnapshot } from "../../../plugins/manifest-contract-eligibility.js";
-import { passesManifestOwnerBasePolicy } from "../../../plugins/manifest-owner-policy.js";
+import {
+  isActivatedManifestOwner,
+  passesManifestOwnerBasePolicy,
+} from "../../../plugins/manifest-owner-policy.js";
 import { isTrustedOfficialCatalogLookupDuplicate } from "../../../plugins/official-external-install-records.js";
 import {
   getOfficialExternalPluginCatalogEntry,
@@ -44,6 +47,7 @@ export type PluginMigrationInspection = {
   runtimePluginAliases: readonly string[];
   unavailablePluginIds?: readonly string[];
   discoveryBlockedPluginIds?: readonly string[];
+  inactivePluginIds?: readonly string[];
   replacementPluginIds?: Readonly<Record<string, string>>;
 };
 
@@ -51,7 +55,6 @@ export type PluginMigrationAvailability = PluginMigrationInspection & {
   pending: DeferredPluginMigration[];
 };
 
-/** Inspect the selected package generation without importing its Doctor contract. */
 export async function inspectPluginMigrationAvailability(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -76,7 +79,6 @@ export async function inspectPluginMigrationAvailability(params: {
       return withPluginMetadataSnapshotScope(
         metadata,
         async () => {
-          // Config policy keys are canonical; manifest, install and migration identities are exact.
           const manifestIdsByPolicyId = new Map(
             metadata.plugins.map((plugin) => [normalizePluginPolicyId(plugin.id), plugin.id]),
           );
@@ -169,15 +171,10 @@ export async function inspectPluginMigrationAvailability(params: {
             if (unavailable || !plugin) {
               unavailablePluginIds.push(pluginId);
             }
-            // A private rehearsal copy is already bound to an explicit local payload. The
-            // updating parent does not own an install record for that copy, so waiting for
-            // package convergence would hide its Doctor contract from the canary. A present
-            // `source: "path"` install is operator-managed: package convergence skips it, so
-            // waiting would only move the same contract to a second Doctor. Unrecorded
-            // config paths stay deferred because their source may be stale during an update.
+            const source = context.records[pluginId]?.source;
             const availableWithoutPackageConvergence =
               (bundled && !blocked) ||
-              (!unavailable && context.records[pluginId]?.source === "path") ||
+              (!unavailable && (source === "path" || source === "archive")) ||
               (plugin?.origin === "config" &&
                 rehearsalRoot !== undefined &&
                 isPathInside(rehearsalRoot, plugin.rootDir) &&
@@ -185,7 +182,6 @@ export async function inspectPluginMigrationAvailability(params: {
             const available =
               availableWithoutPackageConvergence || (!params.deferInstallation && !unavailable);
             if (available && plugin && statelessCandidates.has(pluginId)) {
-              // Installation-only confirmation reads metadata; it need not activate a channel.
               statelessPlugins.push({
                 id: pluginId,
                 version: plugin.packageVersion ?? plugin.version,
@@ -256,14 +252,25 @@ export async function inspectPluginMigrationAvailability(params: {
             statelessPlugins,
             runtimePluginAliases,
             discoveryBlockedPluginIds,
-            // The updating parent still owns package availability until convergence resumes.
+            inactivePluginIds: [...inspectedIds].filter((id) => {
+              const plugin = metadata.byPluginId.get(id);
+              return (
+                !selected.has(id) ||
+                (plugin
+                  ? !isActivatedManifestOwner({
+                      plugin,
+                      normalizedConfig,
+                      rootConfig: params.cfg,
+                    })
+                  : !passesManifestOwnerBasePolicy({ plugin: { id }, normalizedConfig }))
+              );
+            }),
             ...(!params.deferInstallation ? { unavailablePluginIds, replacementPluginIds } : {}),
           };
         },
         { config: params.cfg, env },
       );
     });
-  // Package and catalog checks re-enter metadata after awaits; keep one view until they settle.
   return artifactPreserving
     ? withOpenClawStateDatabaseReadSnapshot(
         inspect,

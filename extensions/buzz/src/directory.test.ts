@@ -80,7 +80,7 @@ describe("Buzz live directory", () => {
     relayMocks.connect.mockResolvedValue();
     relayMocks.send.mockResolvedValue();
     relayMocks.auth.mockResolvedValue("ok");
-    relayMocks.roomMetadataEvents = [room("Engineering")];
+    relayMocks.roomMetadataEvents = [room("Cafe\u0301")];
     relayMocks.profileEvents = [profile(ALICE_PROFILE)];
     relayMocks.membershipEvents = [
       event({
@@ -122,8 +122,8 @@ describe("Buzz live directory", () => {
       limit: 1,
     });
     expect(peers.map((entry) => entry.id)).toEqual([MEMBER_PUBLIC_KEY]);
-    await expect(listBuzzDirectoryGroupsLive(params)).resolves.toEqual([
-      expect.objectContaining({ kind: "group", id: `buzz:${ROOM_ID}`, name: "Engineering" }),
+    await expect(listBuzzDirectoryGroupsLive({ ...params, query: "CAFÉ" })).resolves.toEqual([
+      expect.objectContaining({ kind: "group", id: `buzz:${ROOM_ID}`, name: "Cafe\u0301" }),
     ]);
     const members = await listBuzzDirectoryGroupMembers({
       ...params,
@@ -275,6 +275,51 @@ function room(name: string, archived?: boolean, overrides: Partial<Event> = {}) 
 }
 
 describe("Buzz directory state", () => {
+  const peerNameSeed = 0x42a1;
+  let nextNameSample = peerNameSeed;
+  const sample = (choices: string[]) => {
+    nextNameSample = (Math.imul(nextNameSample, 1_664_525) + 1_013_904_223) >>> 0;
+    return choices[(nextNameSample >>> 16) % choices.length]!;
+  };
+  const spellings = [
+    ["José", "Jose\u0301", "Jose"],
+    ["Ελένη", "Ελε\u0301νη", "Ελενη"],
+    ["Việt", "Vie\u0302\u0323t", "Viêt"],
+    ["문", "문", "민"],
+  ] as const;
+  const peerNameCases = spellings.flatMap(([composed, decomposed, distinct]) =>
+    [false, true].map((reverse) => {
+      const prefix = sample(["", "Dr. ", "Coach "]);
+      const suffix = sample(["", " Park", " Rivera"]);
+      return {
+        name: `${prefix}${reverse ? decomposed : composed}${suffix}`,
+        control: `${prefix}${distinct}${suffix}`,
+        query: ` ${(reverse ? composed : decomposed).toUpperCase()} `,
+        distinct,
+      };
+    }),
+  );
+
+  it.each(peerNameCases)(
+    "finds equivalent Buzz peer names without conflating different names: $name",
+    ({ name, control, query, distinct }) => {
+      const state = profileState([BOT_PUBLIC_KEY, MEMBER_PUBLIC_KEY, RELAY_PUBLIC_KEY]);
+      state.applyProfileEvent(profile({ display_name: name }));
+      state.applyProfileEvent(profile({ display_name: control }, { pubkey: RELAY_PUBLIC_KEY }));
+
+      expect(
+        {
+          equivalent: state.listPeers({ query }),
+          distinct: state.listPeers({ query: distinct }),
+        },
+        JSON.stringify({ seed: peerNameSeed, name, control, query, distinct }),
+      ).toMatchObject({
+        equivalent: [{ id: MEMBER_PUBLIC_KEY, name }],
+        distinct: [{ id: RELAY_PUBLIC_KEY, name: control }],
+      });
+    },
+  );
+
   it("parses Buzz profile precedence without trusting malformed content", () => {
     const fallback = profileState();
     fallback.applyProfileEvent(

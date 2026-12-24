@@ -1,3 +1,4 @@
+import path from "node:path";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import {
   findServiceOwnershipRefusal,
@@ -11,14 +12,24 @@ import { recordUpdateRunStep } from "../../infra/update-run-ledger.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
+import { retireStandaloneGitWrapper } from "../../update/git-wrapper.js";
+import { formatCliCommand } from "../command-format.js";
+import { quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
 import type { FinishUpdateParams } from "./update-command-finish-types.js";
-import { retireStandaloneGitWrapper } from "./update-command-git.js";
+import {
+  recordOwedUpdateStep,
+  retryOwedPluginSteps,
+  retryOwedUpdateSteps,
+  serviceDefinitionStillOwes,
+  shellProfileStillOwes,
+  warnOwedUpdateStep,
+} from "./update-command-owed.js";
+import { listOwedPluginSteps } from "./update-command-plugins-internals.js";
 import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
 import {
-  markControlPlaneUpdateRestartSentinelFailureBestEffort,
   prepareUpdateServiceResult,
+  recordServiceReconciliationWarning,
   UpdateCommandPendingRecoveryFailure,
-  UpdateCommandFailure,
 } from "./update-command-result.js";
 import type { PreManagedServiceStop } from "./update-command-service-context-types.js";
 import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
@@ -28,6 +39,43 @@ import {
   tryInstallShellCompletion,
 } from "./update-command-service.js";
 import { createPostUpdateExceptionResult } from "./update-command-terminal-publication.js";
+
+function appendNodeOnlyPackageUpdateAdvice(
+  params: Pick<FinishUpdateParams, "root" | "opts" | "preManagedServiceStop">,
+  result: UpdateRunResult,
+): void {
+  if (
+    result.status === "error" ||
+    !["npm", "pnpm", "bun"].includes(result.mode) ||
+    params.preManagedServiceStop?.serviceUpdateVerdict?.kind !== "absent"
+  ) {
+    return;
+  }
+  const env = params.opts.run?.env ?? process.env;
+  const entrypoint = path.join(result.root ?? params.root, "openclaw.mjs");
+  const executable =
+    process.platform === "win32"
+      ? `& ${quotePowerShellArg(process.execPath)} ${quotePowerShellArg(entrypoint)}`
+      : [process.execPath, entrypoint].map(quoteCliArg).join(" ");
+  const install = formatCliCommand("openclaw node install --force", env).replace(
+    "openclaw",
+    executable,
+  );
+  const restart = formatCliCommand("openclaw node restart", env).replace("openclaw", executable);
+  const run = formatCliCommand("openclaw node run", env).replace("openclaw", executable);
+  const advice = `This package update does not restart a running node. Wait for its work to finish. If it runs in a terminal, stop it and run \`${run}\`. That uses the saved pairing, so leave out pairing codes and join links, but repeat other options such as \`--session-host\`. If it runs as a service, run \`${install}\`, then \`${restart}\`.`;
+  result.steps.push({
+    name: "advisory:node-restart",
+    command: "describe node package activation",
+    cwd: params.root,
+    durationMs: 0,
+    exitCode: 0,
+    stdoutTail: advice,
+  });
+  if (!params.opts.json) {
+    defaultRuntime.log(advice);
+  }
+}
 
 export async function preparePostUpdateService(
   params: FinishUpdateParams,
@@ -127,7 +175,6 @@ export async function parkPostUpdateService(
     throw new Error("Plugin maintenance lost its update service owner.");
   }
   await before.windowsTaskAutoStartRecovery?.complete(true);
-  // Full Doctor owns state migrations; retain this suspension through activation.
   const stopped = await maybeStopManagedServiceBeforeMutableUpdate({
     updateRun: context.updateRun,
     recordPhase: context.recordPhase,
@@ -151,60 +198,125 @@ export async function parkPostUpdateService(
   return stopped;
 }
 
-/** Shell integration changes follow settled restart and health recovery. */
+export function reportCurrentCoreServiceSkip(
+  params: Pick<FinishUpdateParams, "preManagedServiceStop">,
+  result: UpdateRunResult,
+): void {
+  const service = params.preManagedServiceStop;
+  if (service?.serviceUpdateVerdict?.kind === "absent" && service.serviceMutationSkipMessage) {
+    defaultRuntime.error(service.serviceMutationSkipMessage);
+  } else if (service?.serviceMutationSkipMessage) {
+    recordServiceReconciliationWarning(
+      result,
+      service.serviceEnv ?? process.env,
+      service.serviceMutationSkipMessage,
+    );
+  }
+}
+
 export async function completePostUpdateMaintenance(
   params: FinishUpdateParams,
   result: UpdateRunResult,
   assertCurrent: () => void,
-  context: {
-    root: string;
-    activationVerified: boolean;
-    sentinel: Omit<
-      Parameters<typeof markControlPlaneUpdateRestartSentinelFailureBestEffort>[0],
-      "reason"
-    >;
-  },
-): Promise<{ result: UpdateRunResult; detail: string } | undefined> {
-  await tryInstallShellCompletion({
-    root: context.root,
-    jsonMode: Boolean(params.opts.json),
-    skipPrompt: Boolean(params.opts.yes),
-  });
+  context: { root: string },
+): Promise<void> {
+  assertCurrent();
+  appendNodeOnlyPackageUpdateAdvice(params, result);
+  const run = params.opts.run;
+  const plugins = result.postUpdate?.plugins;
+  for (const step of listOwedPluginSteps(plugins)) {
+    warnOwedUpdateStep(result, step, recordOwedUpdateStep(run, step));
+  }
+  const refreshShellCompletion = (skipPrompt: boolean) =>
+    tryInstallShellCompletion({
+      root: context.root,
+      jsonMode: Boolean(params.opts.json),
+      skipPrompt,
+    });
+  const retryOwedSteps = async (completion: () => Promise<string | undefined>) => {
+    if (!run) {
+      return;
+    }
+    assertCurrent();
+    const stillOwed = await retryOwedUpdateSteps(run, {
+      ...retryOwedPluginSteps(
+        plugins,
+        plugins?.changed === true &&
+          result.steps.some(
+            (done) => done.name === "post-plugin doctor" && done.exitCode === 0 && !done.advisory,
+          ),
+      ),
+      "shell-completion": async (step) =>
+        (await completion()) ?? (await shellProfileStillOwes(step.reason)),
+      "service-definition": (step) =>
+        serviceDefinitionStillOwes(context.root, run.env, step.reason, params.updateStepTimeoutMs),
+    });
+    for (const step of stillOwed) {
+      warnOwedUpdateStep(result, step, true);
+    }
+  };
+  if (params.coreAlreadyCurrent) {
+    await retryOwedSteps(() => refreshShellCompletion(true));
+    return;
+  }
+  const startedAt = performance.now();
+  using _ = {
+    [Symbol.dispose]() {
+      result.steps.push({
+        name: "post-update-maintenance-timing",
+        command: "openclaw update",
+        cwd: context.root,
+        durationMs: Math.round(performance.now() - startedAt),
+        exitCode: 0,
+      });
+    },
+  };
+  const completionFailure = await refreshShellCompletion(Boolean(params.opts.yes));
+  if (completionFailure) {
+    const step = { id: "shell-completion" as const, reason: completionFailure };
+    warnOwedUpdateStep(result, step, recordOwedUpdateStep(run, step));
+  }
+  await retryOwedSteps(async () => completionFailure);
   if (!params.installKindChanged || result.mode === "git") {
-    return undefined;
+    return;
   }
   const retirement = await retireStandaloneGitWrapper({
     previousRoot: params.previousInstallRoot ?? params.root,
     assertCurrent,
   });
   if (!retirement.error) {
-    return undefined;
+    return;
   }
-  defaultRuntime.error(retirement.error);
-  if (context.activationVerified) {
-    throw new UpdateCommandFailure(
-      { ...result, status: "error", reason: "wrapper-retirement-failed" },
-      1,
-      retirement.error,
-    );
-  }
-  await markControlPlaneUpdateRestartSentinelFailureBestEffort({
-    ...context.sentinel,
-    reason: "wrapper-retirement-failed",
+  result.steps.push({
+    name: "git-wrapper-retirement",
+    command: "openclaw update",
+    cwd: context.root,
+    durationMs: 0,
+    exitCode: 0,
+    advisory: {
+      kind: "recoverable-maintenance",
+      message: `Could not finish removing the previous Git checkout's openclaw wrapper: ${retirement.error.replace(/\.$/u, "")}. The package install is kept. If \`openclaw\` still starts the old checkout, remove its wrapper from PATH.`,
+    },
   });
-  return {
-    result: { ...result, status: "error", reason: "wrapper-retirement-failed" },
-    detail: retirement.error,
-  };
 }
 
-export function recordPostUpdateWindowsAutoStartFailure(
+export async function settlePostUpdateWindowsAutoStartFailure(
   params: Pick<FinishUpdateParams, "root">,
   finalResult: UpdateRunResult,
   result: Pick<UpdateRunResult, "status" | "reason">,
   cause: unknown,
-): void {
-  defaultRuntime.error(`Failed to restore Windows Scheduled Task autostart: ${String(cause)}`);
+  readStopped: () => PreManagedServiceStop | undefined,
+): Promise<{ cause: unknown }> {
+  let failure = cause;
+  try {
+    await readStopped()?.windowsTaskAutoStartRecovery?.complete(false);
+  } catch (cleanupError) {
+    failure = new AggregateError(
+      [cause, cleanupError],
+      `Windows task restoration and compensation failed: ${formatErrorMessage(cause)}; ${formatErrorMessage(cleanupError)}`,
+    );
+  }
+  defaultRuntime.error(`Failed to restore Windows Scheduled Task autostart: ${String(failure)}`);
   finalResult.status = "error";
   finalResult.reason =
     result.status === "error" ? result.reason : "windows-task-autostart-restore-failed";
@@ -215,8 +327,9 @@ export function recordPostUpdateWindowsAutoStartFailure(
     cwd: finalResult.root ?? params.root,
     durationMs: 0,
     exitCode: 1,
-    stderrTail: formatErrorMessage(cause),
+    stderrTail: formatErrorMessage(failure),
   });
+  return { cause: failure };
 }
 
 export async function resumePostUpdateWindowsAutoStart(
@@ -224,14 +337,10 @@ export async function resumePostUpdateWindowsAutoStart(
   result: UpdateRunResult,
   readStopped: () => PreManagedServiceStop | undefined,
   callbacks?: {
-    beforeAttempt: () => void;
     onFailure: (cause: unknown) => Promise<unknown>;
   },
 ): Promise<void> {
   try {
-    if (callbacks && readStopped()?.windowsTaskAutoStartRecovery) {
-      callbacks.beforeAttempt();
-    }
     const stopped = readStopped();
     await stopped?.windowsTaskAutoStartRecovery?.restore(
       true,
@@ -248,7 +357,6 @@ export async function resumePostUpdateWindowsAutoStart(
     if (!callbacks) {
       throw cause;
     }
-    // The attempted restore already failed; reporting must not attempt it again.
     await callbacks.onFailure(cause);
   }
 }

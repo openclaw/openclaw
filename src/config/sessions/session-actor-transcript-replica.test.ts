@@ -1,5 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { assert, describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import type { SessionActorTranscriptRow } from "./session-actor-bounded-history.js";
 import { createSessionActorCommittedOutcome } from "./session-actor-receipt.js";
@@ -37,7 +37,7 @@ function fixture() {
     hasBoard: false,
     participants: [],
     members: [],
-    pendingInputs: [],
+    hasUnconsumedInputs: false,
     completionKeys: [],
     transcript: {
       watermark: { generation: "generation", maxSeq: 2 },
@@ -111,59 +111,33 @@ function append(
 }
 
 describe("actor transcript context replica", () => {
-  it.each([false, true])("does not copy discarded navigation when truncated=%s", (truncated) => {
+  it.each([false, true])("shares selected frozen payloads when truncated=%s", (truncated) => {
     const { hot, prepared } = fixture();
     prepared.snapshot.truncated = truncated;
-    const copyParents = vi.spyOn(prepared.snapshot.parents, "forEach");
     const retained = seed(undefined, hot, prepared, limits);
-    expect(retained?.context?.rows ?? retained?.context?.window?.rows).toHaveLength(
-      3 - Number(truncated),
-    );
-    expect(copyParents).not.toHaveBeenCalled();
-    copyParents.mockRestore();
     const rows = retained?.context?.rows ?? retained?.context?.window?.rows;
+    expect(rows).toHaveLength(3 - Number(truncated));
     const event = rows?.find((row) => isRecord(row.event) && row.event.id === "user")?.event;
-    assert(isRecord(event) && isRecord(event.message));
-    event.message.role = "mutated-replica";
-    expect(prepared.snapshot.events[1]).toEqual(message("user", null, "user"));
-    expect(prepared.snapshot.parents.get("reply")).toBe("user");
+    expect(event).toBe(prepared.snapshot.events[1]);
+    expect(readContext(retained, hot, limits)?.snapshot.events[1]).toBe(event);
   });
 
-  it("reuses inspected descriptors when detaching seed and read snapshots", () => {
+  it("shares one immutable exact snapshot across seed and repeated readers", () => {
     const { hot, prepared } = fixture();
     delete prepared.residentRows;
-    const inspected = new WeakSet<PropertyDescriptor>();
-    const getDescriptor = Object.getOwnPropertyDescriptor;
-    const defineProperty = Object.defineProperty;
-    let redundantDescriptors = 0;
-    let copiedProperties = 0;
-    const inspect = vi
-      .spyOn(Object, "getOwnPropertyDescriptor")
-      .mockImplementation((value, key) => {
-        const descriptor = getDescriptor(value, key);
-        if (descriptor) {
-          inspected.add(descriptor);
-        }
-        return descriptor;
-      });
-    const define = vi
-      .spyOn(Object, "defineProperty")
-      .mockImplementation((value, key, descriptor) => {
-        copiedProperties++;
-        if (!inspected.has(descriptor)) {
-          redundantDescriptors++;
-        }
-        return defineProperty(value, key, descriptor);
-      });
-    try {
-      const retained = seed(undefined, hot, prepared, limits);
-      readContext(retained, hot, limits);
-    } finally {
-      define.mockRestore();
-      inspect.mockRestore();
-    }
-    expect(copiedProperties).toBeGreaterThan(0);
-    expect(redundantDescriptors).toBe(0);
+    prepared.snapshot.firstKeptRanges.set("reply", { startIndex: 1, endIndex: 2 });
+    const retained = seed(undefined, hot, prepared, limits);
+    const first = readContext(retained, hot, limits);
+    expect(first?.snapshot).toBe(prepared.snapshot);
+    expect(readContext(retained, hot, limits)).toBe(first);
+    expect(() => {
+      first!.snapshot = structuredClone(prepared.snapshot);
+    }).toThrow(TypeError);
+    expect(() => {
+      prepared.snapshot.firstKeptRanges.get("reply")!.startIndex = 0;
+    }).toThrow(TypeError);
+    expect(() => prepared.snapshot.parents.set("reply", null)).toThrow(TypeError);
+    expect(() => prepared.snapshot.parents.delete("reply")).toThrow(TypeError);
   });
 
   it("advances a complete linear path using the receipt's stored byte sizes", () => {
@@ -213,6 +187,95 @@ describe("actor transcript context replica", () => {
     expect(readContext(retained, current, limits)?.snapshot.events).toHaveLength(4);
   });
 
+  describe("with superseded system prompt entries", () => {
+    const checkpoint = (id: string, parentId: string, data: unknown) => ({
+      type: "custom",
+      customType: "openclaw.system-prompt",
+      id,
+      parentId,
+      timestamp: "2026-10-12T00:00:00.000Z",
+      data,
+    });
+    // Path: user -> old prompt (skipped by the read) -> reply -> new prompt.
+    function skipped(report = true) {
+      const { hot, prepared } = fixture();
+      const [header, user] = prepared.snapshot.events;
+      const old = checkpoint("old-prompt", "user", { restart: false });
+      hot.transcript.version.rawSeq = 4;
+      hot.transcript.watermark.maxSeq = 4;
+      prepared.snapshot = {
+        ...prepared.snapshot,
+        version: { ...hot.transcript.version },
+        activeLeafEntryId: "new-prompt",
+        parents: new Map([
+          ["user", null],
+          ["reply", "old-prompt"],
+          ["new-prompt", "reply"],
+        ]),
+        opaqueParents: new Map([["old-prompt", "user"]]),
+        events: [
+          header,
+          user,
+          message("reply", "old-prompt", "assistant"),
+          checkpoint("new-prompt", "reply", { restart: false, prefix: "new" }),
+        ],
+        totalEvents: 4,
+        ...(report && { skippedPromptCheckpoints: [{ rawSeq: 2, event: old }] }),
+      };
+      prepared.residentRows = [0, 1, 3, 4].map((rawSeq) => ({ rawSeq, serializedBytes: 100 }));
+      const next = {
+        rawSeq: 5,
+        event: message("next-user", "new-prompt", "user"),
+        serializedBytes: 100,
+      };
+      return { hot, prepared, next };
+    }
+
+    it("keeps the history through the next append and still reports the skipped entry", () => {
+      const { hot, prepared, next } = skipped();
+      const outcome = append(hot, next);
+      const advanced = advance(seed(undefined, hot, prepared, limits), outcome);
+      const snapshot = readContext(advanced, outcome.receipt.postimage, limits)?.snapshot;
+      expect(snapshot?.events).toEqual([...prepared.snapshot.events, next.event]);
+      expect(snapshot?.parents.get("reply")).toBe("old-prompt");
+      expect(snapshot).toMatchObject({
+        totalEvents: 5,
+        completeActivePath: true,
+        skippedPromptCheckpoints: [{ rawSeq: 2, event: { id: "old-prompt" } }],
+      });
+    });
+
+    it("treats a gap the read did not report as an incomplete history", () => {
+      const { hot, prepared, next } = skipped(false);
+      const retained = seed(undefined, hot, prepared, limits);
+      expect(retained?.context?.rows).toBeUndefined();
+      const outcome = append(hot, next);
+      expect(
+        readContext(advance(retained, outcome), outcome.receipt.postimage, limits),
+      ).toBeUndefined();
+    });
+
+    it("reads again when a fence selects an entry whose payload was skipped", () => {
+      const { hot, prepared } = skipped();
+      const retained = seed(undefined, hot, prepared, limits);
+      const fence = (rawSeq: number, effectiveParentId: string) => ({
+        agentId: "main",
+        sessionId: "session",
+        sessionKey,
+        storePath: "/test/agent.db",
+        generation: "generation",
+        entryId: "fence",
+        rawSeq,
+        effectiveParentId,
+        activeMessagePosition: 1,
+        logicalTurnId: "turn",
+        role: "user" as const,
+      });
+      expect(readContext(retained, hot, limits, fence(4, "reply"))).toBeUndefined();
+      expect(readContext(retained, hot, limits, fence(5, "new-prompt"))).toBeDefined();
+    });
+  });
+
   it("keeps rewritten metadata within the retained context and tail byte limits", () => {
     const { hot, prepared } = fixture();
     const event = message("next-user", "reply", "user");
@@ -240,7 +303,7 @@ describe("actor transcript context replica", () => {
   });
 
   it.each(["complete", "window", "exact"])(
-    "isolates %s context payloads and navigation",
+    "rejects mutation of shared %s context payloads and navigation",
     (mode) => {
       const { hot, prepared } = fixture();
       if (mode !== "complete") {
@@ -255,10 +318,17 @@ describe("actor transcript context replica", () => {
       const retained = seed(undefined, hot, prepared, limits);
       const first = prepared.snapshot.events[1];
       assert(isRecord(first) && isRecord(first.message), "Expected a message fixture");
-      first.id = "mutated-input";
-      first.message.role = "mutated-input";
-      prepared.snapshot.events.length = 0;
-      prepared.snapshot.parents.clear();
+      const firstMessage = first.message;
+      expect(() => {
+        first.id = "mutated-input";
+      }).toThrow(TypeError);
+      expect(() => {
+        firstMessage.role = "mutated-input";
+      }).toThrow(TypeError);
+      expect(() => {
+        prepared.snapshot.events.length = 0;
+      }).toThrow(TypeError);
+      expect(() => prepared.snapshot.parents.clear()).toThrow(TypeError);
       const read = readContext(retained, hot, limits);
       if (mode !== "complete") {
         expect(read).toEqual(expected);
@@ -267,10 +337,16 @@ describe("actor transcript context replica", () => {
       expect(read?.snapshot.parents.get("reply")).toBe("user");
       const returned = read?.snapshot.events[1];
       assert(isRecord(returned) && isRecord(returned.message), "Expected a retained message");
-      returned.id = "mutated-output";
-      returned.message.role = "mutated-output";
-      read?.snapshot.events.splice(0);
-      read?.snapshot.parents.clear();
+      const returnedMessage = returned.message;
+      expect(returned).toBe(first);
+      expect(() => {
+        returned.id = "mutated-output";
+      }).toThrow(TypeError);
+      expect(() => {
+        returnedMessage.role = "mutated-output";
+      }).toThrow(TypeError);
+      expect(() => read?.snapshot.events.splice(0)).toThrow(TypeError);
+      expect(() => read?.snapshot.parents.clear()).toThrow(TypeError);
       if (mode !== "complete") {
         expect(readContext(retained, hot, limits)).toEqual(expected);
       }
@@ -300,7 +376,7 @@ describe("actor transcript context replica", () => {
     const { hot, prepared } = fixture();
     if (reason === "headerless count") {
       prepared.snapshot.events.shift();
-      prepared.residentRows?.shift();
+      prepared.residentRows = prepared.residentRows?.slice(1);
       prepared.snapshot.serializedBytes = 500;
     }
     const selectedLimits = {

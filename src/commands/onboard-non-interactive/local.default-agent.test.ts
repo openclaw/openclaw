@@ -1,13 +1,14 @@
-// Non-interactive setup tests keep provisioning and output on the configured default agent.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readConfigFileSnapshot, resetConfigRuntimeState } from "../../config/io.js";
+import type { AgentEntryConfig } from "../../config/types.agents.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import type { OnboardOptions } from "../onboard-types.js";
 
 const mocks = vi.hoisted(() => ({
@@ -53,7 +54,7 @@ vi.mock("./local/gateway-config.js", () => ({
 }));
 
 import { runNonInteractiveSetup } from "../onboard-non-interactive.js";
-import { runNonInteractiveLocalSetup } from "./local.js";
+import { commitNonInteractiveLocalSetup, finishNonInteractiveLocalSetup } from "./local.js";
 
 afterEach(() => {
   closeOpenClawAgentDatabasesForTest();
@@ -71,17 +72,20 @@ const localOptions = {
   skipHealth: true,
 } satisfies OnboardOptions;
 
-function runLocal(
-  opts: Partial<OnboardOptions> = {},
+async function runLocal(
+  opts: Partial<OnboardOptions>,
   baseConfig: OpenClawConfig = {},
   sourceConfigBeforeMigrations = baseConfig,
 ) {
-  return runNonInteractiveLocalSetup({
+  const setup = await commitNonInteractiveLocalSetup({
     opts: { ...localOptions, ...opts },
     runtime,
     baseConfig,
     sourceConfigBeforeMigrations,
   });
+  if (setup) {
+    await finishNonInteractiveLocalSetup(setup);
+  }
 }
 
 function runSetup(opts: OnboardOptions) {
@@ -99,7 +103,7 @@ function expectWorkspace(agentId: string, workspace: string) {
   expect(lastOutput()).toMatchObject({ ok: true, workspace });
 }
 
-describe("runNonInteractiveLocalSetup default-agent ownership", () => {
+describe("non-interactive local setup default-agent ownership", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.applyAuthChoice.mockImplementation(
@@ -114,7 +118,6 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
         tailscaleMode: "off",
       }),
     );
-    // An early config conflict can leave the one-shot real writer unused.
     mocks.commitConfig
       .mockReset()
       .mockImplementation(async ({ nextConfig }: { nextConfig: OpenClawConfig }) => nextConfig);
@@ -265,7 +268,6 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
         const configPath = path.join(configDir, "openclaw.json");
         const workspace = path.join(home, "workspace");
         const agentId = existing ? "robby" : "main";
-        // Remove the helper's legacy main sessions to exercise first-install admission.
         await fs.rm(path.join(configDir, "agents"), { recursive: true });
         const initialConfig = {
           agents: { defaults: { model: { primary: "fixture/baseline" } } },
@@ -354,6 +356,63 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
     expect(mocks.commitConfig).not.toHaveBeenCalled();
     expect(mocks.logConfigUpdated).not.toHaveBeenCalled();
   });
+
+  it.each<{
+    label: string;
+    agentEntry: AgentEntryConfig;
+    model?: { primary: string };
+    profile?: string;
+    expectsHint: boolean;
+    expectsCommand?: string;
+  }>([
+    {
+      label: "no model",
+      agentEntry: {},
+      expectsHint: true,
+      expectsCommand: "openclaw models set <provider/model>",
+    },
+    {
+      label: "native model",
+      agentEntry: {},
+      model: { primary: "fixture/selected" },
+      expectsHint: false,
+    },
+    {
+      label: "acp agent",
+      agentEntry: { runtime: { type: "acp", acp: { agent: "claude" } } },
+      expectsHint: false,
+    },
+    {
+      label: "named profile",
+      agentEntry: {},
+      profile: "lab",
+      expectsHint: true,
+      expectsCommand: "openclaw --profile lab models set <provider/model>",
+    },
+  ])(
+    "human completion states whether AI is connected ($label)",
+    async ({ agentEntry, model, profile, expectsHint, expectsCommand }) =>
+      withEnvAsync({ OPENCLAW_PROFILE: profile }, () =>
+        withTempHome(async () => {
+          const baseConfig: OpenClawConfig = {
+            agents: {
+              entries: { ops: agentEntry },
+              ...(model ? { defaults: { model } } : {}),
+            },
+          };
+          await runLocal({ authChoice: "skip" }, baseConfig);
+
+          const lines = vi.mocked(runtime.log).mock.calls.map((call) => String(call[0]));
+          const hint = lines.find((line) => line.includes("No model is configured"));
+          if (expectsHint) {
+            expect(hint).toBeDefined();
+            expect(hint).toContain(`run \`${expectsCommand}\``);
+          } else {
+            expect(hint).toBeUndefined();
+          }
+        }),
+      ),
+  );
 
   it("creates a role team through non-interactive onboarding and keeps coordinator ownership", async () => {
     const { ensureOnboardingAgent } =

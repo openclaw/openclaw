@@ -29,7 +29,7 @@ function bundledArtifact(
   const bundledPluginsDir = path.join(tempDirs.make("openclaw-public-surface-loader-"), "dist");
   const modulePath = writeArtifact(path.join(bundledPluginsDir, "demo", basename), contents);
   setBundledDir(bundledPluginsDir, trust);
-  return { bundledPluginsDir, modulePath };
+  return { modulePath };
 }
 function pluginFixture(type = "commonjs") {
   const root = tempDirs.make("openclaw-public-surface-loader-");
@@ -130,7 +130,6 @@ describe("bundled plugin public surface loader", () => {
     async (disabledFirst) => {
       const { root: tempRoot, pluginRoot } = pluginFixture();
       writeArtifact(path.join(pluginRoot, "api.js"), 'module.exports = { marker: "enabled" };\n');
-      // Both environments lack a discovered tree; only the package source fallback exists.
       vi.doMock("./bundled-dir.js", async (importOriginal) => ({
         ...(await importOriginal<typeof import("./bundled-dir.js")>()),
         resolveBundledPluginsDir: () => undefined,
@@ -155,7 +154,6 @@ describe("bundled plugin public surface loader", () => {
   it.each(["auto-resolved dist", "package-local dist", "Windows dist"] as const)(
     "loads %s artifacts without source transforms",
     async (layout) => {
-      // The non-isolated plugin shard may have already imported the native loader.
       vi.resetModules();
       const createJiti = vi.fn(() => {
         throw new Error("built artifacts must load without source transforms");
@@ -247,7 +245,6 @@ describe("bundled plugin public surface loader", () => {
         console.log("source artifact import, identity, and lifecycle verified");
       `,
       {
-        // The plugin remains TypeScript: this probe owns source-loader behavior.
         imports: [pathToFileURL(path.join(process.cwd(), "scripts/tsx.mjs")).href],
         timeout: 30_000,
         env: {

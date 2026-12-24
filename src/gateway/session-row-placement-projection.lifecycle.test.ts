@@ -1,12 +1,14 @@
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withTestTimeout } from "../../test/helpers/promise.js";
+import { withTestTimeout } from "../../test/helpers/promise.js";
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createMainThreadStallMonitor, runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createSessionRowPlacementProjection } from "./session-row-placement-projection.js";
 import type { SessionRowReadView } from "./session-row-prepared-read.js";
 import { create as createSessionRow, type Lookup } from "./session-row-projection-record.js";
+import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 import * as sessionStoreKeys from "./session-store-key.js";
 import { buildSessionListRowMetadataContext } from "./session-utils-projection.js";
 import type { WorkerSessionPlacementProjection } from "./worker-environments/placement-read-projection.types.js";
@@ -16,6 +18,7 @@ function placementReadView() {
     isCurrent(): boolean;
     getPolicyConfig(): SessionRowReadView["state"]["policyConfig"];
   } = {
+    ...createSessionRowProjectionFixture({ cfg: {}, store: {} }),
     physicalPaths: (locator) => [locator],
     state: {
       cfg: {},
@@ -68,6 +71,38 @@ function placementSnapshot(reconciling: readonly string[]): WorkerSessionPlaceme
     workspaceRecoveryPendingSessionIds: new Set(),
   };
 }
+
+it("describes a settled workspace when a pending placement read crosses the commit", async () => {
+  const { read } = placementReadView();
+  const key = "worker";
+  const started = createTestCheckpoint();
+  const pending = createDeferredCore<WorkerSessionPlacementProjection>();
+  const owner = createSessionRowPlacementProjection(
+    {
+      readProjection: vi
+        .fn(async () => placementSnapshot([]))
+        .mockImplementationOnce(() => {
+          started.resolve();
+          return pending.promise;
+        }),
+    },
+    () => undefined,
+  );
+  owner.register(key);
+  const describe = () =>
+    read(owner, key, () => owner.getProjectionFacts(key)?.workspaceResultReconciling);
+  try {
+    const before = describe();
+    await started.waitBefore(before, "Pending placement read did not start");
+    owner.invalidate(key);
+    const after = describe();
+    pending.resolve(placementSnapshot([key]));
+    await before;
+    expect(await after).toBe(false);
+  } finally {
+    owner.dispose();
+  }
+});
 
 it.each(["gateway:rpc:sessions.list", "scheduler:maintenance:session-refresh"])(
   "attributes prepared-row work after readiness waits without relabeling roster consumers: %s",
@@ -162,7 +197,6 @@ it.each([false, true])(
         owner,
         "completed-native-read",
         () => {
-          // Durable selection already classified these keys before entering the read view.
           expect(keyReads).toHaveBeenCalledTimes(preparedKeyReads);
           consumed++;
           queueMicrotask(() => {
@@ -188,8 +222,7 @@ it.each(["facts", "rows"] as const)(
   "releases exact preparation after the requesting observation closes during %s readiness",
   async (phase) => {
     const { read } = placementReadView();
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const work = new AsyncWorkScope();
     const cancelled = new Error("Requesting connection closed");
     let preparations = 0;
@@ -197,8 +230,7 @@ it.each(["facts", "rows"] as const)(
     const prepare = () => {
       preparations++;
       if (preparations === 1) {
-        entered.resolve();
-        return release.promise;
+        return gate.hold();
       }
       return undefined;
     };
@@ -218,14 +250,14 @@ it.each(["facts", "rows"] as const)(
     );
     const settled = Promise.allSettled([reading]);
     try {
-      await awaitGateBeforeSettlement(entered.promise, reading, "Read did not enter preparation");
+      await gate.waitForEntry(reading, "Read did not enter preparation");
       work.beginClose(cancelled);
-      release.resolve();
+      gate.release();
       await expect(reading).rejects.toBe(cancelled);
       expect(preparations).toBe(1);
       expect(consumed).toBe(false);
     } finally {
-      release.resolve();
+      gate.release();
       owner.dispose();
       await settled;
       await work.drain();

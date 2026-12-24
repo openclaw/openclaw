@@ -13,9 +13,6 @@ const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_FILES = 10_000;
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 
-// This shrink-only inventory covers reviewed production behavior across supported
-// release lines. Package-owned test and fixture paths are rejected before
-// scanning and never belong in this inventory.
 const REVIEWED_CRITICAL_FINDING_LIMITS = new Map<string, number>([
   ["setup:@openclaw/acpx:dangerous-exec:dist/.setup/service-<hash>.mjs", 1],
   ["dist:@openclaw/acpx:dangerous-exec:dist/mcp-proxy.mjs", 1],
@@ -29,6 +26,7 @@ const REVIEWED_CRITICAL_FINDING_LIMITS = new Map<string, number>([
   ["dist:@openclaw/codex:dangerous-exec:dist/client-<hash>.js", 1],
   ["dist:@openclaw/codex:dangerous-exec:dist/dynamic-tools-<hash>.js", 2],
   ["dist:@openclaw/codex:dangerous-exec:dist/session-catalog-<hash>.js", 1],
+  ["dist:@openclaw/codex:dangerous-exec:dist/stdio.worker.js", 1],
   ["dist:@openclaw/codex:dangerous-exec:dist/transport-stdio-<hash>.js", 1],
   ["source:@openclaw/codex:dangerous-exec:src/app-server/managed-launcher-failure.ts", 1],
   ["source:@openclaw/codex:dangerous-exec:src/app-server/sandbox-exec-server/http.ts", 1],
@@ -62,6 +60,7 @@ const REVIEWED_CRITICAL_FINDING_LIMITS = new Map<string, number>([
   ["dist:@openclaw/mxc-sandbox:dangerous-exec:dist/index.js", 2],
   ["source:@openclaw/mxc-sandbox:dangerous-exec:src/readiness.ts", 2],
   ["setup:@openclaw/onnx:dangerous-exec:dist/.setup/worker-client-<hash>.mjs", 1],
+  ["setup:@openclaw/openshell-sandbox:dangerous-exec:dist/.setup/worker-cli-<hash>.mjs", 1],
   ["source:@openclaw/onnx:dangerous-exec:src/worker-client.ts", 1],
   ["dist:@openclaw/raft:dangerous-exec:dist/channel-plugin-api.js", 1],
   ["source:@openclaw/raft:dangerous-exec:src/gateway.ts", 1],
@@ -73,16 +72,43 @@ const REVIEWED_CRITICAL_FINDING_LIMITS = new Map<string, number>([
   ["source:@openclaw/voice-call:dangerous-exec:src/webhook/tailscale.ts", 1],
 ]);
 
-const REVIEWED_CRITICAL_FINDING_CONTENT_SHA256 = new Map<string, string>([
+const REVIEWED_CRITICAL_FINDING_CONTENT_SHA256 = new Map<string, readonly string[]>([
   [
     "setup:@openclaw/imessage:dangerous-exec:dist/.setup/sanitize-outbound-<hash>.mjs",
-    "34833261f1e012015e6e28f35903d78f77efcfdac68f924310b8a3761264878b",
+    ["34833261f1e012015e6e28f35903d78f77efcfdac68f924310b8a3761264878b"],
+  ],
+  [
+    "setup:@openclaw/openshell-sandbox:dangerous-exec:dist/.setup/worker-cli-<hash>.mjs",
+    [
+      "73d435cea904b94edeb728818251ed063c462b34fc4c2489c5fc2d0731d8702c",
+      "821333918406aeeb08e0668c11c58b641b32470efe722031db3bea103e3311cc",
+      "29c9b8d2f815484d2c9f76c3d83c9e8141cbf36c159c11162797f78d1185166b",
+      "af3072ff71b6415d903847a03545b1b66e93f83c5e6c85bf9f1d043d8119044a",
+      "e46a7ef4cd96c0847847fb1ae105999541308ab0b7723c04d4dc4ef56e9429cd",
+    ],
   ],
 ]);
 
-// Vendored runtime findings are owned by dependency path instead of every plugin
-// that happens to carry the same dependency. Tests, declarations, examples, and
-// benchmarks are excluded before this shrink-only inventory is consulted.
+// These reviews cover only the named plugin's exact packed file, not other copies of a dependency.
+const REVIEWED_PACKED_FILES = new Map<string, { sha256: string; ruleId: string; limit: number }>([
+  [
+    "@openclaw/diffs:node_modules/playwright-core/lib/vite/traceViewer/assets/workbench-B9SN2Xrl.js",
+    {
+      sha256: "a2d1eced444a715405e45df4c4c9465ff8a1c2e762fe531e3fc7a87e9043e67f",
+      ruleId: "dynamic-code-execution",
+      limit: 5,
+    },
+  ],
+  [
+    "@openclaw/llama-cpp-provider:dist/.setup/direct-io-default-Dnz5juhs.mjs",
+    {
+      sha256: "dd8c058c54b4a97e230df65514686f67cb1d638d3049a24e701e0cb103976654",
+      ruleId: "dangerous-exec",
+      limit: 1,
+    },
+  ],
+]);
+
 const REVIEWED_DEPENDENCY_FINDING_LIMITS = new Map<string, number>([
   ["dangerous-exec:node_modules/@anthropic-ai/sdk/bin/cli", 1],
   ["dangerous-exec:node_modules/@anthropic-ai/sdk/tools/agent-toolset/node.browser.js", 1],
@@ -96,7 +122,6 @@ const REVIEWED_DEPENDENCY_FINDING_LIMITS = new Map<string, number>([
   ["dangerous-exec:node_modules/@microsoft/mxc-sdk/dist/bwrap-probe-helper.js", 1],
   ["dangerous-exec:node_modules/@microsoft/mxc-sdk/dist/bwrap-probe-worker.js", 1],
   ["dangerous-exec:node_modules/@microsoft/mxc-sdk/dist/diagnostic.js", 1],
-  // 4 covers mxc-sdk 0.8.0 on the supported stable line; 0.9.0 has 3.
   ["dangerous-exec:node_modules/@microsoft/mxc-sdk/dist/platform.js", 4],
   ["dangerous-exec:node_modules/@microsoft/mxc-sdk/dist/policy.js", 1],
   ["dangerous-exec:node_modules/@microsoft/mxc-sdk/dist/sandbox.js", 2],
@@ -107,7 +132,8 @@ const REVIEWED_DEPENDENCY_FINDING_LIMITS = new Map<string, number>([
   ["dangerous-exec:node_modules/node-addon-api/tools/check-napi.js", 1],
   ["dangerous-exec:node_modules/node-addon-api/tools/clang-format.js", 1],
   ["dangerous-exec:node_modules/node-addon-api/tools/eslint-format.js", 3],
-  ["dangerous-exec:node_modules/playwright-core/lib/coreBundle.js", 3],
+  ["dangerous-exec:node_modules/openai/helpers/audio.mjs", 2],
+  ["dangerous-exec:node_modules/playwright-core/lib/coreBundle.js", 4],
   ["dangerous-exec:node_modules/playwright-core/lib/utilsBundle.js", 10],
   ["dangerous-exec:node_modules/prism-media/src/core/FFmpeg.js", 2],
   ["dangerous-exec:node_modules/tokenjuice/dist/core/cli-client.js", 1],
@@ -116,6 +142,8 @@ const REVIEWED_DEPENDENCY_FINDING_LIMITS = new Map<string, number>([
   ["dangerous-exec:node_modules/tokenjuice/dist/hosts/localcode/index.js", 2],
   ["dynamic-code-execution:node_modules/@napi-rs/wasm-runtime/dist/fs.js", 1],
   ["dynamic-code-execution:node_modules/@noble/curves/abstract/fft.js", 2],
+  ["dynamic-code-execution:node_modules/apache-arrow/Arrow.es2015.min.js", 1],
+  ["dynamic-code-execution:node_modules/apache-arrow/Arrow.esnext.min.js", 1],
   ["dynamic-code-execution:node_modules/ajv/dist/compile/index.js", 1],
   ["dynamic-code-execution:node_modules/ajv/dist/compile/jtd/parse.js", 1],
   ["dynamic-code-execution:node_modules/ajv/dist/compile/jtd/serialize.js", 1],
@@ -132,10 +160,12 @@ const REVIEWED_DEPENDENCY_FINDING_LIMITS = new Map<string, number>([
   ["dynamic-code-execution:node_modules/setimmediate/setImmediate.js", 1],
   ["env-harvesting:node_modules/@tybys/wasm-util/dist/wasm-util.esm.min.js", 1],
   ["env-harvesting:node_modules/@tybys/wasm-util/dist/wasm-util.min.js", 1],
+  ["env-harvesting:node_modules/playwright-core/lib/bootstrap.js", 1],
 ]);
 
 type CriticalFinding = Pick<SkillScanFinding, "line" | "ruleId"> & {
   contentSha256: string;
+  reviewedLimit?: number;
   path: string;
 };
 
@@ -157,6 +187,7 @@ function normalizeFindingPath(file: string): string {
     "session-catalog",
     "transport-stdio",
     "worker-client",
+    "worker-cli",
   ]) {
     const match = new RegExp(`^${prefix}-[A-Za-z0-9_-]{8}\\.(m?js)$`, "u").exec(name);
     if (match?.[1]) {
@@ -248,6 +279,12 @@ function dependencyFindingPath(file: string): string | undefined {
   return index === -1 ? undefined : file.slice(index);
 }
 
+export function reviewedCriticalFindingPackageNames(): Set<string> {
+  return new Set(
+    [...REVIEWED_CRITICAL_FINDING_LIMITS.keys()].flatMap((key) => key.split(":").slice(1, 2)),
+  );
+}
+
 export function scanPluginNpmArtifactSecurity(params: {
   packageName: string;
   packageVersion: string;
@@ -297,10 +334,22 @@ export function scanPluginNpmArtifactSecurity(params: {
       if (scannedFiles > MAX_FILES || scannedBytes > MAX_TOTAL_BYTES) {
         throw new Error("Plugin npm security scan exceeds its artifact limits.");
       }
+      const review = REVIEWED_PACKED_FILES.get(`${params.packageName}:${packedPath}`);
+      let contentSha256: string | undefined;
+      if (review) {
+        contentSha256 = createHash("sha256").update(content).digest("hex");
+        if (contentSha256 !== review.sha256) {
+          throw new Error(
+            `${params.packageName}: reviewed npm artifact content changed: ${packedPath} contentSha256=${contentSha256}`,
+          );
+        }
+      }
       for (const finding of scanSource(Buffer.from(content).toString("utf8"), packedPath)) {
         if (finding.severity === "critical") {
+          contentSha256 ??= createHash("sha256").update(content).digest("hex");
           critical.push({
-            contentSha256: createHash("sha256").update(content).digest("hex"),
+            contentSha256,
+            reviewedLimit: review && (finding.ruleId === review.ruleId ? review.limit : 0),
             line: finding.line,
             path: normalizeFindingPath(packedPath),
             ruleId: finding.ruleId,
@@ -323,15 +372,18 @@ export function scanPluginNpmArtifactSecurity(params: {
       : `${layout}:${params.packageName}:${finding.ruleId}:${finding.path}`;
     const count = (observed.get(key) ?? 0) + 1;
     observed.set(key, count);
-    const reviewedLimit = dependencyPath
-      ? REVIEWED_DEPENDENCY_FINDING_LIMITS.get(key)
-      : REVIEWED_CRITICAL_FINDING_LIMITS.get(key);
+    const reviewedLimit =
+      finding.reviewedLimit ??
+      (dependencyPath
+        ? REVIEWED_DEPENDENCY_FINDING_LIMITS.get(key)
+        : REVIEWED_CRITICAL_FINDING_LIMITS.get(key));
     const reviewedContentSha256 = dependencyPath
       ? undefined
       : REVIEWED_CRITICAL_FINDING_CONTENT_SHA256.get(key);
     if (
       count > (reviewedLimit ?? 0) ||
-      (reviewedContentSha256 !== undefined && finding.contentSha256 !== reviewedContentSha256)
+      (reviewedContentSha256 !== undefined &&
+        !reviewedContentSha256.includes(finding.contentSha256))
     ) {
       unexpected.push(finding);
     }

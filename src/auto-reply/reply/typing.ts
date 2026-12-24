@@ -30,7 +30,6 @@ export type TypingController = {
   cleanup: () => void;
 };
 
-/** Creates a typing controller that seals itself after run and dispatch completion. */
 export function createTypingController(params: {
   onReplyStart?: () => Promise<void> | void;
   onCleanup?: () => void;
@@ -54,11 +53,9 @@ export function createTypingController(params: {
   let active = false;
   let runComplete = false;
   let dispatchIdle = false;
-  // Late streaming callbacks must not restart a completed controller.
   let sealed = false;
   let typingTtlTimer: NodeJS.Timeout | undefined;
   const typingIntervalMs = resolveTypingIntervalMs(params.typingIntervalSeconds);
-  // Leave one full cadence for a keepalive call to settle before safety cleanup.
   const typingTtlMs = Math.max(DEFAULT_TYPING_TTL_MS, typingIntervalMs * 2);
 
   const typingTtlLabel =
@@ -71,12 +68,14 @@ export function createTypingController(params: {
     clearTimeout(typingTtlTimer);
     typingTtlTimer = undefined;
     typingLoop.stop();
-    // Notify the channel to stop its typing indicator (e.g., on NO_REPLY).
-    // This fires only once (sealed prevents re-entry).
-    if (active) {
-      onCleanup?.();
-    }
     sealed = true;
+    if (active) {
+      try {
+        onCleanup?.();
+      } catch (err) {
+        console.warn(`[typing] cleanup failed: ${String(err)}`);
+      }
+    }
   };
 
   const refreshTypingTtl = () => {
@@ -119,7 +118,6 @@ export function createTypingController(params: {
   });
 
   const ensureStart = async () => {
-    // Late callbacks after a run completed should never restart typing.
     if (sealed || runComplete || active) {
       return;
     }
@@ -128,7 +126,6 @@ export function createTypingController(params: {
   };
 
   const maybeStopOnIdle = () => {
-    // Stop only when the model run is done and the dispatcher queue is empty.
     if (active && runComplete && dispatchIdle) {
       cleanup();
     }
@@ -138,8 +135,6 @@ export function createTypingController(params: {
     if (sealed || runComplete) {
       return;
     }
-    // Always refresh TTL when called, even if loop already running.
-    // This keeps typing alive during long tool executions.
     refreshTypingTtl();
     if (!onReplyStart) {
       return;
@@ -148,8 +143,6 @@ export function createTypingController(params: {
       return;
     }
     await ensureStart();
-    // Cleanup or completion can run while the start callback yields. The loop
-    // must not acquire a timer after its owning controller has closed.
     if (keepalive && !sealed && !runComplete) {
       typingLoop.start();
     }

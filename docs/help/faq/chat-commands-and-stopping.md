@@ -10,9 +10,7 @@ read_when:
 
 <AccordionGroup>
   <Accordion title="How do I stop internal system messages from showing in chat?">
-    Most internal/tool messages only appear when **verbose**, **trace**, or **reasoning** is enabled for that session.
-
-    Fix in the chat where you see it:
+    Tool and internal messages appear when **verbose**, **trace**, or **reasoning** is on. Turn them off in that chat:
 
     ```text
     /verbose off
@@ -20,14 +18,14 @@ read_when:
     /reasoning off
     ```
 
-    Still noisy: check session settings in the Control UI and set verbose to **inherit**; confirm you are not using a bot profile with `verboseDefault: "on"` in config.
+    If you still see them, set verbose to **inherit** in the session settings of the Control UI, and check your config for `verboseDefault: "on"`.
 
     Docs: [Thinking and verbose](/tools/thinking), [Security](/gateway/security/index#reasoning-and-verbose-output-in-groups).
 
   </Accordion>
 
   <Accordion title="How do I stop/cancel a running task?">
-    Send any of these **as a standalone message** (no slash) to trigger an abort: `stop`, `stop action`, `stop current action`, `stop run`, `stop current run`, `stop agent`, `stop the agent`, `stop openclaw`, `openclaw stop`, `stop don't do anything`, `stop do not do anything`, `stop doing anything`, `do not do that`, `please stop`, `stop please`, `abort`, `esc`, `exit`, `interrupt`, `halt`. Common non-English triggers (French, German, Spanish, Chinese, Japanese, Hindi, Arabic, Russian) also work.
+    Send `/stop` as its own message, or use the **Stop** button. Plain text such as `stop` or `abort` goes to the agent as a normal message and does not cancel the run.
 
     For background processes started by the exec tool, ask the agent to run:
 
@@ -35,14 +33,14 @@ read_when:
     process action:kill sessionId:<sessionId>
     ```
 
-    Most slash commands must be sent as a **standalone** message starting with `/`, but a few shortcuts (like `/status`) also work inline for allowlisted senders. See [Slash commands](/tools/slash-commands).
+    See [Slash commands](/tools/slash-commands).
 
   </Accordion>
 
   <Accordion title='How do I send a Discord message from Telegram? ("Cross-context messaging denied")'>
-    OpenClaw allows **cross-provider** messaging by default. An agent in Telegram or WebChat can send to Discord when the destination is configured and its tool and channel policies permit it.
+    An agent can send to other channels by default, as long as the destination is configured and allowed.
 
-    If you see "Cross-context messaging denied", check for `tools.message.crossContext.allowAcrossProviders: false` globally or in the agent's configuration. Remove that restriction or explicitly allow cross-provider messaging; this takes effect without a Gateway restart:
+    "Cross-context messaging denied" means that `tools.message.crossContext.allowAcrossProviders` is `false`, globally or for that agent. Allow it again (no restart needed):
 
     ```json5
     {
@@ -57,21 +55,19 @@ read_when:
     }
     ```
 
-    To block cross-provider messaging, set `allowAcrossProviders: false`. Per-agent values under `agents.entries.<id>.tools.message.crossContext` override the global setting. After upgrading, configurations that omit this setting use the new default; existing explicit values remain effective. No configuration migration is needed.
-
-    An explicit restriction still applies when the current conversation target is unavailable, including after restart recovery or a subagent continuation. The source provider is enough to enforce it.
+    An agent's own value, under `agents.entries.<id>.tools.message.crossContext`, wins over the global one.
 
   </Accordion>
 
   <Accordion title='Why does it feel like the bot "ignores" rapid-fire messages?'>
-    Mid-run prompts are steered into the active run by default. Use `/queue` to choose active-run behavior:
+    By default, a new message guides the run that is already active instead of starting its own. Use `/queue` to change that:
 
-    - `steer` (default) - guide the active run at the next model boundary.
-    - `followup` - queue messages and run them one at a time after the current run ends.
-    - `collect` - combine compatible queued messages into one turn after the current run ends. Messages with separate durable ingress admission (including Discord and Telegram) still run one at a time.
-    - `interrupt` - abort the current run and start fresh.
+    - `steer` (default): guide the active run.
+    - `followup`: run each message after the current run ends.
+    - `collect`: combine waiting messages into one turn when possible. Discord and Telegram messages still run one at a time.
+    - `interrupt`: stop the current run and start fresh.
 
-    Add options to queued modes like `debounce:0.5s cap:25 drop:summarize`. See [Command queue](/concepts/queue) and [Steering queue](/concepts/queue-steering).
+    See [Command queue](/concepts/queue) for options such as delay and queue size.
 
   </Accordion>
 </AccordionGroup>

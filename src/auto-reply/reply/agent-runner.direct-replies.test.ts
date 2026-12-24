@@ -28,8 +28,8 @@ async function runEmptyDirectReply({
   agentEvents?: Parameters<NonNullable<RunEmbeddedAgentInternalParams["onAgentEvent"]>>[0][];
   config?: OpenClawConfig;
   onBlockReply?: (payload: unknown) => Promise<void> | void;
-  onAgentRunTerminalOutcome?: (outcome: "completed" | "failed") => void;
-} = {}) {
+  onAgentRunTerminalOutcome?: (outcome: "completed" | "failed" | "aborted") => void;
+}) {
   const sessionEntry = { sessionId: "session", updatedAt: Date.now(), totalTokens: 50_000 };
   runEmbeddedAgentMock.mockImplementationOnce(async (params: RunEmbeddedAgentInternalParams) => {
     for (const event of agentEvents) {
@@ -84,22 +84,29 @@ it.each<ReplyPayload | undefined>([
   expect(onAgentRunTerminalOutcome).toHaveBeenCalledExactlyOnceWith("failed");
 });
 
-it("returns degraded warnings with direct replies without a dispatcher", async () => {
-  const result = await runEmptyDirectReply({
-    payloads: [{ text: "continued answer" }],
-    agentEvents: [
-      { stream: "compaction", data: { phase: "start" } },
-      { stream: "compaction", data: { phase: "end", completed: true, qualityDegraded: true } },
-    ],
-  });
-  expect(result).toEqual([
-    expect.objectContaining({
-      text: expect.stringContaining("/new or a larger model"),
-      isCompactionNotice: true,
-    }),
-    expect.objectContaining({ text: "continued answer" }),
-  ]);
-});
+it.each([
+  { notifyUser: false, notices: [] },
+  {
+    notifyUser: true,
+    notices: ["🧹 Compacting context...", expect.stringContaining("degraded summary")],
+  },
+])(
+  "returns degraded warnings without a dispatcher according to notifyUser=$notifyUser",
+  async ({ notifyUser, notices }) => {
+    const result = await runEmptyDirectReply({
+      payloads: [{ text: "continued answer" }],
+      agentEvents: [
+        { stream: "compaction", data: { phase: "start" } },
+        { stream: "compaction", data: { phase: "end", completed: true, qualityDegraded: true } },
+      ],
+      config: { agents: { defaults: { compaction: { notifyUser } } } },
+    });
+    expect([result].flat().map((payload) => payload?.text)).toEqual([
+      ...notices,
+      "continued answer",
+    ]);
+  },
+);
 
 it("surfaces terminal direct failures after runtime compaction progress", async () => {
   const onBlockReply = vi.fn();

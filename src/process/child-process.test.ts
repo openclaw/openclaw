@@ -3,7 +3,10 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { execa, type ResultPromise } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { releaseChildProcessOutputAfterExit } from "./child-process.js";
+import {
+  createChildProcessOutputRelease,
+  releaseChildProcessOutputAfterExit,
+} from "./child-process.js";
 
 function startDrain(alreadyExited = false) {
   vi.useFakeTimers();
@@ -24,7 +27,7 @@ function startDrain(alreadyExited = false) {
 
 describe.skipIf(process.platform === "win32")("releaseChildProcessOutputAfterExit", () => {
   let runningChild: ResultPromise | undefined;
-  const spawn = (command: string, buffer = true) =>
+  const spawn = (command: string, buffer: boolean) =>
     (runningChild = execa("/bin/sh", ["-c", command], {
       buffer,
       detached: true,
@@ -43,6 +46,18 @@ describe.skipIf(process.platform === "win32")("releaseChildProcessOutputAfterExi
     vi.useRealTimers();
   });
 
+  it("ignores late output and exit after the drain owner is disposed", async () => {
+    vi.useFakeTimers();
+    const released = vi.fn();
+    const drain = createChildProcessOutputRelease(released);
+    drain.onExit();
+    drain.dispose();
+    drain.onData();
+    drain.onExit();
+    await vi.runAllTimersAsync();
+    expect(released).not.toHaveBeenCalled();
+  });
+
   it.each([0, 250, 1_250])("drains inherited pipes (stall=%ims)", async (stallMs) => {
     const child = spawn(
       stallMs
@@ -53,7 +68,6 @@ describe.skipIf(process.platform === "win32")("releaseChildProcessOutputAfterExi
     const releaseOutput = releaseChildProcessOutputAfterExit(child.nodeChildProcess);
     let output = "";
     if (stallMs) {
-      // Both buffered pipe data and release timers must be ready when JS resumes.
       await new Promise<void>((resolve) => {
         child.nodeChildProcess.once("exit", () => {
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stallMs);

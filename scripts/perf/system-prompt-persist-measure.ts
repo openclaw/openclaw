@@ -1,22 +1,10 @@
-/**
- * Prompt-checkpoint owner benchmark; run each revision and mode in a fresh process:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/system-prompt-persist-measure.ts
- *   --mode timing --case warm --iterations 3000
- * Repeat with --mode allocation and --case restored, alternating revision order.
- * Fixtures/warmup are excluded. Both cases reuse 40 tools with 20 nested fields;
- * warm retains the original mutable tool pin after its first append, while restored
- * retains a frozen, unadmitted pin, as after hydration. Each operation creates a new
- * checkpoint envelope and changes renderedPrefix. Normalization and prefix pooling
- * are measured; durable I/O, JSON encoding, and whole-Gateway performance are not.
- * Allocation sampling includes collected objects; only timing-mode CPU is untraced.
- * afterGc retains one final checkpoint; collection and byte checks are outside timing.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { parseArgs } from "node:util";
 import { shareSessionSystemPrompt } from "../../src/agents/sessions/system-prompt-pool.js";
-import { normalizeTranscriptJsonValue } from "../../src/config/sessions/transcript-json.js";
+import { normalizeTranscriptJsonValue } from "../../src/config/sessions/transcript-json-normalize.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -36,7 +24,6 @@ assert(global.gc, "Run with --expose-gc");
 const prefix = "## Synthetic instructions\nKeep every byte, including 🦞 and \ud800.\n"
   .repeat(1200)
   .slice(0, 65536);
-// A bounded working set keeps prefix-pool eviction out of this normalization workload.
 const renderedPrefixes = Array.from(
   { length: 32 },
   (_, index) => `${prefix}\n## Temporal Context\nSynthetic revision ${index}.`,
@@ -95,7 +82,6 @@ function checkpoint(index: number) {
 }
 function persist(index: number) {
   const entry = checkpoint(index);
-  // This fixture's mutable plain envelope is preserved by normalization, as in append.
   normalizeTranscriptJsonValue(entry, "");
   return shareSessionSystemPrompt(entry);
 }
@@ -115,12 +101,7 @@ global.gc();
 const inspector = new Session();
 try {
   if (mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   const hostLoadBefore = loadavg();
   const before = process.memoryUsage();

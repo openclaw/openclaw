@@ -12,8 +12,6 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { sqlPublicationAnchor, type EngineConnection } from "../infra/sql-connection.js";
-import { readSqliteCleanCloseSeal } from "../infra/sqlite-clean-close-seal.js";
-import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import type { SqliteIntegrityDiagnostics } from "../infra/sqlite-integrity.js";
 import { onSqliteWalCheckpoint } from "../infra/sqlite-wal-checkpoint.js";
@@ -26,6 +24,7 @@ import { registerOpenClawAgentDatabaseIdentity } from "./openclaw-agent-db-ident
 import * as provenance from "./openclaw-agent-db-lease-provenance.js";
 import {
   claimOpenClawAgentDatabaseLease,
+  readOpenClawAgentDatabaseWorkerLeaseReceiptFromClaim,
   releaseOpenClawAgentDatabaseLease,
   type OpenClawAgentDatabaseWorkerLeaseReceipt,
 } from "./openclaw-agent-db-lease.js";
@@ -35,7 +34,7 @@ import {
   listOpenClawRegisteredAgentDatabases,
   unregisterOpenClawAgentDatabase,
 } from "./openclaw-agent-db-registry.js";
-import * as schema from "./openclaw-agent-db-schema.js";
+import * as schema from "./openclaw-agent-db-schema-admission.js";
 import {
   clearOpenClawAgentDatabaseOpenFailure,
   closeOpenClawAgentDatabaseByPath,
@@ -45,12 +44,12 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "./openclaw-agent-db.js";
 import { cleanupRetiredAgentDatabaseLease } from "./openclaw-agent-execution-cleanup.js";
-import { sqliteDatabaseSealSchemaFor } from "./openclaw-database-seal-schema.js";
 import {
   clearOpenClawDatabaseQuarantine,
   readOpenClawDatabaseQuarantineFailure,
 } from "./openclaw-quarantine-store.js";
 import { seedOpenClawDatabaseQuarantine } from "./openclaw-quarantine-store.test-support.js";
+import { createOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import {
   closeOpenClawStateDatabase,
   closeOpenClawStateDatabaseForTest,
@@ -81,13 +80,20 @@ afterEach(async () => {
   closeOpenClawStateDatabaseForTest();
 });
 
-async function openChild(pathname: string, env: NodeJS.ProcessEnv, sharedPath?: string) {
+async function openChild(
+  pathname: string,
+  env: NodeJS.ProcessEnv,
+  sharedPath?: string,
+  fullIntegrity = false,
+) {
   const script = sharedPath
     ? "./openclaw-agent-db-schema-contention.test-support.mjs"
     : "./openclaw-agent-db-held-child.test-support.ts";
   const child = fork(
     fileURLToPath(new URL(script, import.meta.url)),
-    sharedPath ? [pathname, sharedPath] : ["integrity-lease", pathname],
+    sharedPath
+      ? [pathname, sharedPath]
+      : ["integrity-lease", pathname, "", fullIntegrity ? "full" : ""],
     {
       execArgv: sharedPath ? [] : ["--import", "tsx"],
       env: { ...process.env, ...env },
@@ -118,11 +124,7 @@ async function openChild(pathname: string, env: NodeJS.ProcessEnv, sharedPath?: 
 function openOwner() {
   const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-integrity-lease-") };
   const database = openOpenClawAgentDatabase({ agentId: "integrity-lease", env });
-  return {
-    env,
-    database,
-    cleanClose: () => readSqliteDatabaseCleanClose(database.path),
-  };
+  return { env, database };
 }
 
 async function closeChild(child: ChildProcess) {
@@ -131,10 +133,8 @@ async function closeChild(child: ChildProcess) {
   expect(await exited).toEqual([0, null]);
 }
 
-async function openUnsealedPeer(pathname: string, env: NodeJS.ProcessEnv) {
-  // A claim needs an existing file, but a peer must not borrow its creator's seal.
+async function openReopenedPeer(pathname: string, env: NodeJS.ProcessEnv) {
   await closeChild(await openChild(pathname, env));
-  fs.rmSync(`${pathname}.seal`);
   return openChild(pathname, env);
 }
 
@@ -145,7 +145,7 @@ function observeIntegrity() {
     ...args
   ) {
     const result = yield* gate(...args);
-    diagnostics = args[3];
+    diagnostics = args[3]?.diagnostics;
     return result;
   });
   return () => diagnostics;
@@ -204,47 +204,27 @@ it("independent schema registration lets an agent writer commit shared state bef
   ).toEqual({ value_json: "{}" });
 });
 
-it.each(process.platform === "win32" ? [false] : [false, true])(
-  "publishes clean close only after the last process closes (alias: %s)",
-  async (alias) => {
-    const owner = openOwner();
-    const childPath = alias ? `${owner.database.path}.alias` : owner.database.path;
-    if (alias) {
-      fs.symlinkSync(owner.database.path, childPath);
-      closeOpenClawAgentDatabaseByPath(owner.database.path);
-      openOpenClawAgentDatabase({ agentId: "integrity-lease", env: owner.env, path: childPath });
-      closeOpenClawAgentDatabaseByPath(childPath);
-      const reopened = openOpenClawAgentDatabase({
-        agentId: "integrity-lease",
-        env: owner.env,
-        path: owner.database.path,
-      });
-      reopened.db.exec("INSERT INTO auth_profile_state VALUES ('alias-writer', '{}', 1)");
-    } else {
-      // Let the child verify the file itself; a peer that borrows admission cannot certify it.
-      closeOpenClawAgentDatabaseByPath(owner.database.path);
-    }
-    const child = await openChild(childPath, owner.env);
-    if (!alias) {
-      openOpenClawAgentDatabase({ agentId: "integrity-lease", env: owner.env }).db.exec(
-        "INSERT INTO auth_profile_state VALUES ('parent-writer', '{}', 1)",
-      );
-    }
-    expect(owner.cleanClose()).toBe(false);
-
-    closeOpenClawAgentDatabaseByPath(owner.database.path);
-    expect(owner.cleanClose()).toBe(false);
-
-    await closeChild(child);
-    const canonicalPath = fs.realpathSync(childPath);
-    expect(
-      readSqliteCleanCloseSeal(canonicalPath, fs.statSync(canonicalPath, { bigint: true })),
-    ).toMatchObject({ schemaIdentity: sqliteDatabaseSealSchemaFor("agent")?.schemaIdentity });
-  },
-);
+it("removes a refused worker claim while preserving the live borrower's validation", async () => {
+  const { database, env } = openOwner();
+  const params = { agentId: database.agentId, path: database.path, env };
+  const leaseId = claimOpenClawAgentDatabaseLease(params);
+  const receipt = readOpenClawAgentDatabaseWorkerLeaseReceiptFromClaim(leaseId, params);
+  await cleanupRetiredAgentDatabaseLease({
+    context: captureOpenClawStateWorkerContext({ env }),
+    stopped: Promise.resolve(),
+    assertOwned: () => {},
+    readOpenRefused: () => true,
+    lease: receipt,
+  });
+  const shared = openOpenClawStateDatabase({ env });
+  expect(
+    shared.db.prepare("SELECT lease_id FROM agent_database_leases WHERE lease_id = ?").get(leaseId),
+  ).toBeUndefined();
+  closeOpenClawAgentDatabaseByPath(database.path);
+});
 
 it.each(["forced cleanup", "stale admission"])(
-  "recovers a killed process via %s without certifying a surviving handle",
+  "recovers after %s of a killed owner when full verification was complete",
   async (recovery) => {
     const owner = openOwner();
     const child = await openChild(owner.database.path, owner.env);
@@ -282,42 +262,38 @@ it.each(["forced cleanup", "stale admission"])(
         },
         lease: receipt,
       });
-      expect(owner.cleanClose()).toBe(false);
       closeOpenClawAgentDatabaseByPath(owner.database.path);
-      expect(owner.cleanClose()).toBe(false);
     } else {
       closeOpenClawAgentDatabaseByPath(owner.database.path);
-      expect(owner.cleanClose()).toBe(false);
     }
     const diagnostics = observeIntegrity();
     const reopened = openOpenClawAgentDatabase({ agentId: "integrity-lease", env: owner.env });
-    expect(diagnostics()?.integrityGateOutcome).toBe("healthy");
-    if (recovery === "stale admission") {
-      expect(diagnostics()?.integrityGateReason).toBe("stale-lease-full");
-    }
+    expect(diagnostics()?.integrityGateOutcome).toBe(
+      recovery === "forced cleanup" ? "pending" : "cached",
+    );
+    expect(diagnostics()?.integrityGateMode).toBe(
+      recovery === "forced cleanup" ? "deferred" : undefined,
+    );
     expect(
       reopened.db
         .prepare("SELECT state_key FROM auth_profile_state WHERE state_key='killed-write'")
         .get(),
     ).toBeUndefined();
-    expect(owner.cleanClose()).toBe(false);
     expect(
       state.db
         .prepare("SELECT lease_id FROM agent_database_leases WHERE owner_pid = ?")
         .all(child.pid!),
     ).toEqual([]);
     closeOpenClawAgentDatabaseByPath(owner.database.path);
-    expect(owner.cleanClose()).toBe(true);
   },
 );
 
-// Lease provenance (boot, PID namespace, build, inode) is only available on Linux.
 it.runIf(process.platform === "linux")(
   "reuses a live peer process admission instead of rescanning the file",
   async () => {
     const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-integrity-lease-peer-") };
     const pathname = resolveOpenClawAgentSqlitePath({ agentId: "integrity-lease", env });
-    const child = await openUnsealedPeer(pathname, env);
+    const child = await openReopenedPeer(pathname, env);
     const diagnostics = observeIntegrity();
 
     const database = openOpenClawAgentDatabase({ agentId: "integrity-lease", env });
@@ -326,23 +302,19 @@ it.runIf(process.platform === "linux")(
     expect(diagnostics()?.integrityGateMode).toBeUndefined();
     database.db.exec("INSERT INTO auth_profile_state VALUES ('peer-borrow', '{}', 1)");
     await closeChild(child);
-    // The borrower never checked the file, so closing last leaves verification to the next opener.
     closeOpenClawAgentDatabaseByPath(database.path);
-    expect(readSqliteCleanCloseSeal(pathname, fs.statSync(pathname, { bigint: true }))).toBe(
-      undefined,
-    );
   },
 );
 
 it.each([
   { swapped: false, outcome: "cached" },
-  { swapped: true, outcome: "healthy" },
+  { swapped: true, outcome: "pending" },
 ] as const)(
   "borrows a live peer admission only for the file opened after the claim (swapped: $swapped)",
   async ({ swapped, outcome }) => {
     const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-integrity-lease-race-") };
     const pathname = resolveOpenClawAgentSqlitePath({ agentId: "integrity-lease", env });
-    const child = await openUnsealedPeer(pathname, env);
+    const child = await openReopenedPeer(pathname, env);
     openOpenClawStateDatabase({ env })
       .db.prepare("UPDATE agent_database_leases SET provenance = ? WHERE owner_pid = ?")
       .run("process-v1:admitted", child.pid!);
@@ -361,13 +333,10 @@ it.each([
 
     expect(opened).toBe(true);
     expect(diagnostics()?.integrityGateOutcome).toBe(outcome);
+    expect(diagnostics()?.integrityGateMode).toBe(swapped ? "deferred" : undefined);
     database.db.exec("INSERT INTO auth_profile_state VALUES ('race-writer', '{}', 1)");
     await closeChild(child);
     closeOpenClawAgentDatabaseByPath(pathname);
-    // Only a process that actually checked the file can certify it on its last close.
-    expect(
-      readSqliteCleanCloseSeal(pathname, fs.statSync(pathname, { bigint: true })) !== undefined,
-    ).toBe(swapped);
   },
 );
 
@@ -382,13 +351,18 @@ it("does not lend a live peer admission to a file replaced at the same path", as
   const child = await openChild(pathname, env);
   fs.renameSync(replacement, pathname);
 
-  expect(() => openOpenClawAgentDatabase(options)).toThrow(
-    /integrity_check failed.*missing from index unsafe_index_records_value/iu,
-  );
-  await closeChild(child);
+  const maintenance = createOpenClawDatabaseMaintenanceScope({ sqliteIntegrityCheck: "full" });
+  try {
+    expect(() => maintenance.run(() => openOpenClawAgentDatabase(options))).toThrow(
+      /integrity_check failed.*missing from index unsafe_index_records_value/iu,
+    );
+  } finally {
+    await maintenance.close();
+    await closeChild(child);
+  }
 });
 
-it("does not certify a failed checkpoint or native close", () => {
+it("surfaces a failed checkpoint or native close", () => {
   const owner = openOwner();
   const checkpointFailure = new Error("synthetic checkpoint failed");
   const prepare = vi.spyOn(owner.database.db, "prepare").mockImplementationOnce(() => {
@@ -401,7 +375,6 @@ it("does not certify a failed checkpoint or native close", () => {
   });
   prepare.mockRestore();
   closeOpenClawAgentDatabaseByPath(owner.database.path);
-  expect(owner.cleanClose()).toBe(false);
 
   closeOpenClawAgentDatabasesForTest();
   const reopened = openOpenClawAgentDatabase({ agentId: "integrity-lease", env: owner.env });
@@ -410,13 +383,11 @@ it("does not certify a failed checkpoint or native close", () => {
     throw failure;
   });
   expect(() => closeOpenClawAgentDatabaseByPath(reopened.path)).toThrow(failure);
-  expect(owner.cleanClose()).toBe(false);
   closeOpenClawAgentDatabaseByPath(reopened.path);
-  expect(owner.cleanClose()).toBe(false);
 });
 
 it.each(["idle-peer", "settled", "pinned", "checkpoint-error"] as const)(
-  "certifies only an empty WAL after the final native close (%s)",
+  "leaves an empty WAL after the final native close unless a reader pins it (%s)",
   (outcome) => {
     const owner = openOwner();
     closeOpenClawAgentDatabaseByPath(owner.database.path);
@@ -473,51 +444,18 @@ it.each(["idle-peer", "settled", "pinned", "checkpoint-error"] as const)(
         db.close();
       }
     }
-    if (outcome === "checkpoint-error") {
-      expect(owner.cleanClose()).toBe(false);
-    } else {
+    if (outcome !== "checkpoint-error") {
       expect(incompleteCheckpoint).toBe(outcome !== "idle-peer");
       const walBytes = fs.statSync(`${database.path}-wal`, { throwIfNoEntry: false })?.size ?? 0;
       if (outcome === "pinned") {
         expect(walBytes).toBeGreaterThan(0);
-        expect(owner.cleanClose()).toBe(false);
       } else {
         expect(walBytes).toBe(0);
-        expect(owner.cleanClose()).toBe(true);
         if (outcome === "idle-peer") {
           expect(reader.isOpen).toBe(true);
         }
       }
     }
-  },
-);
-
-it.each(["before", "after"] as const)(
-  "keeps verification dirty when a same-process read lease is claimed %s writer admission",
-  (order) => {
-    const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-integrity-peer-") };
-    const options = { agentId: "integrity-lease", env };
-    const pathname = resolveOpenClawAgentSqlitePath(options);
-    if (order === "after") {
-      openOpenClawAgentDatabase(options);
-    }
-    const lease = claimOpenClawAgentDatabaseLease({ ...options, path: pathname });
-    const database = openOpenClawAgentDatabase(options);
-    const reader = order === "after" ? openOpenClawAgentDatabaseReadOnly(options) : undefined;
-    try {
-      if (reader) {
-        expect(reader.found).toBe(true);
-      }
-      expect(readSqliteDatabaseCleanClose(database.path)).toBe(false);
-      closeOpenClawAgentDatabaseByPath(database.path);
-      expect(readSqliteDatabaseCleanClose(database.path)).toBe(false);
-    } finally {
-      if (reader?.found) {
-        reader.database.close();
-      }
-      releaseOpenClawAgentDatabaseLease(lease, { env }, "read-only");
-    }
-    expect(readSqliteDatabaseCleanClose(database.path)).toBe(false);
   },
 );
 
@@ -528,7 +466,6 @@ it("preserves dirty proof without quarantine SQL when a healthy peer closes befo
     path: owner.database.path,
     env: owner.env,
   });
-  expect(owner.cleanClose()).toBe(false);
   const shared = openOpenClawStateDatabase({ env: owner.env });
   const leaseSql = trackSqliteStatementExecutions(
     sqlPublicationAnchor(shared.db),
@@ -552,9 +489,7 @@ it("preserves dirty proof without quarantine SQL when a healthy peer closes befo
     leaseSql.restore();
     observer.restore();
   }
-  expect(owner.cleanClose()).toBe(false);
   closeOpenClawAgentDatabaseByPath(owner.database.path);
-  expect(owner.cleanClose()).toBe(true);
   expect(leaseSql.counts.lease).toBe(1);
 });
 
@@ -668,7 +603,6 @@ it.each(["", "-wal", "-shm", "-journal"])(
     const env = { OPENCLAW_STATE_DIR: tempDirs.make("agent-prior-integrity-state-") };
     const quarantinePath = resolveQuarantineStorePath(env);
     fs.mkdirSync(path.dirname(quarantinePath));
-    // No live handles or receipt rows exist; the durable footprint alone proves prior admission.
     fs.writeFileSync(quarantinePath + suffix, "");
     for (let attempt = 0; attempt < 2; attempt++) {
       const reopened = openOpenClawStateDatabase({ env });
@@ -686,7 +620,6 @@ it.each(["quarantine", "schema-version latch"] as const)(
     closeOpenClawAgentDatabaseByPath(owner.database.path);
     closeOpenClawStateDatabase();
     if (condition === "quarantine") {
-      // Drop process-held proof after persisting quarantine, as on restart.
       seedOpenClawDatabaseQuarantine({
         kind: "agent",
         path: owner.database.path,
@@ -715,7 +648,6 @@ it.each(["quarantine", "schema-version latch"] as const)(
         expect.objectContaining({ name: "SqliteIntegrityError" }),
       );
 
-      // Clearing the quarantine (Doctor repair) makes the same generation readable again.
       expect(clearOpenClawDatabaseQuarantine(owner.database.path, { env: owner.env })).toBe(true);
     }
     const repaired = openOpenClawAgentDatabaseReadOnly(options);

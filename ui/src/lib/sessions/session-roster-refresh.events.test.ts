@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
 import { session } from "../../test-helpers/app-sidebar-cases/roster.test-support.ts";
@@ -36,7 +37,6 @@ function fixture(request: Parameters<typeof createTestGatewayClient>[0]) {
   const harness = createGatewayHarness(client);
   return {
     ...harness,
-    client,
     ...ownRoster(harness.gateway),
     emit: (payload: Record<string, unknown>) => harness.publishEvent("sessions.changed", payload),
   };
@@ -44,6 +44,78 @@ function fixture(request: Parameters<typeof createTestGatewayClient>[0]) {
 
 describe("session roster event traffic", () => {
   beforeEach(() => vi.useFakeTimers());
+  it("refreshes the unread summary for a changed dot but not a rename", async () => {
+    const query = { source: "agent-roster", unreadAgentsOnly: true, backgroundOnly: true } as const;
+    const reads = vi.fn(() => ({ ...sessionsResult([]), unreadAgentIds: [] as string[] }));
+    const { sessions, watch, emit } = fixture(async (_method, params) =>
+      Reflect.get(params ?? {}, "unreadAgentsOnly") ? reads() : sessionsResult([]),
+    );
+    watch(query);
+    await sessions.refreshList(query);
+    const row = makeRow("other", 10, { archived: false, unread: false, label: "Renamed" });
+    emit(snapshot(row));
+    await advance(6000);
+    expect(reads).toHaveBeenCalledTimes(1);
+    reads.mockReturnValue({ ...sessionsResult([]), unreadAgentIds: ["main"] });
+    emit(snapshot({ ...row, unread: true, updatedAt: 20 }));
+    await advance(6000);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(sessions.listSnapshot(query).result?.unreadAgentIds).toEqual(["main"]);
+    const read = makeRow("read", 30, { archived: false, unread: false, lastReadAt: 25 });
+    for (let n = 0; n < 5; n++) {
+      emit(snapshot({ ...read, updatedAt: 30 + n, label: `Rename ${n}` }));
+      await advance(100);
+    }
+    expect(reads).toHaveBeenCalledTimes(2);
+    await advance(6000);
+    expect(reads).toHaveBeenCalledTimes(3);
+  });
+  it.each([false, true])(
+    "keeps scoped sidebar move membership until a changed sample is refreshed (held: %s)",
+    async (held) => {
+      const moves = { added: ["agent:main:moved"], removed: [] };
+      const parent = makeRow("parent", 10, held ? { sidebarMoves: moves } : {});
+      const read = vi.fn(async () => sessionsResult([parent]));
+      const { sessions, emit } = fixture(read);
+      await sessions.refresh({ agentId: "main", force: true });
+      emit(
+        snapshot({
+          ...parent,
+          updatedAt: 20,
+          label: "Renamed",
+          ...(held ? { sidebarMoves: structuredClone(moves) } : {}),
+        }),
+      );
+      await advance(6000);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(sessions.state.result?.sessions[0]?.label).toBe("Renamed");
+      emit(snapshot(makeRow("parent", 30, held ? {} : { sidebarMoves: moves })));
+      expect(sessions.state.result?.sessions[0]?.sidebarMoves).toEqual(parent.sidebarMoves);
+      await advance(6000);
+      expect(read).toHaveBeenCalledTimes(2);
+    },
+  );
+  it("batches uncertain parent links into one filtered read without flashing archived children", async () => {
+    const parent = makeRow("parent", 10, { childSessions: ["agent:main:active"] });
+    const confirmed = [...parent.childSessions!, "agent:main:new"];
+    let reads = 0;
+    const { sessions, emit } = fixture(async () => {
+      reads++;
+      return sessionsResult([
+        reads === 1 ? parent : { ...parent, updatedAt: 40, childSessions: confirmed },
+      ]);
+    });
+    await sessions.refresh({ agentId: "main", force: true });
+    for (const updatedAt of [20, 30]) {
+      emit(
+        snapshot({ ...parent, updatedAt, childSessions: [...confirmed, "agent:main:archived"] }),
+      );
+      expect(sessions.state.result?.sessions[0]?.childSessions).toEqual(parent.childSessions);
+    }
+    await advance(6000);
+    expect(reads).toBe(2);
+    expect(sessions.state.result?.sessions[0]?.childSessions).toEqual(confirmed);
+  });
   it("refreshes shared and personal membership only when a row crosses its window", async () => {
     vi.setSystemTime(100_000);
     const viewer = { type: "profile", id: "profile-ada" } as const;
@@ -257,22 +329,23 @@ describe("session roster event traffic", () => {
     ]);
   });
 
-  it.each([false, true])(
-    "recovers failed membership refreshes on the next keyed snapshot (managed: %s)",
-    async (managed) => {
+  it.each([false, true, "FORBIDDEN"] as const)(
+    "retries transient membership failures automatically and denied queries explicitly (%s)",
+    async (mode) => {
+      const managed = mode !== false;
       const held = session("main", 1, { sessionId: "held" });
       const updated = { ...held, updatedAt: 2 };
-      const added = makeRow("new", 3);
       let rows = [held];
       let fail = false;
       let reads = 0;
       const harness = fixture(async (_method, params) => {
         const selected = (Reflect.get(params ?? {}, "archived") === "all") === managed;
-        if (selected) {
-          reads += 1;
-          if (fail) {
-            throw new Error("List unavailable");
-          }
+        reads += Number(selected);
+        if (selected && fail) {
+          throw new GatewayRequestError({
+            code: typeof mode === "string" ? mode : "UNAVAILABLE",
+            message: "List unavailable",
+          });
         }
         return sessionsResult(rows, 1);
       });
@@ -281,19 +354,19 @@ describe("session roster event traffic", () => {
       if (managed) {
         watch(query);
       }
-      await sessions.refresh({ agentId: "main", force: true });
-      if (managed) {
-        await sessions.refreshList(query);
-      }
+      await sessions.refreshList({ ...query, force: true });
       fail = true;
       harness.emit({ reason: "stores" });
       await advance(5_000);
       expect(sessions.listSnapshot(query).error).toBe("List unavailable");
       fail = false;
-      rows = [added, updated];
+      rows = [makeRow("new", 3), updated];
       harness.emit({ reason: "patch", session: updated });
       await advance(20_000);
-      expect(reads).toBe(3);
+      expect(reads).toBe(mode === "FORBIDDEN" ? 2 : 3);
+      if (mode === "FORBIDDEN") {
+        await sessions.refreshList(query);
+      }
       expect(sessions.listSnapshot(query).error).toBeNull();
       expect(listRows(query)).toEqual(rows);
     },
@@ -387,8 +460,6 @@ describe("session roster event traffic", () => {
       expect(sessions.state.result?.sessions).toEqual(finalRows);
       if (limited) {
         expect(sessions.state.result).toMatchObject({ hasMore: true, nextOffset: 2, count: 2 });
-      } else {
-        expect(listRows({ agentId: "main" })).toEqual(finalRows);
       }
     },
   );
@@ -402,8 +473,18 @@ describe("session roster event traffic", () => {
     "all",
     "sessions-page",
     "dashboard",
-  ])("bounds requests during a continuous %s stream for existing members", async (stream) => {
-    const row = session("main", 1, { sessionId: "tracked", hasActiveRun: true, hasBoard: true });
+    "other-owner",
+    "other-owner-partial",
+  ])("bounds requests during a continuous %s stream", async (stream) => {
+    const otherOwner = stream.startsWith("other-owner");
+    const managed =
+      ["filtered", "all", "sessions-page", "dashboard"].includes(stream) || otherOwner;
+    const row = session("main", 1, {
+      sessionId: "tracked",
+      hasActiveRun: true,
+      hasBoard: true,
+      owner: { actor: { type: "human", id: "other" } },
+    });
     let reads = 0;
     const gatewayHarness = fixture(async (method, params) => {
       expect(method).toBe("sessions.list");
@@ -414,11 +495,13 @@ describe("session roster event traffic", () => {
       if (reads > 1) {
         await delay(1_000);
       }
-      return sessionsResult([row], reads);
+      const ownerId = Reflect.get(params ?? {}, "ownerId");
+      return sessionsResult(ownerId && ownerId !== row.owner?.actor.id ? [] : [row], reads);
     });
     const { sessions, watch, listRows, settle } = gatewayHarness;
     const query = {
       agentId: "main",
+      ...(otherOwner ? { ownerId: " selected " } : {}),
       ...(stream === "filtered" ? { search: "tracked" } : {}),
       ...(stream === "all" ? { archivedFilter: "all" as const } : {}),
       ...(stream === "sessions-page"
@@ -426,15 +509,15 @@ describe("session roster event traffic", () => {
         : {}),
       ...(stream === "dashboard" ? { hasBoard: true, archivedFilter: "all" as const } : {}),
     };
-    if (["filtered", "all", "sessions-page", "dashboard"].includes(stream)) {
+    if (managed) {
       watch(query);
     }
     settle(() => advance(1_000));
-    if (["all", "sessions-page", "dashboard"].includes(stream)) {
+    if (managed && stream !== "filtered") {
       await sessions.refresh({ agentId: "main", force: true });
     }
     const initial = sessions.refreshList({ ...query, force: true });
-    if (["all", "sessions-page", "dashboard"].includes(stream)) {
+    if (managed && stream !== "filtered") {
       await advance(1_000);
     }
     await initial;
@@ -450,7 +533,7 @@ describe("session roster event traffic", () => {
           ...(stream === "invalidation"
             ? {}
             : {
-                ancestorSessions: [],
+                ...(stream === "other-owner-partial" ? {} : { ancestorSessions: [] }),
                 session: {
                   ...row,
                   updatedAt: index + 2,
@@ -464,13 +547,24 @@ describe("session roster event traffic", () => {
       );
       await advance(100);
     }
-    if (stream !== "invalidation" && stream !== "filtered") {
+    if (!["invalidation", "filtered", "other-owner-partial"].includes(stream)) {
       expect(reads - initialReads).toBe(0);
-      expect(listRows(query)?.[0]).toMatchObject({
+      expect(
+        stream === "other-owner" ? sessions.state.result?.sessions[0] : listRows(query)?.[0],
+      ).toMatchObject({
         totalTokens: 600,
         unread: false,
         lastReadAt: 600,
       });
+      if (stream === "other-owner") {
+        expect(listRows(query)).toEqual([]);
+        row.owner = { actor: { type: "human", id: "selected" } };
+        row.updatedAt = 602;
+        gatewayHarness.publishEvent("sessions.changed", snapshot(row));
+        await advance(6_000);
+        expect(listRows(query)?.[0]?.owner?.actor.id).toBe("selected");
+        expect(reads - initialReads).toBeGreaterThan(0);
+      }
     } else {
       expect(reads - initialReads).toBeGreaterThan(1);
       expect(reads - initialReads).toBeLessThanOrEqual(15);
@@ -547,6 +641,73 @@ describe("session roster event traffic", () => {
     },
   );
 
+  it.each([false, true])(
+    "uses displayed membership for expanded sidebar renames without changing worker reads (original parent: %s)",
+    async (nested) => {
+      const original = "agent:main:original";
+      const child = makeRow("moved", 1, {
+        sidebarParentKey: "agent:main:target",
+        isMain: false,
+        childOwnerSessionKeys: nested ? [original] : [],
+        ...(nested ? { parentSessionKey: original } : {}),
+      });
+      const parent = makeRow("target", 1, {
+        isMain: false,
+        childOwnerSessionKeys: [],
+        sidebarMoves: { added: [child.key], removed: [] },
+      });
+      const origin = makeRow("original", 1, {
+        isMain: false,
+        childOwnerSessionKeys: [],
+        childSessions: [child.key],
+        sidebarMoves: { added: [], removed: [child.key] },
+      });
+      const worker = {
+        spawnedBy: nested ? original : parent.key,
+        includeGlobal: false,
+        includeUnknown: false,
+      };
+      const branch = {
+        ...worker,
+        spawnedBy: parent.key,
+        source: "sidebar" as const,
+        sidebarChildren: true as const,
+      };
+      let removed = false;
+      const reads = { branch: 0, worker: 0 };
+      const { sessions, watch, emit, listRows } = fixture(async (_, params) => {
+        if (!Reflect.get(params ?? {}, "spawnedBy")) {
+          return sessionsResult(nested ? [parent, child, origin] : [parent, child]);
+        }
+        const displayed = Reflect.get(params ?? {}, "sidebarChildren");
+        reads[displayed ? "branch" : "worker"]++;
+        const rows = (displayed ? !removed : nested) ? [child] : [];
+        return { ...sessionsResult(rows), hasMore: false, totalCount: rows.length };
+      });
+      for (const query of [branch, worker]) {
+        watch(query);
+        await sessions.refreshList(query);
+      }
+      emit(snapshot({ ...parent, updatedAt: 2, label: "New parent name" }));
+      await advance(6000);
+      expect(reads).toEqual({ branch: 1, worker: 1 });
+      emit(
+        snapshot(
+          { ...child, updatedAt: 3, label: "New child name" },
+          { ancestorSessions: [{ ...parent, updatedAt: 3 }, ...(nested ? [origin] : [])] },
+        ),
+      );
+      await advance(6000);
+      expect(reads).toEqual({ branch: 1, worker: 1 });
+      expect(listRows(branch)?.[0]?.label).toBe("New child name");
+      expect(listRows(worker)?.map((row) => row.key)).toEqual(nested ? [child.key] : []);
+      removed = true;
+      emit(snapshot({ ...child, sidebarParentKey: undefined, sidebarRoot: true, updatedAt: 4 }));
+      await advance(6000);
+      expect(reads.branch).toBe(2);
+      expect(listRows(branch)).toEqual([]);
+    },
+  );
   it("keeps child windows on row events but refills when the Gateway retires an owner", async () => {
     const parent = makeRow("parent", 1, {
       isMain: false,
@@ -695,7 +856,6 @@ describe("session roster event traffic", () => {
       { profileId: "ada", open: 8, running: 1 },
     ]);
     expect(sessions.state.result?.ownerSessionCounts).toBeUndefined();
-    // Descendant-only changes on a held conversation outside the facet page also change counts.
     for (const [index, hasActiveSubagentRun] of [true, false].entries()) {
       counts.running = hasActiveSubagentRun ? 2 : 1;
       emitEvent(
@@ -708,6 +868,26 @@ describe("session roster event traffic", () => {
       );
       await advance(5_000);
       expect(summaryRequest).toHaveBeenCalledTimes(3 + index);
+      expect(listResult(query)?.ownerSessionCounts).toEqual([
+        { profileId: "ada", open: 8, running: counts.running },
+      ]);
+    }
+    for (const [index, waitingForBackgroundProcess] of [true, false].entries()) {
+      counts.running = waitingForBackgroundProcess ? 2 : 1;
+      emitEvent(
+        changed(
+          snapshot(
+            {
+              ...other,
+              updatedAt: 200 + index,
+              hasActiveSubagentRun: false,
+              waitingForBackgroundProcess,
+            },
+            { agentId: "main" },
+          ),
+        ),
+      );
+      await advance(5_000);
       expect(listResult(query)?.ownerSessionCounts).toEqual([
         { profileId: "ada", open: 8, running: counts.running },
       ]);

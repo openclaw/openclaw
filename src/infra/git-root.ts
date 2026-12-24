@@ -2,11 +2,12 @@ import { isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import path from "node:path";
 import { readFileDescriptorBoundedSync, readFileWindowFullySync } from "@openclaw/fs-safe/advanced";
-import { safeStatSync } from "@openclaw/fs-safe/path";
+import { safeRealpathSync, safeStatSync } from "@openclaw/fs-safe/path";
 import { escapeRegExp } from "../shared/regexp.js";
 import { visitDirectoryTreeStrictSync } from "./directory-walk.js";
 import { isMissingPathError } from "./errors.js";
 import { unquoteGitPath } from "./git-path-quote.js";
+import { safeStat } from "./path-existence.js";
 
 function walkUpFrom<T>(
   startDir: string,
@@ -34,12 +35,26 @@ function hasGitMarker(repoRoot: string): boolean {
 }
 
 export function findGitRoot(startDir: string, opts: { maxDepth?: number } = {}): string | null {
-  // A `.git` file counts as a repo marker even if it is not a valid gitdir pointer.
   return walkUpFrom(startDir, opts, (repoRoot) => (hasGitMarker(repoRoot) ? repoRoot : null));
 }
 
-function readGitMetadataFile(filePath: string, limit = 1024 * 1024): Buffer {
-  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+export async function findGitRootAsync(startDir: string): Promise<string | null> {
+  let current = path.resolve(startDir);
+  for (;;) {
+    const stat = await safeStat(path.join(current, ".git"));
+    if (stat?.isDirectory() || stat?.isFile()) {
+      return current;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return null;
+    }
+    current = parent;
+  }
+}
+
+export function readGitMetadataFile(filePath: string, limit = 1024 * 1024, flags = 0): Buffer {
+  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | flags);
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size > limit) {
@@ -55,9 +70,8 @@ function readGitMetadataFile(filePath: string, limit = 1024 * 1024): Buffer {
   }
 }
 
-function readGitDirectoryPointerTarget(filePath: string, prefix = ""): string {
-  const bytes = readGitMetadataFile(filePath);
-  // Git's setup.c strips CR/LF, not path whitespace, and caps gitfiles at 1 MiB.
+export function readGitDirectoryPointerTarget(filePath: string, prefix = "", flags = 0): string {
+  const bytes = readGitMetadataFile(filePath, undefined, flags);
   const raw = bytes.toString("utf8").replace(/[\r\n]+$/u, "");
   if (
     !isUtf8(bytes) ||
@@ -75,7 +89,6 @@ function readGitDirectoryPointer(filePath: string, prefix = ""): string {
   return fs.realpathSync.native(readGitDirectoryPointerTarget(filePath, prefix));
 }
 
-/** A lookup needs its aliases too: unlinking a traversed symlink can strand an outside target. */
 function resolveGitStoragePath(
   target: string,
   paths: Set<string>,
@@ -88,9 +101,7 @@ function resolveGitStoragePath(
   try {
     canonical = fs.realpathSync.native(raw);
     paths.add(canonical);
-  } catch {
-    // Preserve reachable lookup entries even when a later component is unavailable.
-  }
+  } catch {}
   if (raw === canonical) {
     return canonical;
   }
@@ -149,11 +160,10 @@ function resolveGitDirFromMarker(repoRoot: string): string | null {
   }
 }
 
-/** Resolve storage at an exact root; fleet callers run this uncached census in a worker. */
 export function readGitMetadataDirectories(
   repoRoot: string,
   assertBudget: () => void = () => {},
-): { gitDir: string; commonDir: string; paths: string[] } | undefined {
+): { physicalRoot: string; gitDir: string; commonDir: string; paths: string[] } | undefined {
   const paths = new Set<string>();
   const root = resolveGitStoragePath(repoRoot, paths, assertBudget);
   if (!root) {
@@ -161,14 +171,23 @@ export function readGitMetadataDirectories(
   }
   const marker = path.join(root, ".git");
   let markerStat: fs.Stats | undefined;
-  let commonMarkerExists: boolean;
+  let commonMarkerStat: fs.Stats | undefined;
+  const noFollow = fs.constants.O_NOFOLLOW ?? 0;
   let directory: string;
   try {
     markerStat = fs.lstatSync(marker, { throwIfNoEntry: false });
   } catch {
     return undefined;
   }
-  if (markerStat) {
+  if (markerStat?.isFile() && noFollow) {
+    assertBudget();
+    paths.add(marker);
+    try {
+      directory = readGitDirectoryPointerTarget(marker, "gitdir: ", noFollow);
+    } catch {
+      return undefined;
+    }
+  } else if (markerStat) {
     const physicalMarker = resolveGitStoragePath(marker, paths, assertBudget);
     if (!physicalMarker) {
       return undefined;
@@ -181,7 +200,6 @@ export function readGitMetadataDirectories(
       return undefined;
     }
   } else {
-    // A linked checkout of a bare repository records the bare root as its source.
     if (
       !safeStatSync(path.join(root, "HEAD"))?.isFile() ||
       !safeStatSync(path.join(root, "objects"))?.isDirectory() ||
@@ -197,28 +215,46 @@ export function readGitMetadataDirectories(
   }
   const commonMarker = path.join(gitDir, "commondir");
   try {
-    commonMarkerExists = fs.lstatSync(commonMarker, { throwIfNoEntry: false }) !== undefined;
+    commonMarkerStat = fs.lstatSync(commonMarker, { throwIfNoEntry: false });
   } catch {
     return undefined;
   }
   let commonDir = gitDir;
-  if (commonMarkerExists) {
-    if (!resolveGitStoragePath(commonMarker, paths, assertBudget)) {
+  if (commonMarkerStat) {
+    const flags = commonMarkerStat.isFile() ? noFollow : 0;
+    if (flags) {
+      assertBudget();
+      paths.add(commonMarker);
+    } else if (!resolveGitStoragePath(commonMarker, paths, assertBudget)) {
       return undefined;
     }
     let target: string;
     try {
-      target = readGitDirectoryPointerTarget(commonMarker);
+      target = readGitDirectoryPointerTarget(commonMarker, "", flags);
     } catch {
       return undefined;
     }
-    const resolved = resolveGitStoragePath(target, paths, assertBudget);
+    const administrationRoot = path.dirname(gitDir);
+    const expectedCommon = path.dirname(administrationRoot);
+    assertBudget();
+    const standardCommon =
+      path.basename(administrationRoot) === "worktrees" &&
+      target === `${gitDir}${path.sep}../..` &&
+      safeRealpathSync(target) === expectedCommon;
+    if (standardCommon) {
+      paths.add(target);
+      paths.add(administrationRoot);
+      paths.add(expectedCommon);
+    }
+    const resolved = standardCommon
+      ? expectedCommon
+      : resolveGitStoragePath(target, paths, assertBudget);
     if (!resolved || !safeStatSync(resolved)?.isDirectory()) {
       return undefined;
     }
     commonDir = resolved;
   }
-  return { gitDir, commonDir, paths: [...paths] };
+  return { physicalRoot: root, gitDir, commonDir, paths: [...paths] };
 }
 
 export type GitObjectStorageDependencies = { paths: string[]; complete: boolean };
@@ -228,6 +264,30 @@ export type GitWorktreeAdministration = {
   adminPath: string;
   physicalAdminPath: string;
 };
+
+function readGitWorktreeBacklinkValue(adminPath: string): string {
+  const bytes = readGitMetadataFile(path.join(adminPath, "gitdir"));
+  const backlink = bytes
+    .toString("utf8")
+    .replace(/[\t-\r ]+$/u, "")
+    .replace(/\/\.git$/u, "");
+  if (!backlink || !isUtf8(bytes) || backlink.includes("\0")) {
+    throw new Error("Git worktree backlink is incomplete or malformed");
+  }
+  return backlink;
+}
+
+export function readGitWorktreeBacklink(adminPath: string): string | undefined {
+  const backlink = readGitWorktreeBacklinkValue(adminPath);
+  const absolute = path.isAbsolute(backlink)
+    ? backlink
+    : `${fs.realpathSync.native(adminPath)}${path.sep}${backlink}`;
+  const root = path.parse(absolute).root;
+  const physical = resolveRelativeWorktreePath(root, absolute.slice(root.length), () => {});
+  return physical && fs.lstatSync(physical, { throwIfNoEntry: false })
+    ? fs.realpathSync.native(absolute)
+    : physical;
+}
 
 function resolveRelativeWorktreePath(base: string, relative: string, assertBudget: () => void) {
   let resolved = base;
@@ -245,7 +305,6 @@ function resolveRelativeWorktreePath(base: string, relative: string, assertBudge
     try {
       resolved = fs.realpathSync.native(next);
     } catch (error) {
-      // Native relative backlinks permit missing checkout suffixes, not unreadable aliases.
       try {
         if (!isMissingPathError(error) || fs.lstatSync(next, { throwIfNoEntry: false })) {
           return undefined;
@@ -259,10 +318,10 @@ function resolveRelativeWorktreePath(base: string, relative: string, assertBudge
   return resolved;
 }
 
-/** Native removal owns common/worktrees/<id>, independently of the checkout's .git marker. */
 export function readGitWorktreeAdministrations(
   commonDir: string,
   assertBudget: () => void,
+  verifiedDirectories?: ReadonlySet<string>,
 ): { entries: GitWorktreeAdministration[]; complete: boolean } {
   const entries: GitWorktreeAdministration[] = [];
   const root = path.join(commonDir, "worktrees");
@@ -298,22 +357,15 @@ export function readGitWorktreeAdministrations(
         if (!fs.lstatSync(marker, { throwIfNoEntry: false })) {
           continue;
         }
-        const bytes = readGitMetadataFile(marker);
-        // worktree.c rtrims ASCII whitespace, then strips the literal /.git suffix.
-        backlink = bytes
-          .toString("utf8")
-          .replace(/[\t-\r ]+$/u, "")
-          .replace(/\/\.git$/u, "");
-        if (!backlink || !isUtf8(bytes) || backlink.includes("\0")) {
-          complete = false;
-          continue;
-        }
-        physicalAdminPath = fs.realpathSync.native(adminPath);
+        backlink = readGitWorktreeBacklinkValue(adminPath);
+        physicalAdminPath =
+          entry.isDirectory() && path.isAbsolute(backlink) && verifiedDirectories?.has(adminPath)
+            ? adminPath
+            : fs.realpathSync.native(adminPath);
       } catch {
         complete = false;
         continue;
       }
-      // Budget failures must leave the entire census; filesystem failures retain partial facts.
       const checkoutPath = path.isAbsolute(backlink)
         ? backlink
         : resolveRelativeWorktreePath(physicalAdminPath, backlink, assertBudget);
@@ -330,7 +382,6 @@ export function readGitWorktreeAdministrations(
   return { entries, complete };
 }
 
-/** Git's object graph follows only info/alternates; each deletion census reads it anew. */
 export function readGitObjectStorageDependencies(
   commonDir: string,
   assertBudget: () => void,
@@ -381,7 +432,6 @@ export function readGitObjectStorageDependencies(
       complete = false;
       bytes = bytes.subarray(0, nul);
     }
-    // Git odb.c adds direct alternates at depth 0 and stops after depth 5.
     if (depth >= 5) {
       return;
     }
@@ -393,7 +443,6 @@ export function readGitObjectStorageDependencies(
       const quoted = comment ? undefined : unquoteGitPath(bytes, offset);
       const entry = quoted?.bytes ?? bytes.subarray(offset, lineEnd);
       const end = quoted?.end ?? lineEnd;
-      // Native parsing falls back to the literal line when C quoting is invalid.
       offset = end < bytes.length ? end + 1 : end;
       if (comment || entry.length === 0) {
         continue;
@@ -412,14 +461,12 @@ export function readGitObjectStorageDependencies(
 }
 
 function resolveGitHeadPath(startDir: string, opts: { maxDepth?: number } = {}): string | null {
-  // Stricter than findGitRoot: keep walking until a resolvable git dir is found.
   return walkUpFrom(startDir, opts, (repoRoot) => {
     const gitDir = resolveGitDirFromMarker(repoRoot);
     return gitDir ? path.join(gitDir, "HEAD") : null;
   });
 }
 
-/** Read at most `limit` bytes from Git or build metadata. */
 export function readGitMetadataPrefix(filePath: string, limit = 256): string {
   const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
   try {
@@ -460,12 +507,10 @@ export function resolveGitRefsBase(headPath: string): string {
     if (!isMissingPathError(error) || fs.lstatSync(marker, { throwIfNoEntry: false })) {
       throw error;
     }
-    // Plain repo git dirs do not have commondir.
   }
   return gitDir;
 }
 
-/** Raw ref contents, sharing one packed inventory across the requested names. */
 export function readGitRefs(refsBase: string, refs: readonly string[]): Map<string, string | null> {
   const values = new Map<string, string | null>(refs.map((ref) => [ref, null]));
   const missing = new Set<string>();
@@ -487,12 +532,10 @@ export function readGitRefs(refsBase: string, refs: readonly string[]): Map<stri
     return values;
   }
   try {
-    // Packed inventories outgrow pointer files; each read is still bounded to its opened size.
     const packedRefs = readGitMetadataFile(
       path.join(refsBase, "packed-refs"),
       Number.MAX_SAFE_INTEGER,
     ).toString("utf8");
-    // Materialize only requested refs, not every unrelated snapshot or remote ref.
     const records = new RegExp(
       `^(?![#^])[^\\S\\r\\n]*(\\S+)[^\\S\\r\\n]+(${[...missing].map(escapeRegExp).join("|")})(?=\\s|$)`,
       "gm",
@@ -510,7 +553,6 @@ export function readGitRefs(refsBase: string, refs: readonly string[]): Map<stri
   return values;
 }
 
-/** Select matching tracking remotes without retaining unrelated loose or packed refs. */
 export function readGitBranchTrackingRemotes(refsBase: string, branch: string): string[] {
   const remotes = new Set<string>();
   const looseRoot = path.join(refsBase, "refs", "remotes");
@@ -527,8 +569,6 @@ export function readGitBranchTrackingRemotes(refsBase: string, branch: string): 
       path.join(refsBase, "packed-refs"),
       Number.MAX_SAFE_INTEGER,
     ).toString("utf8");
-    // Preserve readGitRefs' selective-record approach: retained snapshots must not
-    // allocate a line, substring, or inventory entry for every unrelated ref.
     const records = new RegExp(
       `^(?![#^])[^\\S\\r\\n]*\\S+[^\\S\\r\\n]+refs/remotes/(\\S+)/${escapeRegExp(branch)}(?=\\s|$)`,
       "gm",
@@ -544,7 +584,6 @@ export function readGitBranchTrackingRemotes(refsBase: string, branch: string): 
   return [...remotes].toSorted();
 }
 
-/** Safely resolve a Git ref path, rejecting traversal from a crafted HEAD file. */
 function resolveRefPath(refsBase: string, ref: string): string | null {
   if (!ref.startsWith("refs/")) {
     return null;

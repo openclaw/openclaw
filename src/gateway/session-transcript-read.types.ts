@@ -6,8 +6,8 @@ import type {
   TranscriptEvent,
 } from "../config/sessions/session-accessor.types.js";
 import type {
-  ReadRecentSessionConversationTextOptions,
-  SessionRecentConversationText,
+  ReadRecentSessionConversationTurnOptions,
+  SessionRecentConversationTurn,
 } from "../config/sessions/transcript-recent-text.js";
 import type {
   TranscriptAnchorPageOptions,
@@ -27,6 +27,8 @@ export type SubagentCoordinationDisplayResolver = {
 };
 
 export type ReadRecentSessionMessagesOptions = {
+  /** Limit the usage sample to messages after the last reset or compaction. */
+  sinceUsageBoundary?: boolean;
   maxMessages: number;
   maxBytes?: number;
   maxLines?: number;
@@ -64,7 +66,6 @@ export type ReadSessionMessagesResult = {
 };
 
 export type ReadSessionMessageByIdResult = {
-  /** A canonical visibility rejection must not fall through to imported history. */
   historyHidden?: true;
   historyContext?: { precedingMessage?: unknown; transcriptPath?: string; displaySource?: string };
   message?: unknown;
@@ -95,9 +96,9 @@ export type SessionTranscriptSourceCursor = {
 } & ({ kind: "kept" | "active" | "off-path" } | { kind: "archive"; path: string; source: string });
 
 export type SessionTranscriptSourcePageOptions = SessionTranscriptReadOptions & {
-  mode: "page";
+  /** A probe returns only positive candidates. Missing IDs require an ordinary page read. */
+  mode: "page" | "probe-active-ids";
   includeOffPathMessages?: boolean;
-  /** Narrow by indexed IDs; unindexed legacy rows remain candidates for exact matching. */
   messageIds?: readonly string[];
   cursor?: SessionTranscriptSourceCursor;
 };
@@ -167,11 +168,12 @@ export type SessionTranscriptVisitor = {
   visitSessionMessagesAsync(
     scope: SessionTranscriptReadScope,
     visit: (message: unknown, seq: number) => void,
+    isDone?: () => boolean,
   ): Promise<number>;
 };
 
 export type SessionTranscriptProjectionSelection =
-  | { kind: "recent-text"; options: ReadRecentSessionConversationTextOptions }
+  | { kind: "recent-text"; options: ReadRecentSessionConversationTurnOptions }
   | { kind: "delta"; options: SessionTranscriptRawDeltaLimits }
   | { kind: "count" }
   | {
@@ -194,7 +196,7 @@ export type SessionTranscriptProjectionSelection =
   | { kind: "lookup"; messageId: string };
 
 export type SessionTranscriptProjectionSelectionResults = {
-  "recent-text": SessionRecentConversationText[];
+  "recent-text": SessionRecentConversationTurn[];
   delta: SessionTranscriptDisplayDeltaResult;
   count: number;
   recent: ReadRecentSessionMessagesResult;

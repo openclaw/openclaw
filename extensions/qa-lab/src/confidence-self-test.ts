@@ -8,13 +8,13 @@ import {
   type RuntimeParitySystemPromptReport,
 } from "./harness-parity.js";
 import { escapeTableCell } from "./report.js";
-import {
-  runRuntimeParityScenario,
-  type RuntimeParityCell,
-  type RuntimeParityDrift,
-  type RuntimeParityResult,
-  type RuntimeParityToolCall,
-} from "./runtime-parity.js";
+import { runRuntimeParityScenario } from "./runtime-parity.js";
+import type {
+  RuntimeParityCell,
+  RuntimeParityDrift,
+  RuntimeParityResult,
+  RuntimeParityToolCall,
+} from "./runtime-parity.types.js";
 import { buildTokenEfficiencyReport } from "./token-efficiency-report.js";
 
 type QaConfidenceSelfTestCanary = {
@@ -130,9 +130,13 @@ function detectHarnessDrift(
 
 function detectTokenEfficiencyRegression(): boolean {
   const openclaw = syntheticRuntimeCell("openclaw", {
+    runtimeSelection: "configured",
+    usageRuntimes: ["openclaw"],
     usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
   });
   const codex = syntheticRuntimeCell("codex", {
+    runtimeSelection: "configured",
+    usageRuntimes: ["codex"],
     usage: { inputTokens: 200, outputTokens: 40, totalTokens: 240 },
   });
   const runtimeParity: RuntimeParityResult = {
@@ -159,11 +163,15 @@ function detectTokenEfficiencyRegression(): boolean {
     },
     generatedAt: "2026-05-12T00:00:00.000Z",
   });
-  return !report.pass && report.failures.length === 1;
+  return (
+    !report.pass &&
+    report.rows.some((row) => row.scenarioId === runtimeParity.scenarioId && row.flagged)
+  );
 }
 
 function detectJsonlReplayDrift(): boolean {
   const evaluation = evaluateJsonlReplaySummary({
+    status: "executed",
     transcripts: [
       {
         transcriptPath: "synthetic.jsonl",

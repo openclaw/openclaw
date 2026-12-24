@@ -1,9 +1,3 @@
-/**
- * Steady-state Git worker allocation and thread CPU, below the read cache.
- * Usage and synthetic large-repository fixture: git-operation-allocation-measure.md.
- * Run timing and --allocations separately; warmup/imports and host/Git subprocess
- * work are excluded from worker-handler counters. This is not a Gateway load test.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -20,6 +14,7 @@ import type {
   GitWorkerResult,
 } from "../../src/infra/git-worker-contract.js";
 import type { WorkerTaskChannel } from "../../src/infra/worker-task-server.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const warmups = 5;
 const operationKey = (command: GitWorkerCommand) =>
@@ -55,12 +50,7 @@ if (!isMainThread) {
       const inspector =
         process.env.OPENCLAW_GIT_MEASURE_ALLOCATIONS === "1" ? new Session() : undefined;
       if (inspector) {
-        inspector.connect();
-        await inspector.post("HeapProfiler.startSampling", {
-          samplingInterval: 4096,
-          includeObjectsCollectedByMajorGC: true,
-          includeObjectsCollectedByMinorGC: true,
-        });
+        await startCollectedHeapSampling(inspector, 4096);
       }
       const cpu = process.threadCpuUsage();
       const started = performance.now();
@@ -166,7 +156,6 @@ if (!isMainThread) {
     "node:worker_threads",
   );
   const NativeWorker = threads.Worker;
-  // Production pools set explicit execArgv; preserve their loader and instrument only Git workers.
   threads.Worker = class extends NativeWorker {
     constructor(filename: string | URL, options: WorkerOptions = {}) {
       super(

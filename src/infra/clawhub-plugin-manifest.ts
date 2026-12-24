@@ -6,7 +6,10 @@ import {
   type PluginUiCapability,
 } from "../../packages/gateway-protocol/src/plugin-ui-capabilities.js";
 import type { PluginDiscoveryDetail } from "../../packages/gateway-protocol/src/schema/plugins.js";
-import type { ExternalPluginCompatibility } from "../../packages/plugin-package-contract/src/index.js";
+import {
+  validatePluginRecommendedPrompts,
+  type ExternalPluginCompatibility,
+} from "../../packages/plugin-package-contract/src/index.js";
 import {
   readClawHubNonEmptyStringFields,
   readClawHubStringArrayField,
@@ -20,14 +23,18 @@ export type ClawHubPluginCapabilities = {
   providers?: string[];
   channels?: string[];
   uiCapabilities?: PluginUiCapability[];
+  recommendedPrompts?: string[];
 };
 
 export function parseClawHubPluginCapabilities(
   summary: Record<string, unknown>,
 ): ClawHubPluginCapabilities {
   const result: ClawHubPluginCapabilities = {};
+  const prompts = validatePluginRecommendedPrompts(summary.recommendedPrompts);
+  if (prompts.ok && prompts.recommendedPrompts !== undefined) {
+    result.recommendedPrompts = prompts.recommendedPrompts;
+  }
   const ui = validatePluginUiCapabilities(summary.uiCapabilities);
-  // Older readers ignored this advisory field; invalid UI metadata must not hide the package.
   if (ui.ok && ui.capabilities !== undefined) {
     result.uiCapabilities = ui.capabilities;
   }
@@ -91,8 +98,6 @@ export function parseClawHubPluginMcpServer(
     try {
       const parsed = new URL(rawUrl);
       const host = parsed.hostname.replace(/\.$/u, "");
-      // Public manifest metadata never exposes private endpoints or credential URLs.
-      // The URL is display-only; any future network use still needs its own SSRF checks.
       if (
         rawUrl.length <= 2048 &&
         parsed.protocol === "https:" &&
@@ -108,9 +113,7 @@ export function parseClawHubPluginMcpServer(
       ) {
         url = rawUrl;
       }
-    } catch {
-      // Malformed external endpoints are withheld without hiding the server's other metadata.
-    }
+    } catch {}
     endpointRedacted = !url;
   }
   return {

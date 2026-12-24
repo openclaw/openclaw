@@ -90,8 +90,24 @@ export async function runDiscordGatewayLifecycle(params: {
   const gatewayEmitter = params.gatewaySupervisor.emitter;
   const loggingRuntime = params.runtime;
   let lifecycleStopping = false;
+  let hasConnected = gatewayReadyAtLifecycleStart;
+  let reconnectStartedAt: number | undefined;
 
   const pushStatus = (patch: Parameters<DiscordMonitorStatusSink>[0]) => {
+    if (patch.connected === true) {
+      if (reconnectStartedAt !== undefined) {
+        loggingRuntime.log?.("discord gateway: connection recovered");
+      }
+      hasConnected = true;
+      reconnectStartedAt = undefined;
+    } else if (patch.connected === false && patch.lifecycle === "recovering") {
+      patch.lastDisconnect = hasConnected
+        ? {
+            ...(typeof patch.lastDisconnect === "object" ? patch.lastDisconnect : {}),
+            at: (reconnectStartedAt ??= Date.now()),
+          }
+        : null;
+    }
     params.statusSink?.(patch);
   };
   const gatewayReadyTimeoutMs =
@@ -178,8 +194,6 @@ export async function runDiscordGatewayLifecycle(params: {
     if (message.includes("Gateway websocket closed")) {
       clearReadyWatch();
       const code = parseGatewayCloseCode(message);
-      // Fatal gateway closes require operator repair. Keep the outer channel supervisor from
-      // turning an invalid credential or configuration into an automatic restart loop.
       const terminalDisconnect =
         code !== undefined && isFatalGatewayCloseCode(code as GatewayCloseCodes);
       pushStatus({
@@ -208,7 +222,7 @@ export async function runDiscordGatewayLifecycle(params: {
   const waitForGatewayReady = async (): Promise<void> => {
     const { abortSignal, runtime } = params;
     const waitUntilReady = async (): Promise<GatewayReadyWaitResult> => {
-      const deadlineAt = Date.now() + gatewayReadyTimeoutMs;
+      const deadlineAt = performance.now() + gatewayReadyTimeoutMs;
       for (;;) {
         if (abortSignal?.aborted) {
           return "stopped";
@@ -221,7 +235,7 @@ export async function runDiscordGatewayLifecycle(params: {
           pushStatus(createDiscordReadyStatusPatch(at));
           return "ready";
         }
-        if (Date.now() >= deadlineAt) {
+        if (performance.now() >= deadlineAt) {
           return "timeout";
         }
         await new Promise<void>((resolve) => {
@@ -248,12 +262,10 @@ export async function runDiscordGatewayLifecycle(params: {
       );
       pushStatus(createGatewayNotReadyStatusPatch(restartAt, "startup-not-ready"));
       clearReadyWatch();
-      // Keep the pre-reconnect yield before rechecking cancellation.
       await Promise.resolve();
       if (abortSignal?.aborted) {
         return;
       }
-      // Gateway owns replacement callbacks; ws bounds the old socket's asynchronous close.
       gateway.disconnect();
       if (abortSignal?.aborted) {
         return;
@@ -264,7 +276,6 @@ export async function runDiscordGatewayLifecycle(params: {
           ref: false,
         });
       } catch {
-        // Abort is normal lifecycle shutdown; do not enter another reconnect attempt.
         return;
       }
     }
@@ -337,14 +348,11 @@ export async function runDiscordGatewayLifecycle(params: {
       throw new DiscordGatewayLifecycleError(event);
     });
   try {
-    // Drain gateway errors emitted before lifecycle listeners were attached.
     if (drainPendingGatewayErrors() === "stop") {
       return;
     }
 
     if (gatewayReadyAtLifecycleStart && params.voiceManager) {
-      // READY may precede lazy voice-listener registration. Reconcile only after lifecycle
-      // ownership begins so every startup failure still destroys the manager in `finally`.
       void params.voiceManager
         .autoJoin()
         .catch((err: unknown) =>
@@ -371,7 +379,6 @@ export async function runDiscordGatewayLifecycle(params: {
         try {
           gateway.disconnect();
         } finally {
-          // Disconnect can emit a final error; retain its listener until it returns.
           abortSignal?.removeEventListener("abort", onAbort);
           gatewaySupervisor.detachLifecycle();
           settle();

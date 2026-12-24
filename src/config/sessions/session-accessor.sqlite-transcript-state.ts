@@ -28,6 +28,7 @@ import {
 } from "./session-accessor.sqlite-scope-helpers.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 import {
+  returningTranscriptMutationAuthority,
   selectTranscriptAppendState,
   selectTranscriptSessionRoot,
   transcriptMutationStateQuery,
@@ -42,11 +43,10 @@ import {
 import {
   assertSessionTranscriptHot,
   readSessionColdTranscript,
-  SessionTranscriptColdError,
 } from "./session-cold-storage-state.js";
 import { deriveSessionPredicateColumns } from "./session-predicate-columns.js";
 import { publishSessionTranscriptAuthority } from "./session-transcript-authority.js";
-import type { SessionTranscriptAuthority } from "./session-transcript-authority.types.js";
+import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import {
   readTranscriptContextFacts,
   retainTranscriptContextFacts,
@@ -140,7 +140,6 @@ export function readTranscriptContextVersionInTransaction(
   };
 }
 
-/** Preparation consumes cold presence and the matching version from one read phase. */
 export function readTranscriptContextStateInTransaction(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
@@ -164,7 +163,6 @@ function createTranscriptGeneration(): string {
   return randomUUID().replaceAll("-", "");
 }
 
-/** Read the current raw transcript generation inside the caller's transaction. */
 export function readTranscriptGenerationInTransaction(
   database: OpenClawAgentDatabase,
   sessionId: string,
@@ -183,7 +181,6 @@ export function readTranscriptGenerationInTransaction(
   )?.generation;
 }
 
-/** Materialize a generation once; pure appends must preserve an existing token. */
 export function ensureTranscriptGenerationInTransaction(
   database: OpenClawAgentDatabase,
   sessionId: string,
@@ -199,12 +196,17 @@ export function ensureTranscriptGenerationInTransaction(
   }
 }
 
-/** Rotate the watermark in the same transaction as destructive transcript replacement. */
 export function rotateTranscriptGenerationInTransaction(
   database: OpenClawAgentDatabase,
   sessionId: string,
 ): string {
-  return writeTranscriptGeneration(database, sessionId, true);
+  const generation = writeTranscriptGeneration(database, sessionId, true);
+  const actor = readSessionActorTransactionState(database, { sessionId });
+  if (actor) {
+    actor.hot.transcript.version.generation = generation;
+    actor.hot.transcript.watermark.generation = generation;
+  }
+  return generation;
 }
 
 function writeTranscriptGeneration(
@@ -230,12 +232,12 @@ function writeTranscriptGeneration(
   });
 }
 
-/** These facts live only for the synchronous append, never across transactions. */
 export function readTranscriptAppendStateInTransaction(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
+  withLatestIdentity = false,
 ) {
-  const query = selectTranscriptAppendState(database, scope);
+  const query = selectTranscriptAppendState(database, scope, withLatestIdentity);
   const rows = executeSqliteQuerySync(database.db, query).rows;
   const row = rows[0]!;
   return {
@@ -243,6 +245,17 @@ export function readTranscriptAppendStateInTransaction(
     generation: row.generation,
     cold: Boolean(row.cold),
     nextSeq: row.max_seq === null ? 0 : sqliteNumber(row.max_seq) + 1,
+    parent: withLatestIdentity
+      ? {
+          latest:
+            row.append_parent_event_type != null && row.append_parent_event_json != null
+              ? {
+                  event_type: row.append_parent_event_type,
+                  event_json: row.append_parent_event_json,
+                }
+              : null,
+        }
+      : undefined,
     projection:
       row.indexed_seq === null
         ? undefined
@@ -435,7 +448,6 @@ export function readNextTranscriptSeq(database: OpenClawAgentDatabase, sessionId
   return maxSeq + 1;
 }
 
-// Only compilation is retained; writer transactions must see their latest mutation fences.
 export function readTranscriptMutationStateInTransaction(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
@@ -459,25 +471,22 @@ export function advanceTranscriptMutationAtInTransaction(
   sessionId: string,
   value: number,
   options: TranscriptMutationOptions = {},
-): void {
+): SessionTranscriptContextVersion | undefined {
   return withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(sessionId)], () => {
     let transcriptUpdatedAt = Math.floor(value);
     const steps = options.steps ?? 1;
     if (!Number.isFinite(transcriptUpdatedAt) || transcriptUpdatedAt < 0) {
-      return;
+      return undefined;
     }
     if (!options.strictly) {
       const state = readTranscriptMutationStateInTransaction(database, sessionId);
       if (state.updatedAt !== null && state.updatedAt >= transcriptUpdatedAt) {
-        return;
+        return undefined;
       }
     }
     const db = getSessionKysely(database.db);
     const actor = readSessionActorTransactionState(database, { sessionId });
-    const publicationProjection = projectTranscriptMutationPublication(
-      options.rowTranscript,
-      options.publicationAssistant,
-    );
+    const publicationProjection = projectTranscriptMutationPublication(options);
     if (actor?.window && options.strictly) {
       transcriptUpdatedAt = Math.max(
         transcriptUpdatedAt,
@@ -510,7 +519,7 @@ export function advanceTranscriptMutationAtInTransaction(
       .where("session_id", "=", sessionId);
     if (!findOpenClawAgentDatabaseIdentity(database)) {
       executeSqliteQuerySync(database.db, update);
-      return;
+      return undefined;
     }
     if (actor?.window) {
       if (options.persistActorMutation !== false) {
@@ -539,57 +548,17 @@ export function advanceTranscriptMutationAtInTransaction(
         projection?.indexedSeq === actor.hot.transcript.version.rawSeq
           ? { projectionReady: true as const }
           : {}),
+        ...(options.destructiveRewrite ? { destructiveRewrite: true as const } : {}),
         ...publicationProjection,
       });
-      return;
+      return undefined;
     }
-    const context = executeSqliteQueryTakeFirstSync(
-      database.db,
-      update
-        .returning((eb) => [
-          "session_id as sessionId",
-          "session_key as sessionKey",
-          "transcript_updated_at as updatedAt",
-          eb
-            .selectFrom("transcript_rewrite_watermarks")
-            .select("generation")
-            .where("session_id", "=", sessionId)
-            .as("generation"),
-          eb.fn
-            .coalesce(
-              eb
-                .selectFrom("session_transcript_cold_archives")
-                .select("last_seq")
-                .where("session_id", "=", sessionId),
-              eb
-                .selectFrom("transcript_events")
-                .select((inner) => inner.fn.max<number | null>("seq").as("seq"))
-                .where("session_id", "=", sessionId),
-            )
-            .as("rawSeq"),
-          eb
-            .selectFrom("session_transcript_index_state")
-            .select("leaf_event_id")
-            .where("session_id", "=", sessionId)
-            .as("leafEventId"),
-          eb
-            .selectFrom("session_transcript_index_state")
-            .select("indexed_seq")
-            .where("session_id", "=", sessionId)
-            .as("indexedSeq"),
-          eb
-            .selectFrom("session_transcript_index_state")
-            .select("active_message_count")
-            .where("session_id", "=", sessionId)
-            .as("activeMessageCount"),
-          eb
-            .selectFrom("session_transcript_index_state")
-            .select("needs_rebuild")
-            .where("session_id", "=", sessionId)
-            .as("needsRebuild"),
-        ])
-        .$assertType<SessionTranscriptAuthority>(),
-    );
+    const context = options.writeWindowMutation
+      ? options.writeWindowMutation(update)
+      : executeSqliteQueryTakeFirstSync(
+          database.db,
+          returningTranscriptMutationAuthority(update, sessionId),
+        );
     if (context) {
       retainTranscriptContextFacts(
         database,
@@ -604,9 +573,16 @@ export function advanceTranscriptMutationAtInTransaction(
       publishSessionTranscriptAuthority(database, {
         ...context,
         ...(options.projectionReady ? { projectionReady: true as const } : {}),
+        ...(options.destructiveRewrite ? { destructiveRewrite: true as const } : {}),
         ...publicationProjection,
       });
+      return {
+        generation: context.generation,
+        rawSeq: context.rawSeq,
+        updatedAt: context.updatedAt,
+      };
     }
+    return undefined;
   });
 }
 
@@ -615,8 +591,8 @@ export function touchTranscriptMutationInTransaction(
   sessionId: string,
   options: Omit<TranscriptMutationOptions, "strictly" | "steps" | "publicationAssistant"> = {},
   logicalAdvance?: TranscriptMutationAdvance,
-): void {
-  advanceTranscriptMutationAtInTransaction(
+): SessionTranscriptContextVersion | undefined {
+  return advanceTranscriptMutationAtInTransaction(
     database,
     sessionId,
     logicalAdvance?.adjustedTime ?? Date.now(),
@@ -673,7 +649,6 @@ export function pruneTranscriptReactionsInTransaction(
         executeSqliteQuerySync(database.db, query);
         return;
       }
-      // A suffix rewrite must not prune a retained, legacy unindexed prefix.
       for (let start = 0; start < removedEventIds.length; start += 500) {
         executeSqliteQuerySync(
           database.db,
@@ -710,16 +685,14 @@ export function recordTranscriptReplacementMutation(
   database: OpenClawAgentDatabase,
   sessionId: string,
   preservedUpdatedAt: number | null | undefined,
-  projectionReady = false,
+  options: { projectionReady?: boolean; destructiveRewrite?: boolean } = {},
 ): void {
   if (preservedUpdatedAt === undefined || preservedUpdatedAt === null) {
-    touchTranscriptMutationInTransaction(database, sessionId, { projectionReady });
+    touchTranscriptMutationInTransaction(database, sessionId, options);
     return;
   }
-  // Maintenance rewrites must invalidate in-flight projections without making an old session
-  // look newly active. A one-tick advance preserves ordering while changing the snapshot key.
   advanceTranscriptMutationAtInTransaction(database, sessionId, preservedUpdatedAt, {
     strictly: true,
-    projectionReady,
+    ...options,
   });
 }

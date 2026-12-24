@@ -29,6 +29,7 @@ import {
 } from "./openclaw-state-lease.js";
 import {
   addPreCutoverClientCredentialTablesForTest,
+  restorePreTemplateStateIdentifiersForTest,
   withStateMigrationBackupForTest,
 } from "./openclaw-state-schema.test-support.js";
 
@@ -55,6 +56,7 @@ function source(holdAgent = false, provenance = true) {
   const agent = holdAgent ? openOpenClawAgentDatabase({ agentId: "worker", env }) : undefined;
   closeOpenClawStateDatabaseForTest();
   using db = openNodeSqliteDatabase(pathname);
+  restorePreTemplateStateIdentifiersForTest(db);
   addPreCutoverClientCredentialTablesForTest(db);
   db.exec(`PRAGMA foreign_keys=OFF;
       PRAGMA user_version=15;
@@ -257,7 +259,6 @@ it("joins nested maintenance work before releasing the actual durable lease", as
   try {
     const outer = await withTestTimeout(entered.promise, 10_000, "maintenance child entry");
     expect(settled).not.toHaveBeenCalled();
-    // Drain admitted children without allowing new work through the escaped parent.
     await setImmediate();
     expect(() => outer.renew?.()).toThrow(/closed/);
     await expect(

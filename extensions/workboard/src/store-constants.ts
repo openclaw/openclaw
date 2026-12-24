@@ -1,4 +1,5 @@
 import type {
+  WorkboardBoardMetadata,
   WorkboardCard,
   WorkboardClaim,
   WorkboardExecution,
@@ -51,17 +52,20 @@ export function workboardCardConsumesOwnerSlot(card: WorkboardOwnerSlotCard, now
   const activeClaim = claim && isFutureDateTimestampMs(claim.expiresAt, { nowMs: now });
   return (
     !card.metadata?.archivedAt &&
+    card.status !== "done" &&
     !isWorkboardClaimReclaimable(claim, now) &&
-    (card.status === "running" ||
-      (card.status !== "done" && activeClaim) ||
-      card.execution?.status === "running")
+    (card.status === "running" || activeClaim || card.execution?.status === "running")
   );
+}
+
+export function workboardBoardOwnerSlotLimit(
+  board: Pick<WorkboardBoardMetadata, "orchestration"> | undefined,
+): number {
+  return board?.orchestration?.maxActivePerOwner ?? 1;
 }
 
 export function workboardCardSlotOwner(card: WorkboardOwnerSlotCard, now?: number): string {
   const claim = card.metadata?.claim;
-  // Ready candidates pass now to ignore expired claims. Occupied slots omit it
-  // so the claim owner keeps its slot through the heartbeat-reclaim grace period.
   return (
     (claim && (now === undefined || isFutureDateTimestampMs(claim.expiresAt, { nowMs: now }))
       ? claim.ownerId

@@ -1,4 +1,3 @@
-// Real workspace contract for memory engine storage/index helpers.
 export type { MemoryWorkspaceFiles, MemoryWorkspaceWatchRequest } from "./host/workspace-files.js";
 
 export {
@@ -46,8 +45,8 @@ export {
   type MemorySearchDeadlineControl,
   type MemorySearchDeadlineControlOptions,
 } from "./host/search-deadline-control.js";
+export type { MemoryCliSearchParams, MemorySearchManager } from "./host/search-manager.types.js";
 export type {
-  MemoryCliSearchParams,
   MemoryCliSearchResult,
   MemoryCliSearchOutcome,
   MemoryEmbeddingProbeResult,
@@ -56,7 +55,6 @@ export type {
   MemoryIndexIdentityDiagnostic,
   MemoryIndexIdentityState,
   MemoryProviderStatus,
-  MemorySearchManager,
   MemorySearchRuntimeDebug,
   MemorySearchResult,
   MemorySessionSyncTarget,

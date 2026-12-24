@@ -4,7 +4,6 @@ import path from "node:path";
 import { hasNodeErrorCode, isNotFoundPathError } from "@openclaw/fs-safe/path";
 import { ignoreMissingPath, isMissingPathError } from "./errno.js";
 
-/** Resolve existing links, or use the absolute lexical path when probing fails. */
 export async function realpathOrResolve(candidate: string): Promise<string> {
   try {
     return await fsPromises.realpath(candidate);
@@ -31,8 +30,7 @@ export function realpathExistingAncestorSync(candidate: string): string | undefi
   }
 }
 
-/** Async counterpart for runtime identity capture, including unreadable intermediate paths. */
-export async function realpathExistingAncestor(candidate: string): Promise<string | undefined> {
+async function realpathExistingAncestor(candidate: string): Promise<string | undefined> {
   const suffix: string[] = [];
   let current = candidate;
   while (true) {
@@ -49,7 +47,16 @@ export async function realpathExistingAncestor(candidate: string): Promise<strin
   }
 }
 
-/** Only definite absence, including a non-directory ancestor, permits an absent verdict. */
+export function resolveIdentityPathViaExistingAncestorSync(targetPath: string): string {
+  const fallback = path.resolve(targetPath);
+  return realpathExistingAncestorSync(fallback) ?? fallback;
+}
+
+export async function resolveIdentityPathViaExistingAncestor(targetPath: string): Promise<string> {
+  const fallback = path.resolve(targetPath);
+  return (await realpathExistingAncestor(fallback)) ?? fallback;
+}
+
 export function pathMayExistSync(filePath: string): boolean {
   try {
     fs.lstatSync(filePath);
@@ -59,7 +66,6 @@ export function pathMayExistSync(filePath: string): boolean {
   }
 }
 
-/** Optional discovery directories may be absent or unreadable. */
 export function readDirectoryEntriesSync(filePath: string): fs.Dirent[] {
   try {
     return fs.readdirSync(filePath, { withFileTypes: true });
@@ -68,12 +74,10 @@ export function readDirectoryEntriesSync(filePath: string): fs.Dirent[] {
   }
 }
 
-/** Inspect the entry itself, including dangling links; only ENOENT means absent. */
 export async function pathEntryExists(filePath: string): Promise<boolean> {
   return (await lstatIfExists(filePath, "ENOENT")) !== undefined;
 }
 
-/** Inspect links themselves; callers decide whether a non-directory ancestor counts as absent. */
 export async function lstatIfExists(
   filePath: string,
   missingErrors: "ENOENT" | "ENOENT_OR_ENOTDIR" = "ENOENT_OR_ENOTDIR",
@@ -90,12 +94,10 @@ export async function lstatIfExists(
   }
 }
 
-/** Follow links; only ENOENT means absent, while all other filesystem failures propagate. */
 export async function statIfExists(filePath: string): Promise<fs.Stats | undefined> {
   return fsPromises.stat(filePath).catch(ignoreMissingPath);
 }
 
-/** Best-effort discovery probe; inaccessible candidates are not usable. */
 export async function canAccess(filePath: string, mode?: number): Promise<boolean> {
   try {
     await fsPromises.access(filePath, mode);
@@ -114,12 +116,10 @@ export function canAccessSync(filePath: string, mode?: number): boolean {
   }
 }
 
-/** Follow links for optional discovery; filesystem errors make the candidate unavailable. */
 export async function safeStat(filePath: string): Promise<fs.Stats | null> {
   return fsPromises.stat(filePath).catch(() => null);
 }
 
-/** X_OK admits searchable directories too; executable discovery also needs a regular target. */
 export async function executableFileExists(
   filePath: string,
   platform: NodeJS.Platform = process.platform,
@@ -130,7 +130,6 @@ export async function executableFileExists(
   );
 }
 
-/** X_OK admits searchable directories too; discovery requires a regular target. */
 export function executableFileExistsSync(filePath: string, platform: NodeJS.Platform): boolean {
   try {
     return (

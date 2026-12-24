@@ -24,7 +24,6 @@ const makeMsg = ({ body = "", mentionedJids, ...identity }: TestMessageOverrides
 
 describe("isBotMentioned", () => {
   it("detects an explicit group @mention even when self is in allowFrom (#49317)", () => {
-    // An allowlisted owner must not put group mentions into self-chat mode.
     const cfg = { mentionRegexes: [/\bopenclaw\b/i], allowFrom: ["+15551234567"] };
     const msg = makeMsg({
       body: "@216372600647751 can you see this?",
@@ -67,7 +66,7 @@ it("uses @lid reverse mapping for mentions and self identity", async () => {
       }),
     ).toBe(true);
 
-    expect(mentionsBot({ body: "1777 ping", selfJid: "777@lid" })).toBe(true);
+    expect(mentionsBot({ body: "@1777 ping", selfJid: "777@lid" })).toBe(true);
   });
 });
 

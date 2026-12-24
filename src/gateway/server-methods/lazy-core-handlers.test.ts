@@ -1,6 +1,7 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 const unavailable = vi.hoisted(() => () => {
@@ -14,6 +15,12 @@ const titleRuntimeLoaded = vi.hoisted(() => vi.fn());
 vi.mock("./agent-run-handler.js", () => {
   runStackLoaded();
   return { agentRunHandler: vi.fn() };
+});
+
+// mock-isolation: Detect execution-service evaluation without starting the provider runtime.
+vi.mock("../agent-turn/agent-turn-service.js", () => {
+  runStackLoaded();
+  return { createAgentTurnService: unavailable };
 });
 
 vi.mock("../session-create-service.js", () => {
@@ -38,7 +45,6 @@ vi.mock("../../agents/sandbox/context.js", () => {
 vi.mock("../../auto-reply/reply/stage-sandbox-media.js", () => {
   optionalMediaRuntimesLoaded("stage-sandbox-media");
   return {
-    SANDBOX_MEDIA_MAX_BYTES: 50 * 1024 * 1024,
     stageSandboxMedia: unavailable,
   };
 });
@@ -91,11 +97,7 @@ async function invoke(
 }
 
 function expectInvalid(respond: ReturnType<typeof vi.fn>) {
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ code: "INVALID_REQUEST" }),
-  );
+  expectRpcError(respond, { code: "INVALID_REQUEST" });
 }
 
 describe("lazy core handler families", () => {
@@ -128,11 +130,7 @@ describe("lazy core handler families", () => {
       });
 
       if (errorCode) {
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({ code: errorCode }),
-        );
+        expectRpcError(respond, { code: errorCode });
         expect(broadcast).not.toHaveBeenCalled();
       } else {
         const payload = {
@@ -150,6 +148,7 @@ describe("lazy core handler families", () => {
     const respond = await invoke("chat.abort", { sessionKey: 42 });
 
     expectInvalid(respond);
+    expect(optionalMediaRuntimesLoaded).not.toHaveBeenCalled();
   });
 
   it("loads agent identity without importing the agent run stack", async () => {
@@ -159,11 +158,22 @@ describe("lazy core handler families", () => {
       { context: { getRuntimeConfig: () => ({}) } as never },
     );
 
-    expect(respond).toHaveBeenCalledWith(
-      true,
-      expect.objectContaining({ agentId: "main" }),
-      undefined,
+    expectRpcResult(respond, expect.objectContaining({ agentId: "main" }));
+    expect(runStackLoaded).not.toHaveBeenCalled();
+  });
+
+  it("waits for an accepted chat run without importing the agent execution stack", async () => {
+    const runId = " exact accepted run ";
+    const dedupe = new Map([
+      [`chat:${runId}`, { ts: Date.now(), ok: true, payload: { runId, status: "started" } }],
+    ]);
+    const respond = await invoke(
+      "agent.wait",
+      { runId, timeoutMs: 0 },
+      { context: { dedupe } as never },
     );
+
+    expect(respond).toHaveBeenCalledWith(true, { runId, status: "timeout" });
     expect(runStackLoaded).not.toHaveBeenCalled();
   });
 
@@ -180,5 +190,19 @@ describe("lazy core handler families", () => {
     expectInvalid(respond);
     expect(optionalMediaRuntimesLoaded).not.toHaveBeenCalled();
     expect(titleRuntimeLoaded).not.toHaveBeenCalled();
+  });
+  it("prepares the actual run handler before rechecking dispatch authority", async () => {
+    const { coreGatewayHandlers } = await import("./core-handlers.js");
+    const { prepareGatewayRequestHandler } = await import("./lazy-core-handlers.js");
+    const handler = await prepareGatewayRequestHandler(
+      expectDefined(coreGatewayHandlers.agent, "agent handler"),
+      undefined,
+      {
+        prepareDispatchCurrent: async () => {
+          expect(runStackLoaded).toHaveBeenCalledTimes(1);
+        },
+      },
+    );
+    expect(handler).toBe((await import("./agent-run-handler.js")).agentRunHandler);
   });
 });

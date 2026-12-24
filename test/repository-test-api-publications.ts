@@ -1,14 +1,8 @@
 import path from "node:path";
 import { normalizeModuleId } from "vite/module-runner";
 
-// Exact source publications, not a naming convention. Keep symbol and string keys
-// distinct; override stores and production singletons have separate lifecycle owners.
 const publications: Record<string, string | symbol> = {
   "extensions/google/vertex-adc.ts": Symbol.for("openclaw.google.vertexAdcTestApi"),
-  "src/agents/agent-hooks/compaction-safeguard.ts": Symbol.for(
-    "openclaw.compactionSafeguardTestApi",
-  ),
-  "src/agents/auth-profiles/external-auth.ts": Symbol.for("openclaw.externalAuthTestApi"),
   "src/agents/auth-profiles/mutation-lineage.ts": Symbol.for(
     "openclaw.runtimeAuthSnapshotsTestApi",
   ),
@@ -20,7 +14,6 @@ const publications: Record<string, string | symbol> = {
   "src/agents/subagents/registry/subagent-registry.ts": Symbol.for(
     "openclaw.subagentRegistryTestApi",
   ),
-  "src/agents/subagents/swarm/swarm-scheduler.ts": Symbol.for("openclaw.swarmSchedulerTestApi"),
   "src/agents/workspace-legacy-state.ts": Symbol.for("openclaw.workspaceLegacyStateTestApi"),
   "src/agents/worktrees/run-lease.ts": Symbol.for("openclaw.worktreeRunLeaseTestApi"),
   "src/auto-reply/usage-bar/template.ts": Symbol.for("openclaw.usageBarTemplateTestApi"),
@@ -51,8 +44,6 @@ const publications: Record<string, string | symbol> = {
   "src/talk/client-voice-session.ts": Symbol.for("openclaw.clientVoiceSessionTestApi"),
 };
 
-// Vite's EvaluatedModuleNode.file is a normalized, query-free filesystem path.
-// Store only paths and keys: this table must never retain published API values.
 export const repositoryTestApiPublications: ReadonlyMap<string, string | symbol> = new Map(
   Object.entries(publications).map(([source, key]) => [
     normalizeModuleId(path.resolve(import.meta.dirname, "..", source)),

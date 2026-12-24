@@ -1,4 +1,3 @@
-// Register fixture mocks before importing the Gateway handlers that consume them.
 // oxfmt-ignore
 import { subagentRegistryMocks } from "./agent.subagent-registry.mocks.test-support.js";
 import { vi } from "vitest";
@@ -8,6 +7,7 @@ import type {
   PreparedModelRuntimeLease,
   PreparedModelRuntimePluginGeneration,
 } from "../../agents/prepared-model-runtime.types.js";
+import type { agentCommandFromGatewayIngress } from "../../commands/agent.js";
 import type {
   SessionTranscriptReadScope,
   recordSessionParticipant,
@@ -43,7 +43,7 @@ const mocks = vi.hoisted(() => ({
     observedAt: null,
     updatedAt: null,
   })),
-  agentCommand: vi.fn(),
+  agentCommand: vi.fn<(...args: Parameters<typeof agentCommandFromGatewayIngress>) => unknown>(),
   agentCommandListeners: new Set<() => void>(),
   clearAgentRunContext: vi.fn(),
   registerAgentRunContext: vi.fn(),
@@ -83,9 +83,24 @@ export function getAgentTestMocks() {
   return agentTestMocks;
 }
 
+function withAgentTestModel(cfg: OpenClawConfig): OpenClawConfig {
+  if (cfg.agents?.defaults?.model) {
+    return cfg;
+  }
+  const withModel = {
+    ...cfg,
+    agents: { ...cfg.agents, defaults: { ...cfg.agents?.defaults, model: "openai/gpt-6-astra" } },
+  };
+  if (cfg === mocks.loadConfigReturn) {
+    mocks.loadConfigReturn = withModel;
+  }
+  return withModel;
+}
+
 export function resolveAgentTestConfig(
-  cfg: OpenClawConfig = mocks.loadConfigReturn,
+  input: OpenClawConfig = mocks.loadConfigReturn,
 ): OpenClawConfig {
+  const cfg = withAgentTestModel(input);
   if (cfg.agents?.entries) {
     return cfg;
   }
@@ -188,8 +203,6 @@ vi.mock("../../config/sessions/session-accessor.js", async () => {
   const actual = await vi.importActual<typeof import("../../config/sessions/session-accessor.js")>(
     "../../config/sessions/session-accessor.js",
   );
-  // The accessor barrel is still initializing when this mock resolves (import cycle through the
-  // session controller), so take exact-read helpers from their defining module.
   const exactRead = await import("../../config/sessions/session-accessor.sqlite-exact-read.js");
   const admittedRead =
     await import("../../config/sessions/session-accessor.sqlite-entry-admitted-read.js");
@@ -202,7 +215,6 @@ vi.mock("../../config/sessions/session-accessor.js", async () => {
     applySessionEntryReplacements: mocks.applySessionEntryReplacements,
     patchSessionEntryTarget: mocks.patchSessionEntryTarget,
     persistSessionTranscriptTurn: mocks.persistSessionTranscriptTurn,
-    // These handler fixtures own an in-memory store; participant access must not reach shared /tmp SQLite.
     recordSessionParticipant: mocks.recordSessionParticipant,
     listSessionParticipantsReadOnly: mocks.listSessionParticipantsReadOnly,
   };
@@ -257,8 +269,6 @@ vi.mock("../../commands/agent.js", () => {
 
 vi.mock("../../agents/prepared-model-runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../agents/prepared-model-runtime.js")>();
-  // Direct handler tests bypass Gateway startup, so provide the lifecycle fact
-  // that production publishes before admitting agent RPCs.
   const pluginRegistry = createEmptyPluginRegistry();
   const pluginGeneration: PreparedModelRuntimePluginGeneration = {
     remoteCatalog: null,
@@ -294,6 +304,12 @@ vi.mock("../../agents/prepared-model-runtime.js", async (importOriginal) => {
         },
       },
       pluginGeneration,
+      run<T>(run: () => T): T {
+        if (!open) {
+          throw new Error("Prepared model runtime lease is closed");
+        }
+        return run();
+      },
       [Symbol.asyncDispose]: vi.fn(async () => {
         open = false;
       }),
@@ -437,8 +453,6 @@ vi.mock("../../infra/agent-run-registry.js", async (importOriginal) => ({
   registerAgentRunContext: mocks.registerAgentRunContext,
 }));
 
-// Completed-follow-up fixtures may supply the matching live owner. Other cases
-// retain real paused-run adoption and descendant reads over their seeded rows.
 vi.mock("../../agents/subagents/registry/subagent-registry-read.js", async (importOriginal) => {
   const actual =
     await importOriginal<

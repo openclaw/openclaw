@@ -5,6 +5,7 @@ import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import {
   selectActiveTranscriptEventRows,
   parseActiveTranscriptMessageRow,
+  readProjectionTranscriptPayload,
   readSnapshotEventRows,
   type CurrentTranscriptProjection,
   type SessionTranscriptMessageEventPage,
@@ -13,18 +14,23 @@ import {
 } from "./session-accessor.sqlite-projection-read.js";
 import {
   hasOversizedVisibleMessages,
+  iterateBoundedVisibleMessageMetadata,
   iterateVisibleMessageMetadata,
+  readLatestUsageBoundaryPosition,
   readVisibleMessageRange,
   resolveVisibleMessagePositions,
   resolveTranscriptBoundaryWindow,
 } from "./session-accessor.sqlite-reset-window.js";
 import { MAX_VISIBLE_MESSAGE_MAX_MESSAGES } from "./session-accessor.sqlite-visible-cursor.js";
-import { readTranscriptPayload } from "./transcript-payload.js";
 
-/** Reads a bounded active-path tail while preserving transcript line and byte caps. */
 export function readRecentSessionTranscriptMessageEventsFromProjection(
   projection: CurrentTranscriptProjection,
-  options: { maxBytes: number; maxLines: number; maxMessages: number },
+  options: {
+    maxBytes: number;
+    maxLines: number;
+    maxMessages: number;
+    sinceUsageBoundary?: boolean;
+  },
 ): SessionTranscriptMessageEventPage {
   const visible = resolveVisibleMessagePositions(projection);
   const maxMessages = resolveIntegerOption(options.maxMessages, 0, {
@@ -46,11 +52,17 @@ export function readRecentSessionTranscriptMessageEventsFromProjection(
     visible.total,
     "desc",
   );
+  // History keeps compacted messages. Status clears usage at each boundary, so stop
+  // before decoding any messages at or before the last reset or compaction.
+  const boundary = options.sinceUsageBoundary
+    ? readLatestUsageBoundaryPosition(projection)
+    : undefined;
   let selectedStart = visible.total;
   let bytes = 0;
   for (const row of candidates) {
-    // Keep the newest event even when oversized, then a contiguous suffix. Size stored JSONL
-    // before loading payloads so a small usage budget cannot materialize the entire line window.
+    if (boundary !== undefined && row.active_position <= boundary) {
+      break;
+    }
     if (selectedStart < visible.total && bytes + row.serialized_bytes > maxBytes) {
       break;
     }
@@ -64,7 +76,6 @@ export function readRecentSessionTranscriptMessageEventsFromProjection(
   };
 }
 
-/** Runs repeatable newest-first visits synchronously inside one context-tail snapshot. */
 export function withRecentSessionTranscriptActiveEventsInSnapshot<T>(
   projection: CurrentTranscriptProjection,
   maxEvents: number,
@@ -72,7 +83,7 @@ export function withRecentSessionTranscriptActiveEventsInSnapshot<T>(
 ): T {
   const limit = resolveIntegerOption(maxEvents, 0, { min: 0 });
   const query = selectActiveTranscriptEventRows(projection.database)
-    .select(["event.event_json", "event.event_zstd", "event.event_utf8_bytes"])
+    .select(["event.seq", "event.event_json", "event.event_zstd", "event.event_utf8_bytes"])
     .where("active.session_id", "=", projection.resolved.sessionId)
     .where("active.context_eligible", "=", 1)
     .orderBy("active.active_position", "desc")
@@ -87,10 +98,8 @@ export function withRecentSessionTranscriptActiveEventsInSnapshot<T>(
         return;
       }
       let parseError: Error | undefined;
-      // Finish stepping before reporting JSON errors: SQL and payload failures take precedence,
-      // followed by the oldest malformed row in the selected tail.
       for (const row of iterateSqliteQuerySync(projection.database.db, query)) {
-        const eventJson = readTranscriptPayload(row);
+        const eventJson = readProjectionTranscriptPayload(projection, row, row.seq);
         let event: TranscriptEvent;
         try {
           // SAFETY: Transcript writers persist TranscriptEvent objects; parse failures are handled here.
@@ -132,13 +141,12 @@ export function readSessionTranscriptBoundedMessageTailPageFromProjection(
   const scannedMessages = endExclusive - start;
   const metadata =
     scannedMessages > 0 && maxBytes > 0
-      ? Array.from(iterateVisibleMessageMetadata(projection, start, endExclusive))
+      ? Array.from(iterateBoundedVisibleMessageMetadata(projection, start, endExclusive, maxBytes))
       : [];
   const oversized = options.oversizedMessageCheck;
   const checked = oversized
     ? {
         hasOversizedMessages:
-          // Page metadata includes the JSONL newline; the probe compares raw payload bytes.
           (oversized.includeEarlier ||
             maxBytes === 0 ||
             metadata.some((row) => row.serialized_bytes > maxBytes)) &&
@@ -167,6 +175,7 @@ export function readSessionTranscriptBoundedMessageTailPageFromProjection(
     throw new Error("Active transcript bounded message page is incomplete");
   }
   const selected: typeof metadata = [];
+  const missing: number[] = [];
   let newestContiguousEventCount: number | undefined;
   let serializedBytes = 0;
   for (let index = metadata.length - 1; index >= 0; index -= 1) {
@@ -176,22 +185,24 @@ export function readSessionTranscriptBoundedMessageTailPageFromProjection(
       continue;
     }
     selected.push(row);
+    if (row.needsPayload) {
+      missing.push(row.event_seq);
+    }
     serializedBytes += row.serialized_bytes;
   }
   const payloads = new Map(
-    selected.length === 0
+    missing.length === 0
       ? []
-      : readSnapshotEventRows(
-          projection,
-          selected.map((row) => row.event_seq),
-        ).map((row) => [row.seq, row]),
+      : readSnapshotEventRows(projection, missing).map((row) => [row.seq, row]),
   );
   const events = selected
     // oxlint-disable-next-line unicorn/no-array-sort -- This selection is private to the page read.
     .sort((left, right) => left.message_position - right.message_position)
     .flatMap((row) => {
-      const payload = payloads.get(row.event_seq);
-      return payload === undefined ? [] : [parseActiveTranscriptMessageRow({ ...row, ...payload })];
+      const payload = row.needsPayload ? payloads.get(row.event_seq) : row;
+      return payload === undefined
+        ? []
+        : [parseActiveTranscriptMessageRow({ ...row, ...payload }, projection)];
     });
   return {
     ...checked,

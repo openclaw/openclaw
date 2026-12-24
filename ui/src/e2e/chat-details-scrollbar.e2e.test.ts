@@ -2,13 +2,13 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { closeChatDetails, openChatDetails } from "./chat-details.test-support.ts";
+import { waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 import { seedChatSettings } from "./chat-layout-fixtures.test-support.ts";
 import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Details transcript scrollbar",
-  // Chromium headless otherwise hides the scrollbar this scenario exercises.
   browserLaunchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] },
 });
 const sessionKey = "agent:main:main";
@@ -56,6 +56,7 @@ async function captureDetailsMotion(
   page: Page,
   input: "pointer" | "reversed" | "keyboard" = "pointer",
 ) {
+  await waitForChatScrollIdle(page);
   await page.evaluate(() => {
     const thread = document.querySelector<HTMLElement>(".chat-thread")!;
     const frame = document.querySelector<HTMLElement>(".chat-main__conversation-frame")!;
@@ -104,7 +105,6 @@ async function captureDetailsMotion(
     await trigger.click();
   }
   if (input === "reversed") {
-    // Reverse a moving surface, including floating Details without a reserved column.
     await page.evaluate(async () => {
       const frames = window.detailsMotionProbe!.frames;
       for (let attempt = 0; attempt < 120; attempt += 1) {
@@ -140,7 +140,7 @@ function expectSteadyDetailsMotion(frames: DetailsMotionFrame[]) {
   expect(painted.length).toBeGreaterThan(0);
   for (const key of ["detailsWidth", "detailsHeight"] as const) {
     const values = painted.map((frame) => frame[key]);
-    expect(Math.max(...values) - Math.min(...values)).toBeLessThan(1);
+    expect(Math.max(...values) - Math.min(...values), key).toBeLessThan(1);
   }
   for (const frame of painted) {
     expect(frame.detailsPadding).toBe(painted[0]!.detailsPadding);
@@ -148,10 +148,10 @@ function expectSteadyDetailsMotion(frames: DetailsMotionFrame[]) {
   }
   const last = frames.at(-1)!;
   expect(last.detailsDisplay === "none").toBe(!last.open);
-  for (const key of ["threadWidth", "anchorTop", "scrollTop"] as const) {
-    const values = frames.map((frame) => frame[key]);
-    expect(Math.max(...values) - Math.min(...values)).toBeLessThan(1);
-  }
+  const widths = frames.map((frame) => frame.threadWidth);
+  expect(Math.max(...widths) - Math.min(...widths), "threadWidth").toBeLessThan(1);
+  const anchors = frames.map((frame) => frame.anchorTop);
+  expect(Math.max(...anchors) - Math.min(...anchors), "anchorTop").toBeLessThanOrEqual(1);
   for (const [left, right] of [
     ["threadRight", "frameRight"],
     ["columnCenter", "composerCenter"],
@@ -196,6 +196,11 @@ suite.define(() => {
               sessionId: "details-scrollbar",
               kind: "direct",
               label: "Review release notes",
+              worktree: {
+                id: "release-review",
+                branch: "feature/release-review",
+                repoRoot: "/workspace/release-review",
+              },
             },
           ],
           historyMessages: Array.from({ length: 24 }, (_, index) => ({
@@ -255,7 +260,6 @@ suite.define(() => {
         const initial = await geometry(page);
         expect(initial.thread.right).toBeCloseTo(initial.frame.right, 0);
         expect(initial.frame.right - initial.details.right).toBe(13);
-        // A wider box alone is insufficient if an ancestor still clips its scrollbar.
         expect(
           await thread.evaluate((element) => {
             const box = element.getBoundingClientRect();

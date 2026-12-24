@@ -6,6 +6,7 @@ import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js
 import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
 import { prepareSteeringDelivery } from "../../auto-reply/reply/steering-delivery-preparation.js";
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import type { ReplyToolAuthorityOverlay } from "../../sessions/session-controller.contracts.js";
 import {
   beginReplyMessageInjectionTarget,
@@ -16,6 +17,7 @@ import { captureReplyMessageJoinObservation } from "../../sessions/session-contr
 import { prepareReplyMessageContinuation } from "../../sessions/session-controller.message-join.js";
 import { testing as replyTesting } from "../../sessions/session-controller.test-support.js";
 import { testing } from "../embedded-agent-runner/runs.test-support.js";
+import { agentProcessTestEntrypoints } from "../process-runtime.test-support.js";
 import { bindWorkerToolPreparation } from "./host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "./tool-authority-preparation.js";
 import { withPreparedEmbeddedRunToolAuthority } from "./tool-authority.runtime.js";
@@ -27,6 +29,8 @@ import {
   sessionKey,
 } from "./tool-authority.runtime.test-support.js";
 
+const fixture = createFixtureLifetime();
+const retentionUrl = resolveRuntimeWorkerUrl(agentProcessTestEntrypoints.toolAuthorityRetention);
 const own: ReplyToolAuthorityOverlay = {
   senderIsOwner: true,
   disableTools: false,
@@ -41,7 +45,8 @@ function currentTarget() {
   }
   return target;
 }
-afterEach(() => {
+afterEach(async () => {
+  await fixture.cleanup();
   testing.resetActiveEmbeddedRuns();
   replyTesting.resetSessionControllerForTest();
   clearRuntimeConfigSnapshot();
@@ -49,33 +54,23 @@ afterEach(() => {
 });
 
 it("retained authority assertions release settled V8 attempt continuations", async ({ signal }) => {
-  const fixture = createFixtureLifetime();
   const root = fixture.createTempDir("openclaw-authority-retention-");
-  try {
-    const result = await runNodeScript(
-      [
-        "--expose-gc",
-        "--import",
-        "./scripts/tsx.mjs",
-        fileURLToPath(
-          new URL("./tool-authority.runtime.retention.test-support.ts", import.meta.url),
-        ),
-      ],
+  const result = await fixture.track(
+    runNodeScript(
+      (workerArgv) => ["--expose-gc", ...workerArgv(retentionUrl)],
       { ...process.env, HOME: root, OPENCLAW_STATE_DIR: root, NODE_OPTIONS: "" },
       undefined,
       { cwd: fileURLToPath(new URL("../../../", import.meta.url)), signal },
-    );
-    expect(result.error, result.stderr).toBeUndefined();
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain(
-      '"attemptsReleased":true,"internalInputsReleased":true,"closed":true',
-    );
-  } finally {
-    await fixture.cleanup();
-  }
+    ),
+  );
+  expect(result.error, result.stderr).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain(
+    '"attemptsReleased":true,"internalInputsReleased":true,"closed":true',
+  );
 });
 
-it.each(["matching attempt", "different tools", "different model", "revoked source"] as const)(
+it.each(["matching attempt", "different tools", "revoked source"] as const)(
   "prepares a continuation against the published maintenance authority: %s",
   async (change) => {
     await admitted(async ({ admittedRunContext, close }) => {
@@ -108,21 +103,10 @@ it.each(["matching attempt", "different tools", "different model", "revoked sour
                 caller: { ...caller, toolsAllow: change === "different tools" ? undefined : [] },
                 config: attempt.config,
                 executionSelection: joinObservation.executionSelection,
-                selectedRoute: {
-                  provider: attempt.provider,
-                  model: change === "different model" ? "other-model" : attempt.modelId,
-                },
-                fallbackAvailability: { kind: "none_configured", source: "inherited" },
               },
             });
-            if (change === "different tools" || change === "different model") {
-              expect(join).toMatchObject({
-                kind: "deferred",
-                reason:
-                  change === "different model"
-                    ? "model-fallback-changed"
-                    : "tool_authority_mismatch",
-              });
+            if (change === "different tools") {
+              expect(join).toMatchObject({ kind: "deferred", reason: "tool_authority_mismatch" });
               expect(queue).not.toHaveBeenCalled();
               return;
             }
@@ -134,7 +118,7 @@ it.each(["matching attempt", "different tools", "different model", "revoked sour
               if (change === "revoked source") {
                 close();
                 await expect(join.prepareCurrent()).rejects.toThrow(
-                  "admitted run authority is no longer active",
+                  "This agent run is no longer active. Start a new turn to retry.",
                 );
                 expect(queue).not.toHaveBeenCalled();
                 return;

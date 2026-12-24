@@ -7,6 +7,7 @@ import { resolveCodexAppServerLocalHomeDir } from "./app-server/auth-start-optio
 import type { CodexAppServerClient, CodexAppServerRuntimeIdentity } from "./app-server/client.js";
 import type { CodexAppServerStartOptions } from "./app-server/config-contracts.js";
 import { inferCodexAppServerConnectionClass } from "./app-server/config-security.js";
+import { isCodexAppServerProxyLaunch } from "./app-server/launch-args.js";
 import { buildCodexAppServerConnectionFingerprint } from "./app-server/plugin-app-cache-key.js";
 import type { CodexServerNotification, CodexThread } from "./app-server/protocol.js";
 import { defineCodexBuildState } from "./build-state.js";
@@ -76,28 +77,40 @@ function notifyEphemeralThread(homeKey: string, rawId: string): void {
   }
 }
 
-/** Uses prepared local identity or resolves it once during client/index startup. */
 export async function codexCatalogResidentHomeKey(params: {
   startOptions: CodexAppServerStartOptions;
   agentDir?: string;
   sourceHomeId?: string;
   runtimeIdentity?: CodexAppServerRuntimeIdentity;
 }): Promise<string> {
-  if (inferCodexAppServerConnectionClass(params.startOptions) === "remote") {
+  let endpoint: string | undefined;
+  if (
+    params.startOptions.transport !== "stdio" ||
+    isCodexAppServerProxyLaunch(params.startOptions.args)
+  ) {
+    const connectionClass = inferCodexAppServerConnectionClass(params.startOptions);
     const fingerprint = buildCodexAppServerConnectionFingerprint(
-      { start: params.startOptions, connectionClass: "remote" },
+      { start: params.startOptions, connectionClass },
       params.agentDir,
     );
-    return `remote:${createHash("sha256").update(fingerprint).digest("hex")}`;
+    const hash = createHash("sha256").update(fingerprint);
+    if (params.startOptions.tlsPeerCertificate) {
+      hash.update("\0").update(params.startOptions.tlsPeerCertificate);
+    }
+    endpoint = `${connectionClass}:${hash.digest("hex")}`;
+    if (connectionClass === "remote") {
+      return endpoint;
+    }
   }
-  if (params.sourceHomeId) {
-    return params.sourceHomeId;
+  let homeId = params.sourceHomeId;
+  if (!homeId) {
+    const home = path.resolve(
+      params.runtimeIdentity?.codexHome ??
+        resolveCodexAppServerLocalHomeDir(params.startOptions, params.agentDir),
+    );
+    homeId = codexCatalogHomeIdFromCanonicalPath(await fs.realpath(home).catch(() => home));
   }
-  const home = path.resolve(
-    params.runtimeIdentity?.codexHome ??
-      resolveCodexAppServerLocalHomeDir(params.startOptions, params.agentDir),
-  );
-  return codexCatalogHomeIdFromCanonicalPath(await fs.realpath(home).catch(() => home));
+  return endpoint ? `${endpoint}:${homeId}` : homeId;
 }
 
 export function subscribeCodexCatalogEvents(
@@ -121,7 +134,6 @@ export function subscribeCodexCatalogEvents(
   };
 }
 
-/** Observes physical clients without extending their lease or native thread lifetime. */
 export function observeCodexCatalogClient(
   client: CodexAppServerClient,
   params: { startOptions: CodexAppServerStartOptions; agentDir?: string },
@@ -140,14 +152,12 @@ export function observeCodexCatalogClient(
       return undefined;
     }
     const source = codexCatalogSourceForClient(client);
-    // Retain only the home key, never the client or its lease, in the source callback.
     observeCodexCatalogEphemeralThreads(source, notifyEphemeralThread.bind(undefined, homeKey));
     const notifyLifecycle = (callback: "onRemoteReady" | "onClose") => {
       for (const listener of state.listeners.get(homeKey) ?? []) {
         try {
           listener[callback]?.(source);
         } catch (error) {
-          // Catalog observers must not replace physical startup or close outcomes.
           embeddedAgentLog.warn("Codex catalog lifecycle observer failed", { callback, error });
         }
       }
@@ -182,7 +192,6 @@ export function observeCodexCatalogClient(
   return observing.then(() => undefined);
 }
 
-/** Acknowledged resume settings may differ from the response thread's persisted metadata. */
 export async function publishCodexCatalogResume(
   client: CodexAppServerClient,
   response: CodexCatalogResumeMetadata,
@@ -209,7 +218,6 @@ export async function publishCodexCatalogResume(
       }),
     );
   } catch (error) {
-    // Catalog publication never changes the outcome of a successful native resume.
     embeddedAgentLog.warn("Codex catalog resume publication failed", { error });
   }
 }

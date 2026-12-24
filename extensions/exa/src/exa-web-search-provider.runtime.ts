@@ -7,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/provider-http";
 import {
   externalContentStamp,
+  nativeWebSearchCodecs,
   buildSearchCacheKey,
   DEFAULT_SEARCH_COUNT,
   mergeScopedSearchConfig,
@@ -18,20 +19,16 @@ import {
   resolveProviderWebSearchPluginConfig,
   resolveSearchCacheTtlMs,
   resolveSearchTimeoutSeconds,
-  resolveSiteName,
   type SearchConfigRecord,
   withTrustedWebSearchEndpoint,
-  wrapWebContent,
   writeCachedSearchPayload,
 } from "openclaw/plugin-sdk/provider-web-search";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import {
-  asOptionalObjectRecord,
   asOptionalRecord,
   isRecord,
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
-  normalizeTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const EXA_SEARCH_ENDPOINT = "https://api.exa.ai/search";
@@ -39,9 +36,6 @@ const EXA_SEARCH_TYPES = ["auto", "neural", "fast", "deep", "deep-reasoning", "i
 const EXA_FRESHNESS_VALUES = ["day", "week", "month", "year"] as const;
 const EXA_MAX_SEARCH_COUNT = 100;
 const EXA_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
-// Exa search responses are untrusted external bodies. Cap the success JSON the
-// same way other bundled providers do (16 MiB) so a misbehaving or hostile
-// endpoint cannot stream an unbounded body into memory before we parse it.
 const EXA_SEARCH_JSON_MAX_BYTES = 16 * 1024 * 1024;
 
 type ExaTextContentsOption = boolean | { maxCharacters?: number };
@@ -262,8 +256,7 @@ export async function executeExaWebSearchProviderTool(
   const start = Date.now();
   const timeoutSeconds = resolveSearchTimeoutSeconds(searchConfig);
   const body: Record<string, unknown> = {
-    query,
-    numResults: resolvedCount,
+    ...nativeWebSearchCodecs["exa.search"].request(endpoint, query, resolvedCount).body,
     type,
     contents: contents ?? { highlights: true },
   };
@@ -331,8 +324,7 @@ export async function executeExaWebSearchProviderTool(
         const payload: unknown = JSON.parse(
           new TextDecoder("utf-8", { fatal: true }).decode(bytes),
         );
-        const rows = asOptionalObjectRecord(payload)?.results;
-        return (Array.isArray(rows) ? rows.filter(isRecord) : []).slice(0, resolvedCount);
+        return nativeWebSearchCodecs["exa.search"].results(payload, resolvedCount);
       } catch (cause) {
         throw new Error("Exa API returned malformed JSON", { cause });
       }
@@ -346,36 +338,7 @@ export async function executeExaWebSearchProviderTool(
     count: results.length,
     tookMs: Date.now() - start,
     externalContent: externalContentStamp("exa"),
-    results: results.map((entry) => {
-      const title = typeof entry.title === "string" ? entry.title : "";
-      const url = typeof entry.url === "string" ? entry.url : "";
-      const description =
-        normalizeTrimmedStringList(entry.highlights).join("\n") ||
-        normalizeOptionalString(entry.summary) ||
-        normalizeOptionalString(entry.text) ||
-        "";
-      const summary = normalizeOptionalString(entry.summary) ?? "";
-      const highlightScores = Array.isArray(entry.highlightScores)
-        ? entry.highlightScores.filter(
-            (score): score is number => typeof score === "number" && Number.isFinite(score),
-          )
-        : [];
-      const published =
-        typeof entry.publishedDate === "string" && entry.publishedDate
-          ? entry.publishedDate
-          : undefined;
-      return Object.assign(
-        {
-          title: title ? wrapWebContent(title, `web_search`) : ``,
-          url,
-          description: description ? wrapWebContent(description, `web_search`) : ``,
-          published,
-          siteName: resolveSiteName(url) || undefined,
-        },
-        summary ? { summary: wrapWebContent(summary, `web_search`) } : {},
-        highlightScores.length > 0 ? { highlightScores } : {},
-      );
-    }),
+    results,
   };
 
   writeCachedSearchPayload(cacheKey, payload, cacheTtlMs);

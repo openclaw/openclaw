@@ -21,10 +21,10 @@ import {
 } from "./openclaw-state-db.js";
 import {
   addPreCutoverClientCredentialTablesForTest,
+  restorePreTemplateStateIdentifiersForTest,
   withStateMigrationBackupForTest,
 } from "./openclaw-state-schema.test-support.js";
 
-// Vitest can enter teardown while a timed-out body is still closing its native owners.
 const fixture = createFixtureLifetime();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -69,8 +69,8 @@ function createVersion14Bindings() {
   closeOpenClawStateDatabaseForTest();
 
   using legacy = openNodeSqliteDatabase(databasePath);
+  restorePreTemplateStateIdentifiersForTest(legacy);
   addPreCutoverClientCredentialTablesForTest(legacy);
-  // A compatible future column must survive; copying only canonical columns loses its data.
   legacy.exec(`
       ALTER TABLE current_conversation_bindings ADD COLUMN target_agent_id TEXT NOT NULL DEFAULT 'main';
       ALTER TABLE current_conversation_bindings ADD COLUMN target_session_id TEXT;
@@ -245,7 +245,7 @@ describe("conversation binding target migration", () => {
         expectVersion(migrated.db);
         expect(after.metadata).toMatchObject({
           schema_version: OPENCLAW_STATE_SCHEMA_VERSION,
-          app_version: migrationPath === "runtime open" ? VERSION : null,
+          app_version: VERSION,
         });
         expect(
           migrated.db
@@ -301,7 +301,6 @@ describe("conversation binding target migration", () => {
       {
         using legacy = openNodeSqliteDatabase(databasePath);
         if (failure === "dependent trigger") {
-          // The second DROP must fail after the first column and target index were removed.
           legacy.exec(`CREATE TRIGGER fixture_binding_session_guard
           AFTER UPDATE ON current_conversation_bindings
           BEGIN SELECT OLD.target_session_id; END;`);

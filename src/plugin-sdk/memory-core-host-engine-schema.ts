@@ -1,4 +1,3 @@
-// Memory schema operations shared by host maintenance and native publication workers.
 export {
   memoryPathPostgresExpressions,
   MEMORY_PATH_POSTGRES_INDEXES,
@@ -18,6 +17,8 @@ export {
   markInvalidImportedMemoryEmbeddings,
   rebuildMemoryChunkFts,
   ensureMemoryIndexSchema,
+  readRepairedMemoryIndexSchema,
+  publishRepairedMemoryIndexSchema,
   stageMemoryIndexSchemaExtension,
   ensureMemoryPathFtsTriggers,
   ensureMemoryRecallMetadataSchema,

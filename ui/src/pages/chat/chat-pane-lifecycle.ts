@@ -2,10 +2,11 @@ import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   SessionSuggestionEvent,
   SessionTypingEvent,
-  TaskSuggestionEvent,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { isConversationConfigChange } from "../../../../src/config/read-dependencies.js";
 import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import { availableLinkReaders } from "../../app/link-reader-routing.ts";
+import { sessionParticipationBlocked } from "../../app/operator-access.ts";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import {
   disposeQuestionPromptState,
@@ -14,6 +15,8 @@ import {
 import { readPresenceEntries } from "../../app/user-profile.ts";
 import { BROWSER_ANNOTATION_EVENT } from "../../components/browser/browser-annotation-event.ts";
 import { hasModalSurface } from "../../components/overlay-registry.ts";
+import type { ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
+import { focusComposerInput } from "../../lib/composer-input.ts";
 import { modelAuthEventInvalidates } from "../../lib/model-auth-request-state.ts";
 import { isSessionReactionEvent } from "../../lib/protocol-validators.generated/activity.js";
 import { listen } from "../../lib/reactive/listener.ts";
@@ -22,11 +25,13 @@ import { resolveSessionKey } from "../../lib/sessions/navigation.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { takeCreatedComposer } from "../new-session/creation-composer-registry.ts";
 import * as chatAvatars from "./chat-avatar.ts";
+import type { ChatCommandDispatchResult } from "./chat-commands.ts";
 import { exportCurrentChat } from "./chat-export.ts";
 import { CHAT_ROUTE_READY_EVENT } from "./chat-history-events.ts";
 import { retireInitialChatSnapshot } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import type { InlineCommandPresentation } from "./chat-inline-command-presentation.ts";
 import { disposeChatLiveEvents } from "./chat-live-events.ts";
 import {
   type ChatAttachmentGatewayOwner,
@@ -45,9 +50,13 @@ import { resolveSidebarPanelShortcut } from "./chat-pane-panel-shortcuts.ts";
 import { openPreferredSidebarPanel, releaseAttachmentWorkspaceOwner } from "./chat-pane-rails.ts";
 import { ChatPaneSessionObservation } from "./chat-pane-session-observation.ts";
 import { createChatPaneSessionPanelToggles } from "./chat-pane-session-panel-toggle.ts";
-import { focusChatComposerFromKeydown } from "./chat-pane-shared.ts";
+import {
+  chatEditorHasFocus,
+  focusChatComposerFromKeydown,
+  stopChatRunFromEscape,
+} from "./chat-pane-shared.ts";
 import { resolveSidebarLayoutForBoard } from "./chat-pane-sidebar-layout.ts";
-import { subscribeChatPaneSnapshotInvalidation } from "./chat-pane-startup-subscriptions.ts";
+import * as startupSubscriptions from "./chat-pane-startup-subscriptions.ts";
 import type { ChatPaneInputChanges } from "./chat-pane-state-owner.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { cancelChatModelRecovery } from "./chat-session.ts";
@@ -56,7 +65,6 @@ import { createPageState } from "./chat-state-page.ts";
 import {
   applyChatAgentOwnerTransition,
   applySelectedChatAgent,
-  refreshPageChat,
   refreshChatModelAuthStatus,
   refreshChatMetadata,
   retireChatMetadataRequests,
@@ -66,10 +74,13 @@ import { publishChatWorkContext } from "./chat-work-context.ts";
 import { resolveChatAttachmentLimits } from "./components/chat-attachment-admission.ts";
 import { getChatComposerState, resetChatComposerState } from "./components/chat-composer-state.ts";
 import { dismissConfirmedActionPopovers } from "./components/chat-message-confirmation-view.tsx";
+import { stageChatSelectionComment } from "./components/chat-selection-attachment.ts";
 import { openSessionWorkspaceFile } from "./components/chat-session-workspace.ts";
-import { resetThreadPresentation } from "./components/chat-thread-interactions.ts";
+import {
+  getTranscriptState,
+  resetThreadPresentation,
+} from "./components/chat-thread-interactions.ts";
 import { retainCreatedIncognitoComposerScope } from "./composer-persistence-state.ts";
-import { connectCreatedComposerQueue } from "./creation-composer-recovery.ts";
 import {
   admitInitialChatTurn,
   admitInitialTurnHandoff,
@@ -79,14 +90,17 @@ import { subscribeInitialTurnHandoff } from "./initial-turn-handoff.ts";
 import { applyChatCacheSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
 import { closeSlot } from "./sidebar-layout.ts";
 
+const adoptedWorkContextAttachments = new WeakSet<object>();
+
 export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
+  abstract focusComposerInput(): boolean;
+  protected abstract forkConversation(title?: string): Promise<ChatCommandDispatchResult>;
   private panelActions: { syncLaunch: () => void; flush: () => void } | undefined;
 
   protected flushPendingPanelToggles(): void {
     this.panelActions?.flush();
   }
 
-  /** Called by the mounted Solid view, after the runtime has attached its state. */
   mountPanelActions(): void {
     const flush = createChatPaneSessionPanelToggles({
       current: () => {
@@ -103,7 +117,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       },
       pending: this.pendingPanelToggles,
       updateSidebarLayout: (layout) => this.commitSidebarLayout(layout),
-      onOpenPanel: (slot) => this.navigateMobileHost({ area: "panels", slot }),
+      onOpenPanel: (slot, source) => this.navigateMobileHost({ area: "panels", slot }, source),
     });
 
     const syncLaunch = createChatPaneMcpApps({
@@ -117,8 +131,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
               presented: this.presented,
               agentId: this.agentId,
               launch: this.mcpAppLaunch,
-              replaceAttachments: this.chatState.attachmentInputProps(state).onAttachmentsChange,
               openFile: (path) => openSessionWorkspaceFile(state, { path }),
+              openAppPanel: this.onSidebarPanelOpened,
             }
           : null;
       },
@@ -134,12 +148,19 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
   protected activateComposerPresentation(): void {
     if (this.selected && this.presented) {
       this.composerPresentation?.claim();
+      this.adoptCreatedComposer();
+      this.adoptWorkContextAttachment();
     }
   }
 
+  private readonly adoptCreatedComposer = () => {
+    const cleanup = this.composerPresentation?.adoptCreatedComposer();
+    if (cleanup) {
+      this.chatState.addCleanup(cleanup);
+    }
+  };
+
   public discardStagedAttachments(): void {
-    // Explicit pane disposal is terminal. The DOM disconnect that follows must
-    // not recreate an empty fallback handoff under a later reused pane id.
     this.suppressStagedAttachmentHandoffOnDisconnect = true;
     this.chatState.attachmentReads.abortReads();
     discardStateStagedAttachments(this.state);
@@ -163,13 +184,13 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.nativeDraftCleanup?.();
     this.nativeDraftCleanup = null;
     if (!this.state || !this.active || !this.presented) {
-      // Returning to this pane must not revive a command's deferred focus intent.
-      this.sessionCompanionFocusGeneration += 1;
+      if (this.state) {
+        this.state.autoRetryRunId = undefined;
+      }
       this.announceCommandPaletteTarget(null);
       return;
     }
     this.announceCommandPaletteTarget(this.handleCommandPaletteSlashCommand);
-    // Native draft commands must pass through the synchronous editing owner in order.
     this.nativeDraftCleanup = this.context.nativeChatDrafts.subscribe((draft) => {
       const state = this.state;
       if (!state || !this.active || !this.presented) {
@@ -179,17 +200,24 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     });
   }
 
-  private readonly handlePaneInput = () => {
-    this.sessionCompanionFocusGeneration += 1;
-  };
-
   protected readonly handlePaneFocus = () => {
-    this.sessionCompanionFocusGeneration += 1;
     chatInputOwnerForContext(this.context).claim(this.inputRegion);
     this.onFocusPane?.(this.paneId);
   };
 
-  /** Receives one complete browser annotation without mixing generated context into the user's draft. */
+  stageSelectionComment(annotation: ChatSelectionAnnotation): boolean {
+    const state = this.state;
+    const session = state && selectedChatSessionRow(state);
+    return Boolean(
+      state &&
+      !(session && sessionParticipationBlocked(session)) &&
+      stageChatSelectionComment(
+        { ...annotation, destinationSessionKey: state.sessionKey },
+        this.chatState.attachmentInputProps(state),
+      ),
+    );
+  }
+
   protected receiveBrowserAnnotation(event: Event): void {
     const state = this.state;
     if (
@@ -206,7 +234,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     ) {
       return;
     }
-    // A null mount binds only when its first annotation ownership begins.
     this.stagedAttachmentGatewayOwner ??= this.context.gateway.snapshot.client;
     focusBrowserAnnotationComposerAfterUpdate({
       composer: () => getChatComposerState(this.presentationId).composerTextarea,
@@ -214,10 +241,42 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     });
   }
 
+  protected adoptWorkContextAttachment(): void {
+    const context = this.workContextAttachment;
+    const state = this.state;
+    if (
+      !context ||
+      !state ||
+      !this.selected ||
+      !this.presented ||
+      adoptedWorkContextAttachments.has(context)
+    ) {
+      return;
+    }
+    adoptedWorkContextAttachments.add(context);
+    void (async () => {
+      await this.chatState.composerPersistence.restoring;
+      const { createChatWorkContextAttachment } =
+        await import("./components/chat-work-context-attachment.ts");
+      if (this.state !== state || this.workContextAttachment !== context) {
+        adoptedWorkContextAttachments.delete(context);
+        return;
+      }
+      this.stagedAttachmentGatewayOwner ??= this.context.gateway.snapshot.client;
+      this.chatState
+        .attachmentInputProps(state)
+        .onAttachmentsChange([
+          ...state.chatAttachments.filter((attachment) => !attachment.workContext),
+          createChatWorkContextAttachment(context),
+        ]);
+      if (context.focusComposer && this.presented && !chatEditorHasFocus(this.element)) {
+        this.focusComposerInput();
+      }
+    })();
+  }
+
   protected readonly handleDocumentKeydown = (event: KeyboardEvent) => {
     const state = this.state;
-    // Retained panes keep their document listeners; only the current input owner
-    // may consume a key before the visible pane receives it.
     if (
       !state ||
       !this.active ||
@@ -238,6 +297,10 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     }));
     if (slot) {
       event.preventDefault();
+      if (slot === "companion") {
+        void this.openSessionCompanion(state, "");
+        return;
+      }
       const visible = this.isSlotShown(state.sidebarLayout, slot);
       if (visible) {
         releaseAttachmentWorkspaceOwner(state, slot);
@@ -261,36 +324,45 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     );
   };
 
-  override start() {
+  protected readonly handleUnclaimedEscape = (event: KeyboardEvent) => {
+    if (this.state && this.active && this.presented) {
+      const { stopRunFromEscape } = getChatComposerState(this.presentationId);
+      stopChatRunFromEscape(this.element, event, stopRunFromEscape);
+    }
+  };
+
+  override start(
+    inlineCommandPresentation?: InlineCommandPresentation,
+    inlineCommandPreparationError?: string,
+  ) {
     this.boardProviderLifecycleConnected = true;
     this.resumeStagedAttachments();
     super.start();
     const mountGatewayOwner = this.context.gateway.snapshot.client;
     this.stagedAttachmentGatewayOwner = mountGatewayOwner;
-    if (typeof ResizeObserver === "function") {
-      this.paneResizeObserver = new ResizeObserver((entries) => {
-        const width = entries.at(-1)?.contentRect.width;
-        // Hidden panes (narrow split view) report 0; keep the last real width.
-        if (typeof width === "number" && width > 0 && width !== this.paneWidth) {
-          this.transcript.syncViewportGeometry();
-          this.paneWidth = width;
-        }
-      });
-      this.paneResizeObserver.observe(this.element);
-    }
+    this.paneResizeObserver = new ResizeObserver((entries) => {
+      const width = entries.at(-1)?.contentRect.width;
+      if (typeof width === "number" && width > 0 && width !== this.paneWidth) {
+        this.transcript.syncViewportGeometry();
+        this.paneWidth = width;
+      }
+    });
+    this.paneResizeObserver.observe(this.element);
     const chatState = this.chatState;
     chatState.addCleanup(() => publishChatWorkContext(this.context, this));
     chatState.addCleanup(listen(this.element, "pointerdown", this.handlePaneFocus));
     chatState.addCleanup(listen(this.element, "focusin", this.handlePaneFocus));
-    chatState.addCleanup(listen(this.element, "input", this.handlePaneInput));
-    chatState.addCleanup(
-      listen(document, "keydown", { handleEvent: this.handleDocumentKeydown }, true),
-    );
+    chatState.addCleanup(listen(document, "keydown", this.handleDocumentKeydown, true));
+    chatState.addCleanup(listen(window, "keydown", this.handleUnclaimedEscape));
     const pageState = createPageState(
       this.context,
       chatState.createRenderLifecycle(),
       {
+        inlineCommandPresentation,
+        inlineCommandPreparationError,
+        isCurrent: () => this.isConnected && this.state === pageState,
         sessionKey: this.sessionKey,
+        agentId: parseAgentSessionKey(this.sessionKey)?.agentId ?? this.agentId,
         dispatchEvent: (event) => this.element.dispatchEvent(event),
         transcriptLoadingChanged: this.synchronizeForegroundTranscript,
       },
@@ -302,50 +374,41 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       if (pageState.chatMetadataIsPresented?.()) {
         this.resumeTranscriptReads();
         void refreshChatMetadata(pageState);
-        this.resumeDeferredSessionHydration();
-        this.markSessionRead(selectedChatSessionRow(pageState));
-        void this.refreshTaskSuggestions({ automatic: true });
+        const row = selectedChatSessionRow(pageState);
+        if (!this.resumeDeferredSessionHydration()) {
+          this.catchUpPresentedRun(pageState, row);
+        }
+        this.markSessionRead(row);
       } else {
         this.retireTranscriptReads(true);
       }
     };
     chatState.addCleanup(listen(document, "visibilitychange", refreshPresentedReads));
-    const paneAgentId = parseAgentSessionKey(this.sessionKey)?.agentId ?? this.agentId;
-    if (paneAgentId) {
-      pageState.assistantAgentId = paneAgentId;
-      pageState.agentsSelectedId = paneAgentId;
-    }
     pageState.sidebarLayout = this.restorePaneSidebarLayout(pageState.sidebarLayout);
     pageState.getWorkContext = () => this.workContext;
     pageState.isRouteSessionPending = () => this.routeResolutionPending;
-    // Task tabs can precede main chat in DOM order; viewport reads and commands
-    // must resolve through the same transcript owner.
     pageState.chatIsProgrammaticScroll = () => this.transcript.isProgrammaticScroll;
     pageState.chatIsMaintenanceScroll = () => this.transcript.isMaintenanceScroll;
+    pageState.chatIsTranscriptFiltered = () =>
+      Boolean(getTranscriptState(this.presentationId).search.snapshot.query.trim());
     pageState.chatScrollElement = () => this.transcript.scrollElement;
     pageState.chatScrollToEnd = (options) => this.transcript.scrollToEnd(options);
     pageState.chatCancelScroll = () => this.transcript.cancelScroll();
     pageState.reviewQueuedMessageEdit = () => this.reviewQueuedMessageEdit(pageState);
     pageState.createChatSession = () => this.createSession();
+    pageState.forkChatSession = (title) => this.forkConversation(title);
     pageState.confirmConversationReset = () => this.confirmConversationReset();
     pageState.exportCurrentChat = () =>
       exportCurrentChat(
         pageState,
         () => this.state === pageState && this.presented && this.isConnected,
       );
-    pageState.refreshCurrentChat = async () => {
-      await refreshPageChat(pageState);
-    };
     pageState.refreshSessionPullRequests = (options) => this.refreshSessionPullRequests(options);
     pageState.openSessionCompanion = (question) => this.openSessionCompanion(pageState, question);
-    pageState.retireSessionCompanion = (key, agentId) =>
-      this.sessionCompanionThreads.retire(key, agentId);
     this.state = pageState;
     if (this.sessionKey) {
       const initialSessionKey = this.setPaneSessionKey(this.sessionKey);
       if (initialSessionKey && !parseCatalogSessionKey(initialSessionKey)) {
-        // First-turn handoffs are scoped to their Gateway client and must be
-        // claimed before attach starts outbox and transcript hydration.
         pageState.client = this.context.gateway.snapshot.client ?? null;
         const initialRun = readAcknowledgedInitialRun(pageState);
         const snapshot = readChatSessionSnapshot(pageState.chatMessagesBySession, pageState, {
@@ -371,10 +434,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         admitInitialTurnHandoff(pageState, pageState.sessionKey);
       }),
     );
-    // Identity publications start scoped loads even when this retained pane is hidden.
-    chatState.addCleanup(
-      this.context.agentIdentity.subscribe(() => void pageState.loadAssistantIdentity()),
-    );
+    chatState.addCleanup(startupSubscriptions.subscribeChatPaneAgentFacts(this.context, pageState));
     const creationComposer = takeCreatedComposer(
       this.context,
       pageState.sessionKey,
@@ -387,12 +447,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     chatState.composerPersistence.restore({ preserveCurrent: true });
     const sessionHandoff = this.takeSessionHandoff(pageState.sessionKey);
     restorePaneStagedAttachments(this.context, this.paneId, pageState, mountGatewayOwner);
-    if (creationComposer?.claimDraft()) {
-      pageState.chatMessage = creationComposer.draft;
-      pageState.chatMentions = creationComposer.mentions;
-      pageState.chatAttachments = creationComposer.attachments;
-      chatState.adoptAttachmentReads(creationComposer.reads, pageState);
-    }
     chatState.composerPersistence.start();
     if (sessionHandoff) {
       this.applySessionHandoff(pageState.sessionKey, sessionHandoff);
@@ -400,14 +454,11 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     if (this.draft !== undefined) {
       this.state.handleChatDraftChange(this.draft, []);
     }
-    // Admit the initial history read before installing secondary observers.
-    // Its replies run after this task, when all subscriptions below are in place.
     this.applyApplicationConfig(this.context.config.current);
     this.applySessionsState(this.context.sessions.state);
     this.applyGatewaySnapshot(this.context.gateway.snapshot);
     const handleBrowserAnnotation = (event: Event) => this.receiveBrowserAnnotation(event);
     chatState.addCleanup(listen(window, BROWSER_ANNOTATION_EVENT, handleBrowserAnnotation));
-    // Each connection edge retires media custody and transcript subscriptions synchronously.
     chatState.addCleanup(
       this.context.gateway.subscribe((next) => {
         this.applyGatewaySnapshot(next);
@@ -415,20 +466,12 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         this.synchronizeForegroundTranscript();
       }),
     );
-    // Chat actions read these synchronous owner settings before any render commits.
-    chatState.addCleanup(
-      this.context.theme.subscribe(() => {
-        pageState.settings = {
-          ...this.context.theme.settings,
-          token: this.context.gateway.connection.token,
-        };
-      }),
-    );
-    // Agent changes retire scoped owners and subscriptions before admitting another action.
+    chatState.addCleanup(startupSubscriptions.subscribeChatPaneSettings(pageState, this.context));
     chatState.addCleanup(
       this.context.agentSelection.subscribe((next) => {
         const previousAgentId = this.state?.assistantAgentId;
         applySelectedChatAgent(this.state, this.agentId ?? next.selectedId);
+        this.renewPresentedChatBranches();
         this.synchronizeSessionObservation();
         const agentChanged = this.state?.assistantAgentId !== previousAgentId;
         if (agentChanged) {
@@ -450,15 +493,15 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     chatState.addCleanup(
       this.context.gateway.subscribeEvents((event) => {
         const state = this.state;
+        this.handleCatalogGatewayEvent(event.event);
         if (state && modelAuthEventInvalidates(event)) {
           state.modelAuthStatusResult = null;
           void refreshChatModelAuthStatus(state);
         }
         if (state && event.event === "sessions.changed") {
+          this.refreshInheritedModel(event.payload);
           const reason = asNonArrayRecord(event.payload).reason;
           if (reason === "sharing") {
-            // Revoked readers receive only a redacted catalog invalidation. Retire
-            // preview admission before the roster refresh can publish access loss.
             state.mediaPolicyEpoch = (state.mediaPolicyEpoch ?? 0) + 1;
           }
           if (reason === "sharing" || reason === "profile-identity") {
@@ -481,11 +524,12 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           }
         }
         if (state) {
-          if (event.event === "config.changed") {
+          const configChanged = isConversationConfigChange(event);
+          if (configChanged) {
             this.invalidateSessionSharing(undefined);
             state.mediaPolicyEpoch = (state.mediaPolicyEpoch ?? 0) + 1;
           }
-          if (event.event === "config.changed" || event.event === "agent.identity.changed") {
+          if (configChanged || event.event === "agent.identity.changed") {
             chatAvatars.invalidateChatAvatarCache(state);
             void chatAvatars.refreshChatAvatar(state);
             void chatAvatars.refreshSenderAgentAvatars(state);
@@ -493,9 +537,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           handleQuestionPromptEvent(this.questionPromptState, event);
         }
         if (state && !parseCatalogSessionKey(state.sessionKey)) {
-          if (event.event === "task.suggestion" && event.payload) {
-            this.handleTaskSuggestionEvent(event.payload as TaskSuggestionEvent);
-          }
           if (event.event === "session.suggestion" && event.payload) {
             this.handleSessionSuggestionEvent(event.payload as SessionSuggestionEvent);
           }
@@ -512,18 +553,14 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         }
       }),
     );
-    // Apply execution/media policy at publication, not at Solid's deferred render boundary.
     chatState.addCleanup(this.context.config.subscribe(this.applyApplicationConfig.bind(this)));
-    // Roster receipts also evict deleted history, settle pending aborts, and admit queued sends.
     chatState.addCleanup(this.context.sessions.subscribe(this.applySessionsState.bind(this)));
     chatState.addCleanup(
       this.context.placementStartup.subscribe(() => {
         const state = this.state;
         if (state) {
-          // Admit each accepted initial turn before waking followers parked behind recovery.
           const admitted = admitInitialChatTurn(state, readAcknowledgedInitialRun(state));
           if (!parseCatalogSessionKey(state.sessionKey)) {
-            // Fresh history settles replayed runs before their queued followers resume.
             if (admitted) {
               void loadChatHistory(state).then(() => {
                 if (this.state === state) {
@@ -538,7 +575,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       }),
     );
     chatState.addCleanup(
-      subscribeChatPaneSnapshotInvalidation(
+      startupSubscriptions.subscribeChatPaneSnapshotInvalidation(
         () => this.state,
         () => {
           const target = this.resolveChatReadTarget();
@@ -568,20 +605,16 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.composerPresentation = composerPresentation;
     pageState.captureComposerRecoveryOwner = () => composerPresentation.captureOwner();
     this.activateComposerPresentation();
-    if (creationComposer) {
-      chatState.addCleanup(connectCreatedComposerQueue(this.context, pageState, creationComposer));
-    }
+    chatState.addCleanup(this.context.chatSubmissions.subscribeCreate(this.adoptCreatedComposer));
   }
 
   override synchronizeInputs(changes: ChatPaneInputChanges) {
     this.captureArchivePresentationFocus();
-    if (changes.sessionKey && this.state) {
+    if ((changes.sessionKey || changes.catalogProfileRelation) && this.state) {
       const catalogKey = parseCatalogSessionKey(this.sessionKey);
       const nextSessionKey = catalogKey
         ? this.sessionKey
         : resolveSessionKey(this.sessionKey, this.context.gateway.snapshot.hello);
-      // Route canonicalization keeps the same transcript owner and startup read.
-      // Only a different conversation retires that scope's resumable intent.
       if (
         nextSessionKey &&
         resolveSessionKey(this.state.sessionKey, this.context.gateway.snapshot.hello) !==
@@ -590,16 +623,15 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         this.retireTranscriptReads();
       }
       if (nextSessionKey) {
-        // Availability belongs to one activation. The replacement probe starts
-        // after its transcript commit in deferSessionHydrationUntilTranscript.
+        if (!this.matchesSessionPresentation(nextSessionKey)) {
+          this.forgetMobilePresentation();
+        }
         this.sessionDiscussion.forgetState(nextSessionKey);
       }
-      if (catalogKey && this.catalogRequestedSessionKey !== this.sessionKey) {
-        this.catalogLoadGeneration += 1;
+      const catalogChanged = this.catalogRequestedSessionKey !== this.sessionKey;
+      if (catalogKey && (catalogChanged || changes.catalogProfileRelation)) {
         this.openCatalogSession(catalogKey, this.state);
       } else if (nextSessionKey) {
-        // A retained pane owns one conversation for its lifetime. Only its
-        // canonical spelling can change after Gateway defaults resolve.
         this.state.sessionKey = nextSessionKey;
         const initialRun = readAcknowledgedInitialRun(this.state);
         const nextAgentId = parseAgentSessionKey(nextSessionKey)?.agentId;
@@ -607,10 +639,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           applyChatAgentOwnerTransition(this.state, nextAgentId);
         }
         this.synchronizeSessionObservation();
-        // A pane routed straight onto the created session never runs the switch
-        // path, so its one-shot handoffs would expire unclaimed: the rejected turn
-        // would vanish instead of offering a retry, and the accepted prompt would
-        // stay hidden until the transcript bootstrap resolved.
         admitInitialChatTurn(this.state, initialRun);
       }
       if (nextSessionKey) {
@@ -632,9 +660,22 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     ) {
       this.state.handleChatDraftChange(this.draft, []);
     }
+    this.adoptWorkContextAttachment();
     this.syncSessionReactions();
     this.syncRetainedBoardSession(this.resolveBoardView());
     this.resumeConfirmedRouteWork(changes.routeResolutionPending);
+  }
+
+  private async startPresentedWelcome(): Promise<void> {
+    const state = this.state;
+    if (state?.sessionKey.endsWith(":dashboard:welcome")) {
+      const { startPresentedWelcome } = await import("./chat-welcome-start.ts");
+      startPresentedWelcome(
+        state,
+        () => this.isConnected && this.state === state,
+        () => this.conversationPresented && !this.routeResolutionPending,
+      );
+    }
   }
 
   override afterRender(focusComposerChanged: boolean) {
@@ -642,23 +683,20 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     void chatAvatars.refreshSenderAgentAvatars(this.state);
     const textarea = getChatComposerState(this.presentationId).composerTextarea;
     if (!this.chatRouteReadyReported && textarea) {
-      // The outer router commit is not a meaningful chat paint. Keep the
-      // handoff cover until this pane has committed its usable composer.
       this.chatRouteReadyReported = true;
       this.element.dispatchEvent(
         new Event(CHAT_ROUTE_READY_EVENT, { bubbles: true, composed: true }),
       );
     }
     if (focusComposerChanged && this.focusComposer) {
-      const input = textarea?.closest<HTMLElement>(".agent-chat__input");
-      textarea?.focus({ preventScroll: true });
-      if (input && this.draft) {
-        this.showComposerPrefillAttention(input);
+      focusComposerInput(textarea, { preventScroll: true });
+      if (this.draft) {
+        this.showComposerPrefillAttention(textarea?.closest<HTMLElement>(".agent-chat__input"));
       }
     }
     this.retireArchivedPresentation();
     this.cancelResetConfirmationForSessionChange();
-    this.syncHistoryObserver();
+    this.reconcileHistoryAfterRender();
     this.panelActions?.flush();
     this.activeSessionResources.syncPane({
       state: () => this.state,
@@ -681,19 +719,20 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           resolveSidebarLayoutForBoard({
             board: this.resolveBoardView(),
             layout: this.state.sidebarLayout,
-            paneWidth: this.paneWidth,
+            paneWidth: () => this.paneWidth,
           }),
           "conversation",
         ),
       ),
     );
+    void this.startPresentedWelcome();
   }
 
   override dispose() {
+    this.forgetMobilePresentation();
     this.retireTranscriptReads();
     this.panelActions = undefined;
     this.activeSessionResources.sync(null);
-    this.syncSessionCompanionPresentation(false);
     this.composerPresentation?.dispose();
     this.composerPresentation = undefined;
     if (this.state) {
@@ -703,8 +742,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       chatAvatars.invalidateChatAvatarCache(this.state);
       retireChatMetadataRequests(this.state);
       if (this.suppressStagedAttachmentHandoffOnDisconnect) {
-        // MCP app teardown can delay DOM removal after pane close. Finalize any
-        // attachment that completed during that delay instead of leaking it.
         discardStateStagedAttachments(this.state);
       } else {
         preparePaneStagedAttachments(
@@ -730,9 +767,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.retireHeaderSessionDrafts();
     this.retireDeferredSessionHydration();
     this.sessionDiscussionPanels.clear();
-    this.taskSuggestionsRequestVersion += 1;
-    this.setTaskSuggestions([]);
-    this.tasks.operations = new Map();
     this.resetSessionSuggestions();
     this.resetSessionReactions();
     this.clearTypingActors();

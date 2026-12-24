@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { brotliDecompressSync } from "node:zlib";
 import { createBuildSmokeEnv } from "../../../lib/build-smoke-env.mts";
 import { compareReleaseVersions } from "../../../lib/release-version.mjs";
 import {
@@ -41,11 +42,90 @@ function containedPath(root, relative) {
   return result;
 }
 
-function tableInventory(database, table) {
+function trajectoryRows(database, file, stored) {
+  const directory = `${file}.trajectories`;
+  if (!fs.existsSync(directory)) {
+    return stored;
+  }
+  assert(fs.lstatSync(directory).isDirectory(), "invalid trajectory directory");
+  const utf8 = database.prepare("PRAGMA encoding").get().encoding === "UTF-8";
+  const replaced = new Set();
+  const rows = [];
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const { name } = entry;
+    if (!entry.isFile() || !/^[a-f0-9]{64}\.log$/.test(name)) {
+      continue;
+    }
+    const log = path.join(directory, name);
+    const bytes = fs.readFileSync(log, "latin1");
+    const end = bytes.lastIndexOf("\n");
+    assert(end > 0, "incomplete trajectory fixture");
+    const [header, ...records] = bytes.slice(0, end).replaceAll("\x1e", "\n").split("\n");
+    const { sessionId } = JSON.parse(Buffer.from(header, "latin1").toString());
+    assert.equal(name, `${createHash("sha256").update(sessionId).digest("hex")}.log`);
+    if (!database.prepare("SELECT 1 FROM session_windows WHERE session_id = ?").get(sessionId)) {
+      continue;
+    }
+    replaced.add(sessionId);
+    for (const record of records) {
+      const tab = record.indexOf("\t");
+      assert(tab > 0, "missing trajectory metadata");
+      const meta = JSON.parse(Buffer.from(record.slice(0, tab), "latin1").toString());
+      const payload = record.slice(tab + 1);
+      assert(!meta.compressed || meta.compressed === "br" || meta.compressed === true);
+      const blob =
+        meta.compressed === true
+          ? Buffer.from(payload, "base64")
+          : meta.compressed === "br"
+            ? Buffer.from(
+                payload.replace(/~([~nr])/gu, (_, code) =>
+                  code === "n" ? "\n" : code === "r" ? "\x1e" : "~",
+                ),
+                "latin1",
+              )
+            : null;
+      const rawBytes = meta.bytes - 1;
+      let text = "";
+      if (!blob) {
+        text = Buffer.from(payload, "latin1").toString();
+        if (meta.escaped) {
+          text = String(JSON.parse(text));
+        }
+      } else if (!utf8) {
+        assert(Number.isSafeInteger(rawBytes) && rawBytes > 0 && rawBytes <= 256 * 1024);
+        const decoded = brotliDecompressSync(blob, { maxOutputLength: rawBytes });
+        assert.equal(decoded.byteLength, rawBytes);
+        text = new TextDecoder("utf-8", { fatal: true }).decode(decoded);
+      }
+      rows.push({
+        session_id: sessionId,
+        seq: BigInt(meta.seq),
+        run_id: meta.runId,
+        created_at: BigInt(meta.at),
+        event_json: text,
+        event_payload: utf8 && blob ? new Uint8Array(blob) : null,
+        event_codec: utf8 && blob ? "br" : null,
+        event_utf8_bytes: utf8 ? BigInt(rawBytes) : null,
+      });
+    }
+  }
+  return stored.filter((row) => !replaced.has(row.session_id)).concat(rows);
+}
+
+function tableInventory(database, table, sourceFile, sourceHashes) {
   const statement = database.prepare(`SELECT * FROM ${quoteIdentifier(table)}`);
   statement.setReadBigInts(true);
   const columns = statement.columns().map((column) => column.name);
-  const rows = statement.all().map((row) =>
+  const stored = statement.all();
+  if (sourceFile && table === "trajectory_runtime_events") {
+    sourceHashes.push(hashRows(table, columns, stored));
+    return hashRows(table, columns, trajectoryRows(database, sourceFile, stored));
+  }
+  return hashRows(table, columns, stored);
+}
+
+function hashRows(table, columns, stored) {
+  const rows = stored.map((row) =>
     JSON.stringify(
       columns.map((column) => row[column]),
       (_key, value) => {
@@ -59,8 +139,6 @@ function tableInventory(database, table) {
       },
     ),
   );
-  // Sort serialized rows, including their IDs and payloads, independently of
-  // SQLite's physical layout and backup VACUUM page order.
   rows.sort();
   const hash = createHash("sha256");
   for (const row of rows) {
@@ -69,12 +147,11 @@ function tableInventory(database, table) {
   return { table, columns, rows: rows.length, sha256: hash.digest("hex") };
 }
 
-function databaseInventory(stateDir, specimen) {
+function databaseInventory(stateDir, specimen, sourceHashes) {
   const file = containedPath(stateDir, specimen.relative);
   if (!fs.existsSync(file)) {
     return { ...specimen, present: false };
   }
-  // This observer cannot initialize or migrate the database it is measuring.
   return readDatabase(file, (database) => {
     database.exec("BEGIN");
     const userVersion = database.prepare("PRAGMA user_version").get().user_version;
@@ -118,8 +195,6 @@ function databaseInventory(stateDir, specimen) {
               "SELECT session_key AS key, json_extract(entry_json, '$.sessionId') AS sessionId FROM session_nodes WHERE json_type(entry_json, '$.sessionId') = 'text' ORDER BY session_key",
             )
             .all()
-            // Published session listing excludes hidden internal-effects rows
-            // and retained windows whose entry no longer has a session ID.
             .filter((row) => !/^agent:[^:]+:internal-session-effects:/u.test(row.key))
             .map((row) => ({ key: row.key, sessionId: row.sessionId }))
             .toSorted(compareSessionKeys)
@@ -131,14 +206,16 @@ function databaseInventory(stateDir, specimen) {
       contentVersion,
       metadata,
       sessions,
-      tables: logicalTables.map((table) => tableInventory(database, table)),
+      tables: logicalTables.map((table) =>
+        tableInventory(database, table, sourceHashes ? file : undefined, sourceHashes),
+      ),
     };
   });
 }
 
-function inventory(stateDir, specimens, files) {
+function inventory(stateDir, specimens, files, sourceHashes) {
   return {
-    databases: specimens.map((specimen) => databaseInventory(stateDir, specimen)),
+    databases: specimens.map((specimen) => databaseInventory(stateDir, specimen, sourceHashes)),
     files: files.map((file) => ({
       ...file,
       sha256: hashFile(containedPath(stateDir, file.relative)),
@@ -264,7 +341,8 @@ function capture(schemaFile, packageRoot, entry, runtimeRoot, resultFile) {
     .flatMap((agent) => agent.files)
     .filter((file) => file.kind !== "sqlite-runtime")
     .map(({ relative, kind }) => ({ relative, kind }));
-  const before = inventory(schema.stateDir, specimens, files);
+  const sourceHashes = [];
+  const before = inventory(schema.stateDir, specimens, files, sourceHashes);
   for (const file of schema.agents.flatMap((agent) => agent.files)) {
     if (file.kind !== "sqlite-runtime") {
       assert.equal(
@@ -349,11 +427,13 @@ function capture(schemaFile, packageRoot, entry, runtimeRoot, resultFile) {
       reason: "published-2026.9.4-volatile-transcript",
     });
   }
+  const afterHashes = [];
   assert.deepEqual(
-    inventory(schema.stateDir, specimens, files),
+    inventory(schema.stateDir, specimens, files, afterHashes),
     before,
     "backup changed baseline session state",
   );
+  assert.deepEqual(afterHashes, sourceHashes, "backup changed source trajectory rows");
   writeJson(resultFile, {
     status: "captured",
     baselineVersion: runtime.version,
@@ -424,8 +504,6 @@ function verify(resultFile, candidateSchemaFile) {
   const staging = path.join(proof.runtimeRoot, "restored");
   const selector = path.join(proof.runtimeRoot, "selector");
   fs.mkdirSync(selector, { mode: 0o700 });
-  // Neither restore nor preflight may select the migrated candidate's state.
-  // The database under inspection is supplied explicitly to preflight-agent.
   const env = {
     ...createBuildSmokeEnv(selector, process.env),
     OPENCLAW_STATE_DIR: path.join(selector, "state"),
@@ -556,8 +634,6 @@ function verify(resultFile, candidateSchemaFile) {
     }
     const databasePath = containedPath(stateDir, database.relative);
     const output = path.join(artifacts, `backup-rollback-sessions-${database.agentId}.json`);
-    // v2026.9.4 sessions.ts uses listSessionEntriesReadOnly for this explicit
-    // store. Transcript bytes are proved separately by the SQL inventory.
     const listing = runBaseline(
       proof.runtime,
       [

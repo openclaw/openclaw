@@ -1,11 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
 import { runNodeWorkerWorkspaceTransfer } from "../../node-host/node-worker-transfer-client.js";
+import * as workspaceCommands from "../../node-host/node-worker-workspace-commands.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import {
   commitWorkspace,
@@ -78,6 +79,37 @@ async function createGitTransfer() {
 }
 
 describe("node workspace Git pack downloads", () => {
+  it("preserves the previous workspace when a successful Git index listing is capped", async () => {
+    await using fixture = await createGitTransfer();
+    const workspaceDir = path.join(fixture.root, "node-workspace");
+    await fs.mkdir(workspaceDir);
+    await fs.writeFile(path.join(workspaceDir, "previous.txt"), "preserve me");
+    const original = workspaceCommands.runWorkspaceCommand;
+    vi.spyOn(workspaceCommands, "runWorkspaceCommand").mockImplementation((params) =>
+      original(params.argv.includes("ls-files") ? { ...params, maxOutputBytes: 8 } : params),
+    );
+    await expect(
+      runNodeWorkerWorkspaceTransfer({
+        gatewayUrl: fixture.gatewayUrl,
+        environmentId: "environment",
+        workspaceDir,
+        manifestHome: fixture.root,
+        transfer: {
+          direction: "download",
+          token: fixture.prepared.token,
+          manifestRef: fixture.prepared.snapshot.manifestRef,
+        },
+      }),
+    ).rejects.toMatchObject({
+      message: "workspace-transfer-failed: transfer did not complete",
+      cause: expect.objectContaining({
+        message: expect.stringContaining("command output was truncated"),
+      }),
+    });
+    expect(await fs.readdir(workspaceDir)).toEqual(["previous.txt"]);
+    expect(await fs.readFile(path.join(workspaceDir, "previous.txt"), "utf8")).toBe("preserve me");
+  });
+
   it("imports and recaptures a Git workspace beyond the Windows path limit", async () => {
     await using fixture = await createGitTransfer();
     const { token, snapshot } = fixture.prepared;
@@ -163,18 +195,14 @@ describe("node workspace Git pack downloads", () => {
     "fences an in-flight pack after transfer %s",
     async (retirement) => {
       await using fixture = await createGitTransfer();
-      const started = createDeferred();
-      const release = createDeferred();
-      interceptPackObjects(async () => {
-        started.resolve();
-        await release.promise;
-      });
+      const gate = createEnteredGate();
+      interceptPackObjects(gate.wait);
       const response = fixture.fetchPack().then(
         async (result) => ({ status: result.status, bytes: await readPack(result) }),
         () => undefined,
       );
       try {
-        await Promise.race([started.promise, response]);
+        await Promise.race([gate.entered, response]);
         expect(await fixture.packs()).toEqual([]);
         let closed = false;
         const closing =
@@ -185,7 +213,7 @@ describe("node workspace Git pack downloads", () => {
             : Promise.resolve(fixture.service.revoke("environment", fixture.prepared.token));
         await Promise.resolve();
         expect(closed).toBe(false);
-        release.resolve();
+        gate.release();
         const result = await response;
         expect(result?.status).not.toBe(200);
         if (retirement === "revoke") {
@@ -196,7 +224,7 @@ describe("node workspace Git pack downloads", () => {
           expect(await fs.readdir(fixture.temporaryRoot)).toEqual([]);
         }
       } finally {
-        release.resolve();
+        gate.release();
         await response;
       }
     },

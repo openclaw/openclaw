@@ -8,29 +8,22 @@ read_when:
 
 ## Agent tool
 
-The `tts` tool converts text to speech and returns an audio attachment for
-reply delivery. On Feishu, Matrix, Telegram, and WhatsApp, the audio is
-delivered as a voice message rather than a file attachment. Feishu and
-WhatsApp can transcode non-Opus TTS output on this path when `ffmpeg` is
-available.
+The `tts` tool converts text to speech and attaches the audio to the reply. Feishu,
+Matrix, Telegram, and WhatsApp receive it as a voice message. On WhatsApp, visible text
+is sent separately from the voice message.
 
-WhatsApp sends audio through Baileys as a PTT voice note (`audio` with
-`ptt: true`) and sends visible text **separately** from PTT audio because
-clients do not consistently render captions on voice notes.
+Optional fields are `channel` and `timeoutMs`, the provider request timeout for this
+call. It overrides `tts.timeoutMs`.
 
-The tool accepts optional `channel` and `timeoutMs` fields; `timeoutMs` is a
-per-call provider request timeout in milliseconds. Per-call values override
-`tts.timeoutMs`; configured TTS timeouts override any plugin-authored
-provider default.
-
-A conversion keeps its prepared provider selection while trying fallbacks.
-Configuration changes are picked up when the next conversion is prepared.
+- **Stop:** stopping the agent also stops the wait for speech. Late audio is discarded.
+- **Busy error:** a Gateway runs at most eight generations from this tool at once. Further calls fail as busy; try again later. A stopped call can hold its slot until the provider finishes.
+- **Fallbacks:** if a provider fails, OpenClaw tries the models in `agents.defaults.voiceModel.fallbacks` when fallback is enabled.
 
 ### Tool profiles
 
-`tts` is not part of the `minimal`, `coding`, or `messaging`
-[tool profiles](/gateway/config-tools/tool-policy#tool-profiles). Agents on
-those profiles cannot call it until you grant it explicitly:
+The `minimal`, `coding`, and `messaging`
+[tool profiles](/gateway/config-tools/tool-policy#tool-profiles) do not include `tts`.
+Add it explicitly:
 
 ```json5
 {
@@ -41,11 +34,10 @@ those profiles cannot call it until you grant it explicitly:
 }
 ```
 
-The `full` profile and an unset profile include `tts` without extra
-configuration. Other allow/deny layers can still remove it.
+The `full` profile and an unset profile include `tts`. Other allow and deny rules can
+still remove it.
 
-Tool profiles do not affect [automatic TTS](/tools/tts/output#auto-tts-behavior):
-`tts.auto` still speaks replies when the agent cannot call the `tts` tool.
+Tool profiles do not affect [automatic TTS](/tools/tts/output#auto-tts-behavior).
 
 ## Gateway RPC
 
@@ -55,6 +47,7 @@ Tool profiles do not affect [automatic TTS](/tools/tts/output#auto-tts-behavior)
 | `tts.enable`      | Set local auto preference to `always`.       |
 | `tts.disable`     | Set local auto preference to `off`.          |
 | `tts.convert`     | One-off text → audio.                        |
+| `tts.speak`       | Return one audio clip inline as base64.      |
 | `tts.setProvider` | Set local provider preference.               |
 | `tts.personas`    | List configured personas and the active one. |
 | `tts.setPersona`  | Set local persona preference.                |

@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { prepareResolvedToolCall } from "../../../packages/agent-core/src/agent-loop-tool-execution.js";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import * as bundled from "../../plugins/bundled-sources.js";
+import * as catalog from "../../plugins/management-catalog.js";
+import { installableEntry } from "../../plugins/official-external-plugin-catalog.test-support.js";
 import * as refreshes from "../plugin-runtime-refresh.js";
 import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
 import { createPluginsTool } from "./plugins-tool.js";
@@ -10,7 +18,7 @@ const callGateway = vi.mocked(callAgentToolGatewayRequest);
 const runtime = { operationId: "reload-1", generation: 2, pluginIds: ["local-tool"] };
 const reloadArgs = { action: "reload", pluginId: "local-tool" };
 type Result = Awaited<ReturnType<ReturnType<typeof createPluginsTool>["execute"]>>;
-const json = (value: unknown) => JSON.stringify(value, null, 2);
+const json = (value: unknown) => JSON.stringify(value);
 const execute = (args: Record<string, unknown>) => createPluginsTool().execute("call", args);
 const reload = () => execute(reloadArgs);
 function fail(
@@ -20,14 +28,12 @@ function fail(
 ) {
   callGateway.mockRejectedValueOnce(new GatewayClientRequestError({ code, message, details }));
 }
-function expectBounded(result: Result, details?: Record<string, unknown>) {
+function expectBounded(result: Result, details: Record<string, unknown>) {
   expect(Buffer.byteLength(json(result.details), "utf8")).toBeLessThanOrEqual(3_840);
-  if (details) {
-    expect(result).toMatchObject({
-      details,
-      content: [{ type: "text", text: json(result.details) }],
-    });
-  }
+  expect(result).toMatchObject({
+    details,
+    content: [{ type: "text", text: json(result.details) }],
+  });
 }
 function expectFailure(result: Result, details: Record<string, unknown>) {
   expect(result).toMatchObject({ isError: true });
@@ -47,30 +53,205 @@ beforeEach(() => {
 });
 afterEach(() => refresh.close());
 
-it("rejects an unsupported install source before dispatch", async () => {
-  await expect(execute({ action: "install", source: "local" })).rejects.toThrow(
-    "Unknown plugin installation source: local",
+it("requires a query for a plugin search even when an official ID is present", async () => {
+  const read = vi.spyOn(catalog, "loadOfficialCatalog").mockResolvedValue({ entries: [] });
+  try {
+    const tool = createPluginsTool();
+    const args = { action: "search", pluginId: "openclaw-weixin" };
+    const prepared = prepareResolvedToolCall(tool, {
+      type: "toolCall",
+      id: "search",
+      name: "plugins",
+      arguments: args,
+    });
+    expect(prepared.kind).toBe("prepared");
+    if (prepared.kind === "prepared") {
+      await expect(tool.execute("search", prepared.args)).rejects.toThrow("query required");
+    }
+    await expect(execute(args)).rejects.toThrow("query required");
+    expect(read).not.toHaveBeenCalled();
+    expect(callGateway).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+  }
+});
+
+it.each(["npm", undefined])("does not substitute a registry for saved source %s", (source) => {
+  const prepared = prepareResolvedToolCall(createPluginsTool(), {
+    type: "toolCall",
+    id: "saved",
+    name: "plugins",
+    arguments: { action: "install", source, packageName: "@scope/name" },
+  });
+  expect(prepared).toMatchObject({ kind: "immediate", isError: true });
+  if (prepared.kind === "immediate") {
+    const message = json(prepared.result.content);
+    expect(message).not.toMatch(/clawhub|openclaw plugins install|message\(/iu);
+    expect(message).toContain("original source");
+  }
+  expect(callGateway).not.toHaveBeenCalled();
+});
+
+it.each([
+  [
+    { source: "clawhub", packageName: "@tiny-fish/openclaw-plugin", version: "0.2.0" },
+    "clawhub:@tiny-fish/openclaw-plugin@0.2.0",
+  ],
+  [{ source: "clawhub", packageName: "@tiny-fish/openclaw-plugin" }, "@tiny-fish/openclaw-plugin"],
+])(
+  "hands legacy install requests to the user without calling the Gateway: %j",
+  async (request, ref) => {
+    const args = { action: "install", ...request };
+    vi.stubEnv("OPENCLAW_CLAWHUB_URL", "https://private-registry.example/team");
+    try {
+      const prepared = prepareResolvedToolCall(createPluginsTool(), {
+        type: "toolCall",
+        id: "saved",
+        name: "plugins",
+        arguments: args,
+      });
+      const command = `openclaw plugins install ${ref.startsWith("clawhub:") ? ref : `clawhub:${ref}`}`;
+      expect(prepared).toMatchObject({
+        kind: "immediate",
+        isError: true,
+        result: {
+          content: [
+            { type: "text", text: expect.stringContaining(`Only the user can install ${ref}`) },
+          ],
+        },
+      });
+      if (prepared.kind === "immediate") {
+        const message = JSON.stringify(prepared.result.content);
+        expect(message).toContain("same ClawHub registry as the Gateway");
+        expect(message).toContain(command);
+        expect(message.indexOf("same ClawHub registry")).toBeLessThan(message.indexOf(command));
+        expect(message).not.toContain("private-registry.example");
+      }
+      await expect(execute(args)).rejects.toThrow(`Only the user can install ${ref}`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(callGateway).not.toHaveBeenCalled();
+  },
+);
+
+it("offers manual ClawHub review without requiring a message tool", async () => {
+  const args = { action: "install", source: "clawhub", packageName: "@tiny-fish/openclaw-plugin" };
+  const failed = execute(args);
+  await expect(failed).rejects.toThrow("Plugins page");
+  await expect(failed).rejects.toThrow(
+    "openclaw plugins install clawhub:@tiny-fish/openclaw-plugin",
   );
   expect(callGateway).not.toHaveBeenCalled();
 });
 
-it("keeps saved-install and earlier-publication facts when a later failure exceeds the budget", async () => {
+it("uses the Gateway's bundled source decision instead of offering a catalog release", async () => {
+  const read = vi.spyOn(catalog, "loadOfficialCatalog").mockResolvedValue({ entries: [] });
+  const source = vi
+    .spyOn(bundled, "findBundledPluginSource")
+    .mockReturnValue({ pluginId: "discord", localPath: `${process.cwd()}/extensions/discord` });
+  vi.stubEnv("OPENCLAW_DEV_SOURCE_ROOT", process.cwd());
+  try {
+    const failed = execute({ action: "install", source: "official", pluginId: "discord" });
+    await expect(failed).rejects.toThrow("bundled plugin discord");
+    await expect(failed).rejects.not.toThrow("@openclaw/discord");
+    expect(callGateway).not.toHaveBeenCalled();
+  } finally {
+    source.mockRestore();
+    read.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});
+
+it.each([
+  ["diffs", "npm", "@openclaw/diffs"],
+  ["openclaw-weixin", "npm", "@tencent-weixin/openclaw-weixin@2.4.8"],
+  ["hosted-only", "clawhub", "clawhub:@maker/hosted@1.2.3"],
+])("resolves saved official ID %s without an install", async (pluginId, source, spec) => {
+  const read = vi.spyOn(catalog, "loadOfficialCatalog").mockResolvedValue({
+    entries: [
+      { ...installableEntry("hosted-only", { package: "@maker/hosted" }), name: "@maker/hosted" },
+    ],
+  });
+  try {
+    const tool = createPluginsTool();
+    const args = { action: "install", source: "official", pluginId };
+    const prepared = prepareResolvedToolCall(tool, {
+      type: "toolCall",
+      id: "saved",
+      name: "plugins",
+      arguments: args,
+    });
+    expect(prepared.kind).toBe("prepared");
+    if (prepared.kind === "prepared") {
+      const failed = tool.execute("saved", prepared.args);
+      await expect(failed).rejects.toThrow(`Only the user can install ${spec}`);
+      await expect(failed).rejects.toThrow(`official catalog ID ${pluginId} (${source})`);
+      await expect(failed).rejects.not.toThrow("message(action=");
+      if (pluginId === "openclaw-weixin") {
+        await expect(failed).rejects.toThrow("integrity");
+      }
+    }
+    expect(callGateway).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+  }
+});
+
+it.each([
+  ["openclaw-weixin", undefined, "openclaw plugins install openclaw-weixin"],
+  ["hosted-only", "@maker/hosted", "fresh review"],
+  ["openclaw-weixin", "@maker/different", "fresh review"],
+] as const)(
+  "keeps headless official handoffs bound to the selected catalog source (%s, %s)",
+  async (pluginId, hosted, expected) => {
+    const read = vi.spyOn(catalog, "loadOfficialCatalog").mockResolvedValue({
+      entries: hosted ? [installableEntry(pluginId, { package: hosted })] : [],
+    });
+    setRuntimeConfigSnapshot({ gateway: { controlUi: { enabled: false } } });
+    try {
+      const failed = execute({ action: "install", source: "official", pluginId });
+      await expect(failed).rejects.toThrow(expected);
+      await expect(failed).rejects.not.toThrow("Plugins page");
+      if (hosted) {
+        await expect(failed).rejects.not.toThrow("openclaw plugins install");
+      } else {
+        await expect(failed).rejects.toThrow(`no file or directory named ${pluginId}`);
+        await expect(failed).rejects.toThrow("local paths take precedence");
+      }
+      expect(callGateway).not.toHaveBeenCalled();
+    } finally {
+      clearRuntimeConfigSnapshot();
+      read.mockRestore();
+    }
+  },
+);
+
+it("requires new review rather than dropping the saved identity or integrity checks", async () => {
+  await expect(
+    execute({
+      action: "install",
+      source: "clawhub",
+      packageName: "@tiny-fish/openclaw-plugin",
+      version: "0.2.0",
+      expectedIntegrity: "sha512-fixture",
+      expectedPluginId: "tinyfish",
+    }),
+  ).rejects.toThrow(/requires fresh review.*identity.*integrity/);
+  expect(callGateway).not.toHaveBeenCalled();
+});
+
+it("keeps earlier-publication facts when a later failure exceeds the budget", async () => {
   fail({
-    persistence: { operation: "install", pluginId: "local-tool" },
     runtime: { ...runtime, committed: true, warnings: ["🦞".repeat(2_000)] },
     runtimeAttempt: { ...runtime, generation: 3, committed: false, phase: "prepare" },
   });
-  const result = await execute({
-    action: "install",
-    source: "official",
-    pluginId: "local-tool",
-  });
+  const result = await reload();
   expectFailure(result, {
-    persistence: { operation: "install" },
     runtime: { generation: 2, committed: true },
     warnings: ["🦞".repeat(80)],
     runtimeAttempt: { generation: 3, committed: false, phase: "prepare" },
-    next: expect.stringContaining("do not reinstall"),
+    next: expect.stringContaining("Do not repeat a completed mutation"),
   });
 });
 
@@ -81,9 +262,9 @@ it.each([
     params: { pluginId: "local-tool", enabled: true },
   },
   {
-    args: { action: "install", source: "clawhub", packageName: "local-tool", version: "1.0.0" },
-    method: "plugins.install",
-    params: { source: "clawhub", packageName: "local-tool", version: "1.0.0" },
+    args: { action: "uninstall", pluginId: "local-tool" },
+    method: "plugins.uninstall",
+    params: { pluginId: "local-tool" },
   },
 ])(
   "routes $args.action through the authorized management owner",
@@ -107,13 +288,6 @@ it.each([
     });
   },
 );
-
-it("rejects an official version before dispatch", async () => {
-  await expect(
-    execute({ action: "install", source: "official", pluginId: "local-tool", version: "1.0.0" }),
-  ).rejects.toThrow("Official catalog installs do not accept a version");
-  expect(callGateway).not.toHaveBeenCalled();
-});
 
 it("retains capability review details without scheduling refresh after rejection", async () => {
   const details = { capabilityConsent: { reviewToken: "review-1", pluginId: "local-tool" } };
@@ -159,7 +333,7 @@ it.each([
     action: "inspect",
     payload: {
       ok: true,
-      declared: { tools: Array.from({ length: 600 }, () => "x") },
+      declared: { tools: Array.from({ length: 1_200 }, () => "x") },
       reviewToken: "complete-review-only",
     },
   },
@@ -236,21 +410,37 @@ it.each([false, true])(
   },
 );
 
-it("bounds inventory and narrows it without hiding the omitted count", async () => {
+it.each(["@expediagroup/expedia-openclaw", "openclaw-travel-themes"])(
+  "finds exact package %s without guessing its plugin id",
+  async (packageName) => {
+    callGateway.mockResolvedValue({
+      plugins: [{ id: "travel-themes", packageName, state: "enabled" }],
+      mutationAllowed: true,
+    });
+    const result = await createPluginsTool().execute("package", {
+      action: "list",
+      query: packageName,
+    });
+    expect(result.details).toMatchObject({
+      plugins: [{ id: "travel-themes", packageName, state: "enabled" }],
+      matching: 1,
+    });
+  },
+);
+
+it.each(["plugin-24", "café"])("bounds inventory and narrows it with %s", async (query) => {
   const plugins = Array.from({ length: 25 }, (_, index) => ({
     id: `plugin-${index}`,
     version: "1.0.0",
     state: "enabled",
+    name: index === 24 ? "Cafe\u0301 tools" : undefined,
   }));
   callGateway.mockResolvedValue({ plugins, mutationAllowed: true });
   const tool = createPluginsTool();
   const all = await tool.execute("inventory", { action: "list" });
   expect(all.details).toMatchObject({ matching: 25, omitted: 5, mutationAllowed: true });
   expect((all.details as { plugins: unknown[] }).plugins).toHaveLength(20);
-  const narrowed = await tool.execute("filter", { action: "list", query: "plugin-24" });
-  expect(narrowed.details).toMatchObject({
-    plugins: [{ id: "plugin-24", state: "enabled", version: "1.0.0" }],
-    matching: 1,
-    omitted: 0,
-  });
+  const narrowed = await tool.execute("filter", { action: "list", query });
+  const selected = { id: "plugin-24", state: "enabled", version: "1.0.0" };
+  expect(narrowed.details).toMatchObject({ plugins: [selected], matching: 1, omitted: 0 });
 });

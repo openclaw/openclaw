@@ -71,7 +71,6 @@ describe("AppSidebar session catalog request errors", () => {
       agentList([{ id: "roboclaw" }], "roboclaw"),
     );
     expect(context.agentSelection.state.selectedId).toBe("roboclaw");
-    // Establish selection from the current roster before exposing a stale snapshot.
     context.agents.state.client = {
       request: vi.fn(),
     } as unknown as GatewayBrowserClient;
@@ -159,7 +158,7 @@ describe("AppSidebar session catalog request errors", () => {
       expect(error).toBeNull();
     } else {
       expect(error?.textContent).toContain(message);
-      expect(error?.textContent).toContain("Showing stale data");
+      expect(error?.textContent).toContain("Showing last known data");
       expect(error?.querySelector("button")).toBeNull();
       gateway.publish({ suspensionPhase: "draining" });
     }

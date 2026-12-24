@@ -1,6 +1,3 @@
-// Production seams plus synthetic-package filesystem regression.
-// Needs the repository-pinned @openclaw/fs-safe; no service or full CLI runtime.
-// Node >=24: node --experimental-vm-modules --test this-file.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -16,7 +13,10 @@ import {
 } from "../../packages/normalization-core/src/error-coercion.ts";
 import { expectDefined } from "../../packages/normalization-core/src/expect.ts";
 import { MAX_TIMER_TIMEOUT_MS } from "../../packages/normalization-core/src/number-coercion.ts";
-import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.ts";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "../../packages/normalization-core/src/string-coerce.ts";
 import {
   sliceUtf16Safe,
   truncateUtf16Safe,
@@ -24,7 +24,7 @@ import {
 import { createDiskSwap } from "./update-restart-swap-fixture.mjs";
 
 const sourceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const root = "/fixture/openclaw"; // Identifier only; never accessed.
+const root = "/fixture/openclaw";
 const result = () => ({
   status: "ok",
   mode: "npm",
@@ -77,7 +77,7 @@ async function fixture({
     },
   };
   const opts = { json: true, yes: true, run };
-  const reportingRow = { status: "running", origin: {} };
+  const reportingRow = { status: "running", origin: {}, verification: {}, steps: [] };
   const assertCurrent = () => run.executorFence.assertCurrent();
   const restartContext = {
     refreshGatewayServiceEnv: false,
@@ -109,8 +109,6 @@ async function fixture({
       verifiedCalls++;
     },
   };
-  // This transaction double observes the *real caller's* retirement authorization.
-  // It does not claim to exercise actual package deletion or a native restart.
   const transaction = packageTransaction ?? {
     backupRoot: "/fixture/previous-package",
     async complete(options, fence) {
@@ -145,6 +143,7 @@ async function fixture({
   const values = {
     theme: new Proxy({}, { get: () => (value) => value }),
     normalizeOptionalString,
+    normalizeLowercaseStringOrEmpty,
     expectDefined,
     resolveServiceRefreshEnv: (env) => env,
     resolveGatewayServiceManagementBlockMessageForUpdate: () => undefined,
@@ -172,19 +171,19 @@ async function fixture({
       update(reportingRow);
       return reportingRow;
     },
-    recordUpdateRunPhase: (_id, phase) => phases.push(phase),
+    recordUpdateRunPhaseAsync: async (_id, phase) => phases.push(phase),
     recordUpdateRunVerification: (_id, record) => records.push(record),
     recordUpdateRunDiagnostics: (_id, readResult) => {
       const observed = readResult();
       return { verification: { ...observed.verification, recovery: observed.recovery } };
     },
     recordUpdateRunStep: () => {},
+    readOwedUpdateSteps: () => [],
     async runUpdatedInstallGatewayCommand(activation, command) {
       commandCalls++;
       events.push("command:" + command);
       assert.equal(command, "restart");
       activation.assertCurrent?.();
-      // The command owner reports activation before awaiting the restart child.
       activation.onGatewayStartAttempted?.();
       if (commandFailure) {
         throw commandFailure;
@@ -205,13 +204,14 @@ async function fixture({
       }
       if (error) {
         throw error;
-      } // The rejection reaches the real outer catch, not child stdout.
+      }
       if (verification.ok) {
         params.onVerified?.(Date.now());
       }
       return verification;
     },
     withOwnedManagedUpdateEnv: async (_env, action) => action(),
+    withUpdateStateReleasedAcrossRestart: async (_run, restart) => restart(),
     acquireWithWait: ({ acquire }) => acquire(),
     readConfigFileSnapshot: async () => ({}),
     prepareUpdateRestart: async () => restartContext,
@@ -223,12 +223,11 @@ async function fixture({
     },
     resolveUpdateResultNextAction: () => "Retain recovery material until health is verified.",
     completeUpdateCommandRun: (value) => value,
-    // This VM has no durable recovery ledger. Recovery-artifact deletion has
-    // real owner/filesystem coverage in update-automatic-cleanup.test.ts; these
-    // cases prove the separate package transaction's retirement authorization.
     automaticallyCleanUpdateRecovery: async () => undefined,
-    // Every case here fails after the swap, so none retires its own capture.
-    failedBeforeActivation: () => false,
+    commitVerifiedUpdatePluginCohort: async () => {},
+    assertUpdatePluginCohortReportingContinuation: () => {},
+    assertUpdatePluginCohortReportingAdmission: async () => {},
+    failedUpdateCanCleanUp: () => false,
     prepareResult: async (value) => () => printed.push(value),
     printResult: (value) => printed.push(value),
     writeControlPlaneUpdateRestartSentinel: async () => {},
@@ -247,6 +246,7 @@ async function fixture({
     sliceUtf16Safe,
     truncateUtf16Safe,
     withCommandProcessScope: async (action) => action(),
+    getCliPluginInvocationResources: () => undefined,
     readPackageVersion: async (packageRoot) => {
       assert.equal(packageRoot, installRoot);
       return "2026.9.4";
@@ -258,7 +258,7 @@ async function fixture({
     readGatewayOwnerLease: async () => undefined,
   };
   const context = vm.createContext({
-    process: { env: {}, stdin: { isTTY: false }, platform: "linux" },
+    process: { env: {}, stdin: { isTTY: false }, platform: "linux", execPath: process.execPath },
     Date,
     Error,
     AggregateError,
@@ -286,10 +286,14 @@ async function fixture({
     "../../plugins/clawhub-error-codes",
     "../../plugins/install-types",
     "../../logging/diagnostic-support-redaction",
+    "../../logging/diagnostic-support-causes",
+    "../../infra/sqlite-snapshot-diagnostics",
     "../../logging/diagnostic-support-key-check",
     "../../logging/redact",
     "../../logging/redact-linear-matchers",
+    "../../logging/redact-pairing",
     "../../logging/redact-pem",
+    "../../pairing/join-code",
     "../../security/config-regex",
     "../../security/safe-regex",
     "../../infra/map-size",
@@ -306,26 +310,32 @@ async function fixture({
     "../daemon-cli/restart-health-probe",
     "../../utils/absolute-deadline",
     "update-command-post-update-maintenance",
+    "update-command-owed",
+    "../../infra/update-run-owed-step",
     "../../infra/update-candidate-predecessor-stop",
-    // Recovery and reporting stay real; only their I/O uses finite fixture facts.
     "update-command-failure-recovery",
     "update-command-service-recovery",
     "update-command-plugins-internals",
     "../../process/exec-result",
     "../../shared/null-writer",
     "../../shared/state-lease-loss",
+    "../../shared/state-lease-loss-format",
     "../../shared/update-outcome",
     "../../state/openclaw-state-lease-error",
-    "../../infra/update-run-report",
+    "../../infra/update-run-notice",
+    "../quote-cli-arg",
     "../../infra/update-run-record",
     "../../infra/update-run-limits",
-    // Post-update state reads and Doctor facts use their production owners,
-    // including schema validation and the failure-fact redaction closure.
-    "../../../packages/terminal-core/src/ansi",
     "../../../packages/terminal-core/src/ansi-sequences",
+    "../../../packages/terminal-core/src/ansi-strip",
     "../../logging/redact-performance",
     "../../logging/redact-prefilter",
     "../../logging/redact-bounded",
+    "../../../packages/net-policy/src/redact-sensitive-url",
+    "../../logging/redact-mask",
+    "../../logging/redact-edit-composition",
+    "../../logging/redact-json",
+    "../../logging/redact-json-tokens",
     "../../logging/secret-redaction-registry",
     "../../shared/global-singleton",
     "../../shared/regexp",
@@ -345,8 +355,6 @@ async function fixture({
   ];
   const modules = new Map(),
     requests = new Map();
-  // Evaluate complete production files. Only TypeScript syntax is transformed;
-  // no function extraction, production-body rewrites, or replacement outcome logic.
   for (const name of realNames) {
     const filename = path.join(sourceRoot, "src/cli/update-cli", name + ".ts");
     const code = transformSync(await fs.readFile(filename, "utf8"), {
@@ -358,6 +366,7 @@ async function fixture({
     }).code;
     const mod = new vm.SourceTextModule(code, { context, identifier: filename });
     modules.set(path.basename(name) + ".js", mod);
+    modules.set(path.basename(name), mod);
     const imports = new Map();
     for (const match of code.matchAll(
       /(?:import|export)\s*\{([^}]+)\}\s*from\s*["']([^"']+)["']/gs,
@@ -424,6 +433,7 @@ async function fixture({
   values.recordFailedUpdateGatewayState =
     verificationOwner.namespace.recordFailedUpdateGatewayState;
   values.readFailedUpdateGatewayState = verificationOwner.namespace.readFailedUpdateGatewayState;
+  values.releaseLaunchedState = verificationOwner.namespace.releaseLaunchedState;
   const entry = modules.get("update-command-post-update.js");
   await entry.link(link);
   await entry.evaluate();
@@ -589,8 +599,6 @@ void test("current-main still-starting keeps the restart unverified and records 
   assert.deepEqual(f.unexpected, []);
 });
 
-// Synthetic tiny package bytes, real production transaction/filesystem owners.
-// This is not authenticated Gateway health or published-driver artifact proof.
 for (const failure of ["missing-module", "ENOENT", "verified-result-control"]) {
   void test(`filesystem swap: ${failure} cannot retire an unverified backup`, async (t) => {
     const base = await fs.mkdtemp(path.join(os.tmpdir(), "restart-142102-"));
@@ -606,7 +614,6 @@ for (const failure of ["missing-module", "ENOENT", "verified-result-control"]) {
             await disk.oldEntry.late();
           } catch (error) {
             assert.ok(error instanceof Error);
-            // The missing import can fail during resolution or while loading its resolved file.
             assert.match(error.message, /^(?:Cannot find module|ENOENT reading) /);
             const missingChunk = path.join(await fs.realpath(disk.root), "dist/old-142102.mjs");
             assert.ok(error.message.includes(missingChunk));

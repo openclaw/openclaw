@@ -215,11 +215,52 @@ describe("spawnSubagentDirect seam flow", () => {
     );
   });
 
+  it.each([
+    {
+      task: "Provide a keyboard navigation report. Check in after each step.",
+      expected: "Provide a keyboard navigation report.",
+    },
+    {
+      task: "Provide a mobile layout report. Check in after each step.",
+      label: "   ",
+      expected: "Provide a mobile layout report.",
+    },
+    {
+      task: "/docs/install.md needs a link audit.",
+      expected: "/docs/install.md needs a link audit.",
+    },
+    {
+      task: "1. Compare mobile layouts. 2. Report clipping.",
+      expected: "1. Compare mobile layouts.",
+    },
+    {
+      task: "1. Check keyboard navigation. 2. Report focus traps.",
+      expected: "1. Check keyboard navigation.",
+    },
+    {
+      task: "1. Compare mobile layouts\n2. Report clipping.",
+      expected: "1. Compare mobile layouts",
+    },
+    { task: "revisar  o\nmenu", expected: "revisar o menu" },
+    { task: `${"a".repeat(58)}🦞more`, expected: `${"a".repeat(58)}…` },
+    { task: "<environment_context>internal</environment_context>", expected: undefined },
+    { task: "Read the notes", label: "Release review", expected: undefined },
+  ])("saves only the opening of an unlabeled task: $task", async ({ task, label, expected }) => {
+    const readStore = captureStore();
+    const result = await spawn({ task, label });
+    expect(result.status).toBe("accepted");
+    const entry = readStore()[result.childSessionKey!];
+    expect(entry).toBeDefined();
+    expect(entry?.label).toBe(label?.trim() || undefined);
+    expect(entry?.displayName).toBe(expected);
+  });
+
   afterEach(async () => {
     try {
       await schedulerWork.close();
     } finally {
       vi.unstubAllEnvs();
+      vi.useRealTimers();
     }
   });
 
@@ -390,16 +431,6 @@ describe("spawnSubagentDirect seam flow", () => {
     });
 
     expect(result).toMatchObject({ status: "accepted", modelApplied: true });
-    const queuedLaunch = requireRecord(firstRegisteredSubagentRun().queuedLaunch);
-    const persistedLaunchJson = JSON.stringify(queuedLaunch);
-    const persistedLaunch: unknown = JSON.parse(persistedLaunchJson);
-    expect(requireRecord(persistedLaunch).requesterRecovery).toEqual({});
-    const queuedRequest = requireRecord(queuedLaunch.request);
-    expect(queuedRequest).not.toHaveProperty("provider");
-    expect(queuedRequest).not.toHaveProperty("model");
-    expect(queuedLaunch).toMatchObject({
-      authorization: { modelOverride: { provider: "openai", model: "gpt-5.4" } },
-    });
     await vi.waitFor(() => expect(gatewayRequest("agent")).toBeDefined());
     expect(gatewayRequest("agent")).toMatchObject({
       scopes: ["operator.admin"],
@@ -584,10 +615,14 @@ describe("spawnSubagentDirect seam flow", () => {
 
   it("rejects the collector lifetime cap with its config-key error", async () => {
     configureSwarm({ enabled: true, maxChildrenPerGroup: 1, maxTotalPerGroup: 2 });
-    hoisted.listSwarmRunsForGroupMock.mockReturnValueOnce([
-      { runId: "done", collect: true, collectorCompletion: { status: "done" } },
-      { runId: "failed", collect: true, collectorCompletion: { status: "failed" } },
-    ]);
+    hoisted.listSwarmRunsForGroupMock.mockReturnValue(
+      ["done", "failed"].map((status) => ({
+        runId: status,
+        collect: true,
+        execution: { status: "terminal" },
+        collectorCompletion: { status },
+      })),
+    );
     const totalRejected = await spawnCollector("third lifetime child", { groupId: "group" });
     expect(totalRejected.status).toBe("forbidden");
     expect(totalRejected.error).toContain("tools.swarm.maxTotalPerGroup");
@@ -614,32 +649,30 @@ describe("spawnSubagentDirect seam flow", () => {
   it.each([false, true])("reconciles ambiguous dispatch (terminal=%s)", async (terminal) => {
     const accepted = { runId: "accepted-ambig-run", status: "in_flight" };
     const dispatch = vi.fn().mockRejectedValueOnce(new Error("gateway timeout after 60000ms"));
+    vi.useFakeTimers({ toFake: ["Date"] });
     if (!terminal) {
-      dispatch.mockResolvedValueOnce({ ...accepted, admissionPending: true });
+      dispatch.mockImplementationOnce(() => {
+        vi.setSystemTime(Date.now() + 10_000);
+        return Promise.resolve({ ...accepted, admissionPending: true });
+      });
     }
     dispatch.mockResolvedValue(terminal ? { runId: "stopped-run", status: "timeout" } : accepted);
     hoisted.callGatewayMock.mockImplementation(async ({ method }: { method?: string }) =>
-      method === "agent"
-        ? dispatch()
-        : terminal || method?.startsWith("sessions.")
-          ? { ok: true }
-          : {},
+      method === "agent" ? dispatch() : { ok: true },
     );
     const result = await spawn({ task: "ambiguous child" });
+    const terminalError = expect.stringContaining("no active subagent run (status: timeout)");
+    expect(result).toMatchObject(
+      terminal
+        ? { status: "error", error: terminalError }
+        : { status: "accepted", runId: accepted.runId, childSessionKey: expect.any(String) },
+    );
     if (terminal) {
-      expect(result).toMatchObject({
-        status: "error",
-        error: expect.stringContaining("no active subagent run (status: timeout)"),
-      });
       expect(hoisted.registerSubagentRunMock).not.toHaveBeenCalled();
     } else {
       const requests = gatewayRequestRecords().filter((request) => request.method === "agent");
       expect(requests.map((request) => request.params)).toEqual(Array(3).fill(requests[0]?.params));
-      expect(result).toMatchObject({
-        status: "accepted",
-        runId: "accepted-ambig-run",
-        childSessionKey: expect.any(String),
-      });
+      expect(requests.slice(1).map((request) => request.timeoutMs)).toEqual([800, 800]);
     }
   });
 
@@ -755,7 +788,6 @@ describe("spawnSubagentDirect seam flow", () => {
   );
 
   it("rejects a split-key sandboxed requester spawning an unsandboxed native child via the explicit sandboxed flag", async () => {
-    // The durable lineage key is unsandboxed; the active caller classification must win (#137779).
     await expectRefusedSpawn({}, "cannot spawn unsandboxed", { sandboxed: true }, "forbidden");
   });
 

@@ -1,3 +1,4 @@
+import { collectErrorGraphCandidates, extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/logging-core";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
@@ -11,12 +12,12 @@ import {
   isDirectCdpWebSocketEndpoint,
   isWebSocketUrl,
   normalizeCdpHttpBaseForJsonEndpoints,
+  normalizeCdpWsUrl,
   redactCdpUrl,
   scopeCdpPolicyToConfiguredEndpoint,
   withCdpSocket,
   type CdpEndpointPin,
 } from "./cdp.helpers.js";
-import { normalizeCdpWsUrl } from "./cdp.js";
 import { BrowserCdpEndpointBlockedError } from "./errors.js";
 import { normalizeBrowserTimerDelayMs } from "./timer-delay.js";
 
@@ -46,6 +47,7 @@ export type ChromeCdpDiagnostic =
       wsUrl?: string;
       message: string;
       elapsedMs: number;
+      connectionRefused?: true;
     };
 
 export type ChromeVersion = {
@@ -58,7 +60,6 @@ function elapsedSince(startedAt: number): number {
   return Math.max(0, Date.now() - startedAt);
 }
 
-/** Convert an error and optional cause to redacted diagnostic text. */
 export function safeChromeCdpErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   const cause = error instanceof Error ? error.cause : undefined;
@@ -68,6 +69,13 @@ export function safeChromeCdpErrorMessage(error: unknown): string {
     return redactSensitiveText(`${message}: ${causeMessage}`);
   }
   return redactSensitiveText(message || "unknown error");
+}
+
+function isConnectionRefused(error: unknown): boolean {
+  return collectErrorGraphCandidates(error, ({ cause, errors }) => [
+    cause,
+    ...(Array.isArray(errors) ? errors : []),
+  ]).some((candidate) => extractErrorCode(candidate) === "ECONNREFUSED");
 }
 
 async function readChromeVersion(
@@ -97,7 +105,6 @@ async function readChromeVersion(
   }
 }
 
-/** Preserve providers that expose only Playwright's trailing-slash route. */
 export async function readChromeVersionWithCredentialFallback(
   cdpUrl: string,
   timeoutMs = CHROME_REACHABILITY_TIMEOUT_MS,
@@ -198,6 +205,7 @@ async function diagnoseCdpHealthCommand(
             : kind === "protocol"
               ? "Browser.getVersion returned no result object"
               : safeChromeCdpErrorMessage(error),
+      error,
     } as const;
   } finally {
     clearTimeout(timer);
@@ -240,8 +248,6 @@ export function formatChromeCdpDiagnostic(diagnostic: ChromeCdpDiagnostic): stri
   return `CDP diagnostic: ${diagnostic.code} after ${diagnostic.elapsedMs}ms; cdp=${redactedCdpUrl}${websocket}; ${diagnostic.message}.${wslPortproxyHint}`;
 }
 
-// The WSL-side error cannot identify which Windows loopback Chrome owns.
-// Send operators to the host listeners before they change the proxy family.
 const WSL_EMPTY_REPLY_PORTPROXY_HINT =
   " In WSL2-to-Windows Chrome setups, an empty CDP reply can mean netsh is forwarding to the" +
   " wrong loopback address. On Windows, inspect `netstat -ano | findstr :9222` and" +
@@ -263,6 +269,7 @@ export async function diagnoseChromeCdp(
     code: ChromeCdpDiagnosticCode,
     message: string,
     wsUrl?: string,
+    error?: unknown,
   ): ChromeCdpDiagnostic => ({
     ok: false,
     cdpUrl,
@@ -270,6 +277,7 @@ export async function diagnoseChromeCdp(
     code,
     message: redactSensitiveText(message),
     elapsedMs: elapsedSince(startedAt),
+    ...(isConnectionRefused(error) ? { connectionRefused: true as const } : {}),
   });
   const diagnoseEndpoint = async (
     wsUrl: string,
@@ -286,7 +294,7 @@ export async function diagnoseChromeCdp(
           browser: version?.Browser ?? health.version?.Browser,
           elapsedMs: elapsedSince(startedAt),
         }
-      : failure(health.code, health.message, wsUrl);
+      : failure(health.code, health.message, wsUrl, health.error);
   };
   let configuredPin: CdpEndpointPin | undefined;
   try {
@@ -318,7 +326,7 @@ export async function diagnoseChromeCdp(
       return await diagnoseEndpoint(cdpUrl, configuredPin?.lookup);
     }
     const classified = classifyChromeVersionError(err);
-    return failure(classified.code, classified.message);
+    return failure(classified.code, classified.message, undefined, err);
   }
 
   signal?.throwIfAborted();

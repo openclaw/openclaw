@@ -2,12 +2,16 @@ import {
   context as otelContextApi,
   isSpanContextValid,
   trace,
+  type Link,
   type SpanContext,
   type SpanKind,
   type Tracer,
 } from "@opentelemetry/api";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
-import { normalizeDiagnosticValue } from "openclaw/plugin-sdk/diagnostic-runtime";
+import {
+  normalizeDiagnosticTraceContext,
+  normalizeDiagnosticValue,
+} from "openclaw/plugin-sdk/diagnostic-runtime";
 import type {
   DiagnosticEventMetadata,
   DiagnosticEventPayload,
@@ -15,21 +19,17 @@ import type {
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { redactOtelAttributes } from "./service-attributes.js";
 import { MAX_RETAINED_TRUSTED_SPAN_CONTEXTS } from "./service-constants.js";
-import {
-  contextForTraceContext,
-  normalizedTrustedTraceContext,
-  normalizeTraceContext,
-} from "./service-trace-context.js";
+import { contextForTraceContext, normalizedTrustedTraceContext } from "./service-trace-context.js";
 
-export function createDiagnosticsTraceRuntime(tracer: Tracer) {
+export function createDiagnosticsTraceRuntime(
+  tracer: Tracer,
+  runtimeOptions: { captureContent?: boolean } = {},
+) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
   const activeTrustedSpanAliases = new Map<
     string,
     { span: ReturnType<typeof tracer.startSpan>; spanId: string; owner: string }
   >();
-  // Keeps a completed lifecycle span's real OTel context for late children.
-  // Ended contexts remain valid parents without changing their span duration.
-  // Entries live until capacity eviction or service stop.
   const retainedTrustedSpanContexts = new Map<string, SpanContext>();
   const stopActiveTrustedSpans = () => {
     const stopAt = Date.now();
@@ -52,6 +52,7 @@ export function createDiagnosticsTraceRuntime(tracer: Tracer) {
       endTimeMs?: number;
       kind?: SpanKind;
       startTimeMs?: number;
+      links?: Link[];
     } = {},
   ) => {
     const endTimeMs = options.endTimeMs ?? Date.now();
@@ -67,21 +68,19 @@ export function createDiagnosticsTraceRuntime(tracer: Tracer) {
         attributes: redactOtelAttributes(attributes),
         ...(options.kind !== undefined ? { kind: options.kind } : {}),
         ...(startTime !== undefined ? { startTime } : {}),
+        ...(options.links?.length ? { links: options.links } : {}),
       },
       options.parentContext ?? undefined,
     );
   };
   const trustedTraceContext = (evt: DiagnosticEventPayload, metadata: DiagnosticEventMetadata) =>
-    metadata.trusted ? normalizeTraceContext(evt.trace) : undefined;
-  // Internal-dispatcher events are linkable on their own; everything else defers to
-  // the shared trusted-trace-context rule, which also accepts an untrusted payload
-  // whose trace context came from OpenClaw-owned scope (metadata.trustedTraceContext).
+    metadata.trusted ? normalizeDiagnosticTraceContext(evt.trace) : undefined;
   const internalOrTrustedTraceContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
   ) =>
     metadata.internal
-      ? normalizeTraceContext(evt.trace)
+      ? normalizeDiagnosticTraceContext(evt.trace)
       : normalizedTrustedTraceContext(evt, metadata);
   const trustedSpanAliasOwner = (evt: DiagnosticEventPayload): string | undefined =>
     "runId" in evt ? evt.runId || undefined : undefined;
@@ -96,7 +95,6 @@ export function createDiagnosticsTraceRuntime(tracer: Tracer) {
     if (!traceContext?.traceId || !spanId) {
       return undefined;
     }
-    // Keys include the diagnostic trace and owner, not the exported OTel trace id.
     return (
       (owner
         ? retainedTrustedSpanContexts.get(
@@ -159,8 +157,6 @@ export function createDiagnosticsTraceRuntime(tracer: Tracer) {
     }
     return trace.setSpanContext(otelContextApi.active(), spanContext);
   };
-  // Resolves only spans this process actually exported, so a miss leaves the caller
-  // parentless rather than pointing at a span id no backend will ever receive.
   const exportedInternalOrTrustedContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
@@ -200,8 +196,6 @@ export function createDiagnosticsTraceRuntime(tracer: Tracer) {
       activeSpan?.spanContext() ?? retainedTrustedSpanContext(traceContext, traceContext.spanId);
     return spanContext && isSpanContextValid(spanContext) ? spanContext : undefined;
   };
-  // Message spans additionally accept a remote parent, because their trace context can
-  // come from an inbound traceparent whose span really does live in another process.
   const activeInternalOrTrustedContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
@@ -249,9 +243,6 @@ export function createDiagnosticsTraceRuntime(tracer: Tracer) {
   ) => {
     span.setAttributes?.(redactOtelAttributes(attributes));
   };
-  // Retention keys on the diagnostic ids the event carries. Taking the whole context
-  // (not a bare trace id) makes an OTel SpanContext a type error here; keying by OTel
-  // ids instead would silently split every late child into its own trace.
   const completeTrackedLifecycleSpan = (
     traceContext: DiagnosticTraceContext | undefined,
     span: ReturnType<typeof tracer.startSpan>,
@@ -307,6 +298,13 @@ export function createDiagnosticsTraceRuntime(tracer: Tracer) {
     }
     if (evt.agentId) {
       spanAttrs["openclaw.agent"] = normalizeDiagnosticValue(evt.agentId);
+    }
+    if (runtimeOptions.captureContent) {
+      const sessionId = evt.sessionId;
+      if (sessionId) {
+        spanAttrs["gen_ai.conversation.id"] = sessionId;
+        spanAttrs["openclaw.session.id"] = sessionId;
+      }
     }
   };
 

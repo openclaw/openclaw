@@ -10,10 +10,9 @@ import {
 } from "../process/gateway-work-admission.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
-import type { NodeInvokeResult } from "./node-invoke.types.js";
+import type { NodeInvokeResult, NodeSystemRunEventSource } from "./node-invoke.types.js";
 import { NODE_INVOKE_PAIRING_CHANGED_ABORT } from "./node-registry-private-token.js";
 
-/** A node may emit this only before invoking a handler or sending any progress. */
 export const NODE_INVOKE_NOT_READY = "NODE_NOT_READY";
 
 export type PendingSystemRunEvent = {
@@ -21,6 +20,7 @@ export type PendingSystemRunEvent = {
   sessionKey?: string;
   invocationDeliveryContext?: DeliveryContext;
   timeoutMs?: number | null;
+  source?: NodeSystemRunEventSource;
 };
 
 export type PendingInvoke = {
@@ -78,10 +78,7 @@ export class NodeInvokeStreamController {
         seq: number,
         payloadJSON: string,
       ) => boolean;
-      onFailedResult: (pending: PendingInvoke) => void;
-      // Settles a pending invoke on transport loss. The registry's callback
-      // preserves MCP's structured-failure contract (resolve, not reject) so
-      // MCP callers can degrade instead of seeing an opaque invoke error.
+      onSettledResult: (pending: PendingInvoke, delivered: boolean) => void;
       disconnectPending: (pending: PendingInvoke) => void;
     },
   ) {}
@@ -137,11 +134,7 @@ export class NodeInvokeStreamController {
     if (!pending || !this.takePending(params.id, pending)) {
       return false;
     }
-    if (!params.ok) {
-      this.options.onFailedResult(pending);
-    }
-    // Even an out-of-order frame proves execution. A contradictory readiness
-    // rejection must not authorize another attempt of a non-idempotent command.
+    this.options.onSettledResult(pending, params.ok);
     const error =
       params.error?.code === NODE_INVOKE_NOT_READY && pending.receivedProgress
         ? { code: "UNAVAILABLE", message: "node reported not-ready after invocation progress" }
@@ -177,7 +170,6 @@ export class NodeInvokeStreamController {
         () => this.settleTimeout(params.requestId, params.pending),
         () => performance.now(),
       );
-      // Arming an already elapsed deadline can settle and release this owner synchronously.
       if (this.options.pendingInvokes.get(params.requestId) !== params.pending) {
         return;
       }
@@ -186,7 +178,6 @@ export class NodeInvokeStreamController {
       params.pending.idleTimeoutMs = params.idleTimeoutMs;
     }
     if (params.timeoutMs === 0) {
-      // Unbounded duplex invokes need a first-heartbeat deadline; bounded runs may await approval.
       this.resetIdleTimer(params.requestId, params.pending);
     }
     if (params.signal) {
@@ -217,16 +208,11 @@ export class NodeInvokeStreamController {
     if (!pending || params.seq < pending.nextProgressSeq) {
       return false;
     }
-    // Receipt proves execution even without a stream consumer. Keep ignored
-    // acknowledgments and cancellation capability independent of this fact.
     pending.receivedProgress = true;
     if (!pending.onProgress) {
       return false;
     }
     if (params.seq > pending.nextProgressSeq) {
-      // Duplicate buffered frames are not progress: resetting idle for them
-      // would let a stalled sender extend the deadline forever without ever
-      // delivering the missing chunk.
       if (pending.progressChunks.has(params.seq)) {
         return false;
       }
@@ -235,7 +221,6 @@ export class NodeInvokeStreamController {
       }
     }
     pending.progressChunks.set(params.seq, params.chunk);
-    // The first authenticated frame proves execution, even when it is out of order.
     if (!pending.idleTimer) {
       this.resetIdleTimer(params.invokeId, pending);
     }
@@ -258,8 +243,6 @@ export class NodeInvokeStreamController {
         pending.reject(error instanceof Error ? error : new Error(String(error)));
         break;
       }
-      // onProgress can settle the invoke (e.g. abort); stop draining buffered
-      // chunks once it is terminal so consumers see no output after cancel.
       if (this.options.pendingInvokes.get(params.invokeId) !== pending) {
         pending.progressChunks.clear();
         break;
@@ -285,8 +268,6 @@ export class NodeInvokeStreamController {
     if (pending.admissionContinuation) {
       return pending.admissionContinuation.run(params.run);
     }
-    // Shutdown cleanup has no request root. Its live private owner grants only
-    // settlement; do not mint admission or revive a released captured root.
     return pending.isCompletionAuthorized ? params.run() : null;
   }
 
@@ -306,15 +287,11 @@ export class NodeInvokeStreamController {
     ) {
       return undefined;
     }
-    // Recheck retained callbacks and completion frames without leaving a closed
-    // owner's invoke waiting for its deadline or delivering the node's payload.
     try {
       if (pending.isCompletionAuthorized?.() !== false) {
         return pending;
       }
-    } catch {
-      // Lifecycle owners may assert by throwing; unreadable authority also fails closed.
-    }
+    } catch {}
     this.cancelPending(id, pending, {
       code: "APPROVAL_AUTHORITY_CLOSED",
       message: "node invoke authority closed before settlement",
@@ -337,8 +314,6 @@ export class NodeInvokeStreamController {
     if (!pending.idleTimeoutMs) {
       return;
     }
-    // Refresh retains the timer's first async scope; cancellation diagnostics
-    // must still belong to the latest progress frame that renewed its deadline.
     pending.idleTraceContext = getActiveDiagnosticTraceContext();
     pending.idleTimer =
       pending.idleTimer?.refresh() ??
@@ -390,7 +365,7 @@ export class NodeInvokeStreamController {
   ): void {
     if (this.takePending(requestId, pending)) {
       this.options.sendCancel(requestId, pending);
-      this.options.onFailedResult(pending);
+      this.options.onSettledResult(pending, false);
       pending.resolve({ ok: false, error });
     }
   }

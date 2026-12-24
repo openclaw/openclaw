@@ -44,7 +44,7 @@ import {
   saveNextcloudTalkInboundMedia,
 } from "./inbound-media.js";
 import {
-  normalizeNextcloudTalkAllowEntry,
+  nextcloudTalkIngressIdentity,
   normalizeNextcloudTalkAllowlist,
   resolveNextcloudTalkGroupRequireMention,
   resolveNextcloudTalkAllowlistMatch,
@@ -111,8 +111,6 @@ export async function handleNextcloudTalkInbound(params: {
     cfg: config as OpenClawConfig,
     surface: CHANNEL_ID,
   });
-  // Talk encodes message text and rich parameters inside object.content. Keep
-  // the raw payload for the agent; command detection and execution share decoded text.
   const structuredBody = rawBody.startsWith("{") ? safeParseJson<unknown>(rawBody) : undefined;
   const structuredText =
     isRecord(structuredBody) && Object.hasOwn(structuredBody, "parameters")
@@ -139,10 +137,14 @@ export async function handleNextcloudTalkInbound(params: {
       defaultGroupPolicy: resolveDefaultGroupPolicy(config as OpenClawConfig),
     });
   const allowFrom = normalizeStringEntries(account.config.allowFrom);
-  const outerGroupAllowFrom = account.config.groupAllowFrom?.length
-    ? normalizeStringEntries(account.config.groupAllowFrom)
-    : allowFrom;
   const roomAllowFrom = normalizeStringEntries(roomConfig?.allowFrom);
+  const roomNarrowsOpenPolicy = groupPolicy === "open" && hasAllowEntries(roomAllowFrom);
+  const senderGroupPolicy = roomNarrowsOpenPolicy ? "allowlist" : groupPolicy;
+  const outerGroupAllowFrom = roomNarrowsOpenPolicy
+    ? []
+    : account.config.groupAllowFrom?.length
+      ? normalizeStringEntries(account.config.groupAllowFrom)
+      : allowFrom;
   const resolveAccess = async (
     wasMentioned?: boolean,
     contextBinding?: ChannelIngressContextBinding,
@@ -150,12 +152,7 @@ export async function handleNextcloudTalkInbound(params: {
     await core.channel.inbound.ingress.resolveStable({
       channelId: CHANNEL_ID,
       accountId: account.accountId,
-      identity: {
-        key: "nextcloud-talk-user-id",
-        normalize: (value) => normalizeNextcloudTalkAllowEntry(value) || null,
-        sensitivity: "pii",
-        entryIdPrefix: "nextcloud-talk-entry",
-      },
+      identity: nextcloudTalkIngressIdentity,
       cfg: config as OpenClawConfig,
       readStoreAllowFrom: async () =>
         await pairing.readStoreForDmPolicy(CHANNEL_ID, account.accountId),
@@ -180,7 +177,7 @@ export async function handleNextcloudTalkInbound(params: {
               precedence: 10,
               blockReason: "room_disabled",
             },
-            groupPolicy === "allowlist" &&
+            senderGroupPolicy === "allowlist" &&
               hasAllowEntries(roomAllowFrom) && {
                 id: "nextcloud-talk:room-sender",
                 kind: "nestedAllowlist",
@@ -202,7 +199,7 @@ export async function handleNextcloudTalkInbound(params: {
           )
         : [],
       dmPolicy: account.config.dmPolicy ?? "pairing",
-      groupPolicy,
+      groupPolicy: senderGroupPolicy,
       policy: {
         groupAllowFromFallbackToAllowFrom: true,
         activation: {
@@ -279,7 +276,6 @@ export async function handleNextcloudTalkInbound(params: {
     }
   } else if (access.senderAccess.decision !== "allow") {
     if (access.senderAccess.decision === "pairing") {
-      // An unpaired API user's own file share is an echo, not a pairing request.
       if (await ignoreOwnOutboundFileShare()) {
         return;
       }
@@ -333,8 +329,6 @@ export async function handleNextcloudTalkInbound(params: {
     messageId: message.messageId,
     inboundEventKind: "user_request",
   };
-  // Prepare session history before revalidating authority or staging media, so
-  // a failed read cannot leak staged files or yield past the final dispatch fence.
   const buildEnvelope = await createChannelInboundEnvelopeBuilderAsync({ cfg: config, route });
   ingressAbortSignal?.throwIfAborted();
   access = await resolveAccess(isGroup ? wasMentioned : undefined, contextBinding);
@@ -353,8 +347,21 @@ export async function handleNextcloudTalkInbound(params: {
   let sourceModality: "audio" | "voice" | undefined;
   let authorizedMediaUnavailable = false;
   let performedAsyncMediaWork = false;
-  // Claim retirement may race a store write that ignores or narrowly loses the abort.
-  // Clear local adoption state before best-effort deletion so no later branch can dispatch it.
+  const logMediaNonOutcome = (
+    reason: Parameters<typeof logNextcloudTalkMediaNonOutcome>[0]["reason"],
+    details?: Pick<
+      Parameters<typeof logNextcloudTalkMediaNonOutcome>[0],
+      "status" | "sizeBytes" | "maxBytes"
+    >,
+  ) =>
+    logNextcloudTalkMediaNonOutcome({
+      log: (messageLocal) => runtime.log?.(messageLocal),
+      reason,
+      accountId: account.accountId,
+      messageId: message.messageId,
+      senderId,
+      ...details,
+    });
   const deleteStagedMedia = async () => {
     const mediaId = stagedMediaId;
     stagedMediaId = undefined;
@@ -365,13 +372,7 @@ export async function handleNextcloudTalkInbound(params: {
     try {
       await core.channel.media.deleteMediaBuffer(mediaId);
     } catch {
-      logNextcloudTalkMediaNonOutcome({
-        log: (messageLocal) => runtime.log?.(messageLocal),
-        reason: "media_cleanup_failed",
-        accountId: account.accountId,
-        messageId: message.messageId,
-        senderId,
-      });
+      logMediaNonOutcome("media_cleanup_failed");
     }
   };
   const throwIfIngressAborted = () => ingressAbortSignal?.throwIfAborted();
@@ -384,34 +385,16 @@ export async function handleNextcloudTalkInbound(params: {
   let mediaHandedOff = false;
   try {
     if (hasInboundMedia && !mediaSenderAllowed) {
-      logNextcloudTalkMediaNonOutcome({
-        log: (messageLocal) => runtime.log?.(messageLocal),
-        reason: "media_sender_not_allowlisted",
-        accountId: account.accountId,
-        messageId: message.messageId,
-        senderId,
-      });
+      logMediaNonOutcome("media_sender_not_allowlisted");
       if (!rawBody) {
         return;
       }
     } else if (message.attachmentIssue) {
       authorizedMediaUnavailable = true;
-      logNextcloudTalkMediaNonOutcome({
-        log: (messageLocal) => runtime.log?.(messageLocal),
-        reason: message.attachmentIssue,
-        accountId: account.accountId,
-        messageId: message.messageId,
-        senderId,
-      });
+      logMediaNonOutcome(message.attachmentIssue);
     } else if (message.attachment?.hideDownload) {
       authorizedMediaUnavailable = true;
-      logNextcloudTalkMediaNonOutcome({
-        log: (messageLocal) => runtime.log?.(messageLocal),
-        reason: "media_hidden_download",
-        accountId: account.accountId,
-        messageId: message.messageId,
-        senderId,
-      });
+      logMediaNonOutcome("media_hidden_download");
     } else if (message.attachment) {
       const mediaMaxBytes = resolveNextcloudTalkMediaMaxBytes({
         // SAFETY: runtime ingress receives full OpenClawConfig; local CoreConfig is narrower.
@@ -421,12 +404,7 @@ export async function handleNextcloudTalkInbound(params: {
       });
       if (message.attachment.declaredSizeBytes > mediaMaxBytes) {
         authorizedMediaUnavailable = true;
-        logNextcloudTalkMediaNonOutcome({
-          log: (messageLocal) => runtime.log?.(messageLocal),
-          reason: "media_declared_oversize",
-          accountId: account.accountId,
-          messageId: message.messageId,
-          senderId,
+        logMediaNonOutcome("media_declared_oversize", {
           sizeBytes: message.attachment.declaredSizeBytes,
           maxBytes: mediaMaxBytes,
         });
@@ -438,13 +416,7 @@ export async function handleNextcloudTalkInbound(params: {
         });
         if (!attachmentReference.ok) {
           authorizedMediaUnavailable = true;
-          logNextcloudTalkMediaNonOutcome({
-            log: (messageLocal) => runtime.log?.(messageLocal),
-            reason: attachmentReference.reason,
-            accountId: account.accountId,
-            messageId: message.messageId,
-            senderId,
-          });
+          logMediaNonOutcome(attachmentReference.reason);
         } else {
           performedAsyncMediaWork = true;
           throwIfIngressAborted();
@@ -461,12 +433,7 @@ export async function handleNextcloudTalkInbound(params: {
           throwIfIngressAborted();
           if (!authenticatedSource.ok) {
             authorizedMediaUnavailable = true;
-            logNextcloudTalkMediaNonOutcome({
-              log: (messageLocal) => runtime.log?.(messageLocal),
-              reason: authenticatedSource.reason,
-              accountId: account.accountId,
-              messageId: message.messageId,
-              senderId,
+            logMediaNonOutcome(authenticatedSource.reason, {
               status: authenticatedSource.status,
             });
           } else {
@@ -499,13 +466,7 @@ export async function handleNextcloudTalkInbound(params: {
               if (!canonicalized.ok) {
                 await deleteStagedMedia();
                 authorizedMediaUnavailable = true;
-                logNextcloudTalkMediaNonOutcome({
-                  log: (messageLocal) => runtime.log?.(messageLocal),
-                  reason: "media_unsupported",
-                  accountId: account.accountId,
-                  messageId: message.messageId,
-                  senderId,
-                });
+                logMediaNonOutcome("media_unsupported");
               } else {
                 stagedMediaId = canonicalized.media.id;
                 stagedMedia = {
@@ -522,12 +483,7 @@ export async function handleNextcloudTalkInbound(params: {
               throwIfIngressAborted();
               authorizedMediaUnavailable = true;
               const failure = classifyNextcloudTalkMediaFailure(error);
-              logNextcloudTalkMediaNonOutcome({
-                log: (messageLocal) => runtime.log?.(messageLocal),
-                reason: failure.reason,
-                accountId: account.accountId,
-                messageId: message.messageId,
-                senderId,
+              logMediaNonOutcome(failure.reason, {
                 status: failure.status,
                 ...(failure.reason === "media_download_oversize"
                   ? { maxBytes: mediaMaxBytes }
@@ -542,7 +498,7 @@ export async function handleNextcloudTalkInbound(params: {
     const quote = message.quote;
     let quoteAllowFrom = hasAllowEntries(outerGroupAllowFrom) ? outerGroupAllowFrom : roomAllowFrom;
     let quoteRoomAllowFrom = roomAllowFrom;
-    const hasQuotePolicyWork = quote !== undefined && isGroup && groupPolicy === "allowlist";
+    const hasQuotePolicyWork = quote !== undefined && isGroup && senderGroupPolicy === "allowlist";
     if (hasQuotePolicyWork) {
       const expandQuoteAllowFrom = (entries: string[]) =>
         expandAllowFromWithAccessGroups({
@@ -598,7 +554,7 @@ export async function handleNextcloudTalkInbound(params: {
             sender: quote.senderName || quote.senderId,
             senderAllowed: resolveInboundSupplementalSenderAllowed({
               isGroup,
-              groupPolicy,
+              groupPolicy: senderGroupPolicy,
               allowFrom: quoteAllowFrom,
               isSenderAllowed: (candidateAllowFrom) =>
                 resolveNextcloudTalkAllowlistMatch({
@@ -650,7 +606,9 @@ export async function handleNextcloudTalkInbound(params: {
       extra: {
         GroupSubject: isGroup ? roomName || roomToken : undefined,
         GroupSystemPrompt: isGroup ? normalizeOptionalString(roomConfig?.systemPrompt) : undefined,
-        // ReplyChain carries quoted identity without changing the outgoing ReplyToId fallback.
+        ExternalReply: visibleQuote?.id
+          ? { channelLabel: "Nextcloud", messageId: visibleQuote.id }
+          : undefined,
         ReplyChain:
           quote && visibleQuote
             ? [
@@ -718,7 +676,6 @@ export async function handleNextcloudTalkInbound(params: {
         },
       },
     } satisfies ChannelInboundTurnPlan<"provider_message_sending">;
-    // Dispatch owns accepted media even if its downstream processing rejects.
     mediaHandedOff = true;
     await core.channel.inbound.dispatch(dispatchParams);
   } finally {

@@ -57,7 +57,7 @@ export function registerItemOnlyOutcomeTest(
           await summary.waitFor();
           await expect
             .poll(() => summary.locator(".chat-activity-group__label").textContent())
-            .toBe(title + "…");
+            .toBe(title);
           expect(await summary.textContent()).not.toContain("unknown");
           await captureToolActivityProof(page, "lifecycle-" + stage);
         };
@@ -111,8 +111,6 @@ export function registerItemOnlyOutcomeTest(
         await gateway.setMethodResponse("chat.history", history);
         await page.reload();
         await inspectRunning("restored");
-        // Run liveness alone cannot establish which call is running when the
-        // bounded replay omits its execution facts.
         await gateway.setMethodResponse("chat.history", {
           ...history,
           inFlightRun: { runId, text: "" },
@@ -201,7 +199,7 @@ export function registerItemOnlyOutcomeTest(
           const summary = page.locator(".chat-activity-group__summary").first();
           await summary.waitFor();
           await captureToolActivityProof(page, `item-outcomes-${stage}-collapsed`);
-          expect.soft(await summary.textContent()).toContain("1 failed");
+          expect.soft(await summary.textContent()).not.toContain("failed");
           await summary.click();
           const rows = page.locator(".chat-activity-group__body .chat-tool-msg-summary");
           await expect.poll(() => rows.count()).toBe(3);

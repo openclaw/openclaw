@@ -1,4 +1,3 @@
-/** Canonical container flags and stopped allocation for sandbox lifecycles. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { withContainerEnvFile } from "../../infra/container-env-file.js";
 import { markOpenClawExecEnv } from "../../infra/openclaw-exec-env.js";
@@ -53,24 +52,23 @@ function formatUlimitValue(
 
 export function buildSandboxCreateArgs(params: {
   name: string;
+  backend?: string;
+  dangerous_network_mode?: boolean;
   cfg: SandboxDockerConfig;
   scopeKey: string;
   labels?: Record<string, string>;
   configHash?: string;
   bindSourceRoots?: string[];
 }) {
-  // Runtime security validation: blocks dangerous bind mounts, network modes, and profiles.
   validateSandboxSecurity({
     ...params.cfg,
+    backend: params.backend,
+    dangerous_network_mode: params.dangerous_network_mode,
     allowedSourceRoots: params.bindSourceRoots,
-    allowSourcesOutsideAllowedRoots: params.cfg.dangerouslyAllowExternalBindSources === true,
-    allowReservedContainerTargets: params.cfg.dangerouslyAllowReservedContainerTargets === true,
   });
 
   const createdAtMs = Date.now();
   const args = ["create", "--name", params.name];
-  // The container engine's init owns PID 1 so orphaned children from long-running
-  // tool and browser workloads are reaped instead of accumulating against pidsLimit.
   args.push("--init");
   args.push("--label", "openclaw.sandbox=1");
   args.push("--label", `openclaw.sessionKey=${params.scopeKey}`);
@@ -89,7 +87,14 @@ export function buildSandboxCreateArgs(params: {
     args.push("--read-only");
   }
   for (const entry of params.cfg.tmpfs) {
-    args.push("--tmpfs", entry);
+    const [target, options = ""] = entry.split(":", 2);
+    const size = target === "/tmp/openclaw-deps" ? "4g" : target === "/tmp" ? "1g" : "256m";
+    args.push(
+      "--tmpfs",
+      /(?:^|,)size=/u.test(options)
+        ? entry
+        : `${target}:${options ? `${options},` : ""}size=${size}`,
+    );
   }
   if (params.cfg.network) {
     args.push("--network", params.cfg.network);
@@ -164,10 +169,10 @@ function appendCustomBinds(args: string[], binds: readonly string[] | undefined)
   }
 }
 
-/** Allocate inertly; the caller records custody before starting any container process. */
 export async function allocateSandboxContainer(params: {
   engine: SandboxContainerEngine;
   name: string;
+  dangerous_network_mode?: boolean;
   cfg: SandboxDockerConfig;
   dockerTmpfsSource: SandboxConfig["dockerTmpfsSource"];
   workspaceDir: string;
@@ -199,12 +204,11 @@ export async function allocateSandboxContainer(params: {
         })
       : undefined;
   const createCfg = podmanPolicy?.cfg ?? cfg;
-  if (engine.id === "podman") {
-    await ensureContainerImage(engine, cfg.image);
-  }
 
   const { argv: args, env } = buildSandboxCreateArgs({
     name,
+    backend: engine.id,
+    dangerous_network_mode: params.dangerous_network_mode,
     cfg: createCfg,
     scopeKey,
     configHash: params.configHash,
@@ -214,10 +218,7 @@ export async function allocateSandboxContainer(params: {
   if (podmanPolicy) {
     args.push(...podmanPolicy.extraCreateArgs);
   }
-  if (engine.id === "docker") {
-    // Creation already resolves the local image; do not inspect it a second time.
-    args.push("--pull=never");
-  }
+  args.push("--pull=never");
   args.push("--workdir", cfg.workdir);
   for (const bind of params.mountPlan.skippedBinds) {
     log.warn(
@@ -242,19 +243,15 @@ export async function allocateSandboxContainer(params: {
       ]
     : ["sleep", "infinity"];
   if (params.command) {
-    // A stream executes its approved argv, independent of an image's entrypoint.
     args.push("--entrypoint", "/bin/sh", "--log-driver", "none");
   }
   const created = await withContainerEnvFile(env, async (envFile) => {
     args.push("--env-file", envFile, cfg.image, ...command);
     params.assertCurrent?.();
     try {
-      return await execContainer(engine, args);
+      return await execContainer(engine, args, { assertCurrent: params.assertCurrent });
     } catch (error) {
-      if (engine.id === "docker") {
-        // Retain image/daemon guidance while preserving unrelated creation failures.
-        await ensureContainerImage(engine, cfg.image);
-      }
+      await ensureContainerImage(engine, cfg.image);
       throw error;
     }
   });

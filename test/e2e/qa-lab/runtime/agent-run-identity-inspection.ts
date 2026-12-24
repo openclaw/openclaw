@@ -1,4 +1,3 @@
-// QA Lab producer proves exact-run identity inspection through a real local turn and Gateway.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -38,7 +37,9 @@ import {
   waitForIdentityAuditFence,
 } from "./agent-run-identity-hot-reload.js";
 import { connectHotReloadClient } from "./gateway-config-hot-reload-fixtures.js";
-import { createQaScriptEvidenceWriter, type QaScriptEvidenceStatus } from "./script-evidence.js";
+import { createQaScriptEvidenceWriter } from "./script-evidence.js";
+import { parseQaProducerOptions, type QaProducerOptions } from "./script-options.js";
+import { produceQaScriptProof } from "./script-proof.js";
 
 const SCENARIO_ID = "agent-run-identity-inspection";
 const SNAPSHOT_FILE = `${SCENARIO_ID}-summary.json`;
@@ -63,18 +64,6 @@ const IDENTITY_FIELDS = [
   "Assurance",
 ] as const;
 const FRAME_TIMEOUT_MS = 20_000;
-
-type ProducerOptions = {
-  artifactBase: string;
-  repoRoot: string;
-};
-
-type ProofResult = {
-  artifacts?: Array<{ filePath: string; kind: string }>;
-  details?: string;
-  durationMs: number;
-  status: QaScriptEvidenceStatus;
-};
 
 async function assertUntrustedProxyHeadersRejected(
   url: string,
@@ -140,21 +129,6 @@ async function assertSharedOwnerReadOnlyScope(gateway: QaGatewayChild, sessionKe
   } finally {
     await reader.stop();
   }
-}
-
-function parseOptions(argv: readonly string[]): ProducerOptions {
-  const readValue = (name: string) => {
-    const index = argv.indexOf(name);
-    return index >= 0 ? argv[index + 1] : undefined;
-  };
-  const artifactBase = readValue("--artifact-base");
-  if (!artifactBase) {
-    throw new Error("--artifact-base is required");
-  }
-  return {
-    artifactBase: path.resolve(artifactBase),
-    repoRoot: path.resolve(readValue("--repo-root") ?? process.cwd()),
-  };
 }
 
 function parseJson(raw: string, label: string): unknown {
@@ -409,7 +383,6 @@ async function runRepeatedIngressTurns(
 ): Promise<void> {
   const workers = createVitestWorkerRun(process.env);
   try {
-    // Compile the maintained child before its fixed cold-process execution deadline.
     await workers.prepare();
     const childUrl = resolveRuntimeWorkerUrl({
       ...identityRepeatedTurnEntrypoint,
@@ -458,14 +431,13 @@ async function runRepeatedIngressTurns(
   }
 }
 
-async function runProof(options: ProducerOptions): Promise<string> {
+async function runProof(options: QaProducerOptions): Promise<string> {
   const mock = await startQaMockOpenAiServer();
   const gatewayOwner = createQaGatewayChild();
   let gateway: QaGatewayChild | undefined;
   try {
     gateway = await gatewayOwner.start({
       repoRoot: options.repoRoot,
-      initializeCurrentRuntimeState: true,
       command: {
         executablePath: process.execPath,
         argsPrefix: [path.join(options.repoRoot, "dist/index.js")],
@@ -700,8 +672,6 @@ async function runProof(options: ProducerOptions): Promise<string> {
     } finally {
       await globalDisableConnection.client.stopAndWait({ timeoutMs: 2_000 });
     }
-    // A later identity and terminal event have crossed the same writer FIFO;
-    // agent.wait alone does not settle queued audit persistence.
     if (inspectExecutionIdentityStorage(gateway).rowCount !== retainedBeforeGlobalDisable + 1) {
       throw new Error(
         "global audit disable unexpectedly retained or backfilled an execution context",
@@ -764,26 +734,7 @@ async function runProof(options: ProducerOptions): Promise<string> {
   }
 }
 
-async function produceProof(options: ProducerOptions): Promise<ProofResult> {
-  const startedAt = Date.now();
-  try {
-    const details = await runProof(options);
-    return {
-      artifacts: [{ filePath: SNAPSHOT_FILE, kind: "summary" }],
-      details,
-      durationMs: Math.max(1, Date.now() - startedAt),
-      status: "pass",
-    };
-  } catch (error) {
-    return {
-      details: formatErrorMessage(error),
-      durationMs: Math.max(1, Date.now() - startedAt),
-      status: "fail",
-    };
-  }
-}
-
-async function runProducer(options: ProducerOptions): Promise<QaEvidenceSummaryJson> {
+async function runProducer(options: QaProducerOptions): Promise<QaEvidenceSummaryJson> {
   const writer = createQaScriptEvidenceWriter({
     artifactBase: options.artifactBase,
     logFileName: `${SCENARIO_ID}.log`,
@@ -806,13 +757,13 @@ async function runProducer(options: ProducerOptions): Promise<QaEvidenceSummaryJ
       ],
     },
   });
-  const result = await produceProof(options);
+  const result = await produceQaScriptProof(options, runProof, SNAPSHOT_FILE);
   writer.appendLog(`${result.status}: ${result.details ?? "no details"}\n`);
   return await writer.write(result);
 }
 
 async function main(argv: readonly string[]) {
-  const evidence = await runProducer(parseOptions(argv));
+  const evidence = await runProducer(parseQaProducerOptions(argv));
   const status = evidence.entries[0]?.result.status;
   console.log(`Agent-run identity evidence: ${QA_EVIDENCE_FILENAME}`);
   console.log(`Agent-run identity status: ${status}`);

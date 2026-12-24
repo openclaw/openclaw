@@ -1,4 +1,3 @@
-// Register native mocks before migration modules load.
 // oxfmt-ignore
 import {
   appServerRequest,
@@ -23,6 +22,7 @@ import { codexAppInventoryResponse } from "../app-server/app-inventory.test-help
 import { CODEX_PLUGINS_MARKETPLACE_NAME } from "../app-server/config.js";
 import { buildCodexPluginAppCacheKey } from "../app-server/plugin-app-cache-key.js";
 import {
+  curatedPlugin,
   pluginList,
   pluginSummary,
   pluginDetail,
@@ -31,6 +31,7 @@ import {
 } from "../app-server/plugin-inventory.test-helpers.js";
 import type { CodexGetAccountResponse, v2 } from "../app-server/protocol.js";
 import { buildCodexMigrationProvider } from "./provider.js";
+import { registerCodexMemoryProbeTests } from "./provider.memory-probe.test-support.js";
 import { discoverCodexSource } from "./source.js";
 
 type CodexFixture = Awaited<ReturnType<typeof createCodexFixture>>;
@@ -40,6 +41,15 @@ function contextFor(
   options: Partial<Parameters<typeof makeContext>[0]> = {},
 ) {
   return makeContext({ ...fixture, source: fixture.codexHome, ...options });
+}
+
+function planMigration(fixture: CodexFixture, options: Partial<Parameters<typeof makeContext>[0]>) {
+  return buildCodexMigrationProvider().plan(contextFor(fixture, options));
+}
+
+function applyWithConfig(fixture: CodexFixture, config: MigrationProviderContext["config"]) {
+  const provider = buildCodexMigrationProvider({ runtime: createConfigRuntime(config) });
+  return provider.apply(contextFor(fixture, { config }));
 }
 
 function configWithCodex(
@@ -80,6 +90,8 @@ function mockSourcePlugin(
 }
 
 describe("buildCodexMigrationProvider", () => {
+  registerCodexMemoryProbeTests({ contextFor });
+
   it("preserves whitespace in nonempty CODEX_HOME values", async () => {
     const root = await createCodexTestRoot();
     const codexHome = path.join(root, " spaced ");
@@ -141,22 +153,6 @@ describe("buildCodexMigrationProvider", () => {
     ).rejects.toThrow();
   });
 
-  it("rejects non-file Codex consolidated memory candidates", async () => {
-    const fixture = await createCodexFixture();
-    await fs.mkdir(path.join(fixture.codexHome, "memories", "MEMORY.md"), {
-      recursive: true,
-    });
-    const provider = buildCodexMigrationProvider();
-
-    await expect(
-      provider.plan(
-        contextFor(fixture, {
-          itemKinds: ["memory"],
-        }),
-      ),
-    ).rejects.toThrow("must be a regular file");
-  });
-
   it.runIf(process.platform !== "win32")(
     "rejects symlinked Codex consolidated memory candidates",
     async () => {
@@ -166,15 +162,10 @@ describe("buildCodexMigrationProvider", () => {
       await writeFile(actualMemory, "# Memory\n");
       await fs.mkdir(path.dirname(memoryPath), { recursive: true });
       await fs.symlink(actualMemory, memoryPath);
-      const provider = buildCodexMigrationProvider();
 
-      await expect(
-        provider.plan(
-          contextFor(fixture, {
-            itemKinds: ["memory"],
-          }),
-        ),
-      ).rejects.toThrow("must not be a symbolic link");
+      await expect(planMigration(fixture, { itemKinds: ["memory"] })).rejects.toThrow(
+        "must not be a symbolic link",
+      );
     },
   );
 
@@ -186,15 +177,10 @@ describe("buildCodexMigrationProvider", () => {
       await writeFile(path.join(memoryDir, "MEMORY.md"), "# Memory\n");
       await fs.mkdir(fixture.workspaceDir, { recursive: true });
       await fs.symlink(memoryDir, path.join(fixture.workspaceDir, "memory"));
-      const provider = buildCodexMigrationProvider();
 
-      await expect(
-        provider.plan(
-          contextFor(fixture, {
-            itemKinds: ["memory"],
-          }),
-        ),
-      ).rejects.toThrow("destination must stay in the selected workspace");
+      await expect(planMigration(fixture, { itemKinds: ["memory"] })).rejects.toThrow(
+        "destination must stay in the selected workspace",
+      );
     },
   );
 
@@ -206,14 +192,7 @@ describe("buildCodexMigrationProvider", () => {
       await writeFile(path.join(fixture.codexHome, "memories", "MEMORY.md"), "# Memory\n");
       await fs.mkdir(path.dirname(target), { recursive: true });
       await fs.symlink(path.join(fixture.root, "missing-memory.md"), target);
-      const provider = buildCodexMigrationProvider();
-
-      const plan = await provider.plan(
-        contextFor(fixture, {
-          itemKinds: ["memory"],
-          overwrite: true,
-        }),
-      );
+      const plan = await planMigration(fixture, { itemKinds: ["memory"], overwrite: true });
 
       expect(findItem(plan.items, "memory:codex:MEMORY.md")).toMatchObject({
         status: "conflict",
@@ -235,14 +214,9 @@ describe("buildCodexMigrationProvider", () => {
         },
       ],
     } satisfies v2.PluginInstalledResponse;
-    appServerRequest.mockImplementation(async ({ method }: { method: string }) => {
-      if (method === "plugin/installed") {
-        return installed;
-      }
-      if (method === "plugin/read") {
-        return pluginRead("google-calendar");
-      }
-      throw new Error(`unexpected request ${method}`);
+    mockReplies({
+      "plugin/installed": installed,
+      "plugin/read": pluginRead("google-calendar"),
     });
 
     const source = await discoverCodexSource({
@@ -378,13 +352,7 @@ describe("buildCodexMigrationProvider", () => {
         throw new Error(`unexpected request ${method}`);
       },
     );
-    const provider = buildCodexMigrationProvider();
-
-    const plan = await provider.plan(
-      contextFor(fixture, {
-        verifyPluginApps: true,
-      }),
-    );
+    const plan = await planMigration(fixture, { verifyPluginApps: true });
 
     expect(plan.items.filter((item) => item.id === "plugin:linear")).toHaveLength(1);
     expectRecordFields(findItem(plan.items, "plugin:linear"), {
@@ -427,13 +395,7 @@ describe("buildCodexMigrationProvider", () => {
       }
       throw new Error(`unexpected request ${method}`);
     });
-    const provider = buildCodexMigrationProvider();
-
-    const plan = await provider.plan(
-      contextFor(fixture, {
-        verifyPluginApps: true,
-      }),
-    );
+    const plan = await planMigration(fixture, { verifyPluginApps: true });
 
     expect(plan.items.some((item) => item.id === "plugin:linear")).toBe(false);
     expectRecordFields(findItemByReason(plan.items, "plugin_read_unavailable"), {
@@ -710,18 +672,12 @@ describe("buildCodexMigrationProvider", () => {
           metadataAvailable ? [appInfo("asdk_app_readwise", { name: "Readwise" })] : [],
         ),
       });
-      const provider = buildCodexMigrationProvider();
-
-      const plan = await provider.plan(
-        contextFor(fixture, {
-          verifyPluginApps: true,
-        }),
-      );
+      const plan = await planMigration(fixture, { verifyPluginApps: true });
 
       expect(plan.items.some((item) => item.id === "plugin:readwise")).toBe(false);
       expect(plan.items.some((item) => item.id === "config:codex-plugins")).toBe(false);
       const manualItem = findItemByReason(plan.items, reason);
-      expectRecordFields(manualItem, { reason, status: "skipped" });
+      expectRecordFields(manualItem, { status: "skipped" });
       expectRecordFields(manualItem.details, {
         pluginName: "readwise",
         marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
@@ -736,12 +692,12 @@ describe("buildCodexMigrationProvider", () => {
 
   it.each([
     { name: "ChatGPT subscription", account: chatGptAccount(), verify: false, reason: undefined },
-    {
-      name: "API key",
-      account: { account: { type: "apiKey" }, requiresOpenaiAuth: true },
-      verify: false,
+    ...(["apiKey", "gcp"] as const).map((type) => ({
+      name: type,
+      account: { account: { type }, requiresOpenaiAuth: type === "apiKey" },
+      verify: type === "gcp",
       reason: "codex_subscription_required",
-    },
+    })),
     {
       name: "missing account",
       account: { account: null, requiresOpenaiAuth: true },
@@ -771,12 +727,10 @@ describe("buildCodexMigrationProvider", () => {
           }
         : {}),
     });
-    const plan = await buildCodexMigrationProvider().plan(
-      contextFor(fixture, { verifyPluginApps: verify }),
-    );
+    const plan = await planMigration(fixture, { verifyPluginApps: verify });
     expect(
       appServerRequest.mock.calls.filter(([arg]) => arg.method === "app/installed"),
-    ).toHaveLength(verify ? 1 : 0);
+    ).toHaveLength(verify && reason !== "codex_subscription_required" ? 1 : 0);
     if (!reason) {
       expectRecordFields(findItem(plan.items, "plugin:gmail"), {
         kind: "plugin",
@@ -794,7 +748,7 @@ describe("buildCodexMigrationProvider", () => {
     expect(plan.items.some((item) => item.id === "plugin:gmail")).toBe(false);
     expect(plan.items.some((item) => item.id === "config:codex-plugins")).toBe(false);
     const item = findItemByReason(plan.items, reason);
-    expectRecordFields(item, { kind: "manual", action: "manual", status: "skipped", reason });
+    expectRecordFields(item, { kind: "manual", action: "manual", status: "skipped" });
     if (reason === "codex_account_unavailable") {
       expectRecordFields(item.details, {
         error:
@@ -842,17 +796,10 @@ describe("buildCodexMigrationProvider", () => {
         ]),
       },
     );
-    const provider = buildCodexMigrationProvider();
-
-    const plan = await provider.plan(
-      contextFor(fixture, {
-        verifyPluginApps: true,
-      }),
-    );
+    const plan = await planMigration(fixture, { verifyPluginApps: true });
 
     const manualItem = findItemByReason(plan.items, "app_inaccessible");
     expectRecordFields(manualItem, {
-      reason: "app_inaccessible",
       status: "skipped",
     });
     const details = expectRecordFields(manualItem.details, {
@@ -912,17 +859,13 @@ describe("buildCodexMigrationProvider", () => {
         throw new Error(`unexpected request ${method}`);
       },
     );
-    const provider = buildCodexMigrationProvider();
-
-    const plan = await provider.plan(
-      contextFor(fixture, {
-        verifyPluginApps: true,
-        config: {
-          auth: { order: { openai: ["openai:target"] } },
-          agents: { defaults: { workspace: fixture.workspaceDir } },
-        },
-      }),
-    );
+    const plan = await planMigration(fixture, {
+      verifyPluginApps: true,
+      config: {
+        auth: { order: { openai: ["openai:target"] } },
+        agents: { defaults: { workspace: fixture.workspaceDir } },
+      },
+    });
 
     expectRecordFields(findItem(plan.items, "plugin:google-calendar"), { status: "planned" });
     expectRecordFields(findItem(plan.items, "plugin:gmail"), { status: "planned" });
@@ -966,20 +909,12 @@ describe("buildCodexMigrationProvider", () => {
         throw new Error(`unexpected request ${method}`);
       },
     );
-    const provider = buildCodexMigrationProvider();
-
-    const plan = await provider.plan(
-      contextFor(fixture, {
-        verifyPluginApps: true,
-      }),
-    );
+    const plan = await planMigration(fixture, { verifyPluginApps: true });
 
     expectRecordFields(findItemByReason(plan.items, "plugin_disabled"), {
-      reason: "plugin_disabled",
       status: "skipped",
     });
     expectRecordFields(findItemByReason(plan.items, "plugin_read_unavailable"), {
-      reason: "plugin_read_unavailable",
       status: "skipped",
     });
     expect(plan.items.some((item) => item.id === "config:codex-plugins")).toBe(false);
@@ -994,16 +929,9 @@ describe("buildCodexMigrationProvider", () => {
       "account/read": chatGptAccount(),
       "app/installed": new Error("app inventory unavailable"),
     });
-    const provider = buildCodexMigrationProvider();
-
-    const plan = await provider.plan(
-      contextFor(fixture, {
-        verifyPluginApps: true,
-      }),
-    );
+    const plan = await planMigration(fixture, { verifyPluginApps: true });
 
     expectRecordFields(findItemByReason(plan.items, "app_inventory_unavailable"), {
-      reason: "app_inventory_unavailable",
       status: "skipped",
     });
     expect(plan.items.some((item) => item.id === "plugin:readwise")).toBe(false);
@@ -1014,11 +942,7 @@ describe("buildCodexMigrationProvider", () => {
     const reportDir = path.join(fixture.root, "report");
     const provider = buildCodexMigrationProvider();
 
-    const result = await provider.apply(
-      contextFor(fixture, {
-        reportDir,
-      }),
-    );
+    const result = await provider.apply(contextFor(fixture, { reportDir }));
 
     await fs.access(path.join(fixture.workspaceDir, "skills", "tweet-helper", "SKILL.md"));
     await fs.access(path.join(fixture.workspaceDir, "skills", "personal-style", "SKILL.md"));
@@ -1132,11 +1056,7 @@ describe("buildCodexMigrationProvider", () => {
         enabled: true,
         allow_destructive_actions: true,
         plugins: {
-          "google-calendar": {
-            enabled: true,
-            marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
-            pluginName: "google-calendar",
-          },
+          "google-calendar": curatedPlugin("google-calendar", { enabled: true }),
         },
       });
       expect(configState.plugins?.entries?.codex?.config?.codexPlugins).not.toHaveProperty("*");
@@ -1183,9 +1103,7 @@ describe("buildCodexMigrationProvider", () => {
           throw new Error(`unexpected request ${method}`);
         },
       );
-      const result = await buildCodexMigrationProvider({
-        runtime: createConfigRuntime(configState),
-      }).apply(contextFor(fixture, { config: configState }));
+      const result = await applyWithConfig(fixture, configState);
       expect(appServerRequest.mock.calls.some(([arg]) => arg.method === "plugin/install")).toBe(
         false,
       );
@@ -1212,11 +1130,7 @@ describe("buildCodexMigrationProvider", () => {
         enabled: true,
         allow_destructive_actions: false,
         plugins: {
-          "google-calendar": {
-            enabled: true,
-            marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
-            pluginName: "google-calendar",
-          },
+          "google-calendar": curatedPlugin("google-calendar", { enabled: true }),
         },
       },
     });
@@ -1232,13 +1146,7 @@ describe("buildCodexMigrationProvider", () => {
       }
       throw new Error(`unexpected request ${method}`);
     });
-    const provider = buildCodexMigrationProvider();
-
-    const result = await provider.plan(
-      contextFor(fixture, {
-        config: configState,
-      }),
-    );
+    const result = await planMigration(fixture, { config: configState });
 
     expectRecordFields(findItem(result.items, "plugin:google-calendar"), {
       status: "conflict",
@@ -1288,11 +1196,7 @@ describe("buildCodexMigrationProvider", () => {
           enabled: true,
           allow_destructive_actions: true,
           plugins: {
-            "google-calendar": {
-              enabled: true,
-              marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
-              pluginName: "google-calendar",
-            },
+            "google-calendar": curatedPlugin("google-calendar", { enabled: true }),
           },
         },
       },
@@ -1313,24 +1217,14 @@ describe("buildCodexMigrationProvider", () => {
         allow_destructive_actions: true,
         plugins: {
           slack: {
-            enabled: true,
-            marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
-            pluginName: "slack",
+            ...curatedPlugin("slack", { enabled: true }),
             allow_destructive_actions: "on-request",
           },
         },
       },
     });
     appServerRequest.mockImplementation(createCalendarPluginMigrationRequest());
-    const provider = buildCodexMigrationProvider({
-      runtime: createConfigRuntime(configState),
-    });
-
-    const result = await provider.apply(
-      contextFor(fixture, {
-        config: configState,
-      }),
-    );
+    const result = await applyWithConfig(fixture, configState);
 
     expectRecordFields(findItem(result.items, "config:codex-plugins"), { status: "migrated" });
     const sourceCacheRead = defaultCodexAppInventoryCache.read({
@@ -1344,95 +1238,49 @@ describe("buildCodexMigrationProvider", () => {
     expect(configState.plugins?.entries?.codex?.config?.codexPlugins).toEqual({
       allow_destructive_actions: true,
       plugins: {
-        "google-calendar": {
-          enabled: true,
-          marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
-          pluginName: "google-calendar",
-        },
-        slack: {
-          enabled: true,
-          marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
-          pluginName: "slack",
-          allow_destructive_actions: "auto",
-        },
+        "google-calendar": curatedPlugin("google-calendar", { enabled: true }),
+        slack: curatedPlugin("slack", { enabled: true, allow_destructive_actions: "auto" }),
       },
       enabled: true,
     });
   });
 
-  it("repairs old approval-routed destructive plugin policy during migration", async () => {
-    const fixture = await createCodexFixture();
-    const configState = configWithCodex(fixture, {
-      codexPlugins: {
-        enabled: true,
-        allow_destructive_actions: "on-request",
-        plugins: {
-          "google-calendar": {
-            enabled: true,
-            marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
-            pluginName: "google-calendar",
-            allow_destructive_actions: "on-request",
-          },
+  it.each([
+    {
+      name: "repairs old approval-routed destructive plugin policy",
+      policy: "on-request",
+      plugins: {
+        "google-calendar": {
+          ...curatedPlugin("google-calendar", { enabled: true }),
+          allow_destructive_actions: "on-request",
         },
       },
+      expectedPolicy: "auto",
+      expectedPlugin: curatedPlugin("google-calendar", {
+        enabled: true,
+        allow_destructive_actions: "auto",
+      }),
+    },
+    {
+      name: "preserves global ask destructive plugin policy",
+      policy: "ask",
+      plugins: {},
+      expectedPolicy: "ask",
+      expectedPlugin: curatedPlugin("google-calendar", { enabled: true }),
+    },
+  ])("$name during migration", async ({ policy, plugins, expectedPolicy, expectedPlugin }) => {
+    const fixture = await createCodexFixture();
+    const configState = configWithCodex(fixture, {
+      codexPlugins: { enabled: true, allow_destructive_actions: policy, plugins },
     });
     appServerRequest.mockImplementation(createCalendarPluginMigrationRequest());
-    const provider = buildCodexMigrationProvider({
-      runtime: createConfigRuntime(configState),
-    });
-
-    const result = await provider.apply(
-      contextFor(fixture, {
-        config: configState,
-      }),
-    );
+    const result = await applyWithConfig(fixture, configState);
 
     expectRecordFields(findItem(result.items, "config:codex-plugins"), { status: "migrated" });
     expect(configState.plugins?.entries?.codex?.config?.codexPlugins).toEqual({
       enabled: true,
-      allow_destructive_actions: "auto",
-      plugins: {
-        "google-calendar": {
-          enabled: true,
-          marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
-          pluginName: "google-calendar",
-          allow_destructive_actions: "auto",
-        },
-      },
-    });
-  });
-
-  it("preserves global ask destructive plugin policy during migration", async () => {
-    const fixture = await createCodexFixture();
-    const configState = configWithCodex(fixture, {
-      codexPlugins: {
-        enabled: true,
-        allow_destructive_actions: "ask",
-        plugins: {},
-      },
-    });
-    appServerRequest.mockImplementation(createCalendarPluginMigrationRequest());
-    const provider = buildCodexMigrationProvider({
-      runtime: createConfigRuntime(configState),
-    });
-
-    const result = await provider.apply(
-      contextFor(fixture, {
-        config: configState,
-      }),
-    );
-
-    expectRecordFields(findItem(result.items, "config:codex-plugins"), { status: "migrated" });
-    expect(configState.plugins?.entries?.codex?.config?.codexPlugins).toEqual({
-      enabled: true,
-      allow_destructive_actions: "ask",
-      plugins: {
-        "google-calendar": {
-          enabled: true,
-          marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
-          pluginName: "google-calendar",
-        },
-      },
+      allow_destructive_actions: expectedPolicy,
+      plugins: { "google-calendar": expectedPlugin },
     });
   });
 
@@ -1441,43 +1289,21 @@ describe("buildCodexMigrationProvider", () => {
     const configState: MigrationProviderContext["config"] = {
       agents: { defaults: { workspace: fixture.workspaceDir } },
     } as MigrationProviderContext["config"];
-    appServerRequest.mockImplementation(async ({ method }: { method: string }) => {
-      if (method === "plugin/installed" || method === "plugin/list") {
-        return pluginMetadata(method, [
-          pluginSummary("google-calendar", { installed: true, enabled: true }),
-        ]);
-      }
-      if (method === "plugin/read") {
-        return pluginRead("google-calendar");
-      }
-      if (method === "plugin/install") {
-        return {
-          authPolicy: "ON_USE",
-          appsNeedingAuth: [
-            {
-              id: "google-calendar",
-              name: "Google Calendar",
-              description: "Calendar",
-              installUrl: "https://example.invalid/auth",
-              category: "productivity",
-            },
-          ],
-        } satisfies v2.PluginInstallResponse;
-      }
-      if (method === "app/installed" || method === "app/read") {
-        return codexAppInventoryResponse(method, []);
-      }
-      throw new Error(`unexpected request ${method}`);
-    });
-    const provider = buildCodexMigrationProvider({
-      runtime: createConfigRuntime(configState),
-    });
-
-    const result = await provider.apply(
-      contextFor(fixture, {
-        config: configState,
+    appServerRequest.mockImplementation(
+      createCalendarPluginMigrationRequest({
+        authPolicy: "ON_USE",
+        appsNeedingAuth: [
+          {
+            id: "google-calendar",
+            name: "Google Calendar",
+            description: "Calendar",
+            installUrl: "https://example.invalid/auth",
+            category: "productivity",
+          },
+        ],
       }),
     );
+    const result = await applyWithConfig(fixture, configState);
 
     const pluginItem = findItem(result.items, "plugin:google-calendar");
     expectRecordFields(pluginItem, {
@@ -1498,11 +1324,7 @@ describe("buildCodexMigrationProvider", () => {
       enabled: true,
       allow_destructive_actions: true,
       plugins: {
-        "google-calendar": {
-          enabled: false,
-          marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
-          pluginName: "google-calendar",
-        },
+        "google-calendar": curatedPlugin("google-calendar", { enabled: false }),
       },
     });
   });
@@ -1512,29 +1334,10 @@ describe("buildCodexMigrationProvider", () => {
     const configState: MigrationProviderContext["config"] = {
       agents: { defaults: { workspace: fixture.workspaceDir } },
     } as MigrationProviderContext["config"];
-    appServerRequest.mockImplementation(async ({ method }: { method: string }) => {
-      if (method === "plugin/installed" || method === "plugin/list") {
-        return pluginMetadata(method, [
-          pluginSummary("google-calendar", { installed: true, enabled: true }),
-        ]);
-      }
-      if (method === "plugin/read") {
-        return pluginRead("google-calendar");
-      }
-      if (method === "plugin/install") {
-        throw new Error("install failed");
-      }
-      throw new Error(`unexpected request ${method}`);
-    });
-    const provider = buildCodexMigrationProvider({
-      runtime: createConfigRuntime(configState),
-    });
-
-    const result = await provider.apply(
-      contextFor(fixture, {
-        config: configState,
-      }),
+    appServerRequest.mockImplementation(
+      createCalendarPluginMigrationRequest(new Error("install failed")),
     );
+    const result = await applyWithConfig(fixture, configState);
 
     expectRecordFields(findItem(result.items, "plugin:google-calendar"), {
       status: "error",
@@ -1553,11 +1356,7 @@ describe("buildCodexMigrationProvider", () => {
     const provider = buildCodexMigrationProvider();
 
     const plan = await provider.plan(contextFor(fixture));
-    const overwritePlan = await provider.plan(
-      contextFor(fixture, {
-        overwrite: true,
-      }),
-    );
+    const overwritePlan = await provider.plan(contextFor(fixture, { overwrite: true }));
 
     expectRecordFields(findItem(plan.items, "skill:tweet-helper"), { status: "conflict" });
     expectRecordFields(findItem(overwritePlan.items, "skill:tweet-helper"), {
@@ -1601,7 +1400,9 @@ function sourceAppCacheKey(fixture: { codexHome: string }): string {
   });
 }
 
-function createCalendarPluginMigrationRequest() {
+function createCalendarPluginMigrationRequest(
+  installResponse: v2.PluginInstallResponse | Error = { authPolicy: "ON_USE", appsNeedingAuth: [] },
+) {
   return async ({ method }: { method: string }) => {
     if (method === "plugin/installed" || method === "plugin/list") {
       return pluginMetadata(method, [
@@ -1612,9 +1413,15 @@ function createCalendarPluginMigrationRequest() {
       return pluginRead("google-calendar");
     }
     if (method === "plugin/install") {
-      return { authPolicy: "ON_USE", appsNeedingAuth: [] } satisfies v2.PluginInstallResponse;
+      if (installResponse instanceof Error) {
+        throw installResponse;
+      }
+      return installResponse;
     }
-    if (method === "app/installed" || method === "app/read") {
+    if (
+      !(installResponse instanceof Error) &&
+      (method === "app/installed" || method === "app/read")
+    ) {
       return codexAppInventoryResponse(method, []);
     }
     throw new Error(`unexpected request ${method}`);
@@ -1653,5 +1460,3 @@ function chatGptAccount(): CodexGetAccountResponse {
     requiresOpenaiAuth: false,
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

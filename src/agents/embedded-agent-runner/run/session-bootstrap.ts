@@ -1,11 +1,12 @@
 import path from "node:path";
+import {
+  claimConversationProviderState,
+  type ProviderStateScope,
+} from "@openclaw/ai/internal/runtime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import { assertRequiredWorkerSelection } from "../../../config/required-worker-profile.js";
-import {
-  resolveSessionStorePathCore,
-  SESSION_TOTAL_TOKENS_VERSION,
-} from "../../../config/sessions.js";
+import { resolveSessionStorePathCore } from "../../../config/sessions.js";
 import { parseSqliteSessionFileMarker } from "../../../config/sessions/legacy-sqlite-marker.js";
 import {
   resolveSessionTranscriptRuntimeTarget,
@@ -21,7 +22,6 @@ import {
   readSessionEntrySummariesInWorker,
 } from "../../../config/sessions/session-entry-read-runtime.js";
 import {
-  runWithSessionSourceScope,
   sessionEntryCommitGuardOptions,
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
@@ -33,6 +33,7 @@ import {
 } from "../../../config/sessions/transcript-write-context.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { ContextEngineSessionTarget } from "../../../context-engine/types.js";
+import { readSessionDelegatedParticipation } from "../../../gateway/session-principal-run-authority.js";
 import {
   emitAgentEventIfCurrent,
   getAgentEventLifecycleGeneration,
@@ -43,16 +44,20 @@ import { parseAgentSessionKey } from "../../../routing/session-key.js";
 import { isCurrentSessionControllerOperation } from "../../../sessions/session-controller.identity.js";
 import { beginSessionEffect } from "../../../sessions/session-controller.lifecycle.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
-import { lifecycleAdmissionByOperation } from "../../../sessions/session-controller.state.js";
 import { supersedeReplyRunByRunId } from "../../../sessions/session-controller.stop-runtime.js";
 import { resolvePreferredSessionKeyForSessionIdMatches } from "../../../sessions/session-id-resolution.js";
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
-import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
+import {
+  resolveAdmittedRunActiveAssertion,
+  readAdmittedRunOperatorAuthority,
+  readPreparedRunOperatorAuthority,
+} from "../../admitted-run-context.js";
 import { resolveSessionAgentId } from "../../agent-scope.js";
 import {
   resolveSessionKeyForRequestCore,
   resolveStoredSessionKeyForSessionId,
 } from "../../command/session.js";
+import { intersectParticipationCeilings } from "../../participation-ceiling.js";
 import {
   applyAgentRunSessionTargetIdentity,
   resolveAgentRunSessionTarget,
@@ -71,8 +76,6 @@ import type {
 import type { RunEmbeddedAgentParams } from "./params.js";
 import { revokeAgentSessionWriterClaim } from "./session-writer-revocation.js";
 import { resolveAgentHarnessRunAdmissionError } from "./setup.js";
-
-const NO_REAL_CONVERSATION_MESSAGES_REASON = "no real conversation messages";
 
 function resolveSessionTargetAgentId(
   params: Pick<RunEmbeddedAgentParams, "agentId" | "config" | "sessionTarget">,
@@ -127,6 +130,11 @@ export async function buildContextEngineCompactionSessionTarget(params: {
     ? await readSessionEntrySummariesInWorker({
         agentId: marker.agentId,
         storePath: marker.storePath,
+        sessionId: marker.sessionId,
+        sessionKeys: candidateSessionKey
+          ? [resolveSqliteSessionKey(candidateSessionKey, marker.agentId)]
+          : [],
+        fields: [],
       })
     : [];
   const suppliedEntry = markerEntries.find(
@@ -181,62 +189,6 @@ export async function buildContextEngineCompactionSessionTarget(params: {
   };
 }
 
-export function isNoRealConversationCompactionNoop(params: {
-  ok?: boolean;
-  compacted?: boolean;
-  reason?: string;
-}): boolean {
-  return (
-    params.ok === true &&
-    params.compacted === false &&
-    params.reason === NO_REAL_CONVERSATION_MESSAGES_REASON
-  );
-}
-
-export async function resetNoRealConversationTokenSnapshot(params: {
-  sessionTarget: SessionTranscriptRuntimeTarget | undefined;
-  sessionPersistence?: RunEmbeddedAgentParams["sessionPersistence"];
-  assertActive: SessionSourceAssertion;
-}): Promise<void> {
-  if (!params.sessionTarget || params.sessionPersistence === "detached") {
-    return;
-  }
-  params.assertActive();
-  try {
-    await applySessionEntryOperation(
-      params.sessionTarget,
-      {
-        kind: "fields",
-        patch: {
-          totalTokens: 0,
-          totalTokensFresh: true,
-          totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
-          inputTokens: undefined,
-          outputTokens: undefined,
-          cacheRead: undefined,
-          cacheWrite: undefined,
-          contextBudgetStatus: undefined,
-          updatedAt: Date.now(),
-        },
-      },
-      {
-        result: "none",
-        skipMaintenance: true,
-        takeCacheOwnership: true,
-        ...sessionEntryCommitGuardOptions(params.assertActive),
-      },
-    );
-    params.assertActive();
-  } catch (err) {
-    params.assertActive();
-    log.warn(
-      `[context-overflow-precheck] failed to reset stale context snapshot for ` +
-        `${params.sessionTarget.sessionKey}: ${String(err)}`,
-    );
-  }
-}
-
-/** Best-effort identity lookup retains the agent that owns an unqualified stored key. */
 async function backfillSessionIdentity(
   params: Pick<
     RunEmbeddedAgentParams,
@@ -273,14 +225,12 @@ async function backfillSessionIdentity(
   }
 }
 
-/** Prepare canonical session identity without acquiring execution or placement ownership. */
 export async function prepareEmbeddedRunSession(paramsInput: RunEmbeddedAgentInternalParams) {
   const contextEngineAgentId =
     normalizeOptionalString(paramsInput.sessionTarget?.agentId) ??
     normalizeOptionalString(paramsInput.agentId);
   const queuedLifecycleGeneration = getAgentEventLifecycleGeneration();
   const supplied = applyAgentRunSessionTargetIdentity(paramsInput);
-  // Carry the lookup's owner into every admission; a bare stored key cannot encode it.
   const paramsBase = {
     ...supplied,
     ...(await backfillSessionIdentity(supplied)),
@@ -338,7 +288,6 @@ export async function prepareEmbeddedRunSession(paramsInput: RunEmbeddedAgentInt
   };
 }
 
-/** Reserves only a missing row's first writer; no row or claim exists until lazy persistence. */
 export async function prepareInitialSessionWriter(params: {
   runParams: RunEmbeddedAgentParams;
   target: ContextEngineSessionTarget | undefined;
@@ -393,10 +342,9 @@ export async function prepareInitialSessionWriter(params: {
       throw new SessionTranscriptWriterClaimReboundError();
     }
   };
-  // Existing-row callers can be inside their creation lifecycle; reject before
-  // attempting to acquire an admission that their enclosing mutation excludes.
   await assertAbsent();
   const admission = await beginSessionEffect({
+    producer: "embedded-session-bootstrap",
     agentId: ownerTarget.agentId,
     scope: presence.storePath,
     identities: [ownerTarget.sessionKey, presence.sessionKey, ownerTarget.sessionId],
@@ -482,7 +430,7 @@ export async function assertAgentHarnessRunAdmission(
     resolveSessionStorePathCore(params.config?.session?.store, { agentId: admissionAgentId });
   const assertActive = params.admittedRunContext
     ? resolveAdmittedRunActiveAssertion(params.admittedRunContext, params.abortSignal)
-    : undefined;
+    : params.preparedRunAdmission?.assertSourceCurrent;
   assertActive?.();
   const scope = {
     agentId: admissionAgentId,
@@ -499,6 +447,17 @@ export async function assertAgentHarnessRunAdmission(
     runtimeTarget?: SessionTranscriptRuntimeTarget,
   ) => {
     assertCurrent();
+    const childCeiling = readSessionDelegatedParticipation(entry);
+    if (childCeiling) {
+      const authority =
+        readAdmittedRunOperatorAuthority(params.admittedRunContext) ??
+        readPreparedRunOperatorAuthority(params.preparedRunAdmission);
+      if (!authority?.participationCeiling?.source) {
+        throw new Error("Participant child requires current original-source admission.");
+      }
+      authority.signal?.throwIfAborted();
+      intersectParticipationCeilings(childCeiling, authority.participationCeiling);
+    }
     const admissionError = resolveAgentHarnessRunAdmissionError({
       agentHarnessId: params.agentHarnessId,
       entry,
@@ -564,46 +523,39 @@ async function claimPersistedAgentSessionWriter(
   }
 
   const previousWriterRunId = normalizeOptionalString(snapshot.entry.activeWriterRunId);
-  const adoptInput = operation && lifecycleAdmissionByOperation.get(operation)?.adoptInput;
-  let claimed: InternalSessionEntry | null;
-  if (adoptInput) {
-    claimed = await runWithSessionSourceScope(
-      snapshot.assertActive,
-      () => adoptInput({ runId: params.runId, assertCurrent: snapshot.assertActive }),
-      { checkAfter: false },
-    );
-  } else {
-    claimed = await applySessionEntryOperation(
-      {
-        ...(snapshot.agentId ? { agentId: snapshot.agentId } : {}),
-        sessionKey: snapshot.sessionKey,
-        storePath: snapshot.storePath,
-      },
-      {
-        kind: "fields",
-        expected: { sessionId: expectedSessionId, lifecycleRevision: expectedLifecycleRevision },
-        patch: { activeWriterRunId: params.runId },
-      },
-      {
-        skipMaintenance: true,
-        preserveActivity: true,
-        ...sessionEntryCommitGuardOptions(snapshot.assertActive),
-      },
-    );
-    if (
-      claimed &&
-      (claimed.sessionId !== expectedSessionId ||
-        claimed.lifecycleRevision !== expectedLifecycleRevision)
-    ) {
-      throw new Error(`Session changed before writer claim commit: ${snapshot.sessionKey}`);
-    }
-    if (!claimed || claimed.activeWriterRunId !== params.runId) {
-      throw new Error(`Session writer claim was not persisted: ${snapshot.sessionKey}`);
-    }
+  const authoring = params.skillLibraryAuthoring;
+  const claimed = await applySessionEntryOperation(
+    {
+      ...(snapshot.agentId ? { agentId: snapshot.agentId } : {}),
+      sessionKey: snapshot.sessionKey,
+      storePath: snapshot.storePath,
+    },
+    {
+      kind: "writer-claim",
+      expected: { sessionId: expectedSessionId, lifecycleRevision: expectedLifecycleRevision },
+      runId: params.runId,
+      presentation:
+        authoring && !authoring.expired
+          ? { defaultTarget: authoring.defaultTarget, multipleProfiles: authoring.multipleProfiles }
+          : undefined,
+    },
+    {
+      skipMaintenance: true,
+      preserveActivity: true,
+      ...sessionEntryCommitGuardOptions(snapshot.assertActive),
+    },
+  );
+  if (
+    claimed &&
+    (claimed.sessionId !== expectedSessionId ||
+      claimed.lifecycleRevision !== expectedLifecycleRevision)
+  ) {
+    throw new Error(`Session changed before writer claim commit: ${snapshot.sessionKey}`);
+  }
+  if (!claimed || claimed.activeWriterRunId !== params.runId) {
+    throw new Error(`Session writer claim was not persisted: ${snapshot.sessionKey}`);
   }
   if (previousWriterRunId && previousWriterRunId !== params.runId) {
-    // The replacement must own the durable row before the incumbent is made
-    // terminal. A failed claim leaves the still-authoritative run untouched.
     const superseded = supersedeReplyRunByRunId(previousWriterRunId, () => {
       const previousLifecycleGeneration =
         getAgentRunContext(previousWriterRunId)?.lifecycleGeneration;
@@ -661,4 +613,12 @@ export async function claimAgentSessionWriter(
 ): Promise<AgentSessionWriterFence | undefined> {
   const snapshot = await assertAgentHarnessRunAdmission(params);
   return snapshot ? claimPersistedAgentSessionWriter(params, snapshot) : undefined;
+}
+
+export function claimRunProviderState(
+  params: Pick<RunEmbeddedAgentParams, "sessionId" | "sessionPersistence">,
+): ProviderStateScope | undefined {
+  return params.sessionPersistence === "detached"
+    ? undefined
+    : claimConversationProviderState(params.sessionId);
 }

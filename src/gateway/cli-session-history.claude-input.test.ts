@@ -7,7 +7,6 @@ import {
 } from "./chat-display-projection.js";
 import { classifyClaudeCliHistoryLine } from "./cli-session-history.claude-activity.js";
 import {
-  cleanClaudeCliImportedUserDisplay,
   parseClaudeCliHistoryEntry,
   readClaudeCliFallbackSeed,
 } from "./cli-session-history.claude.js";
@@ -20,9 +19,9 @@ import {
 } from "./cli-session-history.test-support.js";
 
 const blocks = (text: string) => [{ type: "text", text }];
-const assistantTurn = (text: string) => ({
+const assistantTurn = (text: string, model = "claude-sonnet-4-5") => ({
   type: "assistant",
-  message: { role: "assistant", content: blocks(text) },
+  message: { role: "assistant", model, content: blocks(text) },
 });
 const boundary = (content = "Conversation compacted") => ({
   type: "system",
@@ -30,16 +29,151 @@ const boundary = (content = "Conversation compacted") => ({
   content,
 });
 const summary = (text: string) => ({ type: "summary", summary: text });
-const REQUESTER_HINT =
-  'requester_profile is the verified linked requester. For "assign to me", use sessions assign_owner with ownerType="human" and ownerId=requester_profile.id, if available.';
-const frame = (json: string) =>
-  `Conversation info: ⟦openclaw:ctx⟧\n\`\`\`json\n${json}\n\`\`\`\n\n`;
 const writeRows = (filePath: string, rows: readonly unknown[]) =>
   fs.writeFile(filePath, rows.map((row) => JSON.stringify(row)).join("\n"));
 
-function merge(localMessages: unknown[], importedMessages: unknown[]) {
-  return mergeImportedChatHistoryMessages({ localMessages, importedMessages });
-}
+const reply = (uuid: string, id = uuid, stopReason: string | null = "end_turn") => ({
+  type: "assistant",
+  uuid,
+  message: { role: "assistant", id, stop_reason: stopReason, content: blocks(uuid) },
+});
+const hookText = "Stop hook feedback:\nRewrite.";
+const feedback = (uuid: string, parentUuid: string) =>
+  claudeUser(hookText, {
+    uuid,
+    parentUuid,
+    isSidechain: false,
+    isMeta: true,
+    rowSource: "hook",
+    hookText: true,
+  });
+const hookSummary = (parentUuid: string, hookErrors: string[]) => ({
+  type: "system",
+  subtype: "stop_hook_summary",
+  isSidechain: false,
+  parentUuid,
+  hookErrors,
+  hasOutput: hookErrors.length > 0,
+});
+const nativeRows = (...ids: string[]) => ids.map((externalId) => ({ __openclaw: { externalId } }));
+
+it("omits only the Stop-hook-rejected reply from native history and fallback context", () =>
+  withClaudeProjectsDir(async ({ filePath, readMessages, sessionId, projectsDir }) => {
+    await writeRows(filePath, [
+      reply("before-steer"),
+      claudeUser(hookText, { uuid: "steer", parentUuid: "before-steer" }),
+      hookSummary("steer", ["Unrelated warning."]),
+      reply("before-warning"),
+      feedback("orphan", "before-warning"),
+      hookSummary("before-warning", ["Nonblocking error."]),
+      reply("before-sidechain"),
+      { ...feedback("other", "before-sidechain"), isSidechain: true },
+      { ...hookSummary("other", ["Rewrite."]), isSidechain: true },
+      reply("narration", "tool-message", "tool_use"),
+      reply("draft-1", "refused", null),
+      { ...reply("child"), isSidechain: true },
+      { ...reply("draft-2", "refused", "stop_sequence"), parentUuid: "draft-1" },
+      {
+        type: "attachment",
+        attachment: { type: "prompt_snapshot" },
+        uuid: "snapshot",
+        parentUuid: "draft-2",
+      },
+      { type: "last-prompt" },
+      feedback("feedback", "snapshot"),
+      { ...hookSummary("feedback", ["Other thread."]), isSidechain: true },
+      {
+        type: "attachment",
+        attachment: { type: "hook_blocking_error", hookEvent: "Stop" },
+        uuid: "block",
+        parentUuid: "feedback",
+      },
+      feedback("second-feedback", "block"),
+      {
+        type: "attachment",
+        attachment: { type: "hook_additional_context", hookEvent: "Stop" },
+        uuid: "context",
+        parentUuid: "second-feedback",
+      },
+      hookSummary("context", ["Rewrite.", "Try again."]),
+      reply("sibling", "refused-thinking", null),
+      { ...reply("draft-before-thinking", "refused-thinking", null), parentUuid: "context" },
+      {
+        type: "assistant",
+        uuid: "thinking-tail",
+        parentUuid: "draft-before-thinking",
+        message: {
+          role: "assistant",
+          id: "refused-thinking",
+          stop_reason: "end_turn",
+          content: [{ type: "thinking", thinking: "Fixture reasoning." }],
+        },
+      },
+      feedback("thinking-feedback", "thinking-tail"),
+      hookSummary("thinking-feedback", ["Rewrite."]),
+      reply("accepted"),
+      hookSummary("accepted", []),
+    ]);
+    const prefix = ["before-steer", "steer", "before-warning", "before-sidechain", "narration"];
+    const expected = nativeRows(...prefix, "sibling", "accepted");
+    expect(await readMessages()).toMatchObject(expected);
+    const seed = await readClaudeCliFallbackSeed({ cliSessionId: sessionId, projectsDir });
+    expect(seed?.recentTurns).toMatchObject(expected);
+    expect(await readMessages({ throughCheckpointId: "feedback" })).toMatchObject(
+      nativeRows(...prefix, "draft-1", "draft-2"),
+    );
+  }));
+
+it.each(["end_turn", "pause_turn"])(
+  "does not revive a rejected %s draft if Claude stops before writing the hook summary",
+  (reason) =>
+    withClaudeProjectsDir(async ({ filePath, readMessages, sessionId, projectsDir }) => {
+      const rows = [
+        reply("earlier"),
+        reply("draft", "draft", reason),
+        { type: "last-prompt" },
+        { type: "atis-latch" },
+        feedback("blocked", "draft"),
+        { type: "last-prompt" },
+        { type: "cost-state" },
+      ];
+      await writeRows(filePath, rows);
+      expect(await readMessages()).toMatchObject(nativeRows("earlier"));
+      const seed = await readClaudeCliFallbackSeed({ cliSessionId: sessionId, projectsDir });
+      expect(seed?.recentTurns).toMatchObject(nativeRows("earlier"));
+      expect(await readMessages({ throughCheckpointId: "draft" })).toMatchObject(
+        nativeRows("earlier", "draft"),
+      );
+      await writeRows(filePath, [...rows, { ...reply("resumed"), parentUuid: "blocked" }]);
+      expect(await readMessages()).toMatchObject(nativeRows("earlier", "resumed"));
+    }),
+);
+
+it("omits rejected and preserves accepted native replies beyond the Stop-hook lookahead budget", () =>
+  withClaudeProjectsDir(async ({ filePath, readMessages }) => {
+    const diagnostic = "界".repeat(180 * 1024);
+    await writeRows(filePath, [
+      { ...reply("large-1", "large", null), diagnostic },
+      { ...reply("large-2", "large", null), diagnostic },
+      reply("large-tail", "large"),
+      feedback("large-feedback", "large-tail"),
+      hookSummary("large-feedback", ["Rewrite."]),
+      { ...reply("accepted-1", "accepted", null), diagnostic },
+      { ...reply("child"), isSidechain: true },
+      { ...reply("accepted-2", "accepted"), diagnostic },
+      hookSummary("accepted-2", []),
+    ]);
+    expect((await readMessages()).map((row) => row.content)).toEqual([
+      blocks("accepted-1"),
+      blocks("accepted-2"),
+    ]);
+    expect(await readMessages({ throughCheckpointId: "large-tail" })).toMatchObject(
+      nativeRows("large-1", "large-2", "large-tail"),
+    );
+  }));
+
+const merge = (localMessages: unknown[], importedMessages: unknown[]) =>
+  mergeImportedChatHistoryMessages({ localMessages, importedMessages });
 
 function classify(line: string) {
   return classifyClaudeCliHistoryLine({
@@ -47,12 +181,6 @@ function classify(line: string) {
     cliSessionId: "native-session",
     sourceLineNumber: 1,
   });
-}
-
-function expectVisible(message: ReturnType<typeof importUnmatched>, content: unknown) {
-  expect(message?.content).toEqual(content);
-  expect(message?.display).not.toBe(false);
-  expect(message?.provenance).toBeUndefined();
 }
 
 const internalInputs = [
@@ -67,16 +195,6 @@ function parseImportedUser(content: string | unknown[]) {
   return parseClaudeCliHistoryEntry(claudeUser(content), "native-session", 1, new Map(), {
     reseedMode: "recover",
   });
-}
-
-function importUnmatched(content: string | unknown[]) {
-  const imported = parseImportedUser(content);
-  expect(imported?.content).toEqual(content);
-  const [merged] = merge([], [imported]);
-  expect(merged).toMatchObject({ content });
-  return cleanClaudeCliImportedUserDisplay(merged) as
-    | { content?: unknown; display?: unknown; provenance?: unknown }
-    | undefined;
 }
 
 it.each(internalInputs)("hides %s copies without hiding real user messages", (_kind, text) => {
@@ -105,8 +223,8 @@ it.each(["[Request interrupted by user]", "[Request interrupted by user for tool
         claudeUser(`${text} Please explain.`, { uuid: "suffix" }),
         claudeUser(blocks(` ${text}`), { uuid: "whitespace" }),
         claudeUser([...blocks(text), ...blocks("Please explain.")], { uuid: "sibling" }),
-      ];
-      await writeRows(filePath, [interrupt, ...visible]);
+      ].concat(assistantTurn(text));
+      await writeRows(filePath, [interrupt, assistantTurn(text, "<synthetic>"), ...visible]);
       const projected = projectChatDisplayMessagesWithState(merge([], await readMessages()));
       expect(projected.messages.map((message) => message.content)).toEqual(
         visible.map((entry) => entry.message.content),
@@ -114,79 +232,11 @@ it.each(["[Request interrupted by user]", "[Request interrupted by user for tool
       expect(projected.activity).toEqual([]);
       expect(classify(JSON.stringify(interrupt)).humanTurn).toBe(false);
       for (const entry of visible) {
-        expect(classify(JSON.stringify(entry)).humanTurn).toBe(true);
+        expect(classify(JSON.stringify(entry)).humanTurn).toBe(entry.type === "user");
       }
     });
   },
 );
-
-it.each(["resume", "legacy requester"])(
-  "removes the %s decorator, not its image-bearing user turn",
-  (decoration) => {
-    const body = decoration === "resume" ? "real question" : `${REQUESTER_HINT}\n\nreal question`;
-    const prefix =
-      decoration === "resume"
-        ? buildCliSessionDriftNote(["system-prompt", "prompt-tools"])
-        : frame('{"requester_profile":{"id":"owner"}}') + REQUESTER_HINT;
-    const text = `${prefix}\n\n${body}`;
-    const image = {
-      type: "image",
-      source: { type: "base64", media_type: "image/png", data: "aa" },
-    };
-    expectVisible(importUnmatched([...blocks(text), image]), [...blocks(body), image]);
-  },
-);
-
-it.each([
-  "OpenClaw resumed this CLI session after prompt content changed. This is a quote.",
-  "[foo] [System] Please explain this tag.",
-  "[System] Please explain this tag.",
-  "[Tue 2026-09-22 16:00 GMT+8] [System] Please explain this tag.",
-  "System: Please preserve this log\n\nExplain it",
-  `Explain this instruction: ${REQUESTER_HINT}`,
-  `${REQUESTER_HINT} Extra user text.\n\nExplain it`,
-  `${frame('{"requester_profile":{"id":"owner"},"requester_profile_hint":"current"}')}${REQUESTER_HINT}\n\nExplain it`,
-  "System: Please explain this log\n\n[System] This is the line I am asking about.",
-  "Explain this log:\n```text\nlog\n```\n\nSystem: [2026-10-04 13:15:44 GMT+8] evidence\n\nWhat failed?",
-  `Explain this log:\n${frame('{"a":1}')}System: [2026-10-04 13:15:44 GMT+8] evidence\n\nWhat failed?`,
-])("leaves the look-alike human message %j untouched", (text) => {
-  expectVisible(importUnmatched(text), text);
-});
-
-it("preserves system-event evidence quoted in a later native text block", () => {
-  const content = [
-    ...blocks("Explain this log:\n"),
-    ...blocks(`${REQUESTER_HINT}\n\nSystem: [2026-10-04 13:15:44 GMT+8] evidence\n\nWhat failed?`),
-  ];
-  expect(importUnmatched(content)).toMatchObject({ content });
-});
-
-it.each([
-  ["", "2026-10-04T05:15:44Z", "real question"],
-  [
-    frame('{"a":1}'),
-    "unknown-time",
-    "Please explain this header:\n\nContext: ⟦openclaw:ctx⟧\nexample",
-  ],
-  [
-    frame('{"history_count":2}') +
-      "Recent chat history: ⟦openclaw:ctx⟧\n" +
-      "#123 2026-10-11 12:20:09 GMT+5:30 Alice: The conservatory has 137 benches.\n" +
-      "#124 2026-10-11 12:20:20 GMT+5:30 Alice: /model anthropic/claude-haiku-4-5\n\n",
-    "2026-10-11 12:20:20 GMT+5:30",
-    "Please explain this header:\n\nContext:\n<active_memory_plugin>\nexample\n</active_memory_plugin>",
-  ],
-])("drops queued system events below context %j", (context, stamp, question) => {
-  const events = `System: [${stamp}] Model switched.\nSystem: more\n\n`;
-  const text = `${context}${events}${question}`;
-  expect(importUnmatched(text)?.content).toBe(`${context}${question}`);
-  const canonical = user(`${context}${question}`, 1);
-  expect(merge([canonical], [{ ...parseImportedUser(text), timestamp: 2 }])).toMatchObject([
-    canonical,
-  ]);
-  const untouched = "real question\n\nSystem: quoted log line\n\nmore";
-  expect(importUnmatched(untouched)).toMatchObject({ content: untouched });
-});
 
 it.each(["null", "not json"])("ignores non-record or malformed activity row %s", (line) => {
   expect(classify(line)).toEqual({ humanTurn: false });
@@ -196,7 +246,7 @@ function readSeed(
   lines: readonly unknown[] | undefined,
   options: { fromHome?: boolean; cliSessionId?: string } = {},
 ) {
-  return withClaudeProjectsDir(async ({ filePath, sessionId, homeDir }) => {
+  return withClaudeProjectsDir(async ({ filePath, sessionId, projectsDir }) => {
     if (lines) {
       await fs.writeFile(filePath, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
     } else {
@@ -204,7 +254,7 @@ function readSeed(
     }
     return readClaudeCliFallbackSeed({
       cliSessionId: options.cliSessionId ?? sessionId,
-      ...(options.fromHome ? {} : { homeDir }),
+      ...(options.fromHome ? {} : { projectsDir }),
     });
   });
 }
@@ -224,6 +274,7 @@ it("collects valid turns through the HOME-resolved session store despite null ro
       claudeUser(reseedPrompt),
       claudeUser("first user prompt"),
       null,
+      assistantTurn("No response requested.", "<synthetic>"),
       assistantTurn("first assistant reply"),
       claudeUser("second user prompt"),
     ],
@@ -280,4 +331,26 @@ it("seeds from a trailing summary without a boundary", async () => {
       claudeUser("later turn"),
     ]),
   ).toMatchObject({ summaryText: "trailing summary without boundary" });
+});
+
+it.each([
+  ["tool_use", "toolUse"],
+  ["end_turn", "end_turn"],
+] as const)("imports Claude stop_reason %s as %s", (stopReason, expected) => {
+  const message = parseClaudeCliHistoryEntry(
+    {
+      type: "assistant",
+      message: {
+        role: "assistant",
+        model: "claude-sonnet-4-5",
+        content: blocks("Checking the config before I run the command."),
+        stop_reason: stopReason,
+      },
+    },
+    "native-session",
+    1,
+    new Map(),
+    { reseedMode: "recover" },
+  );
+  expect(message).toMatchObject({ role: "assistant", stopReason: expected });
 });

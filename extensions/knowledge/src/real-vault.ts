@@ -3,17 +3,17 @@ import path from "node:path";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import { readText } from "./files.js";
+import type { ScanDirectories } from "./scan-primitives.js";
 import { Manifest, checkpointKey } from "./store-manifest.js";
 import { SampleVault, type ScanCache } from "./vault.js";
 
-/** One physical store as resolved through the registry. Paths are registry
- * facts, never authored configuration. */
 export type StoreConfig = {
   root: string;
   statePath: string;
   vaultId: string;
   publicationId: string;
   writesEnabled: boolean;
+  hubPercentile?: number;
 };
 export type IdentityStore = {
   lookup(key: string): Promise<Manifest | undefined>;
@@ -22,10 +22,7 @@ export type IdentityStore = {
 const unavailable = () =>
   new Error("Knowledge store identity or storage is unavailable; recovery review is required.");
 
-/** Manifest/checkpoint equality fences publication, replacement, and rollback. */
 export class RealVault {
-  // One scan cache per scope directory. Entries self-validate against file
-  // stamps, so a replaced vault or scope simply misses and rescans.
   private readonly scans = new Map<string, ScanCache>();
   constructor(
     readonly config: StoreConfig,
@@ -34,8 +31,18 @@ export class RealVault {
       records: import("./model.js").LoadedRecord[],
       access: VaultAccess,
       evidence: import("./evidence-files.js").EvidenceInspector,
+      manifest: Manifest,
+      files: ScanCache["files"],
+      directories: ScanDirectories | undefined,
     ) => void,
   ) {}
+  scanCache(scopedPath: string): ScanCache {
+    let cache = this.scans.get(scopedPath);
+    if (!cache) {
+      this.scans.set(scopedPath, (cache = {}));
+    }
+    return cache;
+  }
   async identity() {
     try {
       const rootPath = await realpath(this.config.root),
@@ -66,8 +73,6 @@ export class RealVault {
       throw unavailable();
     }
   }
-  /** `checked` is for callers that asserted authority in the same synchronous
-   * span; each assertion is a blocking round trip to the main thread. */
   async run<T>(
     access: VaultAccess,
     operation: (vault: SampleVault) => Promise<T>,
@@ -78,15 +83,15 @@ export class RealVault {
     }
     const before = await this.identity(),
       key = checkpointKey(this.config.vaultId);
-    const existing = await this.identities.lookup(key);
-    if (!existing) {
+    let checkpoint = await this.identities.lookup(key);
+    if (!checkpoint) {
       if (before.manifest.generation !== 0) {
         throw unavailable();
       }
       access.assertCurrent();
       await this.identities.registerIfAbsent(key, before.manifest);
+      checkpoint = await this.identities.lookup(key);
     }
-    const checkpoint = await this.identities.lookup(key);
     if (JSON.stringify(checkpoint) !== JSON.stringify(before.manifest)) {
       throw unavailable();
     }
@@ -120,22 +125,19 @@ export class RealVault {
         throw unavailable();
       }
     }
-    let cache = this.scans.get(scopedPath);
-    if (!cache) {
-      this.scans.set(scopedPath, (cache = {}));
-    }
     const result = await operation(
       new SampleVault(
         scopedPath,
         access.scope,
         missing,
         this.observe
-          ? (records, _, evidence) => this.observe!(records, access, evidence)
+          ? (records, _, evidence, files, directories) =>
+              this.observe!(records, access, evidence, before.manifest, files, directories)
           : undefined,
-        cache,
+        this.scanCache(scopedPath),
+        access.assertCurrent,
       ),
     );
-    access.assertCurrent();
     const after = await this.identity();
     if (
       JSON.stringify(after) !== JSON.stringify(before) ||
@@ -144,6 +146,7 @@ export class RealVault {
     ) {
       throw unavailable();
     }
+    access.assertCurrent();
     return result;
   }
 }

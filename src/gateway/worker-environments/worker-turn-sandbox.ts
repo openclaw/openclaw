@@ -4,12 +4,23 @@ import type {
   SessionPlacementSandboxParams,
 } from "../../agents/session-placement-admission.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
+import type { WorkerSessionPlacementRecord } from "./placement-record.js";
 import { assertWorkerSandboxEnvironment } from "./placement-target.js";
 import type { WorkerTurnLauncherOptions } from "./worker-turn-launcher.types.js";
 
 const loadPlacementSandbox = createLazyRuntimeModule(() => import("./placement-sandbox.js"));
 
-/** Keep the prepared placement and remote sandbox under one disposable lifetime. */
+export function isActiveSandboxPlacementForSession(
+  placement: WorkerSessionPlacementRecord | undefined,
+  session: Pick<SessionPlacementSandboxParams, "agentId" | "sessionKey">,
+): placement is Extract<WorkerSessionPlacementRecord, { state: "active" }> {
+  return (
+    placement?.state === "active" &&
+    placement.agentId === session.agentId &&
+    placement.sessionKey === session.sessionKey
+  );
+}
+
 export async function prepareWorkerTurnSandbox(
   options: Pick<WorkerTurnLauncherOptions, "placements" | "environments" | "resolveWorkspace">,
   params: SessionPlacementSandboxParams,
@@ -25,12 +36,7 @@ export async function prepareWorkerTurnSandbox(
     return { sandbox, assertCurrent, [Symbol.dispose]: () => lifetime.dispose() };
   };
   const placement = prepared.placement;
-  if (
-    placement?.state !== "active" ||
-    placement.executionMode !== "remote-exec" ||
-    placement.agentId !== params.agentId ||
-    placement.sessionKey !== params.sessionKey
-  ) {
+  if (!isActiveSandboxPlacementForSession(placement, params)) {
     return retain(null);
   }
   const workspace = await options.resolveWorkspace({
@@ -39,13 +45,15 @@ export async function prepareWorkerTurnSandbox(
     sessionKey: placement.sessionKey,
   });
   prepared.assertCurrent();
-  const { createRemoteExecPlacementSandbox } = await loadPlacementSandbox();
+  const { createPlacementSandbox } = await loadPlacementSandbox();
   prepared.assertCurrent();
-  const sandbox = await createRemoteExecPlacementSandbox({
+  const sandbox = await createPlacementSandbox({
     config: params.config,
     environments: options.environments,
     workspaceDir: workspace.kind === "local" ? workspace.path : placement.remoteWorkspaceDir,
     placement,
+    ...(params.nativeTools ? { nativeTools: true as const } : {}),
+    assertCurrent: prepared.assertCurrent,
   });
   const assertCurrent = () => {
     prepared.assertCurrent();

@@ -1,13 +1,3 @@
-/**
- * Real bounded transcript reload with initial model history kept alive.
- * Seed synthetic state with team-shape-stress.ts and transcript-broadcast-measure.ts
- * --seed-history first; never use operator state. Run timing and allocation separately:
- * node --import ./scripts/tsx.mjs scripts/perf/session-reload-measure.ts \
- *   --state-dir .local/synthetic --iterations 2000 --output .local/reload.json
- * Add --allocations for sampled main-isolate allocation (including collected objects).
- * --source-dir selects only SessionManager core/codec from a prepared revision;
- * workers and all other modules use this checkout. Alternate base/candidate runs.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -19,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
+import { summarizeGcByKind } from "../lib/gc-profile-summary.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -156,17 +147,7 @@ try {
       `Source changed during measurement: ${source.file}`,
     );
   }
-  const byKind = [...new Set(statistics.map((sample) => sample.gcType))].map((kind) => {
-    const samples = statistics
-      .filter((sample) => sample.gcType === kind)
-      .map((sample) => sample.cost / 1000);
-    return {
-      kind,
-      count: samples.length,
-      totalMs: samples.reduce((sum, value) => sum + value, 0),
-      maxMs: Math.max(0, ...samples),
-    };
-  });
+  const byKind = summarizeGcByKind(statistics);
   const threadCpuMs = (threadCpu.user + threadCpu.system) / 1000;
   const processCpuMs = (processCpu.user + processCpu.system) / 1000;
   const result = {

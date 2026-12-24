@@ -1,12 +1,9 @@
-// The direct survivor lane supports generated user units, not arbitrary systemd configuration.
-// Inspection and launch share this parser so reported argv/environment cannot drift from execution.
 import fs from "node:fs";
 import { constants as osConstants } from "node:os";
 import path from "node:path";
 
 const unitName = "openclaw-gateway.service";
 const unitPath = path.join(process.env.HOME, ".config/systemd/user", unitName);
-// Native clients omit fixture-only env; loaded state must follow the inspected unit.
 const loadedPath = `${unitPath}.loaded-unit`;
 const manager = "org.freedesktop.systemd1";
 const root = "/org/freedesktop/systemd1";
@@ -25,7 +22,6 @@ function expandSpecifiers(value) {
   });
 }
 
-// buildSystemdUnit quotes whole words and escapes only quotes/backslashes.
 function words(value) {
   const result = [];
   const pattern = /(?:"(?:[^"\\]|\\["\\])*"|[^\s"\\]+)(?:\s+|$)/gy;
@@ -53,6 +49,37 @@ function assignments(values) {
       return [value.slice(0, separator), value.slice(separator + 1)];
     }),
   );
+}
+
+function readEnvironmentFiles(files) {
+  const environment = {};
+  for (const { filename, optional } of files) {
+    let content;
+    try {
+      content = fs.readFileSync(filename, "utf8");
+    } catch (error) {
+      if (optional && error.code === "ENOENT") {
+        continue;
+      }
+      throw error;
+    }
+    for (const line of content.split(/\r?\n/)) {
+      if (!line.trim() || line.startsWith("#")) {
+        continue;
+      }
+      const separator = line.indexOf("=");
+      if (separator <= 0) {
+        fail();
+      }
+      const raw = line.slice(separator + 1);
+      const value =
+        raw.startsWith('"') && raw.endsWith('"')
+          ? raw.slice(1, -1).replace(/\\(["\\`$])/g, "$1")
+          : raw;
+      Object.assign(environment, assignments([`${line.slice(0, separator)}=${value}`]));
+    }
+  }
+  return environment;
 }
 
 function parseUnit(content) {
@@ -94,7 +121,6 @@ function parseUnit(content) {
   if (expanded && !path.isAbsolute(expanded)) {
     fail();
   }
-  // Remove only the renderer's trailing /. shield; normalizing .. would change symlink traversal.
   const workingDirectory = expanded.endsWith("/.") ? expanded.slice(0, -2) || "/" : expanded;
   const environment = assignments(
     (directives.get("Environment") || []).flatMap((value) => {
@@ -110,8 +136,6 @@ function parseUnit(content) {
     if (!path.isAbsolute(pattern)) {
       fail();
     }
-    // This copied, dependency-free shim accepts only the renderer's literal glob escapes.
-    // Keep the expanded pattern for manager properties; reject unsupported wildcards at load.
     const filename = pattern.replace(
       /\\([?*()[\]\\])|[?*[\]\\]/g,
       (_match, literal) => literal ?? fail(),
@@ -131,13 +155,18 @@ function parseUnit(content) {
     "SuccessExitStatus",
     "OOMPolicy",
     "KillMode",
+    "Delegate",
+    "DelegateSubgroup",
   ]);
   if ([...directives.keys()].some((key) => !supported.has(key))) {
     fail();
   }
-  // Generated units use whole seconds. Missing policy follows systemd's 90s
-  // default; zero/infinity disable the deadline. Reject unsupported spans and
-  // timer overflow instead of silently scheduling Node's 1ms overflow timer.
+  if (
+    !["", "yes"].includes(single("Delegate")) ||
+    !["", "gateway"].includes(single("DelegateSubgroup"))
+  ) {
+    fail();
+  }
   const stopSeconds = single("TimeoutStopSec") || "90";
   const unlimitedStop = stopSeconds === "infinity" || stopSeconds === "0";
   const stopTimeoutMs = unlimitedStop
@@ -177,7 +206,6 @@ function readUnit(reload = false, requireLoaded = false) {
     if (reload) {
       fs.rmSync(loadedPath, { force: true });
     } else if (fs.existsSync(loadedPath)) {
-      // Ordinary status/command inspection cannot unload an admitted definition.
       return { ...parseUnit(fs.readFileSync(loadedPath, "utf8")), reloadPending: true };
     }
     return null;
@@ -186,7 +214,6 @@ function readUnit(reload = false, requireLoaded = false) {
   if (requireLoaded && !fs.existsSync(loadedPath)) {
     fail(`Call failed: Unit ${unitName} not loaded.`);
   }
-  // Keep the manager's loaded command until daemon-reload; file edits alone do not activate it.
   if (reload || !fs.existsSync(loadedPath)) {
     fs.writeFileSync(loadedPath, content);
   }
@@ -251,7 +278,6 @@ function nativeRuntime() {
   const successful = !stopFailed && (!last || last.code === 0);
   return {
     pid,
-    // A manager draining descendants or awaiting restart is not a settled service.
     active: pid ? "active" : unsettled ? "activating" : "inactive",
     sub: pid ? "running" : unsettled ? "auto-restart" : "dead",
     generation: counts?.entered ?? 0,
@@ -301,8 +327,6 @@ function inspectLoadedRuntime(args) {
     writeProperties([["o", [object]]]);
     return true;
   }
-  // GetUnit observes already loaded state; unlike the legacy LoadUnit fixture
-  // path it never creates a loaded definition or activates a process.
   if (!fs.existsSync(loadedPath)) {
     fail("Fixture unit is not already loaded.");
   }
@@ -387,7 +411,6 @@ function inspectLoadedRuntime(args) {
   ];
   const includeControlGroup = matches([...runtimeQuery, "ControlGroup"]);
   if (matches(runtimeQuery) || includeControlGroup) {
-    // systemd's unavailable uint64 sentinel stays unknown to the native reader.
     const unknown = Number(0xffff_ffff_ffff_ffffn);
     writeProperties([
       ["s", runtime.result],
@@ -461,7 +484,6 @@ function recordCaller(file, parentPid, action) {
   let pid = Number(parentPid);
   for (let depth = 0; depth < 64 && Number.isSafeInteger(pid) && pid > 1; depth++) {
     try {
-      // Commander replaces argv[0] with these titles before executing the action.
       const argv = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
       const title = argv[0];
       if (title === "openclaw-doctor" || title === "openclaw-update") {
@@ -480,7 +502,6 @@ function recordCaller(file, parentPid, action) {
             roles.push("update");
           }
         } catch (error) {
-          // An unreadable environment is unknown evidence; keep scanning ancestors.
           if (!["ENOENT", "ESRCH", "EACCES", "EPERM"].includes(error.code)) {
             throw error;
           }
@@ -495,23 +516,57 @@ function recordCaller(file, parentPid, action) {
       break;
     }
   }
-  // Caller evidence contains roles only; never retain process arguments or environment values.
   fs.appendFileSync(file, `${JSON.stringify({ action, roles })}\n`);
 }
 
 function run() {
   const [operation, ...args] = process.argv.slice(2);
+  if (operation === "handoff-launch") {
+    const flags = [
+      "--user",
+      "--pipe",
+      "--wait",
+      "--service-type=exec",
+      "--slice=app-openclaw-update.slice",
+      "--property=KillMode=control-group",
+      "--property=OOMPolicy=stop",
+    ];
+    if (
+      args.length !== 14 ||
+      !flags.every((flag, index) => args[index] === flag) ||
+      args[9] !== "--collect" ||
+      !path.isAbsolute(args[11]) ||
+      fs.realpathSync(args[11]) !== fs.realpathSync(process.execPath)
+    ) {
+      fail();
+    }
+    const params = JSON.parse(fs.readFileSync(args[13], "utf8"));
+    if (
+      !path.isAbsolute(params.cwd) ||
+      args[8] !== `--working-directory=${params.cwd}` ||
+      args[7] !== `--property=EnvironmentFile=${params.environmentPath}` ||
+      args[10] !== `--unit=${params.scopeUnit}` ||
+      params.action !== "update" ||
+      args[13] !== path.join(params.cwd, "handoff.json") ||
+      !params.sensitivePaths.includes(args[12])
+    ) {
+      fail();
+    }
+    const environment = readEnvironmentFiles([
+      { filename: params.environmentPath, optional: false },
+    ]);
+    process.chdir(params.cwd);
+    process.execve(args[11], args.slice(11), { ...process.env, ...environment });
+    return;
+  }
   if (operation === "begin-start" && !args.length) {
     const file = `${runtimePaths().daemonLog}.runtime.json`;
     const claim = `${file}.start`;
     const descriptor = fs.openSync(claim, "wx");
     try {
-      // Serialize the settled check and publication across concurrent start callers.
       if (!nativeRuntime().settled) {
         fail("Previous survivor service generation is not settled.");
       }
-      // Keep launch custody visible before the detached supervisor publishes its child.
-      // A failed launch remains unknown instead of authorizing offline restoration.
       fs.writeFileSync(`${file}.pending`, JSON.stringify({ starting: true }));
       fs.renameSync(`${file}.pending`, file);
     } finally {
@@ -546,6 +601,17 @@ function run() {
     }
     return;
   }
+  if (operation === "handoff-runtime" && !args.length) {
+    const unit = readUnit(false, true);
+    const runtime = nativeRuntime();
+    console.log(
+      `Id=${unitName}\nLoadState=${unit ? "loaded" : "not-found"}\nActiveState=${runtime.active}\nMainPID=${runtime.pid}`,
+    );
+    console.log(
+      `ExecMainStartTimestampMonotonic=${runtime.pid ? runtime.generation : 0}\nInvocationID=${runtime.pid ? runtime.invocationId : ""}\nFragmentPath=${unit ? unitPath : ""}`,
+    );
+    return;
+  }
   if (operation === "record-caller" && args.length === 3) {
     recordCaller(...args);
     return;
@@ -571,8 +637,6 @@ function run() {
     (!args.length ||
       (operation === "stop-policy" && args.length === 1 && args[0] === "--invocation-id"))
   ) {
-    // A running generation keeps its loaded policy even if an on-disk edit is
-    // invalid or removed. Only a successful reload replaces that snapshot.
     const unit = fs.existsSync(loadedPath)
       ? parseUnit(fs.readFileSync(loadedPath, "utf8"))
       : readUnit();
@@ -613,34 +677,7 @@ function run() {
     if (!unit) {
       fail("Cannot launch an absent fixture unit.");
     }
-    const environment = { ...unit.environment };
-    for (const { filename, optional } of unit.environmentFiles) {
-      let content;
-      try {
-        content = fs.readFileSync(filename, "utf8");
-      } catch (error) {
-        if (optional && error.code === "ENOENT") {
-          continue;
-        }
-        throw error;
-      }
-      for (const line of content.split(/\r?\n/)) {
-        if (!line.trim() || line.startsWith("#")) {
-          continue;
-        }
-        const separator = line.indexOf("=");
-        if (separator <= 0) {
-          fail();
-        }
-        const raw = line.slice(separator + 1);
-        // serializeSystemdEnvironmentFile escapes exactly these four characters.
-        const value =
-          raw.startsWith('"') && raw.endsWith('"')
-            ? raw.slice(1, -1).replace(/\\(["\\`$])/g, "$1")
-            : raw;
-        Object.assign(environment, assignments([`${line.slice(0, separator)}=${value}`]));
-      }
-    }
+    const environment = { ...unit.environment, ...readEnvironmentFiles(unit.environmentFiles) };
     const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
     const command = [
       "env",
@@ -648,11 +685,9 @@ function run() {
       ...unit.programArguments,
     ];
     const { controlGroup } = runtimePaths();
-    // Move the ExecStart shell before exec so every Gateway descendant inherits membership.
     const placement = controlGroup
       ? `printf '0\\n' > ${quote(`/sys/fs/cgroup${controlGroup}/cgroup.procs`)} && `
       : "";
-    // Physical traversal matches chdir: shell-logical .. can select a different directory.
     console.log(
       `cd -P ${quote(unit.workingDirectory || process.env.HOME)} && ${placement}exec ${command.map(quote).join(" ")}`,
     );
@@ -725,6 +760,10 @@ function run() {
 try {
   run();
 } catch (error) {
-  console.error(error.message);
+  console.error(
+    process.argv[2] === "handoff-launch"
+      ? "Survivor handoff launch failed; inspect the private fixture inputs."
+      : error.message,
+  );
   process.exitCode = 1;
 }

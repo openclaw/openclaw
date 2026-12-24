@@ -2,7 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
+import * as engine from "../../agents/sandbox/container-engine.js";
+import * as sourceNamespace from "../../agents/sandbox/docker-mount-source.js";
 import { hashTextSha256 } from "../../agents/sandbox/hash.js";
+import { mockStoppedWorkspaceContainer } from "../../agents/sandbox/mount-plan.test-helpers.js";
+import { removeRegistryEntry } from "../../agents/sandbox/registry.js";
 import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../../agents/sandbox/shared.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../../agents/subagents/subagent-attachment-paths.js";
@@ -11,12 +15,16 @@ import { ManagedWorktreeService } from "../../agents/worktrees/service.js";
 import { initializeManagedWorktreeTestRepository } from "../../agents/worktrees/service.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  addSessionMember,
+  removeSessionMember,
+} from "../../config/sessions/session-sharing-store.native.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as checkoutDiff from "../../sessions/session-diff.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
-import { handleGatewayRequest } from "../server-methods.js";
+import { startExactAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { sessionsDiffHandlers } from "./sessions-diff.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
@@ -105,15 +113,12 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         client = owner,
       ) => {
         const method = operation === "diff" ? "sessions.diff" : `sessions.files.${operation}`;
-        const respond = vi.fn();
-        await handleGatewayRequest({
-          req: { type: "req", id: method, method, params: { sessionKey: key, ...params } },
-          client,
-          context,
-          respond,
-          isWebchatConnect: () => false,
-          extraHandlers: { ...sessionsFilesHandlers, ...sessionsDiffHandlers },
-        });
+        const { request: pending, respond } = startExactAuthorizationRequest(
+          method,
+          { sessionKey: key, ...params },
+          { client, context, extraHandlers: { ...sessionsFilesHandlers, ...sessionsDiffHandlers } },
+        );
+        await pending;
         return respond.mock.calls.map(([ok, payload, error]) => ({ ok, payload, error }));
       };
       const ok = async (...args: Parameters<typeof request>) => {
@@ -144,13 +149,16 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             },
             viewer,
           );
-          expect(denied.message).toContain("requires a sandboxed session");
+          expect(denied).toMatchObject({
+            code: "FORBIDDEN",
+            message:
+              "Your operator role requires a sandboxed session. You cannot read this session's host workspace files. Ask the owner to download and share the file, then attach it to your own session.",
+          });
         }
       }
       try {
         const hostFile = path.join(state.workspaceDir, "host-only.txt");
         await fs.writeFile(hostFile, "host private bytes");
-        // No turn has prepared the private directory. This must not expose the host fallback.
         const cold = await ok("list");
         expect(cold.root).toBe(layout.workspaceDir);
         expect(cold.browser).toBeUndefined();
@@ -202,7 +210,98 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         await expect(request("download", { path: "host-hardlink.txt" })).rejects.toThrow(
           "hardlinked path not allowed",
         );
-        await fs.unlink(path.join(layout.workspaceDir, "host-hardlink.txt"));
+        {
+          const sandboxConfig = cfg.agents!.defaults!.sandbox!;
+          sandboxConfig.docker = { workdir: "/task/work" };
+          using commands = vi
+            .spyOn(engine, "execContainer")
+            .mockRejectedValue(new Error("No runtime"));
+          using _ = vi.spyOn(sourceNamespace, "resolveDockerSourceNamespace");
+          const mounts: Array<{ Type: string; Source: string; Destination: string; RW: boolean }> =
+            [];
+          const alias = "/task/work/guest.txt";
+          await error("get", { path: alias });
+          expect(commands).not.toHaveBeenCalled();
+          await mockStoppedWorkspaceContainer(layout.workspaceDir, "/task/work", mounts);
+          const relative = await ok("get", { path: "guest.txt" });
+          expect((await ok("get", { path: alias })).file).toMatchObject({
+            content: "guest work",
+            hash: relative.file.hash,
+            workspacePath: "guest.txt",
+          });
+          await expectContent(path.join(layout.workspaceDir, "guest.txt"), "guest work");
+          const absoluteDownload = await ok("download", { path: alias });
+          const downloaded = await openSessionFileDownload(owner, absoluteDownload.url);
+          expect(downloaded.status).toBe(200);
+          expect(await downloaded.text()).toBe("guest work");
+          const absoluteAssets = await ok("assets", {
+            path: "/task/work/index.html",
+            refs: ["style.css"],
+          });
+          expect(absoluteAssets.assets).toEqual([
+            {
+              ref: "style.css",
+              mimeType: "text/css",
+              content: Buffer.from("body { color: blue; }").toString("base64"),
+            },
+          ]);
+          for (const denied of [
+            "/task/work/../host-only.txt",
+            "/task/work/host-link.txt",
+            "/task/work/host-hardlink.txt",
+            "/foreign/guest.txt",
+          ]) {
+            await error("get", { path: denied });
+          }
+          await fs.unlink(path.join(layout.workspaceDir, "host-hardlink.txt"));
+          mounts.push({ Type: "bind", Source: hostFile, Destination: alias, RW: true });
+          await error("get", { path: alias });
+          await expectContent("guest.txt", "guest work");
+          mounts.length = 0;
+          sandboxConfig.workspaceAccess = "ro";
+          mounts.push({
+            Type: "bind",
+            Source: state.workspaceDir,
+            Destination: "/agent",
+            RW: false,
+          });
+          await expectContent("/agent/host-only.txt", "host private bytes");
+          await error("get", { path: alias });
+          sandboxConfig.workspaceAccess = "none";
+          mounts.length = 0;
+          await expectContent(alias, "guest work", viewer);
+          const inspect = commands.getMockImplementation();
+          if (!inspect) {
+            throw new Error("Expected the container inspection fixture");
+          }
+          const beforeRevocation = commands.mock.calls.length;
+          commands.mockImplementationOnce(async (...args) => {
+            const result = await inspect(...args);
+            await upsertSessionEntryCore(
+              { agentId: "main", sessionKey: key },
+              { visibility: "draft" },
+            );
+            return result;
+          });
+          try {
+            await error("get", { path: alias }, viewer);
+            expect(commands.mock.calls).toHaveLength(beforeRevocation + 1);
+          } finally {
+            await upsertSessionEntryCore(
+              { agentId: "main", sessionKey: key },
+              { visibility: "shared" },
+            );
+          }
+          const renamed = await ok("download", { path: alias });
+          sandboxConfig.docker.workdir = "/other";
+          expect((await openSessionFileDownload(owner, renamed.url)).status).toBe(404);
+          sandboxConfig.docker.workdir = "/task/work";
+          const retired = await ok("download", { path: alias });
+          await removeRegistryEntry("media-fixture");
+          expect((await openSessionFileDownload(owner, retired.url)).status).toBe(404);
+          await expectContent("guest.txt", "guest work");
+          sandboxConfig.docker = undefined;
+        }
         const externalRepo = await initializeManagedWorktreeTestRepository(
           state.path("external-diff-source"),
         );
@@ -221,7 +320,6 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           hostDiff.mockRestore();
           await fs.unlink(gitPointer);
         }
-        // A reconnect retains the session creator's workspace, not the new connection's identity.
         const reconnect = { ...owner, connId: "files-owner-reconnected" };
         await expectContent("guest.txt", "guest work", reconnect);
         const pending = await ok("download", { path: "guest.txt" });
@@ -230,7 +328,6 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         await error("get", { path: "guest.txt" });
         await error("get", { path: "host-only.txt" });
         cfg.agents!.defaults!.sandbox!.workspaceRoot = state.path("sandboxes");
-        // The same namespace owner handles attachment-granted children and private library revisions.
         const attachmentRoot = resolveSubagentSessionAttachmentRootDir({
           agentId: "main",
           childSessionKey: key,
@@ -274,10 +371,8 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             librarySelections: [{ ...librarySelections[0]!, revision: "b".repeat(64) }],
           },
         });
-        // The row identity and sharing remain valid; its namespace selection changed.
         expect((await openSessionFileDownload(owner, libraryDownload.url)).status).toBe(404);
         await error("get", { path: "library.txt" });
-        // Explicit read-only source access remains admitted, including the required-sandbox rw cap.
         for (const workspaceAccess of ["ro", "rw"] as const) {
           cfg.agents!.defaults!.sandbox!.workspaceAccess = workspaceAccess;
           await expectContent("host-only.txt", "host private bytes");
@@ -311,7 +406,6 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           { sessionKey: adminKey, path: "host-only.txt" },
           readOnly,
         );
-        // Use normal provisioning, not an inserted canonical file, for the managed sibling.
         const repo = await initializeManagedWorktreeTestRepository(state.path("managed-source"));
         await write(repo, ".gitignore", ".env.local\n");
         await write(repo, ".worktreeinclude", ".env.local\n");
@@ -336,7 +430,6 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           await expectContent(".env.local", "SYNTHETIC_VALUE=host-only\n", client, managedKey);
         }
         await expectSandboxRequired(managedKey, ".env.local", ["list", "get", "download", "diff"]);
-        // Optional sandbox execution does not turn canonical host files into a private root.
         cfg.agents!.defaults!.sandbox!.mode = "all";
         for (const workspaceAccess of ["none", "ro"] as const) {
           cfg.agents!.defaults!.sandbox!.workspaceAccess = workspaceAccess;
@@ -345,7 +438,6 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         }
         cfg.agents!.defaults!.sandbox!.mode = "off";
         cfg.agents!.defaults!.sandbox!.workspaceAccess = "none";
-        // Normal required-sandbox provisioning leaves host-only inputs out of its own project.
         const guestManaged = await provision("guest-files", false);
         const guestManagedKey = "agent:main:dashboard:managed-guest-files";
         const guestManagedSessionId = "managed-guest-files-session";
@@ -364,6 +456,55 @@ it("keeps real guest file requests in their session's private sandbox", async ()
       } finally {
         connection.abort();
       }
+    },
+  );
+});
+
+it("lets opted-in sandbox-required members read only their invited owner's workspace", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async (state) => {
+      const cfg: OpenClawConfig = {
+        ...rolePolicyConfig(),
+        agents: { entries: { main: { workspace: state.workspaceDir } } },
+      };
+      const role = cfg.gateway!.roles!.definitions.invited!;
+      role.sessions.maxInvitedAccess = "send";
+      role.scopes = ["operator.sessions.read"];
+      role.sandbox = "required";
+      setRuntimeConfigSnapshot(cfg);
+      const client = roleClient("invited", "invited-file-reader");
+      client.connect.scopes = role.scopes;
+      const profileId = client.authenticatedUserProfile!.profileId;
+      const scope = { agentId: "main", sessionKey: "agent:main:invited-host-files" };
+      await upsertSessionEntryCore(scope, {
+        sessionId: "invited-host-files",
+        updatedAt: 1,
+        sessionRoot: state.workspaceDir,
+        createdActor: { type: "human", source: "profile", id: "owner" },
+      });
+      addSessionMember(scope, { identityId: profileId, addedBy: "owner", access: "read" });
+      await fs.writeFile(path.join(state.workspaceDir, "invited.txt"), "invited workspace bytes");
+      const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+      const read = async (file: string) => {
+        const { request, respond } = startExactAuthorizationRequest(
+          "sessions.files.get",
+          { ...scope, path: file },
+          { client, context, extraHandlers: sessionsFilesHandlers },
+          "invited-read",
+        );
+        await request;
+        return respond.mock.calls.map(([ok, payload, error]) => ({ ok, payload, error }));
+      };
+      const result = await read("invited.txt");
+      expect(result[0]?.error).toBeUndefined();
+      expect(expectOkPayload(result).file.content).toBe("invited workspace bytes");
+      expectError(await read("../outside.txt"));
+      delete role.sessions.maxInvitedAccess;
+      expect(expectError(await read("invited.txt"))).toMatchObject({ code: "FORBIDDEN" });
+      role.sessions.maxInvitedAccess = "send";
+      removeSessionMember(scope, profileId);
+      expectError(await read("invited.txt"));
     },
   );
 });

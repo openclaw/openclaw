@@ -1,8 +1,8 @@
-/** Cancellation, yield, and requester-continuation proofs through native owners. */
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
 import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
+import { createSyntheticPluginRuntimeClient } from "../../../gateway/server-plugin-runtime-client.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import {
   mergeAcceptedSessionSpawnsForRun,
@@ -61,6 +61,20 @@ export function registerYieldedRequesterBatchCase(
       const guest = actor === "guest" ? await options.createGuestParent(false) : undefined;
       const bound = guest?.bound ?? (await options.createBoundParent());
       const { context, runtime } = await options.createBoundGateway(bound);
+      const waitCleanup = new AbortController();
+      const waitFacade = await runtime.createAgentTurnFacade({
+        client: createSyntheticPluginRuntimeClient({ operatorRoleActor: { kind: "system" } }),
+      });
+      const waitForRegisteredParent = runtime.lifecycle.waitForAgent.bind(runtime.lifecycle);
+      runtime.lifecycle.waitForAgent = <T>(
+        params: Parameters<typeof runtime.lifecycle.waitForAgent>[0],
+        timeoutMs?: number,
+      ): Promise<T> => {
+        if (params.runId === bound.parentRunId) {
+          return waitForRegisteredParent<T>(params, timeoutMs);
+        }
+        return waitFacade.wait<T>(params, timeoutMs, waitCleanup.signal);
+      };
       const delivery = await import("../announce/subagent-announce-delivery.js");
       const deliver = delivery.deliverSubagentAnnouncement;
       const delivered = createDeferred<Awaited<ReturnType<typeof deliver>>>();
@@ -196,7 +210,6 @@ export function registerYieldedRequesterBatchCase(
             );
             expect(cancelled.details).toMatchObject({ found: true, killed: true });
             await settleSubagentRegistryPersistenceWork();
-            // The real cancellation owner confirms and retires its acknowledged kills.
             await vi.waitFor(() => {
               for (const cancelledChild of acceptedSpawns) {
                 expect(subagentRuns.has(cancelledChild.runId)).toBe(false);
@@ -218,7 +231,6 @@ export function registerYieldedRequesterBatchCase(
             requesterSessionKey: bound.parentSessionKey,
             requesterTurnRunId: bound.parentRunId,
             requesterYielded: true,
-            // A harness can retain pre-cancellation acceptance projections until turn end.
             acceptedSessionSpawns: mergeAcceptedSessionSpawnsForRun(
               bound.admission.operationalRunInstance,
               acceptedSpawns,
@@ -255,6 +267,8 @@ export function registerYieldedRequesterBatchCase(
       } finally {
         childResult.resolve(visibleResult("Nested child result."));
         deliveryObserver.mockRestore();
+        runtime.lifecycle.waitForAgent = waitForRegisteredParent;
+        waitCleanup.abort(new Error("yielded requester wait cleanup"));
         failures.push(...(await options.closeBoundGateway(bound, runtime, childRunId)));
         options.throwBoundFailures(failures);
       }

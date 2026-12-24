@@ -1,41 +1,14 @@
-/**
- * Synthetic owner benchmark for cold selection and its commit protection scans.
- * Prepare once (full current agent schema, synthetic metadata and transcript rows):
- *   node --import ./scripts/tsx.mjs scripts/perf/session-cold-selection.ts \
- *     --prepare --state-dir "$PWD/.local/cold-selection-fixture"
- * Then run alternating baseline/candidate processes against the unchanged fixture:
- *   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-cold-selection.ts \
- *     --state-dir "$PWD/.local/cold-selection-fixture" --iterations 20 \
- *     [--owner-module /absolute/frozen-selection.ts] [--eligibility-module /absolute/frozen-eligibility.ts] \
- *     [--protection] [--allocation | --sql | --holds]
- * --mutation [--worker-module /absolute/frozen-worker.ts] prepares one real archive
- * outside measurement and exercises the real cold-batch mutation. An outer owner
- * transaction rolls each successful swap back, keeping each iteration identical.
- * Mutation timing includes rollback, not physical commit/fsync; committed correctness
- * belongs to the focused owner tests. Preparation is the same for both revisions.
- * --holds instruments native exec on the target database only. Each outer transaction
- * starts after a successful BEGIN returns and ends just before successful COMMIT or
- * ROLLBACK execution. Savepoints are ignored. Hold wall/thread CPU exclude BEGIN waits
- * and end execution; endExecMs reports the latter separately. finishMs is performance
- * time immediately after end execution. Exactly one complete hold per operation is
- * required. This diagnostic pass is separate from uninstrumented owner timing.
- * Freeze changed owner modules with their relative imports resolved to absolute source paths.
- * Allocation and SQL instrumentation are separate passes, never timing evidence.
- * Selection includes its production read transaction; protection measures both helpers
- * inside the production snapshot wrapper. SQL row counts are rows delivered to JS,
- * not SQLite scan counts. Query plans identify full scans; use a VM-step probe for
- * internal row visits. Fixture generation and imports are outside measurement.
- * CPU/allocation cover this isolate, not a Gateway or reclamation-worker transport.
- * Cold markers are synthetic metadata: this fixture must never be used for restoration.
- */
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
+import { PerformanceObserver } from "node:perf_hooks";
 import { DatabaseSync, StatementSync } from "node:sqlite";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -43,6 +16,7 @@ const { values } = parseArgs({
     "state-dir": { type: "string" },
     sessions: { type: "string", default: "10000" },
     hot: { type: "string", default: "128" },
+    recent: { type: "string" },
     events: { type: "string", default: "1000" },
     "body-bytes": { type: "string", default: "1024" },
     iterations: { type: "string", default: "20" },
@@ -54,6 +28,14 @@ const { values } = parseArgs({
     allocation: { type: "boolean" },
     sql: { type: "boolean" },
     holds: { type: "boolean" },
+    entry: { type: "boolean" },
+    history: { type: "boolean" },
+    windows: { type: "string", default: "16" },
+    "entry-module": { type: "string" },
+    "cleanup-pending": { type: "string" },
+    "protected-prefix": { type: "string" },
+    "incoming-references": { type: "string" },
+    "max-transcripts": { type: "string" },
   },
 });
 assert(values["state-dir"], "--state-dir is required");
@@ -62,6 +44,11 @@ assert(
   "Use separate allocation, SQL, and transaction-hold passes",
 );
 assert(!(values.mutation && values.protection), "Choose one measured operation");
+assert(!(values.entry && (values.mutation || values.protection)), "Choose one measured operation");
+assert(
+  !(values.history && (values.entry || values.mutation || values.protection)),
+  "Choose one measured operation",
+);
 const root = path.resolve(values["state-dir"]);
 const options = { agentId: "main", path: path.join(root, "agent.sqlite") };
 const manifestPath = path.join(root, "fixture.json");
@@ -70,7 +57,17 @@ const positive = (input: string) => {
   assert(Number.isSafeInteger(value) && value > 0, "Expected a positive integer");
   return value;
 };
-type Fixture = { sessions: number; hot: number; events: number; bodyBytes: number };
+type Fixture = {
+  sessions: number;
+  hot: number;
+  recent?: number;
+  events: number;
+  bodyBytes: number;
+  windows?: number;
+  cleanupPending?: number;
+  protectedPrefix?: number;
+  incomingReferences?: number;
+};
 process.env.OPENCLAW_STATE_DIR = root;
 process.env.OPENCLAW_HOME = path.join(root, "home");
 process.env.OPENCLAW_CONFIG_PATH = path.join(root, "openclaw.json");
@@ -94,52 +91,129 @@ try {
     );
     const fixture: Fixture = {
       sessions: positive(values.sessions),
+      protectedPrefix: values["protected-prefix"] ? positive(values["protected-prefix"]) : 0,
+      incomingReferences: values["incoming-references"]
+        ? positive(values["incoming-references"])
+        : 0,
       hot: positive(values.hot),
+      ...(values.recent !== undefined ? { recent: positive(values.recent) } : {}),
       events: positive(values.events),
       bodyBytes: positive(values["body-bytes"]),
+      ...(values.entry ? { windows: positive(values.windows) } : {}),
+      ...(values["cleanup-pending"] !== undefined
+        ? { cleanupPending: Number(values["cleanup-pending"]) }
+        : {}),
     };
-    assert(fixture.hot <= fixture.sessions);
-    agent.runOpenClawAgentWriteTransaction(({ db }) => {
-      // sqlite-allow-raw -- Synthetic fixture insertion into the real admitted schema.
-      const node = db.prepare(
-        "INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at,entry_valid) VALUES(?,?,?,1,1)",
-      );
-      const window = db.prepare(
-        "INSERT INTO session_windows(session_id,session_key,created_at,updated_at,transcript_updated_at) VALUES(?,?,1,1,1)",
-      );
-      const watermark = db.prepare(
-        "INSERT INTO transcript_rewrite_watermarks(session_id,generation,updated_at) VALUES(?,?,1)",
-      );
-      const cold = db.prepare(
-        "INSERT INTO session_transcript_cold_archives(session_id,generation,archive_name,archive_sha256,event_count,raw_bytes,archive_bytes,last_seq,archived_at,storage,archive_blob) VALUES(?,?,?,?,1,1,1,0,1,'file',NULL)",
-      );
-      const event = db.prepare(
-        "INSERT INTO transcript_events(session_id,seq,event_json,created_at,event_utf8_bytes) VALUES(?,?,?,1,?)",
-      );
-      const payload = JSON.stringify({
-        type: "message",
-        message: { role: "user", content: "x".repeat(fixture.bodyBytes) },
-      });
-      for (let index = 0; index < fixture.sessions; index++) {
-        const sessionId = id(index);
-        const key = `agent:main:${sessionId}`;
-        node.run(key, sessionId, JSON.stringify({ sessionId, updatedAt: 1 }));
-        window.run(sessionId, key);
-        watermark.run(sessionId, `generation-${index}`);
-        if (index < fixture.sessions - fixture.hot) {
-          const hash = index.toString(16).padStart(64, "0");
-          cold.run(sessionId, `generation-${index}`, `${hash}.jsonl.zst`, hash);
-        } else {
-          for (let seq = 0; seq < fixture.events; seq++) {
-            event.run(sessionId, seq, payload, Buffer.byteLength(payload));
+    const prefix = fixture.protectedPrefix ?? 0;
+    const incoming = fixture.incomingReferences ?? 0;
+    assert((fixture.recent ?? 0) + prefix <= fixture.hot && fixture.hot <= fixture.sessions);
+    assert(incoming <= fixture.sessions - fixture.hot);
+    assert(!incoming || (prefix > 0 && incoming >= prefix));
+    assert(fixture.cleanupPending === undefined || [0, 1].includes(fixture.cleanupPending));
+    const { prepareColdTranscriptPayload } =
+      await import("../../src/config/sessions/transcript-payload.js");
+    for (let start = 0; start < fixture.sessions; start += 100) {
+      agent.runOpenClawAgentWriteTransaction(({ db }) => {
+        // sqlite-allow-raw -- Synthetic fixture insertion into the real admitted schema.
+        const node = db.prepare(
+          "INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at,entry_valid,has_optional_references) VALUES(?,?,?,?,1,?)",
+        );
+        const window = db.prepare(
+          "INSERT INTO session_windows(session_id,session_key,created_at,updated_at,transcript_updated_at) VALUES(?,?,1,?,?)",
+        );
+        const watermark = db.prepare(
+          "INSERT INTO transcript_rewrite_watermarks(session_id,generation,updated_at) VALUES(?,?,1)",
+        );
+        const cold = db.prepare(
+          "INSERT INTO session_transcript_cold_archives(session_id,generation,archive_name,archive_sha256,event_count,raw_bytes,archive_bytes,last_seq,archived_at,storage,archive_blob) VALUES(?,?,?,?,1,1,1,0,1,'file',NULL)",
+        );
+        const event = db.prepare(
+          "INSERT INTO transcript_events(session_id,seq,event_json,created_at,event_utf8_bytes) VALUES(?,?,?,1,?)",
+        );
+        const payload = JSON.stringify({
+          type: "message",
+          message: { role: "user", content: "x".repeat(fixture.bodyBytes) },
+        });
+        const payloadBytes = Buffer.byteLength(payload);
+        const coldEvent = db.prepare(
+          "INSERT INTO transcript_events(session_id,seq,event_json,created_at,event_utf8_bytes,navigation_json) VALUES(?,?,?,1,?,?)",
+        );
+        const navigation = prepareColdTranscriptPayload(db, payload).navigation_json;
+        assert(navigation);
+        const header = JSON.stringify({ type: "session", version: 3, id: "synthetic" });
+        for (let index = start; index < Math.min(start + 100, fixture.sessions); index++) {
+          const sessionId = id(index);
+          const key = `agent:main:${sessionId}`;
+          const hotIndex = index - (fixture.sessions - fixture.hot);
+          const updatedAt = hotIndex >= 0 && hotIndex < (fixture.recent ?? 0) ? 100 : 1;
+          const offset = hotIndex - (fixture.recent ?? 0);
+          node.run(
+            key,
+            sessionId,
+            JSON.stringify({
+              sessionId,
+              updatedAt,
+              ...(index < incoming
+                ? {
+                    previousSessionId: id(
+                      fixture.sessions - fixture.hot + (fixture.recent ?? 0) + (index % prefix),
+                    ),
+                  }
+                : {}),
+              ...(!incoming && offset >= 0 && offset < prefix ? { resumeAfterRestart: {} } : {}),
+              ...(values.entry
+                ? { label: "synthetic metadata ".repeat(Math.ceil(fixture.bodyBytes / 19)) }
+                : {}),
+            }),
+            updatedAt,
+            Number(index < incoming),
+          );
+          window.run(sessionId, key, updatedAt, updatedAt);
+          watermark.run(sessionId, `generation-${index}`);
+          if (index < fixture.sessions - fixture.hot) {
+            const hash = index.toString(16).padStart(64, "0");
+            cold.run(sessionId, `generation-${index}`, `${hash}.jsonl.zst`, hash);
+            if (fixture.cleanupPending !== undefined) {
+              for (let seq = 0; seq < fixture.events; seq++) {
+                const body =
+                  seq === 0
+                    ? header
+                    : fixture.cleanupPending === 1 &&
+                        index % 100 === 99 &&
+                        seq === fixture.events - 1
+                      ? payload
+                      : null;
+                coldEvent.run(
+                  sessionId,
+                  seq,
+                  body,
+                  seq === 0 ? Buffer.byteLength(header) : payloadBytes,
+                  seq === 0 ? null : navigation,
+                );
+              }
+            }
+          } else {
+            for (let seq = 0; seq < fixture.events; seq++) {
+              event.run(sessionId, seq, payload, payloadBytes);
+            }
           }
         }
-      }
-    }, options);
+        if (start === 0) {
+          for (let index = 1; index < (fixture.windows ?? 1); index++) {
+            const target = id(fixture.sessions - 1);
+            window.run(`${target}-history-${index}`, `agent:main:${target}`, 1, 1);
+          }
+        }
+      }, options);
+    }
     writeFileSync(manifestPath, JSON.stringify(fixture));
     console.log(JSON.stringify({ prepared: fixture }));
   } else {
     const fixture = JSON.parse(readFileSync(manifestPath, "utf8")) as Fixture;
+    assert(
+      !fixture.recent || !(values.protection || values.mutation || values.entry || values.history),
+      "Recent windows require selection mode",
+    );
     const owner: typeof import("../../src/config/sessions/session-cold-storage-selection.js") =
       await import(
         values["owner-module"]
@@ -157,15 +231,20 @@ try {
     const ids = Array.from({ length: fixture.hot }, (_, index) =>
       id(fixture.sessions - fixture.hot + index),
     );
-    const input = {
-      databaseOptions: options,
-      admissionIdentities: [],
-      liveSessionKeys: [],
-      cooledSessionIds: [],
-      beforeMs: 100,
-      maxTranscripts: fixture.hot,
-      maxBytes: 64 * 1024 * 1024,
-    };
+    const input: import("../../src/config/sessions/session-accessor.sqlite-archive-types.js").SessionColdBatchInput =
+      {
+        databaseOptions: options,
+        admissionIdentities: [],
+        liveSessionKeys: [],
+        cooledSessionIds: [],
+        beforeMs: 100,
+        maxTranscripts: values["max-transcripts"]
+          ? positive(values["max-transcripts"])
+          : fixture.cleanupPending === undefined
+            ? fixture.hot
+            : 128,
+        maxBytes: 64 * 1024 * 1024,
+      };
     const worker:
       | typeof import("../../src/config/sessions/session-cold-storage-worker.js")
       | undefined = values.mutation
@@ -184,8 +263,89 @@ try {
       assert.equal(prepared.prepared.length, 1);
     }
     const rollback = new Error("benchmark rollback");
+    const entryOwner:
+      | typeof import("../../src/config/sessions/session-accessor.sqlite-entry-store.js")
+      | undefined = values.entry
+      ? await import(
+          values["entry-module"]
+            ? pathToFileURL(path.resolve(values["entry-module"])).href
+            : "../../src/config/sessions/session-accessor.sqlite-entry-store.js"
+        )
+      : undefined;
+    if (entryOwner) {
+      assert(fixture.windows, "Prepare the fixture with --entry");
+    }
+    const reclaim = values.history
+      ? await import("../../src/config/sessions/session-accessor.sqlite-reclamation.js")
+      : undefined;
+    const historyId = `${id(fixture.sessions - 1)}-history-1`;
+    const historySnapshot = reclaim
+      ? (
+          await import("../../src/config/sessions/session-accessor.sqlite-delete-snapshot.js")
+        ).readSessionStateDeleteSnapshot(database.db, historyId)
+      : undefined;
+    if (reclaim) {
+      assert(
+        (fixture.windows ?? 0) > 1,
+        "Prepare historical windows with --entry --windows 2 or more",
+      );
+    }
+    const startIndex = (fixture.recent ?? 0) + (fixture.protectedPrefix ?? 0);
+    const expected = ids.slice(startIndex, startIndex + input.maxTranscripts);
     const run = () => {
-      if (prepared && worker) {
+      if (reclaim && historySnapshot) {
+        try {
+          reclaim.reclaimSqliteSessionInTransaction(
+            {
+              kind: "history-eviction",
+              databaseOptions: reclaim.resolveSessionReclamationDatabaseOptions(options),
+              sessionId: historyId,
+              protectedSessionIds: [],
+              diskBudget: { preserveRecentMs: 0 },
+              materializedPlans: [
+                {
+                  agentId: options.agentId,
+                  databasePath: options.path,
+                  archiveDirectory: root,
+                  archiveTranscript: false,
+                  reason: "deleted",
+                  sessionId: historyId,
+                  snapshot: historySnapshot,
+                  archive: null,
+                  archivedTranscript: null,
+                },
+              ],
+            },
+            {
+              onCommit: () => {
+                throw rollback;
+              },
+            },
+          );
+          assert.fail("Historical reclamation did not reach its commit edge");
+        } catch (error) {
+          if (error !== rollback) {
+            throw error;
+          }
+        }
+      } else if (entryOwner) {
+        try {
+          agent.runOpenClawAgentWriteTransaction(
+            (current) => {
+              entryOwner.deleteSessionEntryRows(current, `agent:main:${id(fixture.sessions - 1)}`, {
+                deleteOwnedWindows: true,
+              });
+              throw rollback;
+            },
+            options,
+            { operationLabel: "session.reclaim.entry benchmark rollback" },
+          );
+        } catch (error) {
+          if (error !== rollback) {
+            throw error;
+          }
+        }
+      } else if (prepared && worker) {
         try {
           agent.runOpenClawAgentWriteTransaction(
             () => {
@@ -228,7 +388,11 @@ try {
       } else {
         const result = owner.selectSessionColdBatch(input);
         assert(result.found);
-        assert.equal(result.value.plans.length, fixture.hot);
+        assert.deepEqual(
+          result.value.plans.map((plan) => plan.sessionId),
+          expected,
+        );
+        input.cleanupCursor = result.value.cleanupCursor;
       }
     };
     const statements = new Map<
@@ -338,16 +502,23 @@ try {
     globalThis.gc?.();
     const inspector = new Session();
     if (values.allocation) {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 32768,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 32768);
     }
     const iterations = values.sql ? 1 : positive(values.iterations);
     const before = process.memoryUsage();
     const hostLoad = loadavg();
+    const collections: { start: number; ms: number; kind: string }[] = [];
+    const gcObserver = new PerformanceObserver((list) => {
+      for (const event of list.getEntries()) {
+        const detail: unknown = "detail" in event ? event.detail : undefined;
+        const kind =
+          detail && typeof detail === "object" && "kind" in detail
+            ? String(detail.kind)
+            : "unknown";
+        collections.push({ start: event.startTime, ms: event.duration, kind });
+      }
+    });
+    gcObserver.observe({ entryTypes: ["gc"] });
     const cpu = process.threadCpuUsage();
     const start = performance.now();
     const operationMs: number[] = [];
@@ -359,10 +530,13 @@ try {
     const wallMs = performance.now() - start;
     const used = process.threadCpuUsage(cpu);
     const after = process.memoryUsage();
+    await yieldToEventLoop();
+    await yieldToEventLoop();
+    gcObserver.disconnect();
+    const gc = collections.filter((event) => event.start >= start && event.start < start + wallMs);
     let sampledAllocationBytes: number | undefined;
     if (values.allocation) {
-      const { profile } = await inspector.post("HeapProfiler.stopSampling");
-      sampledAllocationBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+      sampledAllocationBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
       inspector.disconnect();
     }
     while (restorers.length) {
@@ -391,11 +565,15 @@ try {
       JSON.stringify(
         {
           fixture,
-          mode: values.mutation
-            ? "mutation-rollback"
-            : values.protection
-              ? "protection"
-              : "selection",
+          mode: values.history
+            ? "history-eviction-rollback"
+            : values.entry
+              ? "entry-rollback"
+              : values.mutation
+                ? "mutation-rollback"
+                : values.protection
+                  ? "protection"
+                  : "selection",
           iterations,
           instrumented: values.allocation
             ? "allocation"
@@ -411,6 +589,8 @@ try {
           before,
           after,
           hostLoad,
+          hostLoadAfter: loadavg(),
+          gc,
           sql,
           holds: values.holds ? holds : undefined,
         },

@@ -1,4 +1,3 @@
-// Coordinates atomic host suspension preparation and terminal-policy-aware drain leases.
 import { randomUUID } from "node:crypto";
 import { err as resultError, ok, type Result } from "@openclaw/normalization-core/result";
 import type {
@@ -22,8 +21,6 @@ import {
 } from "./gateway-active-work.js";
 
 const GATEWAY_SUSPEND_TTL_MS = 2 * 60_000;
-// Thirty seconds to drain, then fifteen to hand off or release. Reconnects do not
-// extend user-visible downtime; freeze/snapshot leases retain their own TTL.
 const GATEWAY_SUSPEND_DRAIN_BUDGET_MS = 45_000;
 const GATEWAY_SUSPEND_BUSY_RETRY_AFTER_MS = 20_000;
 const GATEWAY_SUSPEND_DRAIN_POLL_MS = 5_000;
@@ -63,10 +60,8 @@ type HeldGatewaySuspension = {
   nowMs: () => number;
 };
 
-/** Private identity of one live process-owning host iteration, never a wire token. */
 export type GatewaySuspendHandoffOwner = {
   isCurrent: () => boolean;
-  /** Transfers a validated suspension into this host's synchronous one-way shutdown. */
   commitStop?: () => void;
 };
 
@@ -151,7 +146,6 @@ function resumeSchedulingBeforeReopen(params: {
 }
 
 function armExpiry(entry: HeldGatewaySuspension): HeldGatewaySuspension {
-  // Inspection consumes the lease budget even if the wall clock moves back.
   const remainingMs = Math.min(
     entry.expiresAtMs - entry.nowMs(),
     entry.deadlineAtMs - performance.now(),
@@ -169,19 +163,21 @@ function renewHeldSuspension(held: HeldGatewaySuspension, nowMs: number): void {
   scheduleResume(held, GATEWAY_SUSPEND_TTL_MS);
 }
 
+function suspensionReady(drain: boolean, snapshot: GatewayActiveWorkSnapshot): boolean {
+  return drain ? snapshot.writeCustody.every(({ count }) => count === 0) : snapshot.idle;
+}
+
 function refreshHeldSuspension(held: HeldGatewaySuspension): GatewayActiveWorkSnapshot | undefined {
-  // Polls and renewals retain the update's terminal policy even after the first idle observation.
   const snapshot = createGatewayActiveWorkSnapshot(held.inspect, {
     ignoreTerminalSessions: held.terminalPolicy === "terminate",
   });
   if (COORDINATOR_STATE.current !== held || normalizeExpiredHeldSuspension(held) !== held) {
     return undefined;
   }
-  if (snapshot.idle) {
+  if (suspensionReady(held.drain, snapshot)) {
     if (held.commitAdmission?.() === false) {
       throw new Error("gateway suspension admission changed during drain completion");
     }
-    // Late terminal writes reopen observation, never the committed admission fence.
     held.commitAdmission = undefined;
   }
   return snapshot;
@@ -198,12 +194,11 @@ function heldPrepareResult(
     blockers: snapshot.blockers,
     writeCustody: snapshot.writeCustody,
   };
-  return snapshot.idle
+  return suspensionReady(held.drain, snapshot)
     ? { status: "ready", ...result }
     : { status: "draining", ...result, retryAfterMs: GATEWAY_SUSPEND_DRAIN_POLL_MS };
 }
 
-/** Acquire an idle lease, or optionally preserve existing work behind a drain fence. */
 export function prepareGatewaySuspend(params: {
   requestId: string;
   terminalPolicy?: GatewaySuspendTerminalPolicy;
@@ -233,7 +228,6 @@ export function prepareGatewaySuspend(params: {
     ) {
       return { status: "conflict", expiresAtMs: existing.expiresAtMs };
     }
-    // Drain admission has an absolute deadline, including after becoming ready.
     if (!existing.drain && !existing.handoff) {
       existing.nowMs = params.nowMs ?? Date.now;
       renewHeldSuspension(existing, nowMs);
@@ -257,8 +251,6 @@ export function prepareGatewaySuspend(params: {
       }
       clearEntryTimer(activeEntry);
       COORDINATOR_STATE.current = null;
-      // Restart drain must not resume the old scheduler while shutdown is in
-      // flight. Keep its cleanup until the next in-process lifecycle begins.
       COORDINATOR_STATE.retiredForLifecycleReset = activeEntry;
       const signal = getGatewayRestartDrainSignal();
       if (signal.aborted) {
@@ -313,7 +305,8 @@ export function prepareGatewaySuspend(params: {
         writeCustody: snapshot.writeCustody,
       };
     }
-    const admissionTransition = snapshot.idle ? admission.commit : admission.drain;
+    const ready = suspensionReady(drain, snapshot);
+    const admissionTransition = ready ? admission.commit : admission.drain;
     if (!admissionTransition()) {
       throw new Error("gateway suspension admission changed during preparation");
     }
@@ -328,7 +321,7 @@ export function prepareGatewaySuspend(params: {
       expiresAtMs,
       deadlineAtMs,
       inspect: params.inspect,
-      commitAdmission: snapshot.idle ? undefined : admission.commit,
+      commitAdmission: ready ? undefined : admission.commit,
       reopenAdmission,
       resumeScheduling: params.resumeScheduling,
       nowMs: params.nowMs ?? Date.now,
@@ -346,32 +339,82 @@ export function prepareGatewaySuspend(params: {
   }
 }
 
-function handoffRefusal(held: HeldGatewaySuspension, owner: GatewaySuspendHandoffOwner) {
+type HandoffRefusal = {
+  message: string;
+  details?: {
+    terminalPersistence: { count: number; oldestAgeMs: number | null; runIds: string[] };
+  };
+};
+
+export async function requestGatewaySuspendHandoff(
+  params: Parameters<typeof armGatewaySuspendHandoff>[0] & { assertCurrent: () => void },
+): Promise<ReturnType<typeof armGatewaySuspendHandoff>> {
+  params.assertCurrent();
+  const initial = armGatewaySuspendHandoff(params);
+  if (initial.ok || !initial.error.details?.terminalPersistence) {
+    return initial;
+  }
+  const held = COORDINATOR_STATE.current;
+  if (!held?.drain) {
+    return initial;
+  }
+  while (
+    COORDINATOR_STATE.current === held &&
+    params.owner.isCurrent() &&
+    (held.inspect?.getTerminalPersistence?.() ?? 0) > 0
+  ) {
+    const remainingMs =
+      Math.min(held.expiresAtMs - held.nowMs(), held.deadlineAtMs - performance.now()) - 15_000;
+    if (remainingMs <= 0) {
+      break;
+    }
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, Math.min(250, remainingMs));
+    });
+  }
+  params.assertCurrent();
+  return armGatewaySuspendHandoff(params);
+}
+
+function handoffRefusal(
+  held: HeldGatewaySuspension,
+  owner: GatewaySuspendHandoffOwner,
+): HandoffRefusal | undefined {
   if (
     COORDINATOR_STATE.current !== held ||
     held.nowMs() >= held.expiresAtMs ||
     performance.now() >= held.deadlineAtMs ||
     !owner.isCurrent()
   ) {
-    return "gateway suspension or host iteration changed";
+    return { message: "gateway suspension or host iteration changed" };
   }
-  // READY retains this server-owned inspector too: final-chat writes can arrive
-  // after preparation and must never be replaced by the process-only inventory.
   if (!held.inspect?.getTerminalPersistence) {
-    return "gateway terminal persistence inspection is unavailable";
+    return { message: "gateway terminal persistence inspection is unavailable" };
   }
-  if (held.inspect.getTerminalPersistence() > 0) {
-    return "gateway terminal persistence is still pending";
+  const snapshot = createGatewayActiveWorkSnapshot(held.inspect, {
+    ignoreTerminalSessions: held.terminalPolicy === "terminate",
+  });
+  if (snapshot.counts.terminalPersistence > 0) {
+    const terminalPersistence = {
+      count: snapshot.counts.terminalPersistence,
+      ...(held.inspect.getTerminalPersistenceDiagnostics?.() ?? { oldestAgeMs: null, runIds: [] }),
+    };
+    return {
+      message: `gateway terminal persistence is still pending: ${JSON.stringify(terminalPersistence)}`,
+      details: { terminalPersistence },
+    };
+  }
+  if (snapshot.writeCustody.some(({ count }) => count > 0)) {
+    return { message: "gateway write custody is still pending" };
   }
   return undefined;
 }
 
-/** The authenticated handler verifies the process target before this synchronous commit. */
 export function armGatewaySuspendHandoff(params: {
   suspensionId: string;
   owner: GatewaySuspendHandoffOwner;
   commit?: true;
-}): Result<GatewaySuspendHandoffResult, string> {
+}): Result<GatewaySuspendHandoffResult, HandoffRefusal> {
   const committed = params.commit ? getRestartingSuspension() : undefined;
   if (
     committed?.suspensionId === params.suspensionId &&
@@ -385,24 +428,18 @@ export function armGatewaySuspendHandoff(params: {
   }
   const held = COORDINATOR_STATE.current;
   if (!held || held.suspensionId !== params.suspensionId) {
-    return resultError("gateway suspension id does not match");
+    return resultError({ message: "gateway suspension id does not match" });
   }
   const refusal = handoffRefusal(held, params.owner);
   if (refusal) {
     return resultError(refusal);
   }
   if (held.handoff && held.handoff !== params.owner) {
-    return resultError("gateway suspension already belongs to another host iteration");
+    return resultError({ message: "gateway suspension already belongs to another host iteration" });
   }
   if (params.commit) {
     if (!params.owner.commitStop) {
-      return resultError("gateway host does not support committed suspension stop");
-    }
-    const snapshot = createGatewayActiveWorkSnapshot(held.inspect, {
-      ignoreTerminalSessions: held.terminalPolicy === "terminate",
-    });
-    if (snapshot.writeCustody.some(({ count }) => count > 0)) {
-      return resultError("gateway write custody is still pending");
+      return resultError({ message: "gateway host does not support committed suspension stop" });
     }
     const changed = handoffRefusal(held, params.owner);
     if (changed) {
@@ -412,9 +449,7 @@ export function armGatewaySuspendHandoff(params: {
     try {
       params.owner.commitStop();
     } catch {
-      // The callback may already have committed shutdown. Never reopen admission
-      // or turn an unknown stop outcome into permission to replay native effects.
-      return resultError("gateway suspension stop commitment outcome is uncertain");
+      return resultError({ message: "gateway suspension stop commitment outcome is uncertain" });
     }
     const signal = getGatewayRestartDrainSignal();
     if (
@@ -423,7 +458,7 @@ export function armGatewaySuspendHandoff(params: {
       held.shutdown?.signal !== signal ||
       !isGatewayRestartDraining()
     ) {
-      return resultError("gateway suspension stop commitment outcome is uncertain");
+      return resultError({ message: "gateway suspension stop commitment outcome is uncertain" });
     }
     held.committedStopOwner = params.owner;
     return ok({
@@ -436,7 +471,6 @@ export function armGatewaySuspendHandoff(params: {
   return ok({ status: "armed", suspensionId: held.suspensionId, expiresAtMs: held.expiresAtMs });
 }
 
-/** Consume synchronously before restart drain invalidates suspension or retires the host. */
 export function consumeGatewaySuspendHandoff(
   owner: GatewaySuspendHandoffOwner | undefined,
 ): Result<boolean, string> {
@@ -446,7 +480,7 @@ export function consumeGatewaySuspendHandoff(
   }
   held.handoff = undefined;
   const refusal = handoffRefusal(held, owner);
-  return refusal ? resultError(refusal) : ok(true);
+  return refusal ? resultError(refusal.message) : ok(true);
 }
 
 export function disarmGatewaySuspendHandoff(owner: GatewaySuspendHandoffOwner): void {
@@ -461,7 +495,13 @@ function getRestartingSuspension(): HeldGatewaySuspension | undefined {
   return retired?.shutdown?.signal === getGatewayRestartDrainSignal() ? retired : undefined;
 }
 
-/** Control reconnects retain authentication and never admit node or worker work. */
+export function isGatewaySuspendDrainActive(): boolean {
+  const phase = getGatewaySuspendAdmissionPhase();
+  return (
+    phase === "draining" || (phase === "prepared" && COORDINATOR_STATE.current?.drain === true)
+  );
+}
+
 export function isGatewaySuspendControlAvailable(): boolean {
   const phase = getGatewaySuspendAdmissionPhase();
   return (
@@ -470,7 +510,6 @@ export function isGatewaySuspendControlAvailable(): boolean {
   );
 }
 
-/** Records teardown without renewing the retired lease or restoring its authority. */
 export function markGatewaySuspendExiting(): void {
   const retired = getRestartingSuspension();
   if (retired?.shutdown) {
@@ -490,8 +529,6 @@ export function getGatewaySuspendStatus(
   if (held.suspensionId !== suspensionId) {
     return { status: "conflict", expiresAtMs: held.expiresAtMs };
   }
-  // Committed shutdown outlives the reversible lease. Only observation remains;
-  // never run expiry recovery or commit its invalidated admission here.
   const snapshot = retired
     ? createGatewayActiveWorkSnapshot(held.inspect, {
         ignoreTerminalSessions: held.terminalPolicy === "terminate",
@@ -500,7 +537,7 @@ export function getGatewaySuspendStatus(
   if (!snapshot) {
     return getGatewaySuspendStatus(suspensionId, includeLifecycle);
   }
-  if (retired || !snapshot.idle) {
+  if (retired || !suspensionReady(held.drain, snapshot)) {
     return {
       status: "draining",
       ...(includeLifecycle
@@ -546,8 +583,6 @@ export function resumeGatewaySuspend(suspensionId: string): GatewaySuspendResume
   };
 }
 
-// An in-process restart rebuilds scheduler and admission ownership. Resume and
-// discard the old suspension first so paused work cannot leak across lifecycles.
 export function resetGatewaySuspendCoordinatorForLifecycleRestart(): void {
   const current = COORDINATOR_STATE.current;
   const retired = COORDINATOR_STATE.retiredForLifecycleReset;

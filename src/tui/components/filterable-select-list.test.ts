@@ -12,8 +12,11 @@ const testItems: FilterableSelectItem[] = [
 ];
 
 describe("FilterableSelectList", () => {
-  const createList = (items = testItems, maxVisible = 5) =>
-    new FilterableSelectList(items, maxVisible, theme);
+  const createList = (items = testItems, maxVisible = 5) => {
+    const list = new FilterableSelectList(maxVisible, theme);
+    list.setItems(items);
+    return list;
+  };
   function expectFilter(list: FilterableSelectList, text = "") {
     expect(stripAnsi(list.render(80)[0] ?? "").trimEnd()).toBe(`>Filter: <> ${text}${cursorCell}`);
   }
@@ -40,6 +43,21 @@ describe("FilterableSelectList", () => {
     expectFilter(list, "k");
     expect(select(list)?.value).toBe("kilo");
   });
+
+  it.each(["label", "description", "searchText"] as const)(
+    "matches canonical Unicode in %s without changing the value",
+    (field) => {
+      for (const [stored, query] of [
+        ["Café".normalize("NFD"), "Café"],
+        ["Café", "Café".normalize("NFD")],
+      ] as const) {
+        const value = "original-value";
+        const list = createList([{ value, label: "session", [field]: stored }]);
+        typeText(list, query);
+        expect(select(list)?.value).toBe(value);
+      }
+    },
+  );
 
   it("preserves arrow and Ctrl-key navigation", () => {
     const list = createList();
@@ -83,7 +101,6 @@ describe("FilterableSelectList", () => {
       [...attacks, "fv-end\r\nمرحبا\tשלום"],
     );
 
-    // Text removed from display remains part of the original search fields.
     list.handleInput("\x1b");
     typeText(list, "picker-title");
     expect(select(list)).toMatchObject({ searchText: "raw-filter-target", value: rawValue });

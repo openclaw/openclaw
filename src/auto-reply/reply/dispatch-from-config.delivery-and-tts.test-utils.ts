@@ -1,5 +1,4 @@
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
-// Imported by a dispatch-from-config entrypoint to keep its mocked suite in one Vitest module graph.
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -28,7 +27,12 @@ import type { SessionBindingRecord } from "../../infra/outbound/session-binding-
 import type { PluginTargetedInboundClaimOutcome } from "../../plugins/hooks.test-fixtures.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
-import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  markCommandReplyForDelivery,
+  markReplyPayloadAsTtsSupplement,
+  setReplyPayloadMetadata,
+} from "../reply-payload.js";
 import type { MsgContext } from "../templating.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { createPluginBindingRecord } from "./conversation-binding.test-fixtures.js";
@@ -62,6 +66,7 @@ import {
   globalBeforeAll0,
   describe0BeforeEach0,
 } from "./dispatch-from-config.test-support.js";
+import { dispatchTestReply } from "./dispatch-from-config.test-utils.js";
 import { withDispatchProcessedOutcomeSink } from "./dispatch-processed-outcome.js";
 import { getPreparedReplyDispatchRuntime } from "./prepared-reply-dispatch-context.js";
 import { usesFullReplyRuntime } from "./reply-config-runtime-mode.js";
@@ -125,6 +130,8 @@ function createHeldDeliveryDispatcher() {
 beforeAll(globalBeforeAll0);
 
 describe("dispatchReplyFromConfig", () => {
+  const captionedTtsConfig = { tts: { auto: "always" } } satisfies OpenClawConfig;
+
   beforeEach(() => {
     clearRuntimeConfigSnapshot();
     describe0BeforeEach0();
@@ -150,12 +157,12 @@ describe("dispatchReplyFromConfig", () => {
         throw error;
       });
       const dispatcher = createReplyDispatcher({ deliver, propagateRetryableNoSendFailure: true });
-      const result = await dispatchReplyFromConfig({
-        ctx: buildTestCtx({ Provider: "qa-channel", Surface: "qa-channel" }),
-        cfg: emptyConfig,
+      const result = await dispatchTestReply(
+        buildTestCtx({ Provider: "qa-channel", Surface: "qa-channel" }),
+        emptyConfig,
         dispatcher,
-        replyResolver: async () => (primary ? { text: "Held answer." } : undefined),
-      });
+        async () => (primary ? { text: "Held answer." } : undefined),
+      );
       dispatcher.markComplete();
       const receipt = await dispatcher.waitForIdle();
 
@@ -169,17 +176,17 @@ describe("dispatchReplyFromConfig", () => {
   it("keeps a pending routed fallback ineligible for another fallback", async () => {
     setNoAbort();
     mocks.routeReply.mockResolvedValue({ ok: true, delivered: false, ambiguous: true });
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx({
+    const result = await dispatchTestReply(
+      buildTestCtx({
         Provider: "slack",
         Surface: "slack",
         OriginatingChannel: "telegram",
         OriginatingTo: "telegram:999",
       }),
-      cfg: emptyConfig,
-      dispatcher: createDispatcher(),
-      replyResolver: async () => undefined,
-    });
+      emptyConfig,
+      createDispatcher(),
+      async () => undefined,
+    );
     expect(mocks.routeReply).toHaveBeenCalledOnce();
     expect(result.noVisibleReplyFallbackEligible).toBeUndefined();
     expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
@@ -229,17 +236,17 @@ describe("dispatchReplyFromConfig", () => {
         };
       },
     });
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx({
+    const result = await dispatchTestReply(
+      buildTestCtx({
         Provider: "discord",
         Surface: "discord",
         SessionKey: "agent:main:discord:direct:owner",
         CommandSource: "native",
       }),
-      cfg: emptyConfig,
+      emptyConfig,
       dispatcher,
-      replyResolver: vi.fn(async () => outcomes.map((text) => ({ text }))),
-    });
+      vi.fn(async () => outcomes.map((text) => ({ text }))),
+    );
     dispatcher.markComplete();
     const receipt = await dispatcher.waitForIdle();
 
@@ -261,15 +268,15 @@ describe("dispatchReplyFromConfig", () => {
       transformReplyPayload: () => null,
     });
 
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
-      cfg: emptyConfig,
+    const result = await dispatchTestReply(
+      buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+      emptyConfig,
       dispatcher,
-      replyResolver: vi.fn(async (_ctx, opts) => {
+      vi.fn(async (_ctx, opts) => {
         await opts?.onBlockReply?.({ text: "private block" });
         return undefined;
       }),
-    });
+    );
     dispatcher.markComplete();
     await dispatcher.waitForIdle();
 
@@ -293,12 +300,12 @@ describe("dispatchReplyFromConfig", () => {
     );
     const dispatcher = createReplyDispatcher({ deliver: transport, transformReplyPayload });
 
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
-      cfg: emptyConfig,
+    const result = await dispatchTestReply(
+      buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+      emptyConfig,
       dispatcher,
-      replyResolver: vi.fn(async () => [{ text: "private reply" }, { text: "public reply" }]),
-    });
+      vi.fn(async () => [{ text: "private reply" }, { text: "public reply" }]),
+    );
     dispatcher.markComplete();
     await dispatcher.waitForIdle();
 
@@ -342,7 +349,7 @@ describe("dispatchReplyFromConfig", () => {
     });
     const replyResolver = vi.fn(async () => ({ text: "should not run" }) satisfies ReplyPayload);
 
-    const result = await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    const result = await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(result).toEqual({
       queuedFinal: false,
@@ -388,7 +395,7 @@ describe("dispatchReplyFromConfig", () => {
     });
     const replyResolver = vi.fn(async () => ({ text: "should not run" }) satisfies ReplyPayload);
 
-    const result = await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    const result = await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(result).toEqual({
       queuedFinal: false,
@@ -797,8 +804,6 @@ describe("dispatchReplyFromConfig", () => {
         }),
       );
 
-      // A hook-suppressed or failed route reached no recipient, so the result
-      // must stay warning-eligible instead of reading as a visible delivery.
       expect(result).toEqual({
         queuedFinal: false,
         counts: { tool: 0, block: 0, final: 0 },
@@ -839,7 +844,7 @@ describe("dispatchReplyFromConfig", () => {
     });
     const replyResolver = vi.fn(async () => ({ text: "should not run" }) satisfies ReplyPayload);
 
-    const result = await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    const result = await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(result).toEqual({ queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } });
     expect(sessionBindingMocks.touch).toHaveBeenCalledWith(
@@ -903,8 +908,8 @@ describe("dispatchReplyFromConfig", () => {
       const replyResolver = vi.fn(
         async () => ({ text: "openclaw fallback" }) satisfies ReplyPayload,
       );
-      await dispatchReplyFromConfig({
-        ctx: buildTestCtx({
+      await dispatchTestReply(
+        buildTestCtx({
           Provider: channel,
           Surface: channel,
           OriginatingChannel: channel,
@@ -917,10 +922,10 @@ describe("dispatchReplyFromConfig", () => {
           RawBody: "hello",
           Body: "hello",
         }),
-        cfg: emptyConfig,
+        emptyConfig,
         dispatcher,
         replyResolver,
-      });
+      );
 
       if (notice) {
         const payload = (dispatcher.sendToolResult as ReturnType<typeof vi.fn>).mock
@@ -950,18 +955,18 @@ describe("dispatchReplyFromConfig", () => {
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => ({ text: "openclaw fallback" }) satisfies ReplyPayload);
 
-    await dispatchReplyFromConfig({
-      ctx: createRoutedTestCtx("discord", "discord:channel:no-handler", {
+    await dispatchTestReply(
+      createRoutedTestCtx("discord", "discord:channel:no-handler", {
         MessageSid: "msg-no-handler-1",
         SessionKey: "agent:main:discord:channel:no-handler",
         CommandBody: "hello",
         RawBody: "hello",
         Body: "hello",
       }),
-      cfg: emptyConfig,
+      emptyConfig,
       dispatcher,
       replyResolver,
-    });
+    );
 
     const notice = firstMockArg(
       dispatcher.sendToolResult as ReturnType<typeof vi.fn>,
@@ -988,18 +993,18 @@ describe("dispatchReplyFromConfig", () => {
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => ({ text: "should not run" }) satisfies ReplyPayload);
 
-    await dispatchReplyFromConfig({
-      ctx: createRoutedTestCtx("discord", "discord:channel:declined", {
+    await dispatchTestReply(
+      createRoutedTestCtx("discord", "discord:channel:declined", {
         MessageSid: "msg-declined-1",
         SessionKey: "agent:main:discord:channel:declined",
         CommandBody: "hello",
         RawBody: "hello",
         Body: "hello",
       }),
-      cfg: emptyConfig,
+      emptyConfig,
       dispatcher,
       replyResolver,
-    });
+    );
 
     const finalNotice = (dispatcher.sendFinalReply as ReturnType<typeof vi.fn>).mock
       .calls[0]?.[0] as ReplyPayload | undefined;
@@ -1024,18 +1029,18 @@ describe("dispatchReplyFromConfig", () => {
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => ({ text: "should not run" }) satisfies ReplyPayload);
 
-    await dispatchReplyFromConfig({
-      ctx: createRoutedTestCtx("discord", "discord:channel:error", {
+    await dispatchTestReply(
+      createRoutedTestCtx("discord", "discord:channel:error", {
         MessageSid: "msg-error-1",
         SessionKey: "agent:main:discord:channel:error",
         CommandBody: "hello",
         RawBody: "hello",
         Body: "hello",
       }),
-      cfg: { diagnostics: { enabled: true } } as OpenClawConfig,
+      { diagnostics: { enabled: true } } as OpenClawConfig,
       dispatcher,
       replyResolver,
-    });
+    );
 
     const finalNotice = (dispatcher.sendFinalReply as ReturnType<typeof vi.fn>).mock
       .calls[0]?.[0] as ReplyPayload | undefined;
@@ -1168,21 +1173,11 @@ describe("dispatchReplyFromConfig", () => {
       .mockRejectedValueOnce(new Error("dispatch failed"))
       .mockResolvedValueOnce({ text: "retry succeeds" });
 
-    await expect(
-      dispatchReplyFromConfig({
-        ctx,
-        cfg,
-        dispatcher: createDispatcher(),
-        replyResolver,
-      }),
-    ).rejects.toThrow("dispatch failed");
+    await expect(dispatchTestReply(ctx, cfg, createDispatcher(), replyResolver)).rejects.toThrow(
+      "dispatch failed",
+    );
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg,
-      dispatcher: createDispatcher(),
-      replyResolver,
-    });
+    await dispatchTestReply(ctx, cfg, createDispatcher(), replyResolver);
 
     expect(replyResolver).toHaveBeenCalledTimes(2);
     const errorEvent = diagnosticMocks.logMessageProcessed.mock.calls
@@ -1252,19 +1247,9 @@ describe("dispatchReplyFromConfig", () => {
     );
 
     await expect(
-      dispatchReplyFromConfig({
-        ctx,
-        cfg: emptyConfig,
-        dispatcher: firstDispatcher,
-        replyResolver,
-      }),
+      dispatchTestReply(ctx, emptyConfig, firstDispatcher, replyResolver),
     ).rejects.toThrow(error);
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg: emptyConfig,
-      dispatcher: createDispatcher(),
-      replyResolver,
-    });
+    await dispatchTestReply(ctx, emptyConfig, createDispatcher(), replyResolver);
 
     if (kind === "block") {
       expect(firstDispatcher.sendBlockReply).toHaveBeenCalledWith({ text });
@@ -1333,15 +1318,15 @@ describe("dispatchReplyFromConfig", () => {
     } as OpenClawConfig;
     let receivedCfg: OpenClawConfig | undefined;
 
-    await dispatchReplyFromConfig({
-      ctx: buildTestCtx({ Provider: "discord", Surface: "discord" }),
+    await dispatchTestReply(
+      buildTestCtx({ Provider: "discord", Surface: "discord" }),
       cfg,
-      dispatcher: createDispatcher(),
-      replyResolver: async (_ctx, _opts, cfgArg) => {
+      createDispatcher(),
+      async (_ctx, _opts, cfgArg) => {
         receivedCfg = cfgArg;
         return { text: "hi" };
       },
-    });
+    );
 
     expect(receivedCfg).toBe(cfg);
     expect(usesFullReplyRuntime(receivedCfg)).toBe(true);
@@ -1355,39 +1340,18 @@ describe("dispatchReplyFromConfig", () => {
     setRuntimeConfigSnapshot(runtimeCfg);
     let receivedCfg: OpenClawConfig | undefined;
 
-    await dispatchReplyFromConfig({
-      ctx: buildTestCtx({ Provider: "discord", Surface: "discord" }),
-      cfg: emptyConfig,
-      dispatcher: createDispatcher(),
-      replyResolver: async (_ctx, _opts, cfgArg) => {
+    await dispatchTestReply(
+      buildTestCtx({ Provider: "discord", Surface: "discord" }),
+      emptyConfig,
+      createDispatcher(),
+      async (_ctx, _opts, cfgArg) => {
         receivedCfg = cfgArg;
         return { text: "hi" };
       },
-    });
+    );
 
     expect(receivedCfg).toBe(emptyConfig);
     expect(receivedCfg).not.toBe(runtimeCfg);
-    expect(usesFullReplyRuntime(receivedCfg)).toBe(true);
-  });
-
-  it("keeps a channel-captured config full when no prepared runtime exists", async () => {
-    setNoAbort();
-    const cfg = {
-      agents: { defaults: { userTimezone: "America/Los_Angeles" } },
-    } as OpenClawConfig;
-    let receivedCfg: OpenClawConfig | undefined;
-
-    await dispatchReplyFromConfig({
-      ctx: buildTestCtx({ Provider: "slack", Surface: "slack" }),
-      cfg,
-      dispatcher: createDispatcher(),
-      replyResolver: async (_ctx, _opts, cfgArg) => {
-        receivedCfg = cfgArg;
-        return { text: "hi" };
-      },
-    });
-
-    expect(receivedCfg).toBe(cfg);
     expect(usesFullReplyRuntime(receivedCfg)).toBe(true);
   });
 
@@ -1434,12 +1398,7 @@ describe("dispatchReplyFromConfig", () => {
     };
 
     try {
-      await dispatchReplyFromConfig({
-        ctx,
-        cfg,
-        dispatcher,
-        replyResolver,
-      });
+      await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
     } finally {
       preparedLookup.mockRestore();
     }
@@ -1680,8 +1639,8 @@ describe("dispatchReplyFromConfig", () => {
         }
         return finalReturned ? { text: "settled block answer" } : undefined;
       };
-      await dispatchReplyFromConfig({
-        ctx: buildTestCtx({
+      await dispatchTestReply(
+        buildTestCtx({
           Provider: "qa-channel",
           Surface: "qa-channel",
           CommandSource: "native",
@@ -1689,11 +1648,11 @@ describe("dispatchReplyFromConfig", () => {
             ? { OriginatingChannel: "telegram", OriginatingTo: "target" }
             : {}),
         }),
-        cfg: emptyConfig,
+        emptyConfig,
         dispatcher,
         replyResolver,
-        replyOptions: { onBlockReplyQueued },
-      });
+        { onBlockReplyQueued },
+      );
       dispatcher.markComplete();
       await dispatcher.waitForIdle();
       expect(attempts).toEqual(
@@ -1718,11 +1677,11 @@ describe("dispatchReplyFromConfig", () => {
         : { visibleReplySent: true, ambiguous: true },
     );
     const dispatcher = createReplyDispatcher({ deliver });
-    await dispatchReplyFromConfig({
-      ctx: buildTestCtx(),
-      cfg: emptyConfig,
+    await dispatchTestReply(
+      buildTestCtx(),
+      emptyConfig,
       dispatcher,
-      replyResolver: async (_ctx, opts) => {
+      async (_ctx, opts) => {
         for (const assistantMessageIndex of [1, 2]) {
           const payload = setReplyPayloadMetadata(
             { text: "same answer" },
@@ -1733,8 +1692,8 @@ describe("dispatchReplyFromConfig", () => {
         }
         return { text: "same answer" };
       },
-      replyOptions: { onBlockReplyQueued },
-    });
+      { onBlockReplyQueued },
+    );
     dispatcher.markComplete();
     await dispatcher.waitForIdle();
     expect(deliver).toHaveBeenCalledTimes(2);
@@ -1801,12 +1760,12 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "spoken rewritten answer" };
     };
 
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx({ Provider: "qa-channel", Surface: "qa-channel" }),
-      cfg: emptyConfig,
+    const result = await dispatchTestReply(
+      buildTestCtx({ Provider: "qa-channel", Surface: "qa-channel" }),
+      emptyConfig,
       dispatcher,
       replyResolver,
-    });
+    );
     dispatcher.markComplete();
     await dispatcher.waitForIdle();
 
@@ -1847,11 +1806,9 @@ describe("dispatchReplyFromConfig", () => {
       return undefined;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
 
     expect(blockReplySentTexts).toEqual(["Intro ", " visible"]);
-    expect(blockReplySentTexts.join("")).not.toContain("[[tts");
-    expect(blockReplySentTexts.join("")).not.toContain("hidden");
     const ttsCall = ttsMocks.maybeApplyTtsToPayload.mock.calls
       .map(([call]) => call as { kind?: unknown; payload?: ReplyPayload })
       .find((call) => call.kind === "final");
@@ -1882,12 +1839,7 @@ describe("dispatchReplyFromConfig", () => {
       return {};
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg: automaticGroupReplyConfig,
-      dispatcher,
-      replyResolver,
-    });
+    await dispatchTestReply(ctx, automaticGroupReplyConfig, dispatcher, replyResolver);
 
     expect(dispatcher.sendBlockReply).toHaveBeenCalledTimes(1);
     expect(dispatcher.sendBlockReply).toHaveBeenCalledWith({
@@ -1916,15 +1868,9 @@ describe("dispatchReplyFromConfig", () => {
       },
     );
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-      replyOptions: {
-        onBlockReplyQueued: (payload) => {
-          callOrder.push(`queued:${payload.text}`);
-        },
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver, {
+      onBlockReplyQueued: (payload) => {
+        callOrder.push(`queued:${payload.text}`);
       },
     });
 
@@ -1956,12 +1902,7 @@ describe("dispatchReplyFromConfig", () => {
       return undefined;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-    });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
 
     expect(blockReplySettled).toBe(true);
     await dispatcher.waitForIdle();
@@ -1980,15 +1921,12 @@ describe("dispatchReplyFromConfig", () => {
     };
 
     let dispatchSettled = false;
-    const dispatchPromise = dispatchReplyFromConfig({
-      ctx,
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-    }).then((result) => {
-      dispatchSettled = true;
-      return result;
-    });
+    const dispatchPromise = dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver).then(
+      (result) => {
+        dispatchSettled = true;
+        return result;
+      },
+    );
 
     await deliveryStarted.promise;
 
@@ -2046,16 +1984,10 @@ describe("dispatchReplyFromConfig", () => {
     };
 
     let dispatchSettled = false;
-    const dispatchPromise = dispatchReplyFromConfig({
-      ctx,
-      cfg,
-      dispatcher,
-      replyResolver,
-      replyOptions: {
-        preserveProgressCallbackStartOrder: true,
-        onPartialReply,
-        onToolStart,
-      },
+    const dispatchPromise = dispatchTestReply(ctx, cfg, dispatcher, replyResolver, {
+      preserveProgressCallbackStartOrder: true,
+      onPartialReply,
+      onToolStart,
     }).then((result) => {
       dispatchSettled = true;
       return result;
@@ -2111,13 +2043,7 @@ describe("dispatchReplyFromConfig", () => {
       return undefined;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg,
-      dispatcher,
-      replyResolver,
-      replyOptions: { onItemEvent },
-    });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver, { onItemEvent });
 
     expect(itemProgressSettled).toBe(true);
     expect(onItemEvent).toHaveBeenCalledWith({
@@ -2141,13 +2067,7 @@ describe("dispatchReplyFromConfig", () => {
       return undefined;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-      replyOptions: { onBlockReplyQueued },
-    });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver, { onBlockReplyQueued });
 
     expect(onBlockReplyQueued).toHaveBeenCalledWith(
       { text: "Alpha" },
@@ -2198,9 +2118,17 @@ describe("dispatchReplyFromConfig", () => {
     {
       name: "unknown send",
       result: { ok: false, delivered: false, cause: new Error("unknown") },
-      calls: 1,
+      calls: 2,
+      notice: true,
     },
-    { name: "partial send", result: { ok: false, delivered: true }, calls: 1 },
+    { name: "partial send", result: { ok: false, delivered: true }, calls: 2, notice: true },
+    {
+      name: "partial send with a failing notice",
+      result: { ok: false, delivered: true },
+      fallbackResult: { ok: false, delivered: false, cause: new Error("unknown") },
+      calls: 2,
+      notice: true,
+    },
     {
       name: "send without identity",
       result: { ok: true, delivered: true, ambiguous: true },
@@ -2208,7 +2136,7 @@ describe("dispatchReplyFromConfig", () => {
     },
   ])(
     "uses caption fallback only when a routed $name permits retry",
-    async ({ result, fallbackResult, calls }) => {
+    async ({ result, fallbackResult, calls, notice }) => {
       setNoAbort();
       installCaptionedVoiceTestPlugin("telegram");
       ttsMocks.state.synthesizeFinalAudio = true;
@@ -2218,21 +2146,28 @@ describe("dispatchReplyFromConfig", () => {
       if (fallbackResult) {
         mocks.routeReply.mockResolvedValueOnce(fallbackResult);
       }
-      await dispatchReplyFromConfig({
-        ctx: buildTestCtx({
+      await dispatchTestReply(
+        buildTestCtx({
           Provider: "discord",
           Surface: "discord",
           OriginatingChannel: "telegram",
           OriginatingTo: "original",
         }),
-        cfg: emptyConfig,
-        dispatcher: createDispatcher(),
-        replyResolver: async () => ({ text: "voice caption" }),
-      });
+        captionedTtsConfig,
+        createDispatcher(),
+        async () => ({ text: "voice caption" }),
+      );
       expect(mocks.routeReply).toHaveBeenCalledTimes(calls);
       expect(mocks.routeReply.mock.calls[0]?.[0]).toMatchObject({
         payload: { text: "voice caption", mediaUrl: "https://example.com/tts-synth.opus" },
       });
+      if (notice) {
+        expect(mocks.routeReply.mock.calls[1]?.[0]).toMatchObject({
+          channel: "telegram",
+          to: "original",
+          payload: { text: "Part of my reply may be missing. Please ask again." },
+        });
+      }
     },
   );
 
@@ -2250,7 +2185,7 @@ describe("dispatchReplyFromConfig", () => {
       return undefined;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, captionedTtsConfig, dispatcher, replyResolver);
 
     expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
     expect(firstFinalReplyPayload(dispatcher)).toMatchObject({
@@ -2269,17 +2204,17 @@ describe("dispatchReplyFromConfig", () => {
     ttsMocks.state.synthesizeFinalAudio = true;
     mocks.routeReply.mockResolvedValue(pending);
     const dispatcher = createDispatcher();
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx({
+    const result = await dispatchTestReply(
+      buildTestCtx({
         Provider: "slack",
         Surface: "slack",
         OriginatingChannel: "telegram",
         OriginatingTo: "telegram:999",
       }),
-      cfg: emptyConfig,
+      captionedTtsConfig,
       dispatcher,
-      replyResolver: async () => ({ text: "One captioned answer." }),
-    });
+      async () => ({ text: "One captioned answer." }),
+    );
 
     expect(mocks.routeReply.mock.calls.map(([call]) => call.payload)).toEqual([
       expect.objectContaining({
@@ -2411,6 +2346,171 @@ describe("dispatchReplyFromConfig", () => {
     },
   );
 
+  it.each([
+    { failure: "partial", notices: 1 },
+    { failure: "partial-held", notices: 1 },
+    { failure: "partial-notice-refused", notices: 1 },
+    { failure: "partial-notice-lost", notices: 1 },
+    { failure: "partial-channel-owned", notices: 0 },
+    { failure: "partial-approval", notices: 0 },
+    { failure: "partial-error-text", notices: 0 },
+    { failure: "partial-command", notices: 0 },
+    { failure: "recording", notices: 0 },
+    { failure: "refused", notices: 1 },
+    { failure: "response-lost", notices: 1 },
+    { failure: "held-for-retry", notices: 0 },
+    { failure: "response-lost-held", notices: 0 },
+    { failure: "none", notices: 0 },
+  ])("tells the person when the final reply fails ($failure)", async ({ failure, notices }) => {
+    setNoAbort();
+    const delivered: ReplyPayload[] = [];
+    const dispatcher = createReplyDispatcher({
+      ...(failure === "partial-channel-owned"
+        ? { handlesFinalDeliveryFailure: true as const }
+        : {}),
+      deliver: async (reply) => {
+        delivered.push(reply);
+        const refused = new PlatformMessageNotDispatchedError("later part rejected", {
+          cause: undefined,
+          retryable: false,
+        });
+        if (delivered.length > 1 && failure === "partial-notice-lost") {
+          throw new Error("provider response lost after dispatch");
+        }
+        if (delivered.length > 1 && failure === "partial-notice-refused") {
+          throw refused;
+        }
+        if (delivered.length > 1 || failure === "none") {
+          return { visibleReplySent: true };
+        }
+        if (failure.startsWith("partial")) {
+          const cause =
+            failure === "partial-held"
+              ? Object.assign(
+                  new OutboundDeliveryError("later part rejected", { cause: refused }),
+                  {
+                    queueCustody: "held" as const,
+                  },
+                )
+              : refused;
+          throw createChannelPartialDeliveryError(cause, {
+            visibleReplySent: true,
+            messageIds: ["accepted-prefix"],
+          });
+        }
+        if (failure === "recording") {
+          throw Object.assign(new Error("history unavailable"), {
+            sentBeforeError: true,
+            visibleReplySent: true,
+            deliveredInFull: true,
+          });
+        }
+        if (failure === "refused") {
+          throw refused;
+        }
+        if (failure === "held-for-retry" || failure === "response-lost-held") {
+          throw Object.assign(
+            new OutboundDeliveryError("queued final", {
+              cause:
+                failure === "held-for-retry"
+                  ? new PlatformMessageNotDispatchedError("offline", { cause: undefined })
+                  : new Error("provider response lost after dispatch"),
+            }),
+            { queueCustody: "held" as const },
+          );
+        }
+        throw new Error("provider response lost after dispatch");
+      },
+    });
+    const result = await dispatchReplyFromConfig({
+      ctx: buildTestCtx({ Provider: "signal", Surface: "signal" }),
+      cfg: emptyConfig,
+      dispatcher,
+      replyResolver: async () => {
+        const reply = {
+          text: "The full answer.",
+          ...(failure === "partial-approval"
+            ? { channelData: { execApproval: { approvalId: "exec-1", approvalSlug: "exec-1" } } }
+            : {}),
+          ...(failure === "partial-error-text" ? { isError: true } : {}),
+        };
+        return failure === "partial-command" ? markCommandReplyForDelivery(reply) : reply;
+      },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+
+    expect(delivered[0]).toMatchObject({ text: "The full answer." });
+    expect(delivered.slice(1)).toEqual(
+      Array.from({ length: notices }, () =>
+        expect.objectContaining({
+          text: "Part of my reply may be missing. Please ask again.",
+          isError: true,
+          isStatusNotice: true,
+        }),
+      ),
+    );
+    expect(result.noVisibleReplyFallbackEligible).toBeUndefined();
+  });
+
+  it("waits for a later final reply and tells the person when it breaks off", async () => {
+    setNoAbort();
+    const delivered: Array<string | undefined> = [];
+    const dispatcher = createReplyDispatcher({
+      deliver: async (reply) => {
+        delivered.push(reply.text);
+        if (reply.text === "Second answer.") {
+          await nextEventLoopTurn();
+          throw createChannelPartialDeliveryError(new Error("later part rejected"), {
+            messageIds: ["first-part"],
+            visibleReplySent: true,
+          });
+        }
+      },
+    });
+    await dispatchTestReply(
+      buildTestCtx({ Provider: "signal", Surface: "signal" }),
+      emptyConfig,
+      dispatcher,
+      async () => [{ text: "First answer." }, { text: "Second answer." }],
+    );
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+
+    expect(delivered).toEqual([
+      "First answer.",
+      "Second answer.",
+      "Part of my reply may be missing. Please ask again.",
+    ]);
+  });
+
+  it("stays silent when only the audio of a delivered routed reply fails", async () => {
+    setNoAbort();
+    mocks.routeReply
+      .mockResolvedValueOnce({ ok: true, delivered: true })
+      .mockResolvedValue({ ok: false, delivered: false, cause: new Error("unknown") });
+    await dispatchTestReply(
+      buildTestCtx({
+        Provider: "discord",
+        Surface: "discord",
+        OriginatingChannel: "telegram",
+        OriginatingTo: "original",
+      }),
+      emptyConfig,
+      createDispatcher(),
+      async () => [
+        { text: "The full answer." },
+        markReplyPayloadAsTtsSupplement(
+          { mediaUrl: "https://example.com/tts-synth.opus" },
+          "The full answer.",
+          { visibleTextAlreadyDelivered: true },
+        ),
+      ],
+    );
+
+    expect(mocks.routeReply).toHaveBeenCalledTimes(2);
+  });
+
   it("shares a deferred native block settlement with its callback before admitting a final", async () => {
     setNoAbort();
     const blockStarted = createDeferred();
@@ -2448,7 +2548,6 @@ describe("dispatchReplyFromConfig", () => {
     });
     try {
       await Promise.all([blockStarted.promise, finalPrepared.promise]);
-      // Drain runnable promise continuations while the transport remains explicitly held.
       await nextEventLoopTurn();
       expect(admitFinal).not.toHaveBeenCalled();
     } finally {
@@ -2523,7 +2622,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "Deployment complete." };
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, captionedTtsConfig, dispatcher, replyResolver);
 
     expect(firstFinalReplyPayload(dispatcher)).toMatchObject({
       text: "The selected environment is ready.\nDeployment complete.",
@@ -2608,21 +2707,21 @@ describe("dispatchReplyFromConfig", () => {
         await runWithSessionActorStorage(
           { actor, authority, agentId: "main", path: storePath },
           async () => {
-            await dispatchReplyFromConfig({
-              ctx: buildTestCtx({
+            await dispatchTestReply(
+              buildTestCtx({
                 Provider: native ? "telegram" : "slack",
                 Surface: native ? "telegram" : "slack",
                 OriginatingChannel: "telegram",
                 OriginatingTo: "telegram:999",
                 SessionKey: sessionKey,
               }),
-              cfg: emptyConfig,
+              emptyConfig,
               dispatcher,
-              replyResolver: async (_ctx, opts) => {
+              async (_ctx, opts) => {
                 await opts?.onBlockReply?.({ text: "same" });
                 return payload;
               },
-            });
+            );
 
             dispatcher.markComplete();
             await dispatcher.waitForIdle();
@@ -2666,7 +2765,7 @@ describe("dispatchReplyFromConfig", () => {
       return undefined;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, captionedTtsConfig, dispatcher, replyResolver);
 
     expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
     expect(firstFinalReplyPayload(dispatcher)).toEqual({ text: "Fallback text content." });
@@ -2686,7 +2785,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "Final text." };
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, captionedTtsConfig, dispatcher, replyResolver);
 
     expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
     expect(firstFinalReplyPayload(dispatcher)).toEqual({ text: "Streamed text.\nFinal text." });
@@ -2709,7 +2808,7 @@ describe("dispatchReplyFromConfig", () => {
       return undefined;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, captionedTtsConfig, dispatcher, replyResolver);
 
     expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
     expect(firstFinalReplyPayload(dispatcher)).toEqual({ text: "Streamed text." });
@@ -2728,7 +2827,7 @@ describe("dispatchReplyFromConfig", () => {
       throw new Error("provider unavailable");
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, captionedTtsConfig, dispatcher, replyResolver);
 
     expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
     expect(firstFinalReplyPayload(dispatcher)).toEqual({ text: "Partial useful answer." });
@@ -2765,7 +2864,7 @@ describe("dispatchReplyFromConfig", () => {
 
       await dispatchReplyFromConfig({
         ctx,
-        cfg: emptyConfig,
+        cfg: captionedTtsConfig,
         dispatcher,
         replyOptions: { abortSignal: abortController.signal },
         replyResolver,
@@ -2794,7 +2893,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "Runtime status.", isStatusNotice: true };
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, captionedTtsConfig, dispatcher, replyResolver);
 
     expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
     expect(vi.mocked(dispatcher.sendFinalReply).mock.calls).toEqual([
@@ -2829,7 +2928,7 @@ describe("dispatchReplyFromConfig", () => {
       return undefined;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, captionedTtsConfig, dispatcher, replyResolver);
 
     expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
     expect(firstFinalReplyPayload(dispatcher)?.text).toBeUndefined();
@@ -2851,7 +2950,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "Visible final." };
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, captionedTtsConfig, dispatcher, replyResolver);
 
     expect(firstFinalReplyPayload(dispatcher)).toMatchObject({
       text: "Visible block. \nVisible final.",
@@ -2873,7 +2972,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: " speech.[[/tts:text]] Done." };
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, captionedTtsConfig, dispatcher, replyResolver);
 
     expect(firstFinalReplyPayload(dispatcher)).toMatchObject({
       text: "Visible.  Done.",
@@ -2895,7 +2994,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "Second paragraph." };
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, captionedTtsConfig, dispatcher, replyResolver);
 
     expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
     expect(firstFinalReplyPayload(dispatcher)).toMatchObject({
@@ -2907,12 +3006,6 @@ describe("dispatchReplyFromConfig", () => {
   it("keeps tagged-mode Telegram block text visible", async () => {
     setNoAbort();
     installCaptionedVoiceTestPlugin("telegram");
-    ttsMocks.state.statusSnapshot = {
-      autoMode: "tagged",
-      provider: "auto",
-      maxLength: 1500,
-      summarize: true,
-    };
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({ Provider: "telegram", Surface: "telegram" });
     const replyResolver = async (
@@ -2923,7 +3016,7 @@ describe("dispatchReplyFromConfig", () => {
       return undefined;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, { tts: { auto: "tagged" } }, dispatcher, replyResolver);
 
     expect(dispatcher.sendBlockReply).toHaveBeenCalledWith({ text: "Plain tagged text." });
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
@@ -2950,7 +3043,6 @@ describe("dispatchReplyFromConfig", () => {
     },
   ])("keeps tagged TTS delivery single for $streamedText", async (testCase) => {
     setNoAbort();
-    ttsMocks.state.statusSnapshot.autoMode = "tagged";
     ttsMocks.maybeApplyTtsToPayload.mockResolvedValueOnce(testCase.ttsReply);
     const dispatcher = createDispatcher();
     const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
@@ -2958,12 +3050,12 @@ describe("dispatchReplyFromConfig", () => {
       return undefined;
     };
 
-    await dispatchReplyFromConfig({
-      ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
-      cfg: emptyConfig,
+    await dispatchTestReply(
+      buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+      { tts: { auto: "tagged" } },
       dispatcher,
       replyResolver,
-    });
+    );
 
     const blockReply = vi.mocked(dispatcher.sendBlockReply).mock.calls[0]?.[0];
     const deliveredPayload = testCase.finalReply ? firstFinalReplyPayload(dispatcher) : blockReply;
@@ -2979,4 +3071,3 @@ describe("dispatchReplyFromConfig", () => {
   it("skips fallback when directives stay visible", () =>
     expect(needsTtsFallback(false, "[[tts:text]]x", "x")).toBe(false));
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

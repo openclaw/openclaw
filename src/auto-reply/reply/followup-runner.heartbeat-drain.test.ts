@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
-import { createReplyOperation } from "../../sessions/session-controller.js";
+import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
+import { SESSION_WATCHDOG_CLEANUP_MS } from "../../sessions/session-controller.watchdog-state.js";
 import { cleanupReplyAgentRun } from "./agent-runner-core.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
@@ -12,11 +13,12 @@ import {
 import { createQueueSettings, createQueueTestRun } from "./queue.test-helpers.js";
 import { enqueueFollowupRun } from "./queue/enqueue.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
+import { createTestReplyOperation } from "./reply-run-registry.test-helpers.js";
 import { createMockTypingController } from "./test-helpers.js";
 
 const key = "followup-cleanup-drain";
 afterEach(() => {
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   vi.useRealTimers();
 });
 
@@ -56,6 +58,8 @@ it("cleanup wakes the registered source runner only after its operation clears",
 }) => {
   vi.useFakeTimers();
   const settled = createDeferred();
+  const sourceRelease = createDeferred();
+  const warn = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
   const sourceRunner = vi.fn(async () => {});
   const cleanupRunner = vi.fn(async () => {});
   const queued = createQueueTestRun(
@@ -69,11 +73,10 @@ it("cleanup wakes the registered source runner only after its operation clears",
     },
     { sessionKey: key },
   );
-  const operation = createReplyOperation({
+  const operation = createTestReplyOperation({
     sessionKey: key,
     sessionId: queued.run.sessionId,
     agentId: queued.run.agentId,
-    resetTriggered: false,
   });
   try {
     expect(
@@ -86,9 +89,11 @@ it("cleanup wakes the registered source runner only after its operation clears",
         false,
       ),
     ).toBe(true);
-    await cleanupReplyAgentRun({
+    operation.setPhase("running");
+    operation.freezeAbort();
+    const cleanup = cleanupReplyAgentRun({
       blockReplyPipeline: null,
-      clearRestartRecoveryDeliveryClaim: async () => {},
+      releaseSourceAdmission: () => sourceRelease.promise,
       providedReplyOperation: operation,
       replyOperation: operation,
       queueKey: key,
@@ -97,6 +102,14 @@ it("cleanup wakes the registered source runner only after its operation clears",
       shouldDrainQueuedFollowupsAfterClear: true,
       typing: createMockTypingController(),
     });
+    await vi.advanceTimersByTimeAsync(SESSION_WATCHDOG_CLEANUP_MS);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("reason=finalization_stalled step=source-admission-release "),
+    );
+    expect(operation.result).toBeNull();
+    expect(sourceRunner).not.toHaveBeenCalled();
+    sourceRelease.resolve();
+    await withinTest(cleanup, signal);
     expect(sourceRunner).not.toHaveBeenCalled();
     operation.complete();
     await withinTest(operation.ownerSettlement, signal);
@@ -106,7 +119,9 @@ it("cleanup wakes the registered source runner only after its operation clears",
     expect(cleanupRunner).not.toHaveBeenCalled();
     expect(getExistingFollowupQueue(key)).toBeUndefined();
   } finally {
+    sourceRelease.resolve();
     operation.complete();
     await operation.ownerSettlement;
+    warn.mockRestore();
   }
 });

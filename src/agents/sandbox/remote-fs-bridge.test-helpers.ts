@@ -1,4 +1,3 @@
-// Local subprocess-backed remote bridge fixtures shared by focused sandbox tests.
 import { spawnSync } from "node:child_process";
 import { GUEST_FILESYSTEM_CREATE_EXISTS_EXIT_CODE } from "@openclaw/fs-safe/guest";
 import type { RemoteShellSandboxHandle } from "./remote-fs-bridge.js";
@@ -24,6 +23,8 @@ function spawnLocalRemoteShell(file: string, args: string[], stdin?: string | Bu
     input: stdin,
     encoding: "buffer",
     stdio: ["pipe", "pipe", "pipe"],
+    // Reads return the file bytes on stdout, so the buffer must cover workspace document bounds.
+    maxBuffer: 16 * 1024 * 1024,
   });
 }
 
@@ -36,8 +37,6 @@ export function createLocalRemoteShellScriptRunner(params?: {
     params?.onCommand?.(command);
     const runsPinnedMutation = command.script.includes(PINNED_MUTATION_MARKER);
     const spawn = params?.spawn ?? spawnLocalRemoteShell;
-    // Execute the remote command unchanged, with helper source separate from
-    // stdin so mutation payload bytes reach the Python process intact.
     const result = spawn(
       "/bin/sh",
       ["-c", command.script, params?.shellArg0 ?? "openclaw-sandbox-fs", ...(command.args ?? [])],
@@ -50,8 +49,6 @@ export function createLocalRemoteShellScriptRunner(params?: {
       ? result.stderr
       : Buffer.from(result.stderr ?? []);
     const code = result.status ?? (result.signal ? 128 : 1);
-    // A pinned exclusive create may exit before consuming stdin. Preserve its
-    // reserved collision status; every other spawn failure remains fatal.
     const expectedCreatePipeClose =
       runsPinnedMutation &&
       command.args?.[0] === "create" &&

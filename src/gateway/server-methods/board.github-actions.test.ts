@@ -87,7 +87,6 @@ function observeSharedReadAdmission() {
   vi.spyOn(lazyPromise, "getOrCreatePromise").mockImplementation((cache, key, create, options) => {
     const pending = cache.get(key);
     const shared = getOrCreatePromise(cache, key, create, options);
-    // Credential verification precedes filesystem awaits; wait for actual singleflight admission.
     if (pending === shared) {
       joined.resolve();
     }
@@ -517,6 +516,7 @@ describe("board authenticated GitHub Actions", () => {
   it("returns expired Actions while one background refresh settles", async ({ signal }) => {
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.spyOn(performance, "now").mockImplementation(() => Date.now());
     const { read } = await reader();
     await expectResult(read());
     clock.mockReturnValue(now + 30_001);

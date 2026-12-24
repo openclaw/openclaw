@@ -11,8 +11,6 @@ function cpuTimes() {
   );
 }
 
-// bootstatus finishes before first-launch services settle. Reserve room for the
-// Gateway and XCTest without extending either one's request or test deadlines.
 export async function waitForIOSSimulatorHeadroom(signal: AbortSignal) {
   const started = performance.now();
   const deadline = started + 300_000;
@@ -28,7 +26,6 @@ export async function waitForIOSSimulatorHeadroom(signal: AbortSignal) {
     const intervalMs = now - previousAt;
     const total = current.total - previous.total;
     idlePercent = total > 0 ? (100 * (current.idle - previous.idle)) / total : undefined;
-    // A delayed observer cannot establish continuous headroom from a long average.
     healthyMs =
       idlePercent !== undefined && idlePercent >= 30 && intervalMs <= 4_000
         ? healthyMs + intervalMs
@@ -51,4 +48,15 @@ export async function waitForIOSSimulatorHeadroom(signal: AbortSignal) {
     samples,
     idlePercent,
   };
+}
+
+if (import.meta.main) {
+  const result = await waitForIOSSimulatorHeadroom(new AbortController().signal);
+  console.log(JSON.stringify(result));
+  if (result.status !== "ready") {
+    console.error(
+      "Host CPU headroom unavailable; screenshot simulator boot was not started. Let competing host work finish or stop it, then rerun the screenshot lane.",
+    );
+    process.exitCode = 1;
+  }
 }

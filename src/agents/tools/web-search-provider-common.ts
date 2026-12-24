@@ -28,6 +28,22 @@ type WebSearchEndpointOptions = {
   signal?: AbortSignal;
 };
 
+type WebSearchEndpointRunner = <T>(
+  params: WebSearchEndpointOptions,
+  run: (response: Response) => Promise<T>,
+) => Promise<T>;
+
+type PostWebToolsJsonParams = {
+  url: string;
+  timeoutSeconds: number;
+  apiKey: string;
+  body: Record<string, unknown>;
+  errorLabel: string;
+  maxErrorBytes?: number;
+  extraHeaders?: Record<string, string>;
+  signal?: AbortSignal;
+};
+
 export type SearchConfigRecord = NonNullable<
   NonNullable<OpenClawConfig["tools"]>["web"]
 >["search"] &
@@ -100,24 +116,38 @@ export async function withSelfHostedWebSearchEndpoint<T>(
   return withSelfHostedWebToolsEndpoint(params, async ({ response }) => run(response));
 }
 
+async function withPinnedTrustedHostWebSearchEndpoint<T>(
+  params: WebSearchEndpointOptions,
+  run: (response: Response) => Promise<T>,
+): Promise<T> {
+  const { withPinnedTrustedHostWebToolsEndpoint } = await loadWebGuardedFetch();
+  return withPinnedTrustedHostWebToolsEndpoint(params, async ({ response }) => run(response));
+}
+
 export async function postTrustedWebToolsJson<T>(
-  params: {
-    url: string;
-    timeoutSeconds: number;
-    apiKey: string;
-    body: Record<string, unknown>;
-    errorLabel: string;
-    maxErrorBytes?: number;
-    extraHeaders?: Record<string, string>;
-    signal?: AbortSignal;
-  },
+  params: PostWebToolsJsonParams,
+  parseResponse: (response: Response) => Promise<T>,
+): Promise<T> {
+  return postWebToolsJson(withTrustedWebSearchEndpoint, params, parseResponse);
+}
+
+export async function postPinnedTrustedHostWebToolsJson<T>(
+  params: PostWebToolsJsonParams,
+  parseResponse: (response: Response) => Promise<T>,
+): Promise<T> {
+  return postWebToolsJson(withPinnedTrustedHostWebSearchEndpoint, params, parseResponse);
+}
+
+async function postWebToolsJson<T>(
+  withEndpoint: WebSearchEndpointRunner,
+  params: PostWebToolsJsonParams,
   parseResponse: (response: Response) => Promise<T>,
 ): Promise<T> {
   const headers = new Headers(params.extraHeaders);
   headers.set("Accept", "application/json");
   headers.set("Authorization", `Bearer ${params.apiKey}`);
   headers.set("Content-Type", "application/json");
-  return withTrustedWebSearchEndpoint(
+  return withEndpoint(
     {
       url: params.url,
       timeoutSeconds: params.timeoutSeconds,
@@ -147,7 +177,6 @@ export async function throwWebSearchApiError(
   request?: { headers: HeadersInit; maxBytes?: number; signal?: AbortSignal },
 ): Promise<never> {
   const detail = await readResponseText(res, { maxBytes: request?.maxBytes ?? 64_000 });
-  // Best-effort error-body reads must not turn caller cancellation into a provider failure.
   request?.signal?.throwIfAborted();
   const redact = createProviderErrorTextRedactor({
     headers: new Headers(request?.headers),
@@ -215,7 +244,6 @@ export function isoToPerplexityDate(iso: string): string | undefined {
   return `${Number.parseInt(month, 10)}/${Number.parseInt(day, 10)}/${year}`;
 }
 
-/** Accepts ISO dates plus Perplexity `M/D/YYYY` dates and returns canonical ISO dates. */
 export function normalizeToIsoDate(value: string): string | undefined {
   const trimmed = value.trim();
   const match = trimmed.match(PERPLEXITY_DATE_PATTERN);
@@ -230,7 +258,6 @@ export function normalizeToIsoDate(value: string): string | undefined {
   return isValidIsoDate(iso) ? iso : undefined;
 }
 
-/** Parses optional date range filters and returns provider-facing validation errors. */
 export function parseIsoDateRange(params: {
   rawDateAfter?: string;
   rawDateBefore?: string;
@@ -275,7 +302,6 @@ export function parseIsoDateRange(params: {
   return { dateAfter, dateBefore };
 }
 
-/** Converts shared freshness names into provider-specific Brave or Perplexity values. */
 export function normalizeFreshness(
   value: string | undefined,
   provider: WebSearchFreshnessProvider,
@@ -301,7 +327,6 @@ export function normalizeFreshness(
     const match = trimmed.match(BRAVE_FRESHNESS_RANGE);
     if (match) {
       const [, start, end] = match;
-      // Brave accepts explicit ISO ranges; Perplexity only supports recency buckets here.
       if (start && end && isValidIsoDate(start) && isValidIsoDate(end) && start <= end) {
         return `${start}to${end}`;
       }
@@ -311,7 +336,6 @@ export function normalizeFreshness(
   return undefined;
 }
 
-/** Parses freshness/date filters while rejecting combinations providers cannot express safely. */
 export function parseWebSearchTimeFilters<Provider extends WebSearchFreshnessProvider>(params: {
   rawFreshness?: string;
   rawDateAfter?: string;
@@ -373,7 +397,6 @@ export function parseWebSearchTimeFilters<Provider extends WebSearchFreshnessPro
     : parsedDateRange;
 }
 
-/** Reads a marked search payload; omitted TTL preserves the stored-expiry SDK contract. */
 export function readCachedSearchPayload(
   cacheKey: string,
   ttlMs?: number,

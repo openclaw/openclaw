@@ -2,6 +2,7 @@ import os from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isLinkLocalIpAddress, isUnspecifiedIpAddress } from "@openclaw/net-policy/ip";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
 import {
   ensureDevicePairSetupBootstrapToken,
@@ -16,6 +17,7 @@ import {
   resolvePairingGatewayUrl,
   resolvePairingSetupFromConfig,
 } from "../../pairing/setup-code.js";
+import { loadBundledPluginPublicArtifactModuleSync } from "../../plugins/public-surface-loader.js";
 import type { WorkerNodeEnrollment, WorkerNodeRuntimePreparation } from "../../plugins/types.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { CLOUD_WORKER_PAIRING_SETUP_BOOTSTRAP_PROFILE } from "../../shared/device-bootstrap-profile.js";
@@ -29,7 +31,10 @@ import {
 } from "./bootstrap-timeouts.js";
 import type { DeviceWorkerAvailability } from "./device-provider.js";
 import type { NodeBootstrapArtifact } from "./node-bootstrap-artifact-contract.js";
-import { DEFAULT_NODE_TOOLCHAIN_SETUP_SH } from "./node-toolchain.js";
+import {
+  DEFAULT_NODE_TOOLCHAIN_SETUP_SH,
+  BUNDLE_NODE_TOOLCHAIN_SETUP_SH,
+} from "./node-toolchain.js";
 import type { WorkerEnvironmentRecord, WorkerEnvironmentStore } from "./store.js";
 import type { WorkerBootstrapArtifactTransferService } from "./worker-bootstrap-artifact-transfer-service.js";
 
@@ -78,7 +83,11 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
   const commandRunner = async (argv: string[], runOptions: { timeoutMs: number }) =>
     await runCommandWithTimeout(argv, { timeoutMs: runOptions.timeoutMs });
 
-  const prepare = async (record: WorkerEnvironmentRecord, enrollmentSignal?: AbortSignal) => {
+  const prepare = async (
+    record: WorkerEnvironmentRecord,
+    enrollmentSignal: AbortSignal | undefined,
+    phase: "archive" | "install",
+  ) => {
     const preparationSignal = enrollmentSignal ?? signal;
     preparationSignal.throwIfAborted();
     const config = options.getConfig();
@@ -93,8 +102,6 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
     if (!url.url) {
       throw new Error(url.error ?? "Cloud node bootstrap cannot resolve the Gateway address");
     }
-    // Cloud workers call back over the public network; a loopback URL can still be
-    // valid for same-host device pairing, so refuse it at this cloud-only boundary.
     const host = new URL(url.url).hostname;
     if (isLoopbackHost(host) || isLinkLocalIpAddress(host) || isUnspecifiedIpAddress(host)) {
       throw new Error(
@@ -103,6 +110,10 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
     }
     preparationSignal.throwIfAborted();
     const artifact = await options.prepareArtifact(record, preparationSignal);
+    const installLock =
+      phase === "install"
+        ? await racePromiseWithAbortSignal(Promise.resolve(artifact.installLock), preparationSignal)
+        : undefined;
     preparationSignal.throwIfAborted();
     const tlsFingerprint = url.url.startsWith("wss://")
       ? url.source?.startsWith("gateway.bind=")
@@ -111,7 +122,7 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
           ? config.gateway?.remote?.tlsFingerprint
           : undefined
       : undefined;
-    return { artifact, url: url.url, tlsFingerprint };
+    return { artifact, installLock, url: url.url, tlsFingerprint };
   };
 
   const reserve = (record: WorkerEnvironmentRecord, operationSignal?: AbortSignal) => {
@@ -121,8 +132,6 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
     if (!isProvisioningOwner(admission, record)) {
       throw new Error("Worker node enrollment is no longer provisioning");
     }
-    // Reserve the generation before asynchronous preparation, so a stale completion
-    // cannot cancel or replace an enrollment admitted after it.
     active.get(record.environmentId)?.close();
     const enrollmentAbort = new AbortController();
     const enrollmentSignal = AbortSignal.any([
@@ -140,11 +149,9 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
         enrollmentAbort.abort();
         const credential = binding.setupCredential;
         binding.setupCredential = undefined;
-        // Shutdown may already be retiring the pairing store; the live binding is closed above.
         if (!credential || signal.aborted) {
           return;
         }
-        // Enqueue synchronously so a replacement's ensure cannot reuse this bearer.
         void revokeDeviceBootstrapToken({ token: credential.token }).catch((error: unknown) => {
           log.warn(`Cloud node enrollment credential revocation failed: ${String(error)}`);
         });
@@ -193,20 +200,25 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
     prepared: Awaited<ReturnType<typeof prepare>>,
     enrollmentSignal: AbortSignal,
     isAuthorized: () => boolean,
-    transferBytes = prepared.artifact.tarballBytes +
-      (prepared.artifact.installLock?.tarballBytes ?? 0),
+    transferBytes = prepared.artifact.tarballBytes + (prepared.installLock?.tarballBytes ?? 0),
   ) => ({
     bootstrapTimeoutMs: workerBootstrapOperationTimeoutMs({ tarballBytes: transferBytes }),
     nodeBootstrap: {
       ...grantArtifact(prepared, prepared.artifact, enrollmentSignal, isAuthorized, transferBytes),
       openclawVersion: prepared.artifact.openclawVersion,
+      install: prepared.artifact.install,
+      buildId: prepared.artifact.buildId,
+      manifestSha256: prepared.artifact.manifestSha256,
       enabledPluginIds: prepared.artifact.enabledPluginIds,
-      linuxToolchainSetup: DEFAULT_NODE_TOOLCHAIN_SETUP_SH,
-      ...(prepared.artifact.installLock
+      linuxToolchainSetup:
+        prepared.artifact.install === "bundle"
+          ? BUNDLE_NODE_TOOLCHAIN_SETUP_SH
+          : DEFAULT_NODE_TOOLCHAIN_SETUP_SH,
+      ...(prepared.installLock
         ? {
             installLock: grantArtifact(
               prepared,
-              prepared.artifact.installLock,
+              prepared.installLock,
               enrollmentSignal,
               isAuthorized,
               transferBytes,
@@ -225,7 +237,7 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
     await options.store.ready();
     const { binding, enrollmentSignal, current } = reserve(record, operationSignal);
     try {
-      const prepared = await prepare(record, enrollmentSignal);
+      const prepared = await prepare(record, enrollmentSignal, "install");
       const owner = current();
       const isAuthorized = () => {
         const live = current();
@@ -234,7 +246,7 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
       const transferBytes =
         prepared.artifact.tarballBytes +
         bundle.tarballBytes +
-        (prepared.artifact.installLock?.tarballBytes ?? 0);
+        (prepared.installLock?.tarballBytes ?? 0);
       const runtime: WorkerNodeRuntimePreparation = {
         ...grantRuntime(prepared, enrollmentSignal, isAuthorized, transferBytes),
         workerBundle: {
@@ -257,7 +269,14 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
     await options.store.ready();
     const { binding, enrollmentSignal, current: requireCurrent } = reserve(record, operationSignal);
     try {
-      const prepared = await prepare(record, enrollmentSignal);
+      const prepared = await prepare(record, enrollmentSignal, "install");
+      let workerCodex: WorkerNodeEnrollment["workerCodex"];
+      if (prepared.artifact.enabledPluginIds.includes("codex")) {
+        const { readCodexWorkerProvisioningBundle } = loadBundledPluginPublicArtifactModuleSync<{
+          readCodexWorkerProvisioningBundle: () => WorkerNodeEnrollment["workerCodex"];
+        }>({ dirName: "codex", artifactBasename: "worker-provisioning-api.js" });
+        workerCodex = readCodexWorkerProvisioningBundle();
+      }
       requireCurrent();
       await options.store.ensureNodeEnrollment(record.environmentId);
       let current = requireCurrent();
@@ -332,6 +351,7 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
       };
       const enrollment: WorkerNodeEnrollment = {
         ...mode,
+        ...(workerCodex ? { workerCodex } : {}),
         ...grantRuntime(
           { ...prepared, url: gatewayUrl, tlsFingerprint },
           enrollmentSignal,
@@ -397,6 +417,7 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
       const prepared = await prepare(
         record,
         operationSignal ? AbortSignal.any([signal, operationSignal]) : signal,
+        "archive",
       );
       return prepared.artifact.tarballSha256;
     },
@@ -407,8 +428,6 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
       if (!binding?.setupCredential) {
         return false;
       }
-      // Pending replacements cannot admit the closed invocation's bearer. Fresh replay
-      // and restart adoption authorize only the credential this binding acquired.
       return (
         binding.setupCredential.setupId === setup.setupId &&
         binding.setupCredential.digest === setup.credentialDigest &&

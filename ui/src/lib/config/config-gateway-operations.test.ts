@@ -3,28 +3,63 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ConfigSnapshot } from "../../api/types.ts";
+import { i18n } from "../../i18n/index.ts";
+import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import * as clipboard from "../clipboard.ts";
+import * as toast from "../toast.ts";
+import { openConfigFile } from "./config-gateway-operations.ts";
 import { configSnapshot } from "./config-snapshot.test-support.ts";
 import { createPatchServer, loadedConfig } from "./config-suite.test-support.ts";
 import {
   CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS,
+  createConfigCapabilityHarness,
   createGatewayHarness,
   createConfigServerMock,
 } from "./config-test-harness.ts";
 import { mockRequest } from "./config-write.test-support.ts";
 import { createRuntimeConfigCapability } from "./runtime-config-capability.ts";
 
+registerSettingsEnglish();
+
 describe("config gateway operations", () => {
+  it.each([true, false])(
+    "localizes config file failures when clipboard copy is %s",
+    async (copied) => {
+      const translate = vi
+        .spyOn(i18n, "t")
+        .mockImplementation((key, params) => key + ":" + (params?.path ?? ""));
+      vi.spyOn(clipboard, "copyToClipboard").mockResolvedValue(copied);
+      const showToast = vi.spyOn(toast, "showToast").mockReturnValue(true);
+      const path = "/user/config.json";
+      const { state } = createConfigCapabilityHarness(
+        vi.fn().mockResolvedValue({ ok: false, path }),
+      );
+      await openConfigFile(state);
+      const key = copied ? "configView.filePathCopied" : "configView.filePath";
+      expect(state.lastError).toBe("configView.fileOpenFailed:\n\n" + key + ":" + path);
+      expect(translate).toHaveBeenCalledWith(key, { path });
+      expect(showToast).toHaveBeenCalledWith(expect.objectContaining({ message: state.lastError }));
+      vi.restoreAllMocks();
+    },
+  );
   it.each(["config.get", "config.schema"] as const)(
     "retires an in-flight %s when read access is revoked on the same client",
     async (method) => {
       const pending = deferred<unknown>();
+      const dispatched = deferred();
       const response =
         method === "config.get"
           ? { config: { endpoint: "restricted" }, hash: "restricted", valid: true, issues: [] }
           : { schema: { type: "object" }, uiHints: {}, version: "restricted" };
-      const request = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(response);
+      const request = vi
+        .fn()
+        .mockImplementationOnce(() => {
+          dispatched.resolve();
+          return pending.promise;
+        })
+        .mockResolvedValue(response);
       const client = createTestGatewayClient(request);
       const { gateway, publish } = createGatewayHarness(client);
       const runtimeConfig = createRuntimeConfigCapability(gateway);
@@ -33,7 +68,8 @@ describe("config gateway operations", () => {
         method === "config.get" ? runtimeConfig.refresh() : runtimeConfig.refreshSchema();
       try {
         const loading = refresh();
-        await vi.waitFor(() => expect(request).toHaveBeenCalledWith(method, {}));
+        await Promise.race([dispatched.promise, loading]);
+        expect(request).toHaveBeenCalledWith(method, {});
         publish(true, client, gatewayHelloForMethods([method], ["operator.sessions.read"]));
         publish(true, client);
         pending.resolve(response);
@@ -146,7 +182,6 @@ describe("config gateway operations", () => {
     runtimeConfig.patchForm(["count"], 2);
     const save = runtimeConfig.save();
     await vi.advanceTimersByTimeAsync(0);
-    // config.set acked; the post-save reload is held open while a new edit lands.
     runtimeConfig.patchForm(["count"], 3);
     reloadGate.resolve({});
     await expect(save).resolves.toBe(true);
@@ -203,7 +238,6 @@ describe("config gateway operations", () => {
     await staleRefresh;
     expect(runtimeConfig.state.configSnapshot?.hash).toBe("hash-2");
     expect(runtimeConfig.state.configForm).toEqual({ count: 1, patched: true });
-    // A refresh requested after the ack still owns its new snapshot.
     await runtimeConfig.refresh();
     expect(runtimeConfig.state.configSnapshot?.hash).toBe("hash-1");
     expect(runtimeConfig.state.configForm).toEqual({ count: 1 });

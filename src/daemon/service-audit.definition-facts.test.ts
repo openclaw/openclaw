@@ -30,7 +30,12 @@ import {
 } from "./test-helpers/service-audit-fixtures.js";
 import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
 
-const native = vi.hoisted(() => ({ task: vi.fn() }));
+const native = vi.hoisted(() => ({ task: vi.fn(), taskExists: vi.fn(() => true) }));
+// mock-isolation: Task Scheduler registration comes from the synthetic probe, not host PowerShell.
+vi.mock("./schtasks-state-probe.js", async (original) => ({
+  ...(await original<typeof import("./schtasks-state-probe.js")>()),
+  probeScheduledTaskExists: native.taskExists,
+}));
 // mock-isolation: Definition facts come from the synthetic scheduler, not host task mutations.
 vi.mock("./schtasks-exec.js", () => ({
   execSchtasks: native.task,
@@ -48,6 +53,7 @@ let runtimePinStateDir: string;
 beforeEach(() => {
   resetServiceAuditMocks();
   native.task.mockReset();
+  native.taskExists.mockReset();
   runtimePinStateDir = dirs.make("definition-facts-runtime-pin-");
 });
 
@@ -129,11 +135,15 @@ async function systemdFixture(
   };
 }
 
-it("audits missing KillMode separately from effective manager policy", async () => {
-  const fixture = await systemdFixture((unit) => unit.replace("KillMode=mixed\n", ""));
+it.each([
+  ["KillMode", "mixed"],
+  ["Delegate", "yes"],
+  ["DelegateSubgroup", "gateway"],
+])("audits missing %s separately from effective manager policy", async (key, expected) => {
+  const fixture = await systemdFixture((unit) => unit.replace(`${key}=${expected}\n`, ""));
   execSystemctlUserMock.mockResolvedValue(
     nativeExit(
-      "LoadState=loaded\nAfter=network-online.target\nWants=network-online.target\nRestartUSec=5s\nKillMode=mixed\nTimeoutStopUSec=330s\n",
+      "LoadState=loaded\nAfter=network-online.target\nWants=network-online.target\nRestartUSec=5s\nKillMode=mixed\nTimeoutStopUSec=330s\nDelegate=yes\nDelegateSubgroup=gateway\n",
     ),
   );
   const result = await auditGatewayServiceConfig(fixture);
@@ -142,11 +152,11 @@ it("audits missing KillMode separately from effective manager policy", async () 
   expect(result.definitionDrift).toEqual([
     {
       kind: "outdated",
-      key: "Service.KillMode",
+      key: `Service.${key}`,
       current: null,
-      expected: "mixed",
+      expected,
       sourcePath: fixture.sourcePath,
-      message: expect.stringContaining("Service.KillMode"),
+      message: expect.stringContaining(`Service.${key}`),
     },
   ]);
   expect(await fs.readFile(fixture.sourcePath, "utf8")).toBe(fixture.content);
@@ -195,6 +205,7 @@ it.each(["other-source", "unreadable-drop-in"])(
     const result = await auditGatewayServiceConfig(fixture);
     expect(result.definitionDrift).toBeUndefined();
     expect(result.definitionDriftError).toEqual(expect.any(String));
+    expect(result.definitionUnmanaged).toBe(state === "other-source" ? true : undefined);
     if (state === "unreadable-drop-in") {
       expect(result.issues).toEqual([]);
       expect(result.definitionDriftError).toContain("inspection could not be completed");
@@ -210,6 +221,8 @@ it.each(["base", "drop-in"])("recognizes standard systemd directives in %s", asy
     "StartLimitIntervalSec=120",
     "[Service]",
     "CPUWeight=1000",
+    "Delegate=no",
+    "DelegateSubgroup=operator-leaf",
     "KillMode=control-group",
     "ManagedOOMPreference=avoid",
     "TimeoutStartSec=60",
@@ -238,6 +251,9 @@ it.each(["base", "drop-in"])("recognizes standard systemd directives in %s", asy
     }),
   );
   expect(JSON.stringify(result.definitionDrift)).not.toContain("unrecognized");
+  expect(result.definitionDrift).toContainEqual(
+    drift(location === "base" ? "preserved" : "unknown-edit", "Service.Delegate"),
+  );
 
   await fs.appendFile(sourcePath, "\n[Service]\nRestartStpes=5\nOnFailure=wrong-section.service\n");
   const unknown = (await auditGatewayServiceConfig(fixture)).definitionDrift?.filter((fact) =>
@@ -402,6 +418,17 @@ it("reports failed native task inspection independently from legacy issues", asy
   expect(result.issues).toEqual([]);
   expect(result.definitionDriftError).toContain("inspection could not be completed");
   expect(JSON.stringify(result)).not.toContain("operator-secret");
+});
+
+it("skips the task definition audit when only the Startup-folder login item exists", async () => {
+  native.taskExists.mockReturnValue(false);
+  const result = await auditGatewayServiceConfig({
+    env: { USERPROFILE: dirs.make("definition-facts-startup-only-") },
+    command: { programArguments: ["node", "C:\\openclaw\\index.js", "gateway"] },
+    platform: "win32",
+  });
+  expect(result.definitionDriftError).toBeUndefined();
+  expect(native.task).not.toHaveBeenCalled();
 });
 
 const discardedSettings: Array<[string, string[]?, string?, Record<string, string>?]> = [

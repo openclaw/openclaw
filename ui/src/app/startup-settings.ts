@@ -14,6 +14,7 @@ import {
 import type { GatewayBrowserClientOptions } from "../api/gateway.ts";
 import { inferBasePathFromPathname, sessionRouteNamespaceFromPath } from "../app-route-paths.ts";
 import { createNativeGatewayConnectAuth } from "./native-gateway-auth.ts";
+import { setNativeControlHost } from "./native-web-chrome.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 import {
   resolveGatewayCredentialsForUrlEdit,
@@ -103,14 +104,12 @@ export function resolveApplicationStartupSettings(
     remoteIngress || typeof window === "undefined"
       ? undefined
       : window["__OPENCLAW_NATIVE_CONTROL_AUTH__"];
-  // Older Android WebViews cannot inject at document start. This public marker
-  // selects native-only auth immediately; authority arrives over a main-frame port.
-  // Keep the marker in the URL so a reload cannot start a browser pairing flow.
   const nativePortGateway =
     !remoteIngress && new URLSearchParams(location.hash.replace(/^#/, "")).get("nativeControlAuth");
   const nativeAuth =
     injectedNativeAuth ??
     (nativePortGateway ? { gatewayUrl: nativePortGateway, nativeConnectAuth: true } : undefined);
+  setNativeControlHost(Boolean(nativeAuth));
   if (nativeAuth) {
     try {
       delete window["__OPENCLAW_NATIVE_CONTROL_AUTH__"];
@@ -153,8 +152,6 @@ export function resolveApplicationStartupSettings(
     }
     updateSettings({
       ...(gatewayUrl ? { gatewayUrl } : {}),
-      // An explicit null retires shared-owner auth for the native browser sign-in
-      // route; an omitted token still preserves the selected Gateway's credentials.
       ...(nativeAuth.nativeConnectAuth === true
         ? { token: "" }
         : nativeAuth.token === null || token

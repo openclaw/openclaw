@@ -25,11 +25,16 @@ export type ApprovalRequestLike = Pick<
   "id" | "request" | "createdAtMs" | "expiresAtMs"
 >;
 
-function resolveApprovalForwardTargets(params: {
+type ApprovalRequestParams = {
   cfg: OpenClawConfig;
   request: ApprovalRequestLike;
-  channel?: string | null;
-}) {
+};
+
+function resolveApprovalForwardTargets(
+  params: ApprovalRequestParams & {
+    channel?: string | null;
+  },
+) {
   const forwarding =
     resolveApprovalRequestKind(params.request) === "exec"
       ? params.cfg.approvals?.exec
@@ -52,21 +57,19 @@ function resolveApprovalForwardTargets(params: {
   );
 }
 
-function resolveApprovalForwardAccountIds(params: {
-  cfg: OpenClawConfig;
-  request: ApprovalRequestLike;
-  channel?: string | null;
-  defaultAccountId?: string | null;
-}): string[] {
+function resolveApprovalForwardAccountIds(
+  params: ApprovalRequestParams & {
+    channel?: string | null;
+    defaultAccountId?: string | null;
+  },
+): string[] {
   return resolveApprovalForwardTargets(params).flatMap((target) => {
     const accountId = normalizeOptionalAccountId(target.accountId ?? params.defaultAccountId);
     return accountId ? [accountId] : [];
   });
 }
 
-type ApprovalRequestSessionParams = {
-  cfg: OpenClawConfig;
-  request: ApprovalRequestLike;
+type ApprovalRequestSessionParams = ApprovalRequestParams & {
   sessionDelivery?: ApprovalRequestSessionDelivery | null;
 };
 
@@ -83,12 +86,11 @@ function approvalRequestSessionDelivery(
     : null;
 }
 
-/** Classifies whether native delivery has named channel-account owners. */
-export async function classifyApprovalRequestChannelRouteAsync(params: {
-  cfg: OpenClawConfig;
-  request: ApprovalRequestLike;
-  channel: string;
-}): Promise<ApprovalRequestChannelRouteClass> {
+export async function classifyApprovalRequestChannelRouteAsync(
+  params: ApprovalRequestParams & {
+    channel: string;
+  },
+): Promise<ApprovalRequestChannelRouteClass> {
   const expectedChannel = normalizeMessageChannel(params.channel);
   if (!expectedChannel) {
     return "unbound";
@@ -102,11 +104,9 @@ export async function classifyApprovalRequestChannelRouteAsync(params: {
   return "unbound";
 }
 
-/** Compatibility reader retained only by the deprecated synchronous Plugin SDK. */
-function resolveLegacyApprovalRequestSessionDelivery(params: {
-  cfg: OpenClawConfig;
-  request: ApprovalRequestLike;
-}): Pick<SessionEntry, "sessionId" | "updatedAt" | "delivery"> | null {
+function resolveLegacyApprovalRequestSessionDelivery(
+  params: ApprovalRequestParams,
+): Pick<SessionEntry, "sessionId" | "updatedAt" | "delivery"> | null {
   const sessionKey = normalizeOptionalString(params.request.request.sessionKey);
   if (!sessionKey) {
     return null;
@@ -146,11 +146,8 @@ function resolvePersistedApprovalRequestSessionBinding(
   return channel || accountId ? { channel, accountId } : null;
 }
 
-// A missing binding can match any account; a conflicting channel cannot.
 function resolveApprovalRequestAccountBinding(
-  params: {
-    cfg: OpenClawConfig;
-    request: ApprovalRequestLike;
+  params: ApprovalRequestParams & {
     channel?: string | null;
   },
   sessionDelivery: ApprovalRequestSessionDelivery | null,
@@ -177,11 +174,8 @@ function resolveApprovalRequestAccountBinding(
   return { accountId: sessionBinding?.accountId ?? null };
 }
 
-/** Resolves the account id an approval request belongs to for an optional channel filter. */
 function resolveApprovalRequestAccountIdFromDelivery(
-  params: {
-    cfg: OpenClawConfig;
-    request: ApprovalRequestLike;
+  params: ApprovalRequestParams & {
     channel?: string | null;
   },
   sessionDelivery: ApprovalRequestSessionDelivery | null,
@@ -189,11 +183,8 @@ function resolveApprovalRequestAccountIdFromDelivery(
   return resolveApprovalRequestAccountBinding(params, sessionDelivery)?.accountId ?? null;
 }
 
-/** Resolves an approval request account only when the request can be routed to a channel. */
 function resolveApprovalRequestChannelAccountIdFromDelivery(
-  params: {
-    cfg: OpenClawConfig;
-    request: ApprovalRequestLike;
+  params: ApprovalRequestParams & {
     channel: string;
   },
   sessionDelivery: ApprovalRequestSessionDelivery | null,
@@ -207,17 +198,12 @@ function resolveApprovalRequestChannelAccountIdFromDelivery(
     return resolveApprovalRequestAccountIdFromDelivery(params, sessionDelivery);
   }
 
-  // A conflicting turn-source channel is authoritative for live routing; only
-  // fall back to the persisted session when that stored binding names this channel.
   const sessionBinding = resolvePersistedApprovalRequestSessionBinding(sessionDelivery);
   return sessionBinding?.channel === expectedChannel ? (sessionBinding.accountId ?? null) : null;
 }
 
-/** Checks whether a channel/account pair is eligible to handle an approval request. */
 export function doesApprovalRequestMatchChannelAccountFromDelivery(
-  params: {
-    cfg: OpenClawConfig;
-    request: ApprovalRequestLike;
+  params: ApprovalRequestParams & {
     channel: string;
     accountId?: string | null;
   },
@@ -236,11 +222,8 @@ export function doesApprovalRequestMatchChannelAccountFromDelivery(
   return !expectedAccountId || !binding.accountId || expectedAccountId === binding.accountId;
 }
 
-/** Selects the one channel account that owns a native approval request. */
 export function doesApprovalRequestSelectChannelAccountFromDelivery(
-  params: {
-    cfg: OpenClawConfig;
-    request: ApprovalRequestLike;
+  params: ApprovalRequestParams & {
     channel: string;
     accountId?: string | null;
     defaultAccountId: string;
@@ -278,7 +261,6 @@ export function doesApprovalRequestSelectChannelAccountFromDelivery(
   return eligibleAccountIds.length === 1 && eligibleAccountIds[0] === accountId;
 }
 
-/** Reads one current routing snapshot through the session owner; supplied facts are reused. */
 export async function resolveApprovalRequestSessionDeliveryAsync(
   params: ApprovalRequestSessionParams,
 ): Promise<ApprovalRequestSessionDelivery | null> {

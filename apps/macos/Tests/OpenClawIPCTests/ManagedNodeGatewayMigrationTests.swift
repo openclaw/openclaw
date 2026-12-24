@@ -1147,17 +1147,21 @@ struct ManagedNodeGatewayMigrationTests {
     @Test func `missing pin exception still rejects conflicting recorded intent`() {
         let runtime = BundledRuntime(root: URL(fileURLWithPath: "/fixture/runtime/build"))
         #expect(!ManagedNodeGatewayMigration.runtimePinMatchesInstallation(
-            nil, runtime: runtime, allowMissing: false))
+            nil, executable: runtime.serviceBun.path, allowMissing: false))
         #expect(ManagedNodeGatewayMigration.runtimePinMatchesInstallation(
-            nil, runtime: runtime, allowMissing: true))
-        for (path, kind, accepted) in [
-            (runtime.bun.path, "bun", true),
-            ("/operator/bin/bun", "bun", false),
-            (runtime.bun.path, "node", false),
+            nil, executable: runtime.serviceBun.path, allowMissing: true))
+        // New installs pin the stable service Bun; restoration keeps a retained per-build Bun.
+        for (executable, path, kind, accepted) in [
+            (runtime.serviceBun.path, runtime.serviceBun.path, "bun", true),
+            (runtime.bun.path, runtime.bun.path, "bun", true),
+            (runtime.serviceBun.path, runtime.bun.path, "bun", false),
+            (runtime.bun.path, runtime.serviceBun.path, "bun", false),
+            (runtime.serviceBun.path, "/operator/bin/bun", "bun", false),
+            (runtime.serviceBun.path, runtime.serviceBun.path, "node", false),
         ] {
             let record = Self.runtimeIntent(revision: "installed", runtime: kind, path: path)
             #expect(ManagedNodeGatewayMigration.runtimePinMatchesInstallation(
-                record, runtime: runtime, allowMissing: true) == accepted)
+                record, executable: executable, allowMissing: true) == accepted)
         }
     }
 
@@ -1462,6 +1466,20 @@ extension AppStateIsolationTests {
         }
     }
 
+    @Test func `stale saved command blocks Resume but not Retry of an installed service`() async throws {
+        try await self.withNodeMigrationFixture { fixture in
+            let stale = GatewayLaunchAgentManager.InstalledServiceCLI(
+                prefix: fixture.cli.prefix, sqliteLibrary: nil, sourcePrefix: [fixture.cli.prefix[0], "/moved"])
+            let key = GatewayLaunchAgentManager.resumeCommandKey
+            try AppDefaults.standard.set(GatewayLaunchAgentManager.resumeData(for: stale), forKey: key)
+            defer { AppDefaults.standard.removeObject(forKey: key) }
+            let manager = GatewayProcessManager()
+            #expect(throws: GatewayHostingError.self) { try manager.nodeMigrationRetainedCLI() }
+            try fixture.writeService()
+            #expect(try manager.nodeMigrationRetainedCLI() == nil)
+        }
+    }
+
     @Test(arguments: ["same-entry", "service-index", "different-package"])
     func `explicit named rollback Retry reaches real candidate admission`(_ layout: String) async throws {
         try await self.withNodeMigrationFixture { fixture in
@@ -1559,7 +1577,6 @@ extension AppStateIsolationTests {
             #expect(calls.last == install)
             let installsResolved = GatewayLaunchAgentManager.testingResolvedDaemonCommandsSnapshot()
                 .filter { $0.contains("install") }
-            #expect(installsResolved.count == 1)
             #expect(installsResolved.map { Array($0.prefix(2)) } == [installer.cliCommand])
         }
     }

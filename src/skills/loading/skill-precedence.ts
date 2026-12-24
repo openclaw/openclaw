@@ -1,4 +1,3 @@
-import { canonicalizePath } from "../../agents/utils/paths.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { Skill } from "./skill-contract.js";
@@ -9,7 +8,6 @@ const skillsLogger = createSubsystemLogger("skills");
 const reportedSkillCollisions = new Map<string, string>();
 const reportedGroupsBySource = new Map<string, Set<string>>();
 
-// Source refresh supplies current hashes; retain only the last aggregate digest per root pair.
 export function reportSkillPrecedenceCollisions(
   collisions: SkillCollision[],
   sourceKey: string,
@@ -113,11 +111,7 @@ export function mergeSkillRecords<T extends { skill: Skill }>(
   const merged = new Map<string, T>();
   for (const record of records) {
     const replaced = discoveredCollisions && merged.get(record.skill.name);
-    if (
-      discoveredCollisions &&
-      replaced &&
-      canonicalizePath(record.skill.filePath) !== canonicalizePath(replaced.skill.filePath)
-    ) {
+    if (discoveredCollisions && replaced && record.skill.filePath !== replaced.skill.filePath) {
       discoveredCollisions.push({ winner: record.skill, loser: replaced.skill });
     }
     merged.set(record.skill.name, record);
@@ -129,7 +123,6 @@ export function mergeSkillRecords<T extends { skill: Skill }>(
   return [...merged.values()].sort((a, b) => a.skill.name.localeCompare(b.skill.name, "en"));
 }
 
-/** Append lower-precedence names without changing the order of either tier. */
 export function appendLowerPrecedenceSkillRecords<T extends { skill: Skill }>(
   entries: T[],
   lower: readonly T[],

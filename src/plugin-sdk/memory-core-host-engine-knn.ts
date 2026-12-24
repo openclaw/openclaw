@@ -1,5 +1,3 @@
-// Retrieval workers use SQLite, read-only ownership checks, and text/vector
-// primitives without loading memory managers, migrations, or agent configuration.
 export { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 export { extractKeywords } from "../../packages/memory-host-sdk/src/host/query-expansion.js";
 export { loadSqliteVecExtension } from "../infra/database-engine/sqlite-vec.js";
@@ -10,8 +8,15 @@ export {
   supportsNodeSqliteExtensionLoading,
 } from "../infra/node-sqlite.js";
 
-export { openOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly-open.js";
-export { retainOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
+export {
+  openOpenClawAgentDatabaseReadOnly,
+  withFreshOpenClawAgentDatabaseReadOnly,
+} from "../state/openclaw-agent-db-readonly-open.js";
+export {
+  retainOpenClawAgentDatabaseReadOnly,
+  withOpenClawAgentDatabaseReadOnly,
+} from "../state/openclaw-agent-db-readonly.js";
+export { readOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 export {
   decodeMemoryEmbedding,
   parseEmbedding,

@@ -1,21 +1,36 @@
-import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { asNullableObjectRecord as readCostRecord } from "@openclaw/normalization-core/record-coerce";
-import { For, Loading, Repeat, Show, createMemo, lazy } from "solid-js";
-import { isTranscriptOnlyOpenClawAssistantMessage } from "../../../../../src/shared/transcript-only-openclaw-assistant.js";
+import { Errored, For, Loading, Repeat, Show, createMemo, lazy } from "solid-js";
+import {
+  formatPromptCacheHitRate,
+  latestRunUsage,
+} from "../../../../../src/shared/prompt-cache-hit-rate.js";
 import { normalizeBasePath } from "../../../app-route-paths.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
-import { formatCompactTokenCount, formatCost } from "../../../lib/format.ts";
+import {
+  formatCompactMs,
+  formatCompactTokenCount,
+  formatCost,
+  formatCountdown,
+} from "../../../lib/format.ts";
 import type { ProviderQuotaGroup } from "../../../lib/provider-quota-summary.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
+import type { SessionCostTotal } from "../../../lib/session-context-report.ts";
 import type {
   ContextNoticeProps,
   getContextNoticeViewModel,
 } from "./chat-composer-context-model.ts";
+import { ContextCompactButton } from "./chat-context-compact.tsx";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
 const ChatContextBreakdown = lazy(() => import("./chat-context-breakdown.tsx"), {
   export: "ChatContextBreakdown",
 });
+const ModelProviderIcon = lazy(() => import("../../../lib/reactive/provider-presentation.tsx"), {
+  export: "ModelProviderIcon",
+});
+const QuotaMetrics = lazy(() => import("./chat-composer-quota-metrics.tsx"));
 
 function ContextPopoverSkeleton() {
   return (
@@ -38,143 +53,21 @@ function ContextPopoverSkeleton() {
   );
 }
 
-type ProviderCostStats = {
-  input?: number;
-  output?: number;
-  cacheRead?: number;
-  cacheWrite?: number;
-};
-
-function latestProviderCostStats(messages: unknown[] | undefined): ProviderCostStats | null {
-  for (let index = (messages?.length ?? 0) - 1; index >= 0; index -= 1) {
-    const message = readCostRecord(messages?.[index]);
-    if (message?.role === "user") {
-      return null;
-    }
-    if (message?.role !== "assistant" || isTranscriptOnlyOpenClawAssistantMessage(message)) {
-      continue;
-    }
-    if (readCostRecord(readCostRecord(message.usage)?.usageReport)?.state === "unavailable") {
-      return null;
-    }
-    const directCost = readCostRecord(message.cost);
-    const usageCost = readCostRecord(readCostRecord(message.usage)?.cost);
-    const stats: ProviderCostStats = {};
-    for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) {
-      const cost =
-        asNonNegativeFiniteNumber(directCost?.[key]) ?? asNonNegativeFiniteNumber(usageCost?.[key]);
-      if (cost !== undefined) {
-        stats[key] = cost;
-      }
-    }
-    if (Object.keys(stats).length > 0) {
-      return stats;
-    }
-  }
-  return null;
-}
-
-// Provider window labels arrive as compact data strings ("5h", "Week"); model
-// scoped labels (e.g. "Opus") pass through untranslated.
-function formatUsageWindowLabel(label: string): string {
-  if (label === "5h") {
-    return t("chat.composer.contextUsage.limitFiveHour");
-  }
-  if (label === "Week") {
-    return t("chat.composer.contextUsage.limitWeekly");
-  }
-  if (label === "Day") {
-    return t("chat.composer.contextUsage.limitDaily");
-  }
-  const hours = /^(\d+)h$/.exec(label);
-  if (hours) {
-    return t("chat.composer.contextUsage.limitHours", { hours: hours[1] ?? "" });
-  }
-  return label;
-}
-
-function formatBudgetAmount(amount: number, unit: string): string {
-  if (/^[A-Za-z]{3}$/.test(unit)) {
-    try {
-      return new Intl.NumberFormat(undefined, {
-        style: "currency",
-        currency: unit.toUpperCase(),
-        maximumFractionDigits: 2,
-      }).format(amount);
-    } catch {
-      // Non-ISO currency codes fall through to plain unit suffix formatting.
-    }
-  }
-  return `${amount.toFixed(2)} ${unit}`;
-}
-
 function formatContextCost(value: number) {
   return formatCost(value).replace(/(\.\d{2})0$/, "$1");
 }
 
-function quotaReset(resetAt?: number): string {
-  if (resetAt === undefined) {
-    return t("usage.common.emptyValue");
-  }
-  const date = new Date(resetAt);
-  const today = new Date();
-  return date.toDateString() === today.toDateString()
-    ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
-    : date.toLocaleDateString(undefined, { weekday: "short" });
-}
-
-function QuotaRow(props: {
-  label: string;
-  usedPercent: number;
-  value: string;
-  index: number;
-  reset?: string;
-}) {
-  return (
-    <div
-      class="context-usage__limit"
-      role="progressbar"
-      aria-label={props.label}
-      aria-valuemin="0"
-      aria-valuemax="100"
-      aria-valuenow={props.usedPercent}
-      aria-valuetext={props.value}
-      style={{ "--quota-strength": Math.min(props.index, 2) * 0.75 + 2 }}
-    >
-      <span class="context-usage__limit-fill" style={{ width: `${props.usedPercent}%` }} />
-      <span class="context-usage__limit-tick" aria-hidden="true" />
-      <div class="context-usage__limit-content">
-        <span class="context-usage__limit-label">{props.label}</span>
-        <Show when={props.reset}>
-          <span
-            class="context-usage__limit-reset"
-            title={t("chat.composer.contextUsage.resets", { time: props.reset! })}
-          >
-            <Icon name="refresh" />
-            {props.reset}
-          </span>
-        </Show>
-        <strong
-          class={[
-            "context-usage__limit-value",
-            {
-              "context-usage__limit-value--warn": props.usedPercent >= 75 && props.usedPercent < 90,
-              "context-usage__limit-value--danger": props.usedPercent >= 90,
-            },
-          ]}
-        >
-          {props.value}
-        </strong>
-      </div>
-    </div>
-  );
-}
-
 function QuotaGroup(props: { group: ProviderQuotaGroup; usageHref: string }) {
+  const provider = () => props.group.providers[0] ?? props.group.displayName;
+  const icon = () => <ProviderBrandIcon provider={provider()} />;
   return (
     <div class="context-usage__tray">
       <div class="context-usage__identity">
-        <ProviderBrandIcon provider={props.group.providers[0] ?? props.group.displayName} />
+        <Errored fallback={icon}>
+          <Loading fallback={icon()}>
+            <ModelProviderIcon provider={provider()} />
+          </Loading>
+        </Errored>
         <span
           class="context-usage__account"
           data-chat-usage-account="true"
@@ -192,33 +85,15 @@ function QuotaGroup(props: { group: ProviderQuotaGroup; usageHref: string }) {
         </a>
       </div>
       <div class="context-usage__limits">
-        <For each={props.group.windows} keyed={false}>
-          {(limit, index) => (
-            <QuotaRow
-              label={formatUsageWindowLabel(limit().label)}
-              usedPercent={limit().usedPercent}
-              value={`${limit().usedPercent}%`}
-              reset={quotaReset(limit().resetAt)}
-              index={index}
-            />
-          )}
-        </For>
-        <For each={props.group.budgets} keyed={false}>
-          {(budget, index) => (
-            <QuotaRow
-              label={budget().label || t("chat.composer.contextUsage.usageCredits")}
-              usedPercent={Math.max(
-                0,
-                Math.min(100, Math.round((budget().used / budget().limit) * 100)),
-              )}
-              value={t("chat.composer.contextUsage.budgetValue", {
-                used: formatBudgetAmount(budget().used, budget().unit),
-                limit: formatBudgetAmount(budget().limit, budget().unit),
-              })}
-              index={props.group.windows.length + index}
-            />
-          )}
-        </For>
+        <ChatLazyBoundary
+          fallback={
+            <Repeat count={props.group.windows.length + props.group.budgets.length}>
+              {() => <div class="context-usage__limit" aria-hidden="true" />}
+            </Repeat>
+          }
+        >
+          <QuotaMetrics group={props.group} />
+        </ChatLazyBoundary>
       </div>
     </div>
   );
@@ -228,52 +103,214 @@ export function ChatComposerContextPanel(
   props: ContextNoticeProps & {
     model: ReturnType<typeof getContextNoticeViewModel>;
     currentGroup: ProviderQuotaGroup | undefined;
+    hasSubscription: boolean;
+    quotaUnknown: boolean;
     open: boolean;
   },
 ) {
-  // Plan-billed sessions hide dollar estimates: subscription usage is bounded
-  // by the plan windows below, and per-token math would misread as real spend.
-  // Billing mode is provider-level: session rows do not record which auth
-  // profile served the run, so a provider with both an API key and a
-  // subscription resolves to subscription display (per-run credential
-  // attribution is #102807).
-  const showCosts = () => !props.currentGroup;
+  const showCosts = () => !props.currentGroup && !props.hasSubscription;
   const usageHref = () => `${normalizeBasePath(props.providerUsage?.basePath ?? "")}/usage`;
   const formatStat = (value: number | null) =>
     value === null ? t("usage.common.emptyValue") : formatCompactTokenCount(value);
-  const providerCosts = createMemo(
-    () => (props.open && props.model ? latestProviderCostStats(props.messages) : null),
+  const latest = createMemo(
+    () => (props.open && props.model ? latestRunUsage(props.messages, showCosts()) : undefined),
     { lazy: true },
   );
-  const costTitle = () => {
-    const costs = providerCosts();
-    return costs
-      ? (["input", "output", "cacheRead", "cacheWrite"] as const)
-          .filter((key) => costs[key] !== undefined && costs[key]! > 0)
-          .map((key) => `${t(`usage.breakdown.${key}`)} ${formatContextCost(costs[key]!)}`)
-          .join(" · ") || undefined
-      : undefined;
+  const promptCache = createMemo(() => {
+    const expiresAt = props.session?.promptCacheExpiresAt;
+    if (expiresAt === undefined) {
+      return undefined;
+    }
+    if (props.runActive) {
+      return { text: "—", muted: true };
+    }
+    const now = props.open ? readVisibleTime(1_000) : Date.now();
+    if (expiresAt <= now) {
+      return { text: t("chat.composer.contextUsage.cacheExpired"), muted: true };
+    }
+    return {
+      text:
+        expiresAt - now > 5 * 60_000
+          ? t("chat.composer.contextUsage.cacheWarmUntil", { time: formatCompactMs(expiresAt) })
+          : t("chat.composer.contextUsage.cacheWarmFor", { time: formatCountdown(expiresAt, now) }),
+      muted: false,
+    };
+  });
+  const costTitle = () =>
+    Object.entries(latest()?.costs ?? {})
+      .flatMap(([key, cost]) =>
+        cost ? [`${t(`usage.breakdown.${key}`)} ${formatContextCost(cost)}`] : [],
+      )
+      .join(" · ") || undefined;
+  const UsageTable = (table: { total: () => SessionCostTotal | null }) => {
+    const context = () => props.model!;
+    const columns = (): ("input" | "output" | "cache" | "cost")[] => {
+      const shown: ("cache" | "cost")[] = [];
+      if ((latest()?.cacheHitRate ?? table.total()?.cacheHitRate) != null) {
+        shown.push("cache");
+      }
+      if (showCosts() && (context().cost !== null || table.total() !== null)) {
+        shown.push("cost");
+      }
+      return shown.length > 0 ? shown : ["input", "output"];
+    };
+    const usageRow = (total?: () => SessionCostTotal) => {
+      const values = total ?? context;
+      const bound = (value: string) => (total?.().partial ? "≥ " : "") + value;
+      const tokens = (key: "input" | "output") => bound(formatStat(values()[key]));
+      const cost = () => {
+        if (total?.().unpriced) {
+          return t("chat.composer.contextUsage.unpriced");
+        }
+        const usd = total ? total().usd : context().cost;
+        return usd === null ? "—" : bound(formatContextCost(usd));
+      };
+      return (
+        <div
+          class="context-usage__usage-row"
+          role="row"
+          data-chat-usage-row={total ? undefined : "run"}
+          data-chat-session-cost={total ? "true" : undefined}
+        >
+          <span
+            role="rowheader"
+            title={
+              columns().includes("input")
+                ? undefined
+                : `${t("chat.composer.contextUsage.inputShort")} ${tokens("input")} · ${t("chat.composer.contextUsage.outputShort")} ${tokens("output")}`
+            }
+          >
+            {t(
+              total
+                ? "chat.composer.contextUsage.sessionTotal"
+                : "chat.composer.contextUsage.latestRun",
+            )}
+          </span>
+          <For each={columns()}>
+            {(column) => (
+              <b role="cell" title={!total && column === "cost" ? costTitle() : undefined}>
+                {column === "cache"
+                  ? formatPromptCacheHitRate(
+                      total ? total().cacheHitRate : (latest()?.cacheHitRate ?? null),
+                    )
+                  : column === "cost"
+                    ? cost()
+                    : tokens(column)}
+              </b>
+            )}
+          </For>
+        </div>
+      );
+    };
+    return (
+      <div
+        class="context-usage__usage"
+        role="table"
+        aria-label={t("chat.composer.contextUsage.title")}
+        style={{ "grid-template-columns": `1fr repeat(${columns().length}, auto)` }}
+      >
+        <div class="context-usage__usage-row context-usage__usage-head" role="row">
+          <span role="columnheader" class="oc-menu-heading__label">
+            {t("tabs.usage")}
+          </span>
+          <For each={columns()}>
+            {(column) => (
+              <span
+                role="columnheader"
+                class="oc-menu-heading__label"
+                title={
+                  column === "cache" ? t("chat.composer.contextUsage.cacheHitRate") : undefined
+                }
+              >
+                {t(`chat.composer.contextUsage.${column}Short`)}
+              </span>
+            )}
+          </For>
+        </div>
+        {usageRow()}
+        <Show when={table.total()}>{(total) => usageRow(total)}</Show>
+        <Show when={promptCache()}>
+          {(cache) => (
+            <div
+              class="context-usage__usage-row"
+              role="row"
+              data-chat-usage-row="prompt-cache"
+              title={t("chat.composer.contextUsage.cacheWarmHint")}
+            >
+              <span role="rowheader">{t("chat.composer.contextUsage.promptCache")}</span>
+              <Show
+                when={cache().muted}
+                fallback={
+                  <b role="cell" class="context-usage__cache">
+                    {cache().text}
+                  </b>
+                }
+              >
+                <span role="cell" class="context-usage__cache">
+                  {cache().text}
+                </span>
+              </Show>
+            </div>
+          )}
+        </Show>
+      </div>
+    );
   };
+  const details = (total: () => SessionCostTotal | null = () => null) => (
+    <>
+      <Show when={props.onOpenContext || props.onCompact}>
+        <div class="context-usage__actions">
+          <Show when={props.onOpenContext}>
+            <button
+              type="button"
+              class="context-usage__open"
+              onClick={() => props.onOpenContext?.()}
+            >
+              {t("chat.sessionDetails.contextOpen")}
+              <Icon name="chevronRight" />
+            </button>
+          </Show>
+          <ContextCompactButton
+            onCompact={props.onCompact}
+            compactionStatus={props.compactionStatus}
+            runActive={props.runActive}
+            connected={props.connected !== false}
+          />
+        </div>
+      </Show>
+      <div class="context-usage__separator" />
+
+      <UsageTable total={total} />
+    </>
+  );
   return (
     <section class="context-usage__popover" aria-label={t("chat.composer.contextUsage.title")}>
       <Show when={props.model}>
         {(context) => (
           <>
-            <div class="context-usage__header">
-              <span class="context-usage__title">
-                {t(
-                  context().fromLastPrompt
-                    ? "chat.composer.contextUsage.promptBudget"
-                    : "chat.composer.contextUsage.contextWindow",
-                )}
-              </span>
-              <strong class="context-usage__context-value">
-                {context().detail} · {context().approximate ? "~" : ""}
-                {context().pct}%
-              </strong>
-            </div>
-            <Show when={props.gateway && props.session}>
-              <Loading fallback={<ContextPopoverSkeleton />}>
+            <MenuHeading
+              class="context-usage__header"
+              label={t(
+                context().fromLastPrompt
+                  ? "chat.composer.contextUsage.promptBudget"
+                  : "chat.composer.contextUsage.contextWindow",
+              )}
+              trailing={
+                <strong class="oc-menu-heading__value context-usage__context-value" translate="no">
+                  {context().detail} · {context().approximate ? "~" : ""}
+                  {context().pct}%
+                </strong>
+              }
+            />
+            <Show when={props.gateway && props.session} fallback={details()}>
+              <Loading
+                fallback={
+                  <>
+                    <ContextPopoverSkeleton />
+                    {details()}
+                  </>
+                }
+              >
                 <ChatContextBreakdown
                   gateway={props.gateway!}
                   session={props.session!}
@@ -284,43 +321,21 @@ export function ChatComposerContextPanel(
                   presented={props.open}
                   popover
                   loadingFallback={<ContextPopoverSkeleton />}
-                />
+                >
+                  {details}
+                </ChatContextBreakdown>
               </Loading>
             </Show>
-            <button
-              type="button"
-              class="context-usage__open"
-              disabled={!props.onOpenContext}
-              onClick={() => props.onOpenContext?.()}
-            >
-              {t("chat.sessionDetails.contextOpen")}
-              <Icon name="chevronRight" />
-            </button>
-            <div class="context-usage__separator" />
-            <div class="context-usage__latest">
-              <span>{t("chat.composer.contextUsage.latestRun")}</span>
-              <dl class="context-usage__stats">
-                <div>
-                  <dt>{t("chat.composer.contextUsage.inputShort")}</dt>
-                  <dd>{formatStat(context().input)}</dd>
-                </div>
-                <div>
-                  <dt>{t("chat.composer.contextUsage.outputShort")}</dt>
-                  <dd>{formatStat(context().output)}</dd>
-                </div>
-                <Show when={showCosts() && context().cost !== null}>
-                  <div title={costTitle()}>
-                    <dt>{t("chat.composer.contextUsage.costShort")}</dt>
-                    <dd>{formatContextCost(context().cost!)}</dd>
-                  </div>
-                </Show>
-              </dl>
-            </div>
           </>
         )}
       </Show>
       <Show when={props.currentGroup}>
         {(group) => <QuotaGroup group={group()} usageHref={usageHref()} />}
+      </Show>
+      <Show when={props.quotaUnknown}>
+        <p class="context-usage__stats" role="status">
+          {t("chat.composer.contextUsage.quotaAccountUnknown")}
+        </p>
       </Show>
     </section>
   );

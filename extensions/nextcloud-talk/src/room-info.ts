@@ -21,7 +21,7 @@ function cacheRoomInfo(
   kind: NextcloudTalkRoomKind | undefined,
   ttlMs: number,
 ): NextcloudTalkRoomKind | undefined {
-  roomCache.set(key, { kind, expiresAt: Date.now() + ttlMs });
+  roomCache.set(key, { kind, expiresAt: performance.now() + ttlMs });
   pruneMapToMaxSize(roomCache, ROOM_CACHE_MAX_ENTRIES);
   return kind;
 }
@@ -41,8 +41,10 @@ export async function resolveNextcloudTalkRoomKind(params: {
   roomToken: string;
   runtime?: RuntimeEnv;
   timeoutMs?: number;
+  verifyGroupRoom?: boolean;
+  beforeRequest?: () => void;
 }): Promise<NextcloudTalkRoomKind | undefined> {
-  const { account, roomToken, runtime } = params;
+  const { account, roomToken, runtime, verifyGroupRoom } = params;
   const apiCredentials = resolveNextcloudTalkApiCredentials({
     apiUser: account.config.apiUser,
     apiPassword: account.config.apiPassword,
@@ -61,14 +63,16 @@ export async function resolveNextcloudTalkRoomKind(params: {
     account.config.network?.dangerouslyAllowPrivateNetwork === true,
   ]);
   const cached = roomCache.get(key);
-  if (cached && Date.now() < cached.expiresAt) {
-    return cached.kind;
+  if (!verifyGroupRoom) {
+    if (cached && performance.now() < cached.expiresAt) {
+      return cached.kind;
+    }
+    roomCache.delete(key);
   }
-  roomCache.delete(key);
 
   const fallback = (error: unknown) => {
     runtime?.error?.(`nextcloud-talk: room lookup error: ${String(error)}`);
-    return cacheRoomInfo(key, undefined, ROOM_CACHE_ERROR_TTL_MS);
+    return verifyGroupRoom ? undefined : cacheRoomInfo(key, undefined, ROOM_CACHE_ERROR_TTL_MS);
   };
   const parsedBaseUrl = URL.parse(baseUrl);
   if (!parsedBaseUrl || !["http:", "https:"].includes(parsedBaseUrl.protocol)) {
@@ -86,13 +90,12 @@ export async function resolveNextcloudTalkRoomKind(params: {
       ...buildNextcloudTalkOcsOptions(auth, account.config.network?.dangerouslyAllowPrivateNetwork),
       auditContext: "nextcloud-talk.room-info",
       timeoutMs: params.timeoutMs ?? NEXTCLOUD_TALK_ROOM_INFO_TIMEOUT_MS,
+      ...(params.beforeRequest ? { beforeRequest: params.beforeRequest } : {}),
     });
   } catch (error) {
     if (error instanceof SsrFBlockedError) {
       return fallback(error);
     }
-    // The durable ingress drain owns retries. Do not cache transport failures or
-    // turn them into the webhook's non-authoritative group placeholder.
     throw error;
   }
 
@@ -104,13 +107,21 @@ export async function resolveNextcloudTalkRoomKind(params: {
         throw new Error(`Nextcloud Talk room lookup failed (${status})`);
       }
       runtime?.log?.(`nextcloud-talk: room lookup failed (${status}) token=${roomToken}`);
-      return cacheRoomInfo(key, undefined, ROOM_CACHE_ERROR_TTL_MS);
+      return verifyGroupRoom ? undefined : cacheRoomInfo(key, undefined, ROOM_CACHE_ERROR_TTL_MS);
     }
     try {
       const payload = await readProviderJsonResponse<{
-        ocs?: { data?: { type?: number | string } };
+        ocs?: { meta?: { status?: string }; data?: { type?: number | string; token?: string } };
       }>(response, "Nextcloud Talk room info failed");
-      const kind = resolveRoomKindFromType(parseStrictPositiveInteger(payload.ocs?.data?.type));
+      const type = parseStrictPositiveInteger(payload.ocs?.data?.type);
+      if (verifyGroupRoom) {
+        return payload.ocs?.meta?.status === "ok" &&
+          payload.ocs.data?.token === roomToken &&
+          (type === 2 || type === 3)
+          ? cacheRoomInfo(key, "group", ROOM_CACHE_TTL_MS)
+          : undefined;
+      }
+      const kind = resolveRoomKindFromType(type);
       return kind ? cacheRoomInfo(key, kind, ROOM_CACHE_TTL_MS) : undefined;
     } catch (error) {
       return fallback(error);
