@@ -54,6 +54,16 @@ export async function completeModelSetupWizard(
       );
       return;
     }
+    if (startMethod === "openclaw.setup.activate.start" && state.wizardMode === "auth") {
+      state.manualApiKey = "";
+      state.activationState = { phase: "idle" };
+      if (modelActivation.gatewayRestartRequired) {
+        state.setupRefreshWarning = [t("labsPage.restartRequired"), state.setupRefreshWarning]
+          .filter(Boolean)
+          .join("\n");
+      }
+      return;
+    }
     wizard.close();
     const result: SystemAgentSetupActivateResult = { ok: true, ...modelActivation };
     const activationTarget = targetId ?? "provider-auth";

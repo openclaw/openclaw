@@ -261,6 +261,7 @@ export function projectSetupInferenceConfig(params: {
   prepared: OpenClawConfig;
   modelRef: string;
   sourceModelRef?: string;
+  accountOnly?: boolean;
   agentId: string;
   agentDir?: string;
   profileId?: string;
@@ -283,7 +284,20 @@ export function projectSetupInferenceConfig(params: {
   if (providerEntry) {
     const { providerKey, providerConfig } = providerEntry;
     const selectedProvider = structuredClone(providerConfig);
-    if (params.profileId) {
+    if (params.accountOnly) {
+      const existing = resolveMergedModelProviderEntry(params.base, provider)?.providerConfig;
+      if (existing?.apiKey !== undefined) {
+        selectedProvider.apiKey = existing.apiKey;
+      } else {
+        delete selectedProvider.apiKey;
+      }
+      const header = existing?.headers?.["api-key"];
+      if (header !== undefined) {
+        (selectedProvider.headers ??= {})["api-key"] = header;
+      } else if (selectedProvider.headers) {
+        delete selectedProvider.headers["api-key"];
+      }
+    } else if (params.profileId) {
       if (params.credential?.type === "api_key" || params.credential?.type === "token") {
         if (!parseSecretRef(selectedProvider.apiKey, params.prepared.secrets?.defaults)) {
           const key =
@@ -310,6 +324,7 @@ export function projectSetupInferenceConfig(params: {
       }
     }
     if (
+      !params.accountOnly &&
       selectedProvider.headers?.["api-key"] &&
       params.credential?.type === "api_key" &&
       params.credential.keyRef

@@ -34,6 +34,8 @@ Choosing **Set up a model** from a chat or new session opens **Models** for that
 
 **Add account** saves a provider sign-in or API key for an agent. It does not select a model. If model restrictions hide every model of that provider, saving adds `<provider>/*` so its models appear. **Add account → On this Gateway** finds existing connections or opens [setup](/start/onboarding).
 
+If the provider already has an endpoint, choose a sign-in for that endpoint. To switch plans or regions that use a different endpoint, change the provider configuration before adding the account.
+
 **Accounts** lists saved access. Keys from config or the environment are managed at their source.
 
 | Action                      | Effect                                                                                                    |

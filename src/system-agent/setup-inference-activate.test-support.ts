@@ -443,6 +443,7 @@ export async function fixture(
       | "modelTarget"
       | "modelRef"
       | "automaticSetup"
+      | "selectModel"
       | "requireUnconfiguredPrimary"
       | "assertCurrent"
     > = {},
