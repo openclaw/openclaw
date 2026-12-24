@@ -444,37 +444,51 @@ it("uses the publisher-qualified package listing for a named official skill and 
   expect(reply?.text).not.toContain("community");
 });
 
-it("keeps a named skill when a plugin owns the same generic package route", async () => {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const url = new URL(requestUrl(input));
-    if (url.pathname === "/api/v1/skills/notion") {
+it.each([200, 503, 403])(
+  "keeps exact skill status neutral on a name collision (catalog %s)",
+  async (status) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(requestUrl(input));
+      if (url.pathname === "/api/v1/skills/notion") {
+        return Response.json({
+          skill: { slug: "notion", displayName: "Notion notes" },
+          owner: { handle: "maker" },
+        });
+      }
       return Response.json({
-        skill: { slug: "notion", displayName: "Notion notes" },
-        owner: { handle: "maker" },
+        package: {
+          family: "bundle-plugin",
+          name: "notion",
+          displayName: "Wrong plugin",
+          isOfficial: true,
+        },
       });
-    }
-    return Response.json({
-      package: {
-        family: "bundle-plugin",
-        name: "notion",
-        displayName: "Wrong plugin",
-        isOfficial: true,
-      },
     });
-  });
-  registry.officialSkills.mockResolvedValue({ items: [skill("Notion", "different", true)] });
-  const { recommendations, reply } = await search(
-    { skill: "@maker/notion" },
-    undefined,
-    "/workspace",
-  );
-  expect(recommendations).toMatchObject([
-    { kind: "skill", name: "Notion notes", id: "@maker/notion", official: false },
-  ]);
-  expect(reply?.text).toContain("couldn’t verify whether @maker/notion is official or community");
-  expect(reply?.text).not.toContain("is a community package");
-  expect(reply?.text).toContain("community");
-});
+    if (status === 200) {
+      registry.officialSkills.mockResolvedValue({ items: [skill("Notion", "different", true)] });
+    } else {
+      registry.officialSkills.mockRejectedValue(
+        new ClawHubRequestError({ path: "/catalog", status, body: "unavailable" }),
+      );
+    }
+    const { recommendations, reply } = await search(
+      { skill: "@maker/notion" },
+      undefined,
+      "/workspace",
+    );
+    if (status === 403) {
+      expect(recommendations).toEqual([]);
+      expect(reply?.text).toContain("authorized ClawHub account");
+      return;
+    }
+    expect(recommendations).toMatchObject([
+      { kind: "skill", name: "Notion notes", id: "@maker/notion", official: false },
+    ]);
+    expect(reply?.text).toContain("couldn’t verify whether @maker/notion is official or community");
+    expect(reply?.text).not.toContain("is a community package");
+    expect(reply?.text).toContain("community");
+  },
+);
 
 it("shows the exactly named skill, official or community, without searching", async () => {
   const lookup = vi

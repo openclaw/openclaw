@@ -179,7 +179,7 @@ export async function runCronSessionTurn(
         throw new Error("Automation delivery policy changed before send");
       }
     };
-    const prepareDelivery = async () => {
+    const checkDelivery = async () => {
       await params.prepare?.();
       assertCurrent();
       const cfg = getRuntimeConfig();
@@ -202,10 +202,13 @@ export async function runCronSessionTurn(
           );
         }
       }
-      checkedDeliveryConfig = cfg;
+      if (cfg !== getRuntimeConfig()) {
+        throw new Error("Automation delivery policy changed before send");
+      }
+      return cfg;
     };
     const beforeDeliver = async () => {
-      await prepareDelivery();
+      checkedDeliveryConfig = await checkDelivery();
       await params.deliveryAttemptFence?.beforeAttempt();
       assertCurrent();
     };
@@ -308,7 +311,9 @@ export async function runCronSessionTurn(
           requestedChat && (route || conversationDelivery)
             ? {
                 recordWithheld: params.deliveryAttemptFence?.recordWithheld,
-                prepare: prepareDelivery,
+                prepare: async () => {
+                  await checkDelivery();
+                },
                 beforeAttempt: beforeDeliver,
                 assertCurrent: () => {
                   params.deliveryAttemptFence?.assertCurrent();

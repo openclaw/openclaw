@@ -164,10 +164,12 @@ export async function resolveClawHubRecommendations(
     cards: [],
     text: "ClawHub recommendations are unavailable. OpenClaw couldn’t verify any matches or their installation status. Try again.",
   };
+  let requiresAccess = false;
   const lookupFailed =
     (page: "Plugins" | "Skills") =>
     (error: unknown): undefined => {
       if (error instanceof ClawHubRequestError && (error.status === 401 || error.status === 403)) {
+        requiresAccess = true;
         unavailable.text =
           params.config.gateway?.controlUi?.enabled === false
             ? "ClawHub requires access. Ask the operator to review this request with an authorized ClawHub account."
@@ -212,10 +214,8 @@ export async function resolveClawHubRecommendations(
         const listing =
           typeof detail.skill.isOfficial === "boolean"
             ? { official: detail.skill.isOfficial }
-            : await fetchClawHubSkillListing(identity).catch(
-                (error: unknown) => detailFailed("Skills")(error) ?? null,
-              );
-        let official = listing && listing !== "missing" ? listing.official : undefined;
+            : await fetchClawHubSkillListing(identity).catch(lookupFailed("Skills"));
+        let official = listing?.official;
         if (official == null) {
           const matches = await fetchClawHubSkillCatalog({
             ...access,
@@ -223,14 +223,11 @@ export async function resolveClawHubRecommendations(
             officialOnly: true,
             limit: 100,
           }).catch(lookupFailed("Skills"));
-          if (!matches) {
-            return unavailable;
-          }
-          official = matches.items.find(
+          official = matches?.items.find(
             (item) => item.installRef === installRef && item.official === true,
           )?.official;
           if (official == null) {
-            if (listing === null) {
+            if (requiresAccess) {
               return unavailable;
             }
             notice = `ClawHub couldn’t verify whether ${installRef} is official or community. Review the publisher before installing.`;
