@@ -29,7 +29,6 @@ import {
   createRuntimeConfigWriteApplication,
 } from "../../config/runtime-write-application.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
-import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { redactToolDetail } from "../../logging/redact.js";
 import {
@@ -38,7 +37,6 @@ import {
 } from "../../process/gateway-work-admission.js";
 import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { resolveUserPath } from "../../utils.js";
-import { readGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { reviveAgentDatabasesAfterConfigCommit } from "../server-reload-agent-databases.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -72,7 +70,10 @@ import {
   localStateOwnerChangedError,
 } from "./local-state-owner.js";
 import { respondError } from "./response.js";
-import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
+import {
+  readGatewayRequestMutationAuthority,
+  requireGatewayDeviceSource,
+} from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
@@ -174,27 +175,18 @@ export const agentsHandlers: GatewayRequestHandlers = {
       if (inherit && !operator?.scopes.includes("operator.admin")) {
         throw new AgentCreationAccessError(inheritMainRefusal);
       }
-      let assertPreset: (() => void) | undefined;
-      if (params.accessPreset) {
-        const authority = readGatewayRequestMutationAuthority(options);
-        if (inherit) {
-          const source = readGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
-          const signal = operator?.signal;
-          // Onboarding and the writer share this request authority, including in-process calls.
-          authority.assertCurrent = composeSessionSourceAssertion([
-            authority.assertCurrent,
-            () => {
-              if (!source?.() || signal?.aborted) {
-                throw new SessionMutationAuthorizationChangedError(
-                  errorShape(ErrorCodes.INVALID_REQUEST, inheritMainRefusal),
-                );
-              }
-            },
-          ]);
-          authority.assertCurrent();
-        }
-        assertPreset = authority.assertCurrent;
+      if (inherit) {
+        requireGatewayDeviceSource(
+          options,
+          operator?.signal,
+          new SessionMutationAuthorizationChangedError(
+            errorShape(ErrorCodes.INVALID_REQUEST, inheritMainRefusal),
+          ),
+        );
       }
+      const assertPreset = params.accessPreset
+        ? readGatewayRequestMutationAuthority(options).assertCurrent
+        : undefined;
       let preparation: PreparedAgentOnboarding | undefined;
       if (params.onboarding) {
         const identity = validateAgentIdInput(params.agentId ?? params.name, {

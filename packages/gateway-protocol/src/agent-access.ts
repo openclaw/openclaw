@@ -1,6 +1,6 @@
 export const AGENT_ACCESS = {
   default: "Default access",
-  restricted: "Restricted: can't run commands or use files",
+  restricted: "Restricted: no OpenClaw command or file tools",
   "inherit-main": "Same as Main: may include saved credentials",
 } as const;
 

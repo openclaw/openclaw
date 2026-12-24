@@ -22,7 +22,7 @@ export function creationAccess(
   const main = cfg && readAgentConfigEntry(cfg, "main");
   if (!main) {
     throw new AgentCreationAccessError(
-      "Cannot inherit agents.entries.main; create restricted and configure explicitly.",
+      "There is no agent with the ID main to copy. Choose Default access or Restricted.",
     );
   }
   const { tools, sandbox, newSessionPermissionMode } = main;

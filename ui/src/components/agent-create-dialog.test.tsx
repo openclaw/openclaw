@@ -102,7 +102,7 @@ it.each(["", "restricted", "inherit-main"] as const)(
     const access = view.container.querySelector<HTMLSelectElement>('select[name="accessPreset"]')!;
     expect(Array.from(access.options, (o) => o.text)).toEqual([
       "Default access",
-      "Restricted: can't run commands or use files",
+      "Restricted: no OpenClaw command or file tools",
       "Same as Main: may include saved credentials",
     ]);
     expect(access.value).toBe("");

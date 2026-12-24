@@ -5,7 +5,7 @@ const enAgentCreation = {
   agentChip: {
     creationAccess: "Working access",
     creationAccessDefault: "Default access",
-    creationAccessRestricted: "Restricted: can't run commands or use files",
+    creationAccessRestricted: "Restricted: no OpenClaw command or file tools",
     creationAccessMain: "Same as Main: may include saved credentials",
     createDialogTitle: "New agent",
     browseAgentTemplates: "Browse templates",

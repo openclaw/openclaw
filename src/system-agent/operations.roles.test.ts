@@ -86,7 +86,7 @@ describe("custodian role creation through persisted configuration", () => {
   it.each([
     [undefined, undefined, "Default access", {}],
     ["writer", undefined, "Default access", {}],
-    ["writer", "restricted", "Restricted: can't run commands or use files", restricted],
+    ["writer", "restricted", "Restricted: no OpenClaw command or file tools", restricted],
     ["writer", "inherit-main", "Same as Main: may include saved credentials", main],
   ] as const)(
     "creates a named agent with role=%s and access=%s only after approval",

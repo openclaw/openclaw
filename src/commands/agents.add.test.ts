@@ -673,7 +673,7 @@ describe("agents add command", () => {
     const wizard = useWizard([], [], ["inherit-main"]);
     await expectRootFailure(
       add({ name: "work" }),
-      "Cannot inherit agents.entries.main; create restricted and configure explicitly.",
+      "There is no agent with the ID main to copy. Choose Default access or Restricted.",
     );
     expectUnused(wizard.text, createAgent);
   });
