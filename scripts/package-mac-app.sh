@@ -33,6 +33,14 @@ if [[ "$CLOUD_WORKER_HOST" == "1" ]]; then
     exit 1
   fi
   BUNDLE_ID=ai.openclaw.cloud-worker
+elif [[ "${BUNDLE_ID:-}" == ai.openclaw.gateway-desktop ]]; then
+  APP_BUNDLE_NAME=OpenClawGatewayDesktop.app
+  if [[ "${ALLOW_ADHOC_SIGNING:-0}" == 1 || "${SIGN_IDENTITY:-}" == - ||
+        "${DISABLE_LIBRARY_VALIDATION:-0}" == 1 || "${SKIP_TEAM_ID_CHECK:-0}" == 1 ||
+        "${OPENCLAW_MAC_SIGNING_VARIANT:-standard}" != standard ]]; then
+    echo "ERROR: Gateway desktop requires standard packaging and a complete Developer ID signature." >&2
+    exit 1
+  fi
 elif [[ "${BUNDLE_ID:-}" == ai.openclaw.cloud-worker ]]; then
   echo "ERROR: Use OPENCLAW_MAC_CLOUD_WORKER_HOST=1 to build the cloud worker app." >&2
   exit 1
@@ -48,6 +56,10 @@ case "$APP_ROOT" in
 esac
 if [[ "$CLOUD_WORKER_HOST" == "1" && "${APP_ROOT##*/}" != OpenClawCloudWorker.app ]]; then
   echo "ERROR: Cloud worker output must be named OpenClawCloudWorker.app." >&2
+  exit 1
+fi
+if [[ "${BUNDLE_ID:-}" == ai.openclaw.gateway-desktop && "${APP_ROOT##*/}" != OpenClawGatewayDesktop.app ]]; then
+  echo "ERROR: Gateway desktop output must be named OpenClawGatewayDesktop.app." >&2
   exit 1
 fi
 APP_DESTINATION="$APP_ROOT"
@@ -120,7 +132,7 @@ PRIMARY_ARCH="${BUILD_ARCHS[0]}"
 SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY:-AGCY8w5vHirVfGGDGc8Szc5iuOqupZSh9pMj/Qs67XI=}"
 SPARKLE_FEED_URL="${SPARKLE_FEED_URL:-https://raw.githubusercontent.com/openclaw/openclaw/main/appcast.xml}"
 AUTO_CHECKS=true
-if [[ "$BUNDLE_ID" == *.debug || "$CLOUD_WORKER_HOST" == "1" ]]; then
+if [[ "$BUNDLE_ID" == *.debug || "$CLOUD_WORKER_HOST" == "1" || "$BUNDLE_ID" == ai.openclaw.gateway-desktop ]]; then
   SPARKLE_FEED_URL=""
   AUTO_CHECKS=false
 fi
@@ -385,6 +397,10 @@ if [[ "$CLOUD_WORKER_HOST" == "1" ]]; then
   plist_set_string_required "$APP_ROOT/Contents/Info.plist" CFBundleName "OpenClaw Cloud Worker"
   plist_set_or_add_string "$APP_ROOT/Contents/Info.plist" CFBundleDisplayName "OpenClaw Cloud Worker"
   /usr/libexec/PlistBuddy -c 'Add :OpenClawCloudWorkerHostVersion integer 1' "$APP_ROOT/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c 'Delete :CFBundleURLTypes' "$APP_ROOT/Contents/Info.plist"
+elif [[ "$BUNDLE_ID" == ai.openclaw.gateway-desktop ]]; then
+  plist_set_string_required "$APP_ROOT/Contents/Info.plist" CFBundleName "OpenClaw Gateway Desktop"
+  plist_set_or_add_string "$APP_ROOT/Contents/Info.plist" CFBundleDisplayName "OpenClaw Gateway Desktop"
   /usr/libexec/PlistBuddy -c 'Delete :CFBundleURLTypes' "$APP_ROOT/Contents/Info.plist"
 fi
 plist_set_string_required "$APP_ROOT/Contents/Info.plist" CFBundleShortVersionString "$APP_VERSION"
@@ -664,6 +680,8 @@ if [[ "${CLOUD_WORKER_HOST:-0}" == "1" ]]; then
     echo "ERROR: Cloud worker app did not receive a Developer ID Application signature." >&2
     exit 1
   fi
+elif [[ "$BUNDLE_ID" == ai.openclaw.gateway-desktop ]]; then
+  codesign --verify --strict -R='identifier "ai.openclaw.gateway-desktop" and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "FWJYW4S8P8"' "$APP_ROOT"
 fi
 for arch in "${BUILD_ARCHS[@]}"; do
   if /usr/bin/arch -"$arch" /usr/bin/true 2>/dev/null; then

@@ -1,0 +1,282 @@
+import { execFile, spawn } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
+import { z } from "zod";
+import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
+import { VERSION } from "../../version.js";
+import type { DesktopComputerLease } from "./managed-linux.js";
+
+const appName = "OpenClawGatewayDesktop.app";
+const identity =
+  'anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "FWJYW4S8P8"';
+const run = promisify(execFile);
+const endpoint = z.strictObject({
+  v: z.literal(1),
+  binaryPath: z.string(),
+  socketPath: z.string(),
+});
+const steps = {
+  console: "Sign in and unlock the Gateway Mac as the user running OpenClaw.",
+  accessibility:
+    "On the Gateway Mac, allow OpenClaw Gateway Desktop in System Settings → Privacy & Security → Accessibility.",
+  screenRecording:
+    "On the Gateway Mac, allow OpenClaw Gateway Desktop in System Settings → Privacy & Security → Screen & System Audio Recording.",
+};
+
+type Options = {
+  interactive: boolean;
+  signal: AbortSignal;
+  assertCurrent(): void;
+  onStep(step: keyof typeof steps, guidance: string): void;
+  onStop(): Promise<void>;
+};
+
+function check(options: Options) {
+  options.signal.throwIfAborted();
+  options.assertCurrent();
+}
+
+function driver(app: string) {
+  return path.join(app, "Contents/Resources/cua-driver");
+}
+
+async function verify(app: string, signal: AbortSignal) {
+  const opts = { signal, timeout: 60000, env: { PATH: "/usr/bin:/bin" } };
+  for (const file of [app, path.join(app, "Contents/MacOS/OpenClaw"), driver(app)]) {
+    if ((await fs.realpath(file)) !== file) {
+      throw new Error("Unexpected Gateway desktop helper link");
+    }
+  }
+  await run(
+    "/usr/bin/codesign",
+    [
+      "--verify",
+      "--deep",
+      "--strict",
+      '-R=identifier "ai.openclaw.gateway-desktop" and ' + identity,
+      app,
+    ],
+    opts,
+  );
+  await run("/usr/bin/codesign", ["--verify", "--strict", "-R=" + identity, driver(app)], opts);
+  await run("/usr/sbin/spctl", ["--assess", "--type", "execute", app], opts);
+  const { stdout } = await run(
+    "/usr/bin/plutil",
+    [
+      "-extract",
+      "CFBundleShortVersionString",
+      "raw",
+      "-o",
+      "-",
+      path.join(app, "Contents/Info.plist"),
+    ],
+    opts,
+  );
+  if (stdout.trim() !== VERSION) {
+    throw new Error("Gateway desktop helper version mismatch");
+  }
+}
+
+async function install(options: Options, home: string) {
+  if (!/^\d+\.\d+\.\d+[a-zA-Z0-9.+-]*$/.test(VERSION)) {
+    throw new Error("Invalid Gateway desktop version");
+  }
+  const parent = path.join(home, "Library/Application Support/OpenClaw/GatewayDesktop", VERSION);
+  const app = path.join(parent, appName);
+  const { signal } = options;
+  const exists = await fs.lstat(app).then(
+    () => true,
+    (error: unknown) => {
+      if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") {
+        throw error;
+      }
+      return false;
+    },
+  );
+  if (!exists) {
+    const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url, signal });
+    if (!root) {
+      throw new Error("Missing Gateway installation");
+    }
+    const source = path.join(root, "dist", appName);
+    await verify(source, signal);
+    check(options);
+    await fs.mkdir(parent, { recursive: true, mode: 0o700 });
+    if ((await fs.realpath(parent)) !== parent) {
+      throw new Error("Unexpected Gateway desktop install link");
+    }
+    const stage = await fs.mkdtemp(path.join(parent, ".install-"));
+    try {
+      const copy = path.join(stage, appName);
+      check(options);
+      await run("/usr/bin/ditto", [source, copy], {
+        signal,
+        timeout: 120000,
+        env: { PATH: "/usr/bin:/bin" },
+      });
+      await verify(copy, signal);
+      check(options);
+      await fs.rename(copy, app);
+      return app;
+    } finally {
+      await fs.rm(stage, { recursive: true, force: true });
+    }
+  }
+  await verify(app, signal);
+  return app;
+}
+
+function start(app: string, home: string, request: string, options: Options) {
+  check(options);
+  const child = spawn(
+    path.join(app, "Contents/MacOS/OpenClaw"),
+    ["--gateway-desktop-host", request],
+    {
+      cwd: home,
+      env: { HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+      stdio: ["pipe", "pipe", "ignore"],
+    },
+  );
+  let current = true;
+  let leased = false;
+  const { signal } = options;
+  const stop = () => {
+    if (!current) {
+      return;
+    }
+    current = false;
+    signal.removeEventListener("abort", stop);
+    child.stdin.end();
+    if (child.exitCode === null && child.signalCode === null) {
+      const timeout = setTimeout(() => child.kill("SIGKILL"), 6000);
+      timeout.unref();
+      child.once("close", () => clearTimeout(timeout));
+    }
+  };
+  const response = new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(
+      () => {
+        stop();
+        reject(new Error("Gateway desktop helper timed out"));
+      },
+      request === "check" ? 20000 : 120000,
+    );
+    let data = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      data += chunk;
+      if (data.length > 4096 || (data.includes("\n") && !data.endsWith("\n"))) {
+        stop();
+        reject(new Error("Invalid Gateway desktop response"));
+      } else if (data.includes("\n")) {
+        clearTimeout(timer);
+        resolve(data.trim());
+      }
+    });
+    const closed = () => {
+      clearTimeout(timer);
+      const notify = current && leased;
+      stop();
+      reject(new Error("Gateway desktop helper stopped; retry setup on the Gateway Mac."));
+      if (notify) {
+        void options.onStop().catch(() => {});
+      }
+    };
+    child.once("error", closed);
+    child.once("close", closed);
+    child.stdin.on("error", closed);
+    child.stdout.on("error", closed);
+  });
+  signal.addEventListener("abort", stop, { once: true });
+  return {
+    response,
+    stop,
+    lease(value: string): DesktopComputerLease {
+      if (!current) {
+        throw new Error("Gateway desktop helper exited");
+      }
+      leased = true;
+      return {
+        env: { ...process.env, OPENCLAW_CUA_DRIVER_ENDPOINT: value },
+        isCurrent: () => current,
+        release: stop,
+      };
+    },
+  };
+}
+
+export async function acquireMacGatewayDesktop(options: Options): Promise<DesktopComputerLease> {
+  check(options);
+  const user = os.userInfo();
+  if (
+    process.platform !== "darwin" ||
+    user.uid <= 0 ||
+    (await fs.stat("/dev/console")).uid !== user.uid
+  ) {
+    options.onStep("console", steps.console);
+    throw new Error(steps.console);
+  }
+  const app = await install(options, user.homedir).catch((cause: unknown) => {
+    check(options);
+    throw new Error(
+      "The matching signed OpenClaw Gateway Desktop helper is missing or could not be verified. Update OpenClaw on the Gateway Mac and retry.",
+      { cause },
+    );
+  });
+  const prompted = new Set<string>();
+  let request = "check";
+  const deadline = Date.now() + 180000;
+  for (;;) {
+    const host = start(app, user.homedir, request, options);
+    let leased = false;
+    try {
+      const line = await host.response;
+      check(options);
+      if (line === "console" || line === "accessibility" || line === "screenRecording") {
+        if (!prompted.has(line)) {
+          options.onStep(line, steps[line]);
+        }
+        if (!options.interactive || line === "console" || Date.now() >= deadline) {
+          throw new Error(steps[line]);
+        }
+        request = prompted.has(line) ? "check" : line;
+        prompted.add(line);
+        if (request === "check") {
+          await delay(2000, undefined, { signal: options.signal });
+        }
+        continue;
+      }
+      const parsed = endpoint.parse(JSON.parse(line));
+      const relative = path.relative(user.homedir, parsed.socketPath);
+      if (
+        parsed.binaryPath !== driver(app) ||
+        !/^\.oc-[A-F0-9-]{16}\/OpenClaw\/cua\/[a-f0-9]{16}\/cua\.sock$/.test(relative) ||
+        path.join(user.homedir, relative) !== parsed.socketPath ||
+        (await fs.realpath(parsed.socketPath)) !== parsed.socketPath
+      ) {
+        throw new Error("Unexpected Gateway desktop endpoint");
+      }
+      const dir = await fs.lstat(path.dirname(parsed.socketPath));
+      const socket = await fs.lstat(parsed.socketPath);
+      if (
+        !dir.isDirectory() ||
+        dir.uid !== user.uid ||
+        (dir.mode & 0o777) !== 0o700 ||
+        !socket.isSocket() ||
+        socket.uid !== user.uid
+      ) {
+        throw new Error("Untrusted Gateway desktop socket");
+      }
+      check(options);
+      const lease = host.lease(line);
+      leased = true;
+      return lease;
+    } finally {
+      if (!leased) {
+        host.stop();
+      }
+    }
+  }
+}
