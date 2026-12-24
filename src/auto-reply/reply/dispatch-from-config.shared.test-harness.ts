@@ -112,6 +112,9 @@ const acpMocks = vi.hoisted(() => ({
   readAcpSessionMeta: vi.fn<
     (params: { sessionKey: string; agentId?: string; cfg?: OpenClawConfig }) => unknown
   >(() => null),
+  readAcpSessionMetaForEntryAsync: vi.fn<
+    typeof import("../../acp/runtime/session-meta-readonly.js").readAcpSessionMetaForEntryAsync
+  >(async () => undefined),
   getAcpRuntimeBackend: vi.fn<() => unknown>(() => null),
   upsertAcpSessionMeta: vi.fn<
     (params: {
@@ -496,6 +499,10 @@ vi.mock("../../acp/runtime/session-meta-read.js", () => ({
       }),
       undefined,
     ),
+}));
+vi.mock("../../acp/runtime/session-meta-readonly.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../acp/runtime/session-meta-readonly.js")>()),
+  readAcpSessionMetaForEntryAsync: acpMocks.readAcpSessionMetaForEntryAsync,
 }));
 // mock-isolation: Reply routing supplies ACP snapshots without initializing live control state.
 vi.mock("../../acp/runtime/session-meta.js", () => ({
