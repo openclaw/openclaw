@@ -59,14 +59,12 @@ async function compactWithSentTools(
     supportsTools,
     bootstrapWorkspaceDir,
     failOver = false,
-    rejectEffort = false,
-    alternateBodies = false,
+    rejection,
     checkpoint = "current",
   }: {
     checkpoint?: "current" | "primary" | "routed" | "absent";
     failOver?: boolean;
-    rejectEffort?: boolean;
-    alternateBodies?: boolean;
+    rejection?: "same" | "distinct" | "unavailable" | "unrelated";
     disableTools?: boolean;
     disableAutomatic?: boolean;
     supportsTools?: boolean;
@@ -83,7 +81,7 @@ async function compactWithSentTools(
     baseUrl: "https://api.openai.com/v1",
     contextWindow: failOver ? 8_000 : 32_768,
     maxTokens: 1_024,
-    ...(rejectEffort
+    ...(rejection
       ? {
           reasoning: true,
           compactionThinkingDefault: "high" as const,
@@ -136,7 +134,7 @@ async function compactWithSentTools(
       thinkingLevel,
       rejectedCompactionRequests,
     }) => {
-      if (rejectEffort) {
+      if (rejection) {
         settingsManager.setDefaultThinkingLevel(thinkingLevel);
       }
       return createTestSession({
@@ -153,16 +151,14 @@ async function compactWithSentTools(
   const requests: Request[] = [];
   const captureFetch: typeof fetch = async (input, init) => {
     requests.push(new Request(input, init));
-    if (rejectEffort) {
-      return Response.json(
-        {
-          error: {
-            type: "invalid_request_error",
-            message: "Unsupported reasoning_effort. Supported values are: low.",
-          },
-        },
-        { status: 400 },
-      );
+    if (rejection) {
+      let message = "Unsupported reasoning_effort. Supported values are: low.";
+      if (requests.length === 2 && rejection === "unavailable") {
+        message = "Unsupported reasoning_effort. Supported values are: max.";
+      } else if (requests.length === 2 && rejection === "unrelated") {
+        message = "busy";
+      }
+      return Response.json({ error: { type: "invalid_request_error", message } }, { status: 400 });
     }
     return providerResponse({
       api: "openai-responses",
@@ -178,15 +174,16 @@ async function compactWithSentTools(
     buildModelFetch: () => captureFetch,
   });
   const transport = createOpenAIResponsesTransportStreamFn();
-  let call = 0;
+  const alternateBodies = rejection && rejection !== "same";
+  let coldIndex = 0;
   const summaryStream = vi.fn<StreamFn>((activeModel, context, options) =>
     runWithAiTransportHost(host, () =>
       transport(
         activeModel,
-        alternateBodies ? { ...context, systemPrompt: call++ % 2 ? "B" : "A" } : context,
+        alternateBodies ? { ...context, systemPrompt: coldIndex++ % 2 ? "B" : "A" } : context,
         {
           ...options,
-          ...(rejectEffort ? { reasoning: "high" } : {}),
+          ...(rejection ? { reasoning: "high" } : {}),
           apiKey: "synthetic",
         },
       ),
@@ -275,14 +272,14 @@ async function compactWithSentTools(
     tokenBudget: 512,
   });
 
-  if (rejectEffort) {
+  if (rejection) {
     expect(result).toMatchObject({ ok: false, compacted: false });
     expect(
       summaryStream.mock.calls.map((call) => call[2]?.reasoning),
       result.reason,
     ).toEqual(["high", "high", "low", "low"]);
-    expect(requests).toHaveLength(2);
-    const [body, second] = await Promise.all(
+    expect(requests).toHaveLength(rejection === "unrelated" ? 3 : 2);
+    const [body, second, third] = await Promise.all(
       requests.map(async (request) =>
         requestBody({ headers: request.headers, body: await request.arrayBuffer() }),
       ),
@@ -291,6 +288,9 @@ async function compactWithSentTools(
     if (alternateBodies) {
       expect(second).toMatchObject({ reasoning: { effort: "high" } });
       expect(second).not.toEqual(body);
+      if (rejection === "unrelated") {
+        expect(third).toEqual(second);
+      }
     } else {
       expect(second).toEqual(body);
     }
@@ -343,10 +343,10 @@ async function compactWithSentTools(
   return { details: result.result?.details, messages, body };
 }
 
-it.each([false, true])(
-  "keeps both cold attempts but blocks each repeated body (alternating=%s)",
-  async (alternateBodies) => {
-    await compactWithSentTools("manual", { rejectEffort: true, alternateBodies });
+it.each(["same", "distinct", "unavailable", "unrelated"] as const)(
+  "retries only cold bodies without an effort rejection (%s)",
+  async (rejection) => {
+    await compactWithSentTools("manual", { rejection });
   },
 );
 

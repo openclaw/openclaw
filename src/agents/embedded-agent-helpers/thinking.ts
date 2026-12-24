@@ -22,7 +22,7 @@ import { mapThinkingLevel } from "../embedded-agent-runner/utils.js";
 import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
 import { isUnsupportedReasoningEffortParameterError } from "../failover/message-patterns.js";
 
-export function pickFallbackThinkingLevel(params: {
+type ThinkingRetryInput = {
   message?: string;
   responseApi?: string;
   thinkingExplicit?: boolean;
@@ -30,7 +30,15 @@ export function pickFallbackThinkingLevel(params: {
   attempted: Set<ThinkLevel>;
   retryOnLevel?: ThinkLevel;
   canRetry?: (level: ThinkLevel) => boolean;
-}): ThinkLevel | undefined {
+};
+
+export function pickFallbackThinkingLevel(params: ThinkingRetryInput): ThinkLevel | undefined {
+  return resolveThinkingRetry(params)?.level;
+}
+
+// A rejected body stays rejected even if the offered alternative is unavailable.
+// Another request from the same compaction may still trigger a retry.
+export function resolveThinkingRetry(params: ThinkingRetryInput) {
   const envelope = params.message?.trim() ?? "";
   const error = parseApiErrorInfo(envelope);
   // Never combine a previous rejection in a proxy envelope with the final
@@ -63,6 +71,17 @@ export function pickFallbackThinkingLevel(params: {
           .split(/,|\band\b/gi)
           .map((entry) => entry.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "")),
   );
+  if (!requiresReasoning && !supported.length && !/not supported/i.test(raw)) {
+    return undefined;
+  }
+  return { level: selectAllowedLevel(params, supported, requiresReasoning) };
+}
+
+function selectAllowedLevel(
+  params: ThinkingRetryInput,
+  supported: readonly string[],
+  requiresReasoning: boolean,
+): ThinkLevel | undefined {
   // The managed Completions transport can redirect a tool turn to Responses.
   // Use the API reported by the failed request instead of predicting the route.
   const api =
@@ -103,8 +122,7 @@ export function pickFallbackThinkingLevel(params: {
   };
   const attempted = new Set(Array.from(params.attempted, wireEffort));
   if (!requiresReasoning && !supported.length) {
-    return /not supported/i.test(raw) &&
-      !compat?.thinkingRequired &&
+    return !compat?.thinkingRequired &&
       !attempted.has(wireEffort("off")) &&
       params.canRetry?.("off") !== false
       ? "off"

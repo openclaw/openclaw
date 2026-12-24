@@ -15,7 +15,7 @@ import { SESSION_WATCHDOG_MAINTENANCE_GRACE_MS } from "../../sessions/session-co
 import { persistAccessProgramFallbackNotice } from "../access-program-notice.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../agent-project-settings.js";
 import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
-import { pickFallbackThinkingLevel } from "../embedded-agent-helpers/thinking.js";
+import { resolveThinkingRetry } from "../embedded-agent-helpers/thinking.js";
 import { supportsModelTools } from "../model-tool-support.js";
 import { registerProviderStreamForModel } from "../provider-stream.js";
 import { resolveAgentRunSessionTarget } from "../run-session-target.js";
@@ -445,22 +445,23 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           failure.error instanceof CheckpointSummaryError
             ? failure.error.requestFailures
             : [{ message: formatErrorMessage(failure.error) }];
-        let fallbackThinking: ReturnType<typeof pickFallbackThinkingLevel>;
+        let fallbackThinking: ThinkLevel | undefined;
         for (const request of requests) {
-          const candidate = pickFallbackThinkingLevel({
+          const rejection = resolveThinkingRetry({
             ...request,
             model: effectiveModel,
             attempted: attemptedThinking,
             canRetry: policy.canRetry,
             retryOnLevel: policy.retryOnLevel,
           });
-          if (candidate) {
-            // Keep the first offer, but a rebuilt summary can repeat either
-            // cold request. Remember each rejected body with its own error.
-            fallbackThinking ??= candidate;
-            if (request.requestKey && !rejectedCompactionRequests.has(request.requestKey)) {
-              rejectedCompactionRequests.set(request.requestKey, request.message);
-            }
+          if (!rejection) {
+            continue;
+          }
+          // Keep the first usable offer. A rebuilt summary can repeat either cold
+          // request, so remember each rejected body with its own error.
+          fallbackThinking ??= rejection.level;
+          if (request.requestKey && !rejectedCompactionRequests.has(request.requestKey)) {
+            rejectedCompactionRequests.set(request.requestKey, request.message);
           }
         }
         if (fallbackThinking) {
