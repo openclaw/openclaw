@@ -19,7 +19,10 @@ import type { MessagingToolSend } from "../../embedded-agent-messaging.types.js"
 import { isToolAuthoredSourceReplyForAssistant } from "../../embedded-agent-tool-authored-source-reply.js";
 import { renderAssistantRequestFailureCopy } from "../../failover/assistant-request-failure-copy.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
-import { renderAuthProfileFailoverCopy } from "../../failover/user-copy.js";
+import {
+  GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+  renderAuthProfileFailoverCopy,
+} from "../../failover/user-copy.js";
 import { buildProviderAuthRecoveryHint } from "../../provider-auth-recovery-hint.js";
 import {
   MISSING_REPLY_NOTICE_TEXT,
@@ -244,6 +247,9 @@ export function resolveIncompleteTurnPayloadText(params: {
         env: process.env,
       }),
     });
+  }
+  if (promptError && !assistant && !promptFailureText) {
+    return GENERIC_EXTERNAL_RUN_FAILURE_TEXT;
   }
   return (
     promptFailureText ??

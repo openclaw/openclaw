@@ -23,6 +23,7 @@ export function isModelNotFoundErrorMessage(raw: string): boolean {
     /no endpoints found for/i.test(msg) ||
     /\brouter not found\b/i.test(msg) ||
     /unknown model/i.test(msg) ||
+    /\bmodel is no longer available to new users\b/i.test(msg) ||
     /\bmodel\b[^\r\n]{0,120}?\b(?:was|is|has been) retired\b/i.test(msg) ||
     // Ollama's retirement response names the model id without the word "model". Find the
     // fixed suffix first, then look back over the id, so a long id-like run is not rescanned

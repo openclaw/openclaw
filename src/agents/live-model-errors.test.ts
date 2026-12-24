@@ -11,6 +11,7 @@ it("detects generic model-not-found messages", () => {
   expectMessages(true, [
     "Model not found: openai/gpt-6",
     "model_not_found",
+    "Internal error: 404: This model is no longer available to new users.",
     "The model gpt-foo does not exist.",
     "This model was not found. Choose another model in the OpenClaw app.",
     '{"code":404,"message":"model not found"}',
@@ -31,6 +32,7 @@ it("detects generic model-not-found messages", () => {
   ]);
   expectMessages(false, [
     "The endpoint has been deprecated. Transition to v2 API for continued access.",
+    "This model is temporarily unavailable to new users.",
     "The deployment does not exist or you do not have access.",
     "The service ID does not exist, or the model does not match the service. Please confirm the service ID in the Online Inference Service list in the console.",
     '{"error":{"message":"Resource missing","code":404}}',

@@ -27,6 +27,7 @@ export type AgentLifecycleTerminalBackstop = {
     extraData?: Record<string, unknown>,
   ) => void;
   getDeferredError: () => string | undefined;
+  hasDeferredErrorObservation: () => boolean;
   note: (evt: { stream: string; data: Record<string, unknown> }) => void;
 };
 
@@ -245,6 +246,8 @@ export function createAgentLifecycleTerminalBackstop(params: {
     capture,
     emit,
     getDeferredError: () => (state.kind === "pending" ? state.deferredError : undefined),
+    hasDeferredErrorObservation: () =>
+      state.kind === "pending" && Object.hasOwn(state.metadata, "errorObservation"),
     note,
   };
 }
