@@ -28,18 +28,6 @@ function readProbeWebhookState(probe: unknown): LineProbeWebhookState | undefine
     : undefined;
 }
 
-/**
- * What to tell an operator about a webhook LINE will not deliver to, or nothing when
- * it will. Startup and status both report this, and share one wording so the account
- * that logged the warning cannot describe itself differently when asked again.
- *
- * Each state names the action it needs, and only the action: a registered-but-off
- * webhook needs the console switch, an unregistered one needs the route this account
- * serves. Both name where to look rather than what is there — a registered URL, and an
- * opaque configured route, are strings an operator may be using as a shared secret, and
- * neither is needed to act: the console holds the first, and the operator's own config
- * holds the second.
- */
 export function describeLineWebhookDelivery(params: {
   webhook: LineProbeWebhookState | undefined;
 }): { message: string; fix: string } | undefined {
@@ -67,10 +55,6 @@ export const lineStatusAdapter: NonNullable<
   defaultRuntime: createDefaultChannelRuntimeState(DEFAULT_ACCOUNT_ID),
   collectStatusIssues: (accounts) => [
     ...collectLineCredentialIssues(accounts),
-    // LINE sends webhook events only while the console switch is on, and no API can turn
-    // it on, so a channel with a healthy token and dead inbound looks entirely fine.
-    // This is deliberately not `ingressUnavailable`: that flag means our own durable
-    // queue failed and is remedied by a restart, which cannot change a console setting.
     ...collectIssuesForEnabledAccounts({
       accounts,
       readAccount: (account) => (account.configured === false ? null : account),

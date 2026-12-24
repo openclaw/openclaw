@@ -1,5 +1,4 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
-/** Protects plugin-owned web extractor dispatch and best-effort fallbacks. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginWebContentExtractorEntry } from "../plugins/web-content-extractor-types.js";
 
@@ -71,11 +70,12 @@ describe("extractReadableContent", () => {
       const late = Promise.withResolvers<{ text: string } | null>();
       const started = Promise.withResolvers<void>();
       const fallback = vi.fn().mockResolvedValue({ text: "fallback" });
+      const slow = vi.fn<PluginWebContentExtractorEntry["extract"]>(() => {
+        started.resolve();
+        return late.promise;
+      });
       resolvePluginWebContentExtractorsMock.mockReturnValue([
-        createExtractor("slow", () => {
-          started.resolve();
-          return late.promise;
-        }),
+        createExtractor("slow", slow),
         createExtractor("fallback", fallback),
       ]);
       const outcome = extractReadableContent({ ...request, signal: controller.signal }).then(
@@ -83,6 +83,7 @@ describe("extractReadableContent", () => {
         (error: unknown) => error,
       );
       await started.promise;
+      expect(slow.mock.calls[0]?.[0].signal).toBe(controller.signal);
       const reason = new DOMException("extraction stopped", name);
       controller.abort(reason);
       expect(await Promise.race([outcome, nextTurn().then(() => "still waiting")])).toBe(reason);

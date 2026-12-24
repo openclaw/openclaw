@@ -13,6 +13,7 @@ const worktreeConfigArgs: readonly string[] = [
   "extensions.worktreeConfig",
 ];
 
+// Git can interpret a literal HTTPS destination as a remote name. Keep ordinary named remotes.
 export function githubPublicationUnsafeConfigArgs(scope: "--local" | "--worktree"): string[] {
   return [
     "git",
@@ -21,12 +22,10 @@ export function githubPublicationUnsafeConfigArgs(scope: "--local" | "--worktree
     "--includes",
     "--name-only",
     "--get-regexp",
-    "^(core\\.(alternaterefscommand|askpass|fsmonitor|gitproxy|sshcommand|worktree)|credential\\..*helper|filter\\..*|http\\..*|include(if)?\\..*|remote\\..*\\.(proxy|receivepack|uploadpack|vcs)|uploadpack\\.packobjectshook|url\\..*\\.(insteadof|pushinsteadof))$",
+    "^(core\\.(alternaterefscommand|askpass|fsmonitor|gitproxy|sshcommand|worktree)|credential\\..*helper|filter\\..*|http\\..*|include(if)?\\..*|remote\\.https://.*\\.(url|pushurl)|remote\\..*\\.(proxy|receivepack|uploadpack|vcs)|uploadpack\\.packobjectshook|url\\..*\\.(insteadof|pushinsteadof))$",
   ];
 }
 
-// Shared by node-executed capture and restore. Even intent-to-add can run clean
-// conversion while Git rewrites racily clean entries elsewhere in the index.
 export const GITHUB_PUBLICATION_CONFIG_GUARD = {
   worktreeConfigArgs,
   script: String.raw`
@@ -62,7 +61,6 @@ export function parseGitHubPublicationBaseBranch(baseRef: string, defaultBranch:
   return trimmed;
 }
 
-/** Returns the authenticated target-base SHA or fails the publication boundary closed. */
 export function parseGitHubPublicationBaseRef(raw: string, baseBranch: string): string {
   const parsed = safeParseJson(raw);
   const ref = isRecord(parsed) ? readNonBlankString(parsed.ref) : undefined;

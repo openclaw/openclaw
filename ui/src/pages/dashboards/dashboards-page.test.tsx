@@ -1,8 +1,9 @@
 /* @vitest-environment jsdom */
 
 import { createSignal } from "solid-js";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { i18n } from "../../i18n/index.ts";
@@ -19,7 +20,8 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
-import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
   createSolidApplicationContextProvider,
   createApplicationGateway,
@@ -29,25 +31,28 @@ import { stubManualIntersectionObserver } from "../chat/components/chat-media-ob
 import type { DashboardsRouteData } from "./gallery-filters.ts";
 import { page as dashboardRoute } from "./route.ts";
 
-function pageContext(overrides: {
-  sessions?: Partial<ApplicationContext["sessions"]>;
-  gateway?: ApplicationContext["gateway"];
-  agentSelection?: Partial<ApplicationContext["agentSelection"]>;
-}): ApplicationContext {
-  const gateway = overrides.gateway ?? createApplicationGateway().gateway;
+function pageContext(
+  gateway = createApplicationGateway().gateway,
+  sessions: Partial<ApplicationContext["sessions"]> = createTestSessionCapability(gateway),
+): ApplicationContext {
+  const agents = createAgentCapability(gateway);
+  const selection = createAgentSelectionCapability(gateway, agents);
+  const agentSelection: ApplicationContext["agentSelection"] = selection;
+  agentSelection.set("main");
+  agentSelection.setScope(null);
+  onTestFinished(() => selection.dispose());
   return {
     basePath: "",
     gateway,
-    agentSelection: { state: { selectedId: "main", scopeId: null }, subscribe: () => () => {} },
-    agents: createAgentCapability(gateway),
+    agentSelection,
+    agents,
     agentIdentity: createAgentIdentityCapability(gateway),
-    sessions: { listSnapshot: () => snapshot(null), subscribeList: () => () => {} },
+    sessions,
     navigation: createNavigationPreferencesFixture(),
-    ...overrides,
   } as ApplicationContext;
 }
 
-async function mountDashboard(context = pageContext({}), initial?: DashboardsRouteData) {
+async function mountDashboard(context = pageContext(), initial?: DashboardsRouteData) {
   const [data, setData] = createSignal(initial);
   const { renderSolid: Page } = await dashboardRoute.component();
   const mounted = mountSolid(() => <Page data={data()} loaderPending={false} presented />, {
@@ -100,14 +105,24 @@ function snapshot(
   return { result, agentId, loading: false, error };
 }
 
-function changeValue(control: HTMLInputElement | HTMLSelectElement, value: string, settle = true) {
+function clickRetry(element: HTMLElement) {
+  const retry = element.querySelector<HTMLButtonElement>('[role="alert"] button');
+  expect(retry?.textContent).toBe("Retry");
+  retry?.click();
+}
+
+function openSearch(element: HTMLElement) {
+  element.querySelector<HTMLButtonElement>('button[aria-label="Search dashboards"]')!.click();
+  flush();
+  return element.querySelector<HTMLInputElement>('input[type="search"]')!;
+}
+
+function changeValue(control: HTMLInputElement | HTMLSelectElement, value: string) {
   control.value = value;
   control.dispatchEvent(
     new Event(control instanceof HTMLInputElement ? "input" : "change", { bubbles: true }),
   );
-  if (settle) {
-    flush();
-  }
+  flush();
 }
 
 function connect(readList: (params: Parameters<GatewayRequestHandler>[1]) => unknown) {
@@ -132,21 +147,15 @@ beforeEach(async () => {
     patchSettings({ dashboardsDisplay: display });
   });
   await i18n.setLocale("en");
-  // Gallery E2E owns Board preview rendering; these tests stop before viewport admission.
   stubManualIntersectionObserver(() => {});
 });
 
-afterEach(() => {
-  cleanupSolid();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 it("keeps the gallery skeleton through a held first read and an error retry", async () => {
   let pending = Promise.withResolvers<SessionsListResult>();
   const source = connect(() => pending.promise);
-  const sessions = createTestSessionCapability(source.gateway);
-  const mounted = await mountDashboard(pageContext({ gateway: source.gateway, sessions }));
+  const mounted = await mountDashboard(pageContext(source.gateway));
   onTestFinished(() => pending.resolve(sessionsResult([])));
   await waitForSolid(() => expect(mounted.status()).toMatchObject({ busy: true }));
   pending.reject(new Error("Dashboard service unavailable"));
@@ -157,17 +166,13 @@ it("keeps the gallery skeleton through a held first read and an error retry", as
     }),
   );
   pending = Promise.withResolvers<SessionsListResult>();
-  const retry = mounted.container.querySelector<HTMLButtonElement>('[role="alert"] button');
-  expect(retry?.textContent).toBe("Retry");
-  retry?.click();
+  clickRetry(mounted.container);
   await waitForSolid(() => expect(mounted.status()).toMatchObject({ busy: true, error: null }));
   pending.resolve(sessionsResult([]));
   await waitForSolid(() => expect(mounted.status()).toMatchObject({ empty: true, busy: false }));
 });
 
 it("preserves owner rows through agent-scope and route updates", async () => {
-  const selectionState = { selectedId: "main", scopeId: null as string | null };
-  const selectionListeners = new Set<(state: typeof selectionState) => void>();
   const listListeners = new Map<string, (snapshot: SessionListSnapshot) => void>();
   const snapshots = new Map([
     ["all", snapshot("Before", null, null, "agent:main:before")],
@@ -175,31 +180,17 @@ it("preserves owner rows through agent-scope and route updates", async () => {
   ]);
   const queryKey = (options: SessionListOptions) => options.agentId ?? "all";
   const refreshList = vi.fn(async () => undefined);
-  const subscribeList = (
-    query: SessionListOptions,
-    listener: (snapshot: SessionListSnapshot) => void,
-  ) => {
-    const key = queryKey(query);
-    listListeners.set(key, listener);
-    return () => listListeners.delete(key);
-  };
   const source = connect(() => {
     throw new Error("Unexpected list request");
   });
-  const context = pageContext({
-    gateway: source.gateway,
-    sessions: {
-      listSnapshot: (query: SessionListOptions) => snapshots.get(queryKey(query))!,
-      subscribeList,
-      refreshList,
+  const context = pageContext(source.gateway, {
+    listSnapshot: (query) => snapshots.get(queryKey(query))!,
+    subscribeList(query, listener) {
+      const key = queryKey(query);
+      listListeners.set(key, listener);
+      return () => listListeners.delete(key);
     },
-    agentSelection: {
-      state: selectionState,
-      subscribe(listener) {
-        selectionListeners.add(listener);
-        return () => selectionListeners.delete(listener);
-      },
-    },
+    refreshList,
   });
   const mounted = await mountDashboard(context, routeData(row("agent:main:before", "Before")));
   const element = mounted.container;
@@ -207,8 +198,7 @@ it("preserves owner rows through agent-scope and route updates", async () => {
 
   const retiredListener = listListeners.get("all")!;
 
-  selectionState.scopeId = "writer";
-  selectionListeners.forEach((listener) => listener(selectionState));
+  context.agentSelection.setScope("writer");
   await waitForSolid(() => expect(listListeners.has("writer")).toBe(true));
   expect(element.textContent).toContain("Before");
 
@@ -236,9 +226,7 @@ it("preserves owner rows through agent-scope and route updates", async () => {
   publishWriter("Writer dashboard", "Writer refresh failed");
   expect(element.textContent).toContain("Writer dashboard");
   await waitForSolid(() => expect(mounted.status().error).toContain("Writer refresh failed"));
-  const retry = element.querySelector<HTMLButtonElement>('[role="alert"] button');
-  expect(retry?.textContent).toBe("Retry");
-  retry?.click();
+  clickRetry(element);
   expect(refreshList).toHaveBeenLastCalledWith(
     expect.objectContaining({ agentId: "writer", hasBoard: true, force: true }),
   );
@@ -273,10 +261,7 @@ it.each([false, true])("keeps pages across row events; retires late pages: %s", 
         : page([secondRow], 1, false)
       : page([firstRow], 0, true);
   });
-  const sessions = createTestSessionCapability(source.gateway);
-  const context = pageContext({ gateway: source.gateway, sessions });
-  const mounted = await mountDashboard(context);
-  const element = mounted.container;
+  const { container: element } = await mountDashboard(pageContext(source.gateway));
   onTestFinished(() => pendingPage.resolve(page([secondRow], 1, false)));
   await waitForSolid(() => expect(requests).toHaveLength(2));
   if (retired) {
@@ -300,9 +285,7 @@ it.each([false, true])("keeps pages across row events; retires late pages: %s", 
   flush();
   expect(cardTitles(element)).toEqual(["Updated", "Old"]);
   expect(requests).toHaveLength(2);
-  element.querySelector<HTMLButtonElement>('button[aria-label="Search dashboards"]')!.click();
-  flush();
-  const search = element.querySelector<HTMLInputElement>('input[type="search"]')!;
+  const search = openSearch(element);
   changeValue(search, "old");
   expect(cardTitles(element)).toEqual(["Old"]);
 });
@@ -319,9 +302,7 @@ it("matches all sigma forms in the gallery and its author picker", async () => {
   );
   const { container } = await mountDashboard(undefined, routeData(...rows));
   flush();
-  container.querySelector<HTMLButtonElement>('button[aria-label="Search dashboards"]')!.click();
-  flush();
-  const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+  const search = openSearch(container);
   for (const query of ["Σ", "σ", "ς"]) {
     changeValue(search, query);
     expect(cardTitles(container)).toEqual(["Board 0"]);
@@ -360,9 +341,7 @@ it("filters dashboard cards, sorts them by title, and groups them by last update
   expect(cardTitles(element)).toEqual(["Zulu monitor", "Alpha signals"]);
   expect(element.querySelector(".dashboard-preview")?.hasAttribute("inert")).toBe(true);
 
-  element.querySelector<HTMLButtonElement>('button[aria-label="Search dashboards"]')!.click();
-  flush();
-  const search = element.querySelector<HTMLInputElement>('input[type="search"]')!;
+  const search = openSearch(element);
   changeValue(search, "signals");
   expect(cardTitles(element)).toEqual(["Alpha signals"]);
 
@@ -403,7 +382,7 @@ it("filters dashboard cards, sorts them by title, and groups them by last update
 });
 
 it("pins a dashboard to the sidebar rail from its card menu and unpins it again", async () => {
-  const context = pageContext({});
+  const context = pageContext();
   context.navigation.update({ sidebarEntries: ["route:usage"] });
   const key = "agent:main:dashboard:release";
   const { container } = await mountDashboard(context, routeData(row(key, "Release health")));

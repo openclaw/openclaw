@@ -42,7 +42,6 @@ export type MenuItem = {
   id: string;
   label: string;
   href?: string;
-  /** Compound rows can contain independently focusable controls. */
   as?: "div";
   attributes?: Omit<
     JSX.ButtonHTMLAttributes<HTMLButtonElement>,
@@ -58,18 +57,17 @@ export type MenuItem = {
   details?: JSX.Element;
   labelClass?: string;
   disabled?: boolean;
-  /** A disabled leaf can receive focus to explain its state; activation remains blocked. */
   focusableWhenDisabled?: boolean;
   checked?: boolean;
   type?: "checkbox" | "radio";
   class?: JSX.ClassValue;
   variant?: "danger";
-  /** Lazy branches construct their entries on first open. */
   children?: readonly MenuEntry[] | (() => readonly MenuEntry[]);
   content?: JSX.Element;
   trigger?: JSX.Element;
   closeOnSelect?: boolean;
   onBeforeShow?(event: Event): void;
+  onOpenChange?(open: boolean): void;
   render?: (attributes: MenuItemBindings) => JSX.Element;
 };
 export type MenuEntry =
@@ -80,7 +78,6 @@ export type MenuEntry =
       id: string;
       class?: string;
       items: readonly MenuEntry[];
-      /** Invoke inside an async boundary to render resolved rows with native item bindings. */
       render?: (renderItems: (items: () => readonly MenuEntry[]) => JSX.Element) => JSX.Element;
     };
 
@@ -93,7 +90,6 @@ export type MenuHandle = {
   itemElement(id: string): HTMLElement | undefined;
 };
 
-/** Close through the owner even when a menu surface has moved into the top layer. */
 export function closeMenusWithin(root: Pick<Node, "contains"> & { ownerDocument: Document }): void {
   for (const overlay of registryFor(root.ownerDocument).members.keys()) {
     if (
@@ -107,13 +103,10 @@ export function closeMenusWithin(root: Pick<Node, "contains"> & { ownerDocument:
 }
 
 export type MenuProps = {
-  /** Stable for this mount; remount the menu to change its identity. */
   id: string;
   label: string;
   items: readonly MenuEntry[];
-  /** Shared with this tree's branches; ordinary menu rows register through their item bindings. */
   controls?: MenuControls;
-  /** Defer until opened; "while-open" releases transient content after the exit. */
   lazy?: boolean | "while-open";
   trigger?: JSX.Element;
   children?: JSX.Element;
@@ -132,7 +125,6 @@ export type MenuProps = {
     | "aria-busy"
     | "value"
   > & {
-    /** Stable for this mount, like the menu id. */
     id?: string;
     [name: `data-${string}`]: string | number | boolean | undefined;
   };
@@ -140,7 +132,6 @@ export type MenuProps = {
   dir?: "ltr" | "rtl";
   open?: boolean;
   disabled?: boolean;
-  /** Override the destination when Tab exits the menu; dismissal stays owned here. */
   tabFocusTarget?: (backward: boolean) => HTMLElement | undefined;
   onSelect?: (item: MenuItem, event: CustomEvent<MenuItem>) => void;
   onNavigate?: (link: { href: string; value: string }) => void;
@@ -173,7 +164,6 @@ function itemRole(type: MenuItem["type"]): "menuitem" | "menuitemcheckbox" | "me
   return type ? `menuitem${type}` : "menuitem";
 }
 
-/** Menus share native visibility authority; Zag owns navigation and pointer intent. */
 export function Menu(props: BranchProps): JSX.Element {
   let trigger!: HTMLButtonElement;
   let surface!: HTMLDivElement;
@@ -219,27 +209,54 @@ export function Menu(props: BranchProps): JSX.Element {
       return false;
     },
   });
-  const registeredElements = (): HTMLElement[] =>
-    [...new Set([...binding.items(false), ...(props.controls?.elements ?? [])])]
-      .filter((element) => overlay.surface.contains(element))
-      .toSorted(compareMenuElements);
+  const registeredElements = (): HTMLElement[] => {
+    const items = binding.items(false);
+    const controls = props.controls?.elements;
+    if (!controls?.size) {
+      return items;
+    }
+    const elements = new Set(items);
+    for (const control of controls) {
+      if (overlay.surface.contains(control)) {
+        elements.add(control);
+      }
+    }
+    return [...elements];
+  };
   const formControls = (): HTMLElement[] =>
-    registeredElements().filter(
-      (control) =>
-        control.matches(MENU_FORM_CONTROL_SELECTOR) &&
-        ownsMenuTarget(overlay, control) &&
-        (control.tabIndex >= 0 || control.closest('[role^="menuitem"]')) &&
-        !control.matches(':disabled, [aria-disabled="true"]') &&
-        !control.closest("[inert]") &&
-        control.checkVisibility({ checkVisibilityCSS: true }),
-    );
+    registeredElements()
+      .filter(
+        (control) =>
+          control.matches(MENU_FORM_CONTROL_SELECTOR) &&
+          ownsMenuTarget(overlay, control) &&
+          (control.tabIndex >= 0 || control.closest('[role^="menuitem"]')) &&
+          !control.matches(':disabled, [aria-disabled="true"]') &&
+          !control.closest("[inert]") &&
+          control.checkVisibility({ checkVisibilityCSS: true }),
+      )
+      .toSorted(compareMenuElements);
+  // Keyed moves can change DOM order without re-registering controls.
+  const firstRegistered = <T extends HTMLElement>(select: (node: HTMLElement) => T | undefined) => {
+    let first: T | undefined;
+    for (const node of registeredElements()) {
+      const match = select(node);
+      if (
+        match &&
+        match.closest('[role="menu"]') === overlay.surface &&
+        (!first || compareMenuElements(match, first) < 0)
+      ) {
+        first = match;
+      }
+    }
+    return first;
+  };
   const focusItem = (intent: "first" | "last") => {
     const initial =
       intent === "first"
-        ? registeredElements().find(
-            (node) =>
-              node.matches("[data-initial-focus], [autofocus]") &&
-              node.closest('[role="menu"]') === overlay.surface,
+        ? firstRegistered((node) =>
+            node.hasAttribute("data-initial-focus") || node.hasAttribute("autofocus")
+              ? node
+              : undefined,
           )
         : undefined;
     const target =
@@ -259,7 +276,6 @@ export function Menu(props: BranchProps): JSX.Element {
         ? "left-start"
         : "right-start"
       : "bottom-start");
-  // Anchor setup reads this from onSettled; JSX must not create a conditional memo there.
   const childPlacement = (): OverlayPlacement | undefined =>
     placement() === "left-end" || placement() === "right-end"
       ? direction() === "rtl"
@@ -283,25 +299,14 @@ export function Menu(props: BranchProps): JSX.Element {
       menuRoot.request(false, "return");
     }
   };
-  onSettled(() => overlay.bindSurface(surface));
   const binding = useMenuMachine(overlay, direction, activate, initialIdentity.binding, {
     ids: { trigger: initialIdentity.triggerId },
     pointerFocus: () => props.pointerFocus ?? "menu",
   });
   const searchInput = () =>
-    registeredElements().find(
-      (node): node is HTMLInputElement =>
-        node instanceof HTMLInputElement &&
-        node.hasAttribute("data-search") &&
-        node.closest('[role="menu"]') === overlay.surface,
+    firstRegistered((node) =>
+      node instanceof HTMLInputElement && node.hasAttribute("data-search") ? node : undefined,
     );
-  onSettled(() =>
-    registerMenuShortcuts(
-      overlay.surface,
-      () => binding.items().map((element) => ({ element, key: element.dataset.shortcut })),
-      searchInput,
-    ),
-  );
   const searchKeydown = nativeListener(
     "keydown",
     (event) => {
@@ -326,18 +331,14 @@ export function Menu(props: BranchProps): JSX.Element {
       const search = findMenuSearch(overlay.surface);
       if (search) {
         search.focus({ preventScroll: true });
-        // Keep native text insertion, but do not activate a parent shortcut or typeahead.
         event.stopImmediatePropagation();
       }
     },
     true,
   );
-  const ownItems = () =>
-    binding
-      .items()
-      .filter(
-        (item) => !item.matches(':disabled, [aria-disabled="true"]:not([data-disabled-focusable])'),
-      );
+  const isFocusable = (item: HTMLElement) =>
+    !item.matches(':disabled, [aria-disabled="true"]:not([data-disabled-focusable])');
+  const ownItems = () => binding.items().filter(isFocusable);
   const triggerItemRef = initialIdentity.binding?.itemRef();
   const control = useOverlayControl(overlay, initialLazy, props, () => body());
   const anchor = createAnchoredOverlay(
@@ -354,15 +355,15 @@ export function Menu(props: BranchProps): JSX.Element {
     if (!(target instanceof HTMLElement) || !ownsMenuTarget(overlay, target)) {
       return;
     }
-    const search = searchInput();
-    const first = ownItems().find(
-      (item) =>
-        !search || Boolean(search.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING),
-    );
-    if (
-      (target === search && event.key === "ArrowDown") ||
-      (target === first && search && event.key === "ArrowUp")
-    ) {
+    const up = event.key === "ArrowUp";
+    const downFromInput = event.key === "ArrowDown" && target instanceof HTMLInputElement;
+    const search = up || downFromInput ? searchInput() : undefined;
+    const first =
+      search &&
+      ownItems().find((item) =>
+        Boolean(search.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING),
+      );
+    if ((downFromInput && target === search) || (up && target === first)) {
       event.preventDefault();
       event.stopPropagation();
       (target === search ? first : search)?.focus({ preventScroll: true });
@@ -406,6 +407,12 @@ export function Menu(props: BranchProps): JSX.Element {
     }
   };
   onSettled(() => {
+    overlay.bindSurface(surface);
+    const disconnectShortcuts = registerMenuShortcuts(
+      surface,
+      () => binding.items().map((element) => ({ element, key: element.dataset.shortcut })),
+      searchInput,
+    );
     const disconnectAnchor = anchor.connect();
     let disconnectSpacing: (() => void) | undefined;
     const disconnectControl = control.connect(
@@ -416,7 +423,8 @@ export function Menu(props: BranchProps): JSX.Element {
           close: () => overlay.request(false, "return"),
           focusFirst: () => focusItem("first"),
           itemElements: ownItems,
-          itemElement: (id) => ownItems().find((item) => item.dataset.value === id),
+          // Groups can repeat a value. Keep DOM order among matches after keyed moves.
+          itemElement: (id) => binding.items(true, id).find(isFocusable),
         }),
       (open) => {
         disconnectSpacing?.();
@@ -424,6 +432,7 @@ export function Menu(props: BranchProps): JSX.Element {
       },
     );
     return () => {
+      disconnectShortcuts();
       disconnectControl();
       disconnectSpacing?.();
       disconnectAnchor();
@@ -452,7 +461,6 @@ export function Menu(props: BranchProps): JSX.Element {
             if (!current) {
               return undefined;
             }
-            // The keyed group keeps its renderer while its rows and presentation update.
             return previous?.id === current.id
               ? previous
               : { id: current.id, render: current.render };
@@ -492,7 +500,6 @@ export function Menu(props: BranchProps): JSX.Element {
                 </>
               );
               const Leaf = () => {
-                // The keyed leaf retains its renderer; its live bindings carry item changes.
                 const initialRenderCustom = untrack(() => item().render);
                 const itemRef = binding.itemRef();
                 const focusableDisabled = () => item().disabled && item().focusableWhenDisabled;
@@ -563,6 +570,9 @@ export function Menu(props: BranchProps): JSX.Element {
               return (
                 <Show when={item().children} fallback={<Leaf />}>
                   {(children) => {
+                    // Overlay teardown unsubscribes before closing; consumers still
+                    // need to release the presentation owned by this submenu.
+                    onSettled(() => () => item().onOpenChange?.(false));
                     const childEntries = createMemo(
                       () => {
                         const value = children();
@@ -597,6 +607,7 @@ export function Menu(props: BranchProps): JSX.Element {
                         onSelect={props.onSelect}
                         onNavigate={props.onNavigate}
                         onBeforeShow={(event) => item().onBeforeShow?.(event)}
+                        onOpenChange={(open) => item().onOpenChange?.(open)}
                         onEscape={(event) => props.onEscape?.(event) ?? false}
                       >
                         {item().content}

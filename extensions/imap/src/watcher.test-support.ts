@@ -21,7 +21,14 @@ vi.mock("mailauth", async (importOriginal) => {
   return { ...actual, authenticate: vi.fn(actual.authenticate) };
 });
 
-type MailFixture = { uid: number; raw: string; reportedSize?: number; internalDate?: Date };
+type MailFixture = {
+  uid: number;
+  raw: string;
+  reportedSize?: number | string | null;
+  bodyReportedSize?: number;
+  duplicateReportedSize?: number;
+  internalDate?: Date;
+};
 
 export class ScriptedImapServer {
   readonly sockets = new Set<Socket>();
@@ -31,6 +38,7 @@ export class ScriptedImapServer {
   connectionCount = 0;
   rejectAuthentication = false;
   omitUidNext = false;
+  respectPartialBody = false;
   beforeSequenceFetch: (() => void) | undefined;
   sequenceFetchGate: Promise<void> | undefined;
   sequenceUidOverride: number | undefined;
@@ -141,8 +149,6 @@ export class ScriptedImapServer {
             const bounds = range.split(":").map((bound) => (bound === "*" ? last : Number(bound)));
             return [Math.min(...bounds), Math.max(...bounds)] as const;
           });
-          // Snapshot the response at command time: a held response must not absorb
-          // messages appended while the fetch is in flight.
           const matches = this.messages
             .map((mail, index) => ({ ...mail, sequence: index + 1 }))
             .filter((entry) => {
@@ -161,11 +167,32 @@ export class ScriptedImapServer {
                 .replace(/ /u, "-")
                 .replace(/ /u, "-")
                 .replace(" GMT", " +0000");
-              socket.write(
-                wantsBody
-                  ? `* ${mail.sequence} FETCH (UID ${mail.uid} INTERNALDATE "${date}" RFC822.SIZE ${mail.reportedSize ?? Buffer.byteLength(mail.raw)} BODY[]<0> {${Buffer.byteLength(mail.raw)}}\r\n${mail.raw})\r\n`
-                  : `* ${mail.sequence} FETCH (UID ${!usesUid && this.sequenceUidOverride !== undefined ? this.sequenceUidOverride : mail.uid})\r\n`,
-              );
+              const size =
+                line.includes("RFC822.SIZE") && mail.reportedSize !== null
+                  ? ` RFC822.SIZE ${mail.reportedSize ?? Buffer.byteLength(mail.raw)}`
+                  : "";
+              if (wantsBody) {
+                const partial = /BODY(?:\.PEEK)?\[\]<0\.(\d+)>/u.exec(line);
+                const source = Buffer.from(mail.raw);
+                const body =
+                  this.respectPartialBody && partial
+                    ? source.subarray(0, Number(partial[1]))
+                    : source;
+                socket.write(
+                  `* ${mail.sequence} FETCH (UID ${mail.uid} INTERNALDATE "${date}" RFC822.SIZE ${mail.bodyReportedSize ?? mail.reportedSize ?? source.length} BODY[]${partial ? "<0>" : ""} {${body.length}}\r\n`,
+                );
+                socket.write(body);
+                socket.write(")\r\n");
+              } else {
+                socket.write(
+                  `* ${mail.sequence} FETCH (UID ${!usesUid && this.sequenceUidOverride !== undefined ? this.sequenceUidOverride : mail.uid}${size})\r\n`,
+                );
+                if (mail.duplicateReportedSize !== undefined) {
+                  socket.write(
+                    `* ${mail.sequence} FETCH (UID ${mail.uid} RFC822.SIZE ${mail.duplicateReportedSize})\r\n`,
+                  );
+                }
+              }
             }
             socket.write(`${tag} OK FETCH completed\r\n`);
           };
@@ -284,14 +311,11 @@ export async function startWatcher(
     runtime,
     state,
     context,
-    // Exercise real reconnects without waiting through production backoff intervals.
     reconnectBaseMs: 5,
   });
   activeWatchers.push(watcher);
   watcher.start();
   void options.clock?.wake();
-  // start() is fire-and-forget; observe the committed baseline before driving mail.
-  // Authentication-failure tests intentionally never reach cursor registration.
   if (!options.rejectAuthentication && options.waitForStartup !== false) {
     await Promise.race([
       startup,

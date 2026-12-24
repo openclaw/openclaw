@@ -1,6 +1,5 @@
 import type { Page } from "playwright";
 
-/** Keep requested AX nodes subscribed without polling/serializing the tree in timing windows. */
 export async function createEngineAccessibilityObservation(page: Page) {
   const session = await page.context().newCDPSession(page);
   let updates = 0;

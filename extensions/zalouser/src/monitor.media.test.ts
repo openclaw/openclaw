@@ -5,10 +5,10 @@ import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helper
 import { saveMediaBuffer, saveRemoteMedia } from "openclaw/plugin-sdk/media-runtime";
 import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import "./monitor.send.test-mocks.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { startZaloListenerMock } from "./zalo-js.test-mocks.js";
 import {

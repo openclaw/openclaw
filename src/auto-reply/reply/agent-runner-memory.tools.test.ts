@@ -1,4 +1,3 @@
-// Provider-owned pre-compaction persistence through detached maintenance turns.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +10,8 @@ import {
 import type { AnyAgentTool } from "../../agents/agent-tools.types.js";
 import { resolveOpenClawPluginToolInputs } from "../../agents/openclaw-tools.plugin-context.js";
 import { createSessionMaintenanceFollowup } from "../../agents/session-maintenance/run.js";
+import { sessionManagerReadInitialContext } from "../../agents/sessions/session-manager-current-turn.js";
+import { sessionManagerReadTranscriptBranch } from "../../agents/sessions/session-manager-view-types.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import {
@@ -73,7 +74,6 @@ type FlushOverrides = Required<
 > &
   Partial<Parameters<typeof runMemoryFlushIfNeeded>[0]>;
 
-// Fix only the model budget; the real flush owner prepares the source and detached session.
 async function runDefaultMemoryFlush(sessionEntry: SessionEntry, overrides: FlushOverrides) {
   const defaultModel = "anthropic/claude-opus-4-6";
   return await runMemoryFlushIfNeeded({
@@ -113,12 +113,9 @@ describe("provider-owned memory flush", () => {
     clearMemoryPluginState();
   });
 
-  // Tools-arm fixtures use a real host audience and registry slot marker; the
-  // existing file-arm fixtures intentionally have neither of these grants.
   function registerToolsFlushPlan(sidecar = false, legacyModel?: string) {
     const registry = createEmptyPluginRegistry();
     const providerFlushPlanResolver = () => ({
-      // Older JavaScript plugins may still return the retired field.
       ...(legacyModel ? { model: legacyModel } : {}),
       softThresholdTokens: 4_000,
       forceFlushTranscriptBytes: 1_000_000_000,
@@ -131,7 +128,6 @@ describe("provider-owned memory flush", () => {
     registry.memoryCapabilities.push({
       pluginId: "knowledge",
       memorySlotSelected: true,
-      // A native slot owner registers the provider-neutral runtime with its tools plan.
       capability: sidecar
         ? {}
         : {
@@ -172,8 +168,6 @@ describe("provider-owned memory flush", () => {
     return { entry, overrides: { sessionKey, storePath, followupRun } };
   }
 
-  // Execute the production success wrapper so the runner receives evidence
-  // from an actual completed tool rather than a fixture invoking its callback.
   async function persist(params: EmbeddedAgentParams) {
     if (!params.memoryFlushTools) {
       throw new Error("missing tools-arm run context");
@@ -314,6 +308,15 @@ describe("provider-owned memory flush", () => {
       const { context } = resolveOpenClawPluginToolInputs({ options: { memoryFlush } });
       expect(context.resolveUserMessageExcerpt?.(retained)).toBe(retained);
       expect(context.resolveUserMessageExcerpt?.(pending)).toBeUndefined();
+      const manager = params.sessionManager;
+      const source = manager?.[sessionManagerReadTranscriptBranch]().find(
+        (item) => item.type === "message" && item.message.role === "user",
+      );
+      if (!manager || source?.type !== "message") {
+        throw new Error("Missing retained flush message");
+      }
+      const initial = await manager[sessionManagerReadInitialContext]();
+      expect(initial.messages.find((item) => item.role === "user")).toBe(source.message);
       expect(params.sessionId).not.toBe(entry.sessionId);
       expect(isInternalSessionEffectsKey(params.sessionKey ?? "")).toBe(true);
       expect(params.memoryFlushWritePath).toBeUndefined();
@@ -366,7 +369,6 @@ describe("provider-owned memory flush", () => {
       input: ["text"],
     });
 
-    // Neither fallback writes: failure permits the next flush invocation to retry.
     const failed = await runDefaultMemoryFlush(entry, overrides);
     expect(failed.outcome).toBe("failed");
     runEmbeddedAgentMock.mockImplementation(persist);
@@ -393,7 +395,6 @@ describe("provider-owned memory flush", () => {
       const { entry, overrides } = await createToolsFlushFixture({ chatType });
       const source = overrides.followupRun.run;
       source.senderIsOwner = senderIsOwner;
-      // The scheduled post-turn copy, as reply and command maintenance build it.
       const maintenance = createSessionMaintenanceFollowup({
         run: source,
         sessionEntry: entry,

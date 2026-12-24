@@ -13,7 +13,6 @@ import {
 import type { PluginRegistryState } from "./registry-state.js";
 import type { PluginRecord } from "./registry-types.js";
 
-/** Copy bounded plugin metadata before it becomes a browser routing contract. */
 function normalizeLinkReaderMetadata(value: unknown): ControlUiLinkReaderMetadata | undefined {
   if (
     !isRecord(value) ||
@@ -114,7 +113,6 @@ export function createControlUiRegistrar(state: PluginRegistryState) {
     const placement = normalizeOptionalHostHookString(descriptor.placement);
     const slug = descriptor.slug;
     const requiredScopes = normalizeHostHookStringList(descriptor.requiredScopes);
-    // The flat API predates required surface/label; preserve shipped JS-plugin behavior.
     const surface = typeof descriptor.surface === "string" ? descriptor.surface : "session";
     if (
       !id ||
@@ -214,7 +212,6 @@ export function createControlUiRegistrar(state: PluginRegistryState) {
     }
     const icon = normalizeOptionalHostHookString(descriptor.icon);
     const tabPath = normalizeOptionalHostHookString(descriptor.path);
-    // Reject protocol-relative paths so descriptors cannot iframe external content.
     const isLocalAbsolutePath =
       tabPath === undefined ||
       (tabPath.startsWith("/") && !tabPath.startsWith("//") && !tabPath.startsWith("/\\"));
@@ -241,7 +238,6 @@ export function createControlUiRegistrar(state: PluginRegistryState) {
             : surface === "link-reader"
               ? "link-reader"
               : undefined;
-    // Missing declarations are advisory: metadata never grants or denies a UI registration.
     if (capability && record.uiCapabilities && !record.uiCapabilities.includes(capability)) {
       state.reportRegistrationWarning(
         record,
@@ -249,7 +245,6 @@ export function createControlUiRegistrar(state: PluginRegistryState) {
       );
     }
     registry.controlUiDescriptors.push(
-      // Descriptors are admitted metadata, so retained snapshots need no executable lease.
       createIdentityRegistration(record, {
         descriptor: {
           ...descriptor,

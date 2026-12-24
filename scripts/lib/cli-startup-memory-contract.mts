@@ -1,4 +1,3 @@
-// Saved CLI reports must not compare last-exiting-process RSS with attributed runtime RSS.
 export const CLI_RUNTIME_MEMORY_METRIC = "cli-runtime-max-rss-v1";
 
 export type CliStartupExecutionMode = "native" | "transport";
@@ -8,7 +7,6 @@ export function cliStartupExecutionMode(suite: unknown): CliStartupExecutionMode
     typeof suite === "object" && suite !== null && "executionMode" in suite
       ? suite.executionMode
       : undefined;
-  // Reports predating transport measured native execution only.
   if (mode === undefined) {
     return "native";
   }

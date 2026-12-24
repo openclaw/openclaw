@@ -1,4 +1,5 @@
 import {
+  BLOCKQUOTE_MARKERS_ONLY_LINE,
   projectOffset,
   type MarkdownIRWithMetadata,
   type StructuralStyle,
@@ -352,7 +353,7 @@ export function restoreTrailingNewlines(
         lastContentLine < (block.sourceEndLine ?? 0),
     ) &&
     (/^[ \t]*$/u.test(sourceLines[lastContentLine] ?? "") ||
-      /^(?: {0,3}>[ \t]?)+[ \t]*$/u.test(sourceLines[lastContentLine] ?? ""))
+      BLOCKQUOTE_MARKERS_ONLY_LINE.test(sourceLines[lastContentLine] ?? ""))
   ) {
     lastContentLine -= 1;
   }

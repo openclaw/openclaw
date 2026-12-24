@@ -16,6 +16,8 @@ import { shouldHandleNavigationClick } from "../lib/navigation-click.ts";
 import { projectGateway } from "../lib/reactive/application.ts";
 import { useApplication } from "../lib/reactive/context.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { projectOwner } from "../lib/reactive/projection.ts";
+import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import { HoverMarquee } from "../lib/solid/hover-marquee.tsx";
 import {
   navigationDestination,
@@ -51,10 +53,6 @@ function readSidebarNativeGateway(host: AppSidebarRenderHost): NativeGateway | n
   return snapshot?.gateways.find((gateway) => gateway.id === snapshot.currentId) ?? null;
 }
 
-/**
- * The saved collapse choice. The page decides whether a sidebar shows at all, so a page
- * without one reads as collapsed; only this choice may expand or collapse the sidebar.
- */
 export function sidebarCollapsedByChoice(host: AppSidebarRenderHost): boolean {
   return host.navigationCollapsedByChoice ?? host.navigationCollapsed;
 }
@@ -103,7 +101,7 @@ export function renderSidebarAgentCard(host: AppSidebarRenderHost): SolidJSX.Ele
     host.sidebarSnapshot?.mode === "chip" && host.sidebarSnapshot.brand.agentId === cardAgentId()
       ? host.sidebarSnapshot.brand
       : null;
-  const menuUnread = createMemo(() => host.otherAgentsHaveUnread());
+  const menuUnread = createMemo(() => host.otherAgentsHaveUnread(cardAgents()));
   const cardName = createMemo(() => {
     const agent = cardAgent();
     return cached()?.name ?? (agent ? normalizeAgentLabel(agent, cardIdentity()) : "");
@@ -135,7 +133,6 @@ export function renderSidebarAgentCard(host: AppSidebarRenderHost): SolidJSX.Ele
     const avatarGateway = useAvatarGatewayContext();
     const avatar = () => {
       const url = avatarUrl();
-      // Keep the sidebar's canonical-route policy; the avatar owns image loading.
       return url?.startsWith("/") ? resolveTrustedAvatarUrl(url, avatarGateway().origin) : url;
     };
     const menuLabel = () =>
@@ -170,8 +167,6 @@ export function renderSidebarAgentCard(host: AppSidebarRenderHost): SolidJSX.Ele
             }}
             onPointerLeave={() => host.sidebarMenus.handleAgentMenuTriggerPointerLeave()}
             onPointerDown={(event: PointerEvent) => {
-              // The portaled menu has a hidden trigger; keep its outside-click
-              // handler from dismissing hover-open state before click can pin it.
               event.stopPropagation();
             }}
             onClick={(event) => {
@@ -231,17 +226,16 @@ export function renderSidebarAgentCard(host: AppSidebarRenderHost): SolidJSX.Ele
 
 export function readSidebarBrandPresentation(host: AppSidebarRenderHost) {
   const config = host.sessionDataContext?.config.current;
-  const chip = host.activeChipAgent();
+  const { agent, identity } = host.sidebarAgentsMode === "chip" ? host.activeChipAgent() : {};
   const branding = host.sessionDataContext?.theme.branding ?? currentThemeBranding();
-  const agent = host.sidebarAgentsMode === "chip" ? chip.agent : undefined;
   return {
     agentId: agent?.id,
-    textAvatar: agent ? resolveAgentTextAvatar(agent, chip.identity) : undefined,
+    textAvatar: agent ? resolveAgentTextAvatar(agent, identity) : undefined,
     name: agent
-      ? normalizeAgentLabel(agent, chip.identity)
+      ? normalizeAgentLabel(agent, identity)
       : readSidebarNativeGateway(host)?.name.trim() || branding.brandName,
     avatar: agent
-      ? resolveAgentAvatarUrl(agent, chip.identity)
+      ? resolveAgentAvatarUrl(agent, identity)
       : (config?.assistantIdentity.avatar ?? null),
     icon: branding.brandIcon,
     iconUrl: branding.artwork?.icons?.[branding.brandIcon]?.url,
@@ -368,6 +362,14 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
   );
   const profileGateway = projectGateway(context.gateway);
   const home = () => host.visibleHomeSession(host.expandedAgentId());
+  const homeIsPage = () =>
+    host.activeRouteId === "chat" &&
+    areUiSessionKeysEquivalent(host.getRouteSessionKey(), host.selectedAgentMainSessionKey());
+  const homeDock = projectOwner(
+    context.assistantDock,
+    (dock) => dock.homeOpen,
+    (previous, next) => previous === next,
+  );
   const connectionStatus = () => host.connectionStatus;
   const selfUser = createMemo(() => {
     profileGateway.read();
@@ -427,7 +429,6 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
         setFlagOpen(false);
         return;
       }
-      // Measure only new open requests, not exits held open by another input.
       if (
         previous &&
         request.kind === previous.kind &&
@@ -439,7 +440,6 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
       }
       const anchor = identityAnchor.getBoundingClientRect();
       const { width, height } = flag.getBoundingClientRect();
-      // The hidden flag has a box; anchor its resting rect without the slide transform.
       const overlaps = request.footerControlsOverlap?.({
         left: anchor.right,
         right: anchor.right + width,
@@ -483,6 +483,8 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
             type="button"
             class="sidebar-brand__icon sidebar-footer-bar__home"
             aria-label={t("assistantPanel.toggle")}
+            aria-current={homeIsPage() ? "page" : undefined}
+            aria-pressed={homeDock.read() ? "true" : "false"}
             disabled={!isHomePanelAvailable(host.sessionDataContext?.gateway)}
             onClick={(event) => {
               window.dispatchEvent(new CustomEvent(HOME_PANEL_TOGGLE_EVENT));
@@ -600,7 +602,6 @@ export function sidebarNavigationDestinations(host: AppSidebarRenderHost): Navig
   );
 }
 
-/** Prefer the registered link with its live actions, falling back to the saved display row. */
 export function renderAppSidebarPluginEntry(
   host: AppSidebarRenderHost,
   key: string,

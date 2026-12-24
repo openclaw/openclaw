@@ -35,11 +35,6 @@ it("rejects revoked payload adapter handoffs after photo preparation", async () 
   resolvePinnedHostnameWithPolicyMock.mockImplementationOnce(async () => {
     lookupStarted.resolve();
     await lookupFinished.promise;
-    return {
-      hostname: "example.com",
-      addresses: ["93.184.216.34"],
-      lookup: vi.fn(),
-    };
   });
   const fetchMock = vi
     .spyOn(globalThis, "fetch")

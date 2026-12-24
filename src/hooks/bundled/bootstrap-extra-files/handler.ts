@@ -29,7 +29,6 @@ const bootstrapExtraFilesHook: HookHandler = async (event) => {
         }, {}),
       });
     }
-    // Missing files are normal; other skips mean a configured path never loads.
     const dropped = diagnostics.filter((item) => item.reason !== "missing");
     const warnKey = dropped.map((item) => `${item.reason}:${item.path}`).join("\n");
     if (dropped.length > 0 && rememberBoundedKey(warnedSkips, warnKey, MAX_WARNED_SKIPS)) {
@@ -41,8 +40,6 @@ const bootstrapExtraFilesHook: HookHandler = async (event) => {
     if (extras.length === 0) {
       return;
     }
-    // The final bootstrap resolver owns session policy after every hook has run,
-    // using the authoritative chat type and loader provenance in one place.
     context.bootstrapFiles = [...context.bootstrapFiles, ...extras];
   } catch (err) {
     log.warn(`failed: ${String(err)}`);

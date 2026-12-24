@@ -131,6 +131,7 @@ defineDiscordVoiceTests(
           );
         }
       });
+      const cfg = { plugins: { enabled: false } };
       const manager = createManager(
         {
           voice: {
@@ -140,7 +141,7 @@ defineDiscordVoiceTests(
           },
         },
         undefined,
-        {},
+        cfg,
         "work",
       );
 
@@ -153,7 +154,10 @@ defineDiscordVoiceTests(
         guildId: "g1",
         channelId: "1001",
       });
-      expect(canonicalizeRealtimeVoiceProviderIdMock).toHaveBeenCalledWith("grok-voice", {});
+      expect(canonicalizeRealtimeVoiceProviderIdMock).toHaveBeenCalledExactlyOnceWith(
+        "grok-voice",
+        cfg,
+      );
       expect(assertSecretOwnerAvailableMock.mock.calls).toEqual([
         ["capability", "discord:voice:realtime:work:grok-voice"],
         ["capability", "discord:voice:realtime:work:xai"],

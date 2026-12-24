@@ -45,6 +45,8 @@ type AgentRuntimeCronSelfManagementContext = {
   expiresAtMs: number;
 };
 
+type AgentRuntimeMessageActionBearer = AgentRuntimeMessageActionContext & { expiresAtMs: number };
+
 export type AgentRuntimeIdentity = {
   kind: "agentRuntime";
   agentId: string;
@@ -52,19 +54,16 @@ export type AgentRuntimeIdentity = {
   operationalRunInstance: OperationalRunInstanceRef;
   delegatedAuthority: AgentRuntimeDelegatedAuthority;
   approvalOwnerPluginId?: string;
-  /** A single host-issued node invocation. This is attribution only. */
   nodeInvokeToolCallId?: string;
-  /** Signed host-admission provenance for approval visibility, never public request input. */
   approvalRequesterProfileId?: string;
   executionIdentity?: ExecutionIdentityAdmissionToken;
   turnSourceChannel?: string;
-  /** Explicit admission fact; omission is unknown, never inferred from session routing. */
   turnSourceLocal?: true;
   turnSourceTo?: string;
   turnSourceAccountId?: string;
   turnSourceThreadId?: string | number;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
-  messageActionContext?: AgentRuntimeMessageActionContext;
+  messageActionContext?: AgentRuntimeMessageActionBearer;
   cronSelfManagementContext?: AgentRuntimeCronSelfManagementContext;
   cronToolsAllowCapture?: "final-executable-surface";
   cronExecToolTarget?: { host: "gateway"; ask?: "always" };
@@ -138,6 +137,7 @@ const stringListSchema = z
 const spawnModelAutoSelectionSchema = z.object({
   model: normalizedRequiredStringSchema,
   hasFallbackOrigin: z.boolean(),
+  authProfileOverrideSource: z.literal("auto").optional(),
 });
 const sessionSpawnContextSchema = z
   .object({
@@ -323,7 +323,7 @@ function encodePayload(payload: AgentRuntimeIdentityTokenPayload): string {
 function decodeMessageActionContext(
   value: z.infer<typeof messageActionContextSchema>,
   nowMs: number,
-): AgentRuntimeMessageActionContext | undefined {
+): AgentRuntimeMessageActionBearer | undefined {
   if (nowMs >= value.expiresAtMs) {
     return undefined;
   }
@@ -467,7 +467,9 @@ export type AgentRuntimeIdentityTokenParams = Omit<
   | "executionIdentity"
   | "cronSelfManagementContext"
   | "approvalRequesterProfileId"
+  | "messageActionContext"
 > & {
+  messageActionContext?: AgentRuntimeMessageActionContext;
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
   cronSelfManagementJobId?: string;
   executionLineageHandoffId?: string;
@@ -537,12 +539,7 @@ function prepareAgentRuntimeIdentityTokenPayload(
   const messageActionContext = params.messageActionContext
     ? {
         ...params.messageActionContext,
-        // The process-local turn capability may live for the whole run, but a
-        // copied bearer must expire shortly after its individual tool action.
-        expiresAtMs: Math.min(
-          params.messageActionContext.expiresAtMs,
-          Date.now() + MESSAGE_ACTION_TOKEN_TTL_MS,
-        ),
+        expiresAtMs: Date.now() + MESSAGE_ACTION_TOKEN_TTL_MS,
       }
     : undefined;
   const turnSourceAccountId = normalizeOptionalAccountId(params.turnSourceAccountId);
@@ -608,33 +605,14 @@ function prepareAgentRuntimeIdentityTokenPayload(
   };
 }
 
-/** Measure the exact ASCII token size without reading signing credentials or minting a bearer. */
-export function measureAgentRuntimeIdentityTokenBytes(
-  params: AgentRuntimeIdentityTokenParams,
-): number {
-  const payload = encodePayload(prepareAgentRuntimeIdentityTokenPayload(params));
-  return Buffer.byteLength(`${payload}.${signPayload("", payload)}`, "utf8");
-}
-
-/** Mint an opaque token that lets trusted local agent-tool clients identify their agent. */
 export async function mintAgentRuntimeIdentityToken(
   params: AgentRuntimeIdentityTokenParams,
 ): Promise<string> {
-  return (await prepareAgentRuntimeIdentityTokenSigner())(params);
-}
-
-/** Prepare the signing credential early; validate and mint each bearer only when requested. */
-export async function prepareAgentRuntimeIdentityTokenSigner(): Promise<
-  (params: AgentRuntimeIdentityTokenParams) => string
-> {
   const secret = await requireSharedAgentRuntimeIdentitySecret();
-  return (params) => {
-    const payload = encodePayload(prepareAgentRuntimeIdentityTokenPayload(params));
-    return `${payload}.${signPayload(secret, payload)}`;
-  };
+  const payload = encodePayload(prepareAgentRuntimeIdentityTokenPayload(params));
+  return `${payload}.${signPayload(secret, payload)}`;
 }
 
-/** Validate a presented agent runtime token and return the internal caller identity. */
 export async function verifyAgentRuntimeIdentityToken(
   value: string | null | undefined,
   nowMs?: number,
@@ -658,7 +636,6 @@ export async function verifyAgentRuntimeIdentityToken(
   return resolveAgentRuntimeIdentityPayload(payload);
 }
 
-/** Build a host-owned caller identity without minting or reading transport credentials. */
 export async function createAgentRuntimeIdentity(
   params: AgentRuntimeIdentityTokenParams,
 ): Promise<AgentRuntimeIdentity | undefined> {

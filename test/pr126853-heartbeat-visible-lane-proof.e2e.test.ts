@@ -3,11 +3,7 @@ import { createServer, type ServerResponse } from "node:http";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { withFastReplyConfig } from "../src/auto-reply/reply/get-reply-fast-path.test-support.js";
-import {
-  clearConfigCache,
-  clearRuntimeConfigSnapshot,
-  getRuntimeConfigSnapshot,
-} from "../src/config/config.js";
+import { clearRuntimeConfigSnapshot, getRuntimeConfigSnapshot } from "../src/config/config.js";
 import { clearSessionStoreCacheForTest } from "../src/config/sessions/store-writer-state.js";
 import type { OpenClawConfig } from "../src/config/types.openclaw.js";
 import {
@@ -160,7 +156,6 @@ describe("PR #126853 real Gateway lane proof", () => {
               : body.includes(visibleMarker)
                 ? "visible"
                 : undefined;
-            // Startup automations share this provider; hold only the two explicit turns.
             if (!kind) {
               writeAssistantResponse(response, "NO_REPLY");
               return;
@@ -326,7 +321,6 @@ describe("PR #126853 real Gateway lane proof", () => {
         }
         envSnapshot.restore();
         clearRuntimeConfigSnapshot();
-        clearConfigCache();
         clearSessionStoreCacheForTest();
       }
     },

@@ -20,7 +20,6 @@ export type ComposerActivityLayout = {
 type TranscriptRowGeometry = { key: string; revision?: string };
 const projectedRows = createTranscriptMemo<readonly TranscriptRowGeometry[]>();
 
-/** Match ResizeObserver's fractional border box without pane transition transforms. */
 export function unscaledBorderBox(element: HTMLElement, style = getComputedStyle(element)) {
   const borderBox = style.boxSizing === "border-box";
   const dimension = (size: "width" | "height", start: "Left" | "Top", end: "Right" | "Bottom") =>
@@ -37,13 +36,11 @@ export function unscaledBorderBox(element: HTMLElement, style = getComputedStyle
   };
 }
 
-/** The native scroll range changes only at these viewport and content writes. */
 export class TranscriptLayoutOwner {
-  // Latest native row sizes, shared by reader anchoring and deferred virtual measurements.
   readonly rowHeights = new WeakMap<Element, number>();
   ready = false;
   private initialSubmission = false;
-  /** Row-column offset held back from scrollTop while native scrolling is running. */
+  private restoring = false;
   rowShift = 0;
   private rowGeometry: readonly TranscriptRowGeometry[] = [];
   rowLayout?: ChatWidgetLayout;
@@ -58,21 +55,21 @@ export class TranscriptLayoutOwner {
   }
 
   set rows(rows: readonly TranscriptRowGeometry[]) {
-    // Geometry survives rendered bodies; structural types alone do not discard payloads.
     this.rowGeometry = projectedRows(rows, [], () =>
       rows.map(({ key, revision }) => ({ key, revision })),
     );
   }
 
+  // A restored pane already holds its rows; a yield there lets each later commit postpone the
+  // reveal, so its first frame would show nothing.
   get canYieldInitialPlacement(): boolean {
-    // Place the submitted turn and working row before paint during the handoff.
-    return !this.initialSubmission && this.rows.length > 1;
+    return !this.initialSubmission && !this.restoring && this.rows.length > 1;
   }
 
   configureRows(props: ChatThreadProps, avatarPlacement: string, transient: boolean): void {
     this.ready = !props.loading;
     this.initialSubmission = props.initialSubmission === true;
-    // Expanded and filtered rows are transient; the snapshot cannot restore them.
+    this.restoring = props.restoring === true;
     this.rowLayout = transient ? undefined : props.widgetLayout;
     const theme = props.applicationContext?.theme;
     const font = theme?.settings;
@@ -146,7 +143,6 @@ export class TranscriptLayoutOwner {
     const cancel = () =>
       idle === undefined ? cancelAnimationFrame(frame) : globalThis.cancelIdleCallback(idle);
     const write = () => {
-      // A retired callback must not write or clear a replacement task after reconnect.
       if (this.cancelRowWrite !== cancel) {
         return;
       }
@@ -166,7 +162,6 @@ export class TranscriptLayoutOwner {
           continue;
         }
         const key = this.rowLayoutKey(instance.indexFromElement(element));
-        // Local disclosure state is not restored on reload.
         if (
           key &&
           !element.matches(
@@ -178,7 +173,6 @@ export class TranscriptLayoutOwner {
       }
       this.rowLayout.writeRows(heights);
     };
-    // The reveal owner admits this work; reuse measured sizes after paint.
     let frame = requestAnimationFrame(() => {
       if (this.cancelRowWrite !== cancel) {
         return;
@@ -251,7 +245,6 @@ export class TranscriptLayoutOwner {
         this.sync(entry?.borderBoxSize[0], true);
       }
     };
-    // Padding and viewport size can change independently; neither box covers both.
     this.observers = (["content-box", "border-box"] as const).map((box) => {
       const observer = new ResizeObserver(resize);
       observer.observe(slot, { box });
@@ -347,8 +340,6 @@ export class TranscriptLayoutOwner {
     return { bounds, viewport, overlap: Math.max(0, viewport.bottom - bounds.top) };
   }
 
-  // The existing resize/strip-scroll notifications refresh this footprint.
-  // Transcript updates reuse it instead of measuring every activity button.
   private measureActivityFootprint(origin?: DOMRect): void {
     const activity = this.activityLayout;
     this.activityFootprint = null;
@@ -389,7 +380,6 @@ export class TranscriptLayoutOwner {
   }
 
   commitRange(element: HTMLElement, rangeHeight: number): boolean {
-    // The shifted column starts above its header; the native end stays where the rows end.
     const height = rangeHeight - this.rowShift;
     const previous = this.rangeHeights.get(element);
     if (previous === height) {
@@ -398,8 +388,6 @@ export class TranscriptLayoutOwner {
     const shrinking =
       this.viewport?.contains(element) && previous !== undefined && height < previous;
     const before = shrinking ? this.viewport?.scrollTop : undefined;
-    // The range height alone keeps an interior viewport in range.
-    // Read before writing; only a possible native clamp needs a second layout.
     const staysInRange =
       before !== undefined && before >= 0 && height - this.viewport!.clientHeight > before + 1;
     this.rangeHeights.set(element, height);
@@ -415,10 +403,8 @@ export class TranscriptLayoutOwner {
     if (!viewport) {
       return false;
     }
-    // Publish the native clamp before another measurement can move the anchor.
     const measuredViewport = readTranscriptViewport(viewport);
     const after = measuredViewport.scrollTop;
-    // Padding can move the end without clamping the offset; its anchor still needs reconciliation.
     this.onLayoutChange(before, after);
     publishTranscriptScroll(viewport, {
       type: "resize",

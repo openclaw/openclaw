@@ -48,9 +48,10 @@ export function memoryHistoryDisplayEvent(row: SessionActorMemoryHistoryRow, thr
   });
 }
 
-/** Derived selections borrow immutable event payloads from the actor's current command. */
-export function createSessionActorMemoryHistoryNavigation(window: SessionActorMemoryWindow) {
-  const tree = scanSessionTranscriptTree(window.events.map((row) => row.event));
+export function createSessionActorMemoryHistoryNavigation(
+  window: SessionActorMemoryWindow,
+  tree = scanSessionTranscriptTree(window.events.map((row) => row.event)),
+) {
   const nodes = new Map(tree.nodes.map((node) => [window.events[node.index], node]));
   let messagePosition = 0;
   const active = selectSessionTranscriptActiveEntries({
@@ -93,7 +94,6 @@ export function createSessionActorMemoryHistoryNavigation(window: SessionActorMe
       ? [row]
       : [],
   );
-  // Reset-window reads keep every retained role, so tool calls arrive with their results.
   const retainedMessages = candidates.flatMap(({ row, event }) =>
     retained.has(event) && row.messagePosition !== null ? [row] : [],
   );
@@ -127,7 +127,6 @@ export function createSessionActorMemoryHistoryNavigation(window: SessionActorMe
   };
 }
 
-/** Charge the same bounded display rows that projection will return. */
 export function resolveSessionActorMemoryHistoryStart(
   rows: SessionActorMemoryHistoryRow[],
   start: number,

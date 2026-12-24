@@ -1,8 +1,3 @@
-/**
- * Matches prepared star segments without regex backtracking.
- * Callers own normalization and case; ordered matching is bounded by the
- * suffix so prefix, interior and suffix segments cannot overlap.
- */
 export function matchesStarSegments(
   pattern: { first: string; last: string; interior: readonly string[] },
   value: string,

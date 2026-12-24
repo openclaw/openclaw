@@ -5,7 +5,6 @@ const registry = createApiRegistry();
 registerBuiltInApiProviders(registry);
 const supportedApis = new Set(registry.getApiProviders().map(({ api }) => api));
 
-/** Explains when a model cannot run without ambient provider state. */
 export function nativeRuntimeModelUnsupportedReason(
   api: string,
   credential: string,

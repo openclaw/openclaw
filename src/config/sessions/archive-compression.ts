@@ -1,6 +1,3 @@
-// Zstd compression for archived transcript artifacts (Codex-style cold tier).
-// Archives are kept long-term by default, so compressing them is what keeps
-// "never delete conversations" cheap: JSONL transcripts compress ~10:1.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -24,13 +21,9 @@ export function encodeSessionArchiveContent(content: string): {
   if (plain.length === 0) {
     return { bytes: plain, suffix: "" };
   }
-  // Default zstd level (3) matches the ratio/speed point Codex uses for cold
-  // rollouts; archives are write-once so speed matters less than footprint.
   return { bytes: zstdCodec.compress(plain), suffix: SESSION_ARCHIVE_ZSTD_SUFFIX };
 }
 
-// Only the publishing writer knows a trusted plaintext size; it verifies its own
-// output in memory. Other readers decode incrementally through the stream reader.
 export function readSessionArchiveContentSync(filePath: string, expectedBytes: number): string {
   if (!filePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) {
     return fs.readFileSync(filePath, "utf8");
@@ -38,13 +31,8 @@ export function readSessionArchiveContentSync(filePath: string, expectedBytes: n
   return zstdCodec.decompress(fs.readFileSync(filePath), expectedBytes).toString("utf8");
 }
 
-// Streaming bounds memory to one chunk regardless of expansion, so frame-declared
-// sizes and compression ratios (p99 34x, max 114x in production) are never trusted.
-// This ceiling bounds the work a corrupt or crafted frame can cause; valid
-// archives are capped far lower by the writer's in-memory string.
 const SESSION_ARCHIVE_MAX_DECODED_BYTES = 4 * 1024 * 1024 * 1024;
 
-/** True when an archive's own bytes cannot be decoded; retrying the same file cannot succeed. */
 export function isSessionArchiveDecodeError(error: unknown): boolean {
   const code = error instanceof Error && "code" in error ? error.code : undefined;
   return (
@@ -70,10 +58,6 @@ function limitDecodedBytes(filePath: string): Transform {
   });
 }
 
-/**
- * Decodes a compressed archive as a stream without a cache file; any read or
- * decode error is delivered through the returned stream.
- */
 export function openSessionArchiveDecodedStream(filePath: string): Readable {
   return pipelineStreams(
     fs.createReadStream(filePath),
@@ -83,7 +67,12 @@ export function openSessionArchiveDecodedStream(filePath: string): Readable {
   );
 }
 
-/** Every reader identity of one compressed archive path starts with this prefix. */
+export function sessionArchiveCachePrefix(filePath: string): string | undefined {
+  return path.basename(path.dirname(filePath)) === "session-archive-read-cache"
+    ? /^([a-f0-9]{32}-)\d+--?\d+\.jsonl$/.exec(path.basename(filePath))?.[1]
+    : undefined;
+}
+
 export function resolveSessionArchiveReadPathPrefix(filePath: string, cacheDir?: string): string {
   const pathKey = createHash("sha256").update(filePath).digest("hex").slice(0, 32);
   return path.join(
@@ -92,19 +81,6 @@ export function resolveSessionArchiveReadPathPrefix(filePath: string, cacheDir?:
   );
 }
 
-/** Resolve the reader identity from source metadata without expanding archive bytes. */
-export function resolveSessionArchiveReadPath(
-  filePath: string,
-  sourceStat: Pick<fs.Stats, "size" | "mtimeMs">,
-  cacheDir?: string,
-): string {
-  if (!filePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) {
-    return filePath;
-  }
-  return `${resolveSessionArchiveReadPathPrefix(filePath, cacheDir)}${sourceStat.size}-${Math.trunc(sourceStat.mtimeMs)}.jsonl`;
-}
-
-/** Positional decoded reads retain one stream chunk and never create a plaintext file. */
 export async function openSessionArchiveReader(filePath: string) {
   const handle = await fs.promises.open(filePath, "r");
   let stream: Readable | undefined;
@@ -121,8 +97,6 @@ export async function openSessionArchiveReader(filePath: string) {
       await finished(previous, { cleanup: true }).catch(() => undefined);
     }
   };
-  // A destroyed FileHandle read stream closes its descriptor, even with autoClose:false.
-  // Decoder restarts own only this iterator; close() alone owns the source descriptor.
   async function* readSource() {
     let position = 0;
     while (true) {

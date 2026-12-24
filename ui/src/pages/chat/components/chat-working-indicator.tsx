@@ -40,9 +40,6 @@ type ChatWorkingIndicatorOptions = {
 
 type WorkingProps = { part: ReadingIndicator; options: ChatWorkingIndicatorOptions };
 
-// The New Session preview hands its claw to Chat, and keyed rerenders replace
-// it in place. A claw that mounts right after another retired continues that
-// work instead of popping in again.
 const CONTINUED_CLAW_WINDOW_MS = 400;
 let clawRetiredAt = Number.NEGATIVE_INFINITY;
 
@@ -118,7 +115,7 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
           </Show>
         </div>
       </Show>
-      {/* A handoff's wait names what it waits on instead of the working text. */}
+      {}
       <Show when={!waitingApproval() && waitingSubagents() && props.options.waitingSubagents}>
         <span class="chat-working-indicator__status">{t("sessionsView.waitingForSubagents")}</span>
       </Show>
@@ -184,12 +181,28 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
   );
 }
 
-/** A wait owned by the session, independent of any individual reply. */
-export function ChatTranscriptStatus(props: { label: string }) {
+export function ChatTranscriptStatus(props: { reason: "background-command" | "message" }) {
+  const command = () => props.reason === "background-command";
+  function Status() {
+    return (
+      <div class="chat-working-indicator" role="status" aria-live="off">
+        <span class="chat-working-indicator__status">
+          <Show when={command()} fallback={t("chat.waitingForMessage")}>
+            <Icon name="terminal" class="chat-working-indicator__icon" />
+            {t("sessionsView.waitingForBackgroundProcess")}
+          </Show>
+        </span>
+      </div>
+    );
+  }
   return (
-    <div class="chat-working-indicator" role="status" aria-live="off">
-      <span class="chat-working-indicator__status">{props.label}</span>
-    </div>
+    <Show when={command()} fallback={<Status />}>
+      <div class="chat-group assistant chat-group--working">
+        <div class="chat-group-messages">
+          <Status />
+        </div>
+      </div>
+    </Show>
   );
 }
 

@@ -57,8 +57,6 @@ describe("exec approvals CLI process", () => {
       const result = await runApprovalsCliProcess(["approvals", "get", "--gateway"]);
       expect(result.signal).toBeNull();
       expect(result.code).not.toBe(0);
-      // The command passes the conflict check and fails later at gateway auth,
-      // not with the conflicting-target message.
       expect(result.stderr).not.toContain("Pass only one of --gateway or --node.");
     },
     getCliProcessTestTimeout(120_000),

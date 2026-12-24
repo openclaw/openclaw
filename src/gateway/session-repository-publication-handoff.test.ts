@@ -117,7 +117,6 @@ it.each([
       git(state.root, "clone", "--bare", "--quiet", source, bare);
       git(state.root, "clone", "--quiet", bare, cloud);
       const url = "https://github.com/example/handoff-fixture.git";
-      // The fork's upstream and the origin share one local bare remote.
       const toBare = (arg: string) =>
         arg === url || arg === "https://github.com/upstream/handoff-fixture.git" ? bare : arg;
       git(source, "remote", "add", "origin", url);
@@ -254,7 +253,6 @@ it.each([
           headCommit: publishedHead,
         });
       };
-      // "unsettled": the push landed but its row has not recorded it yet.
       if (scenario !== "unsettled") {
         settlePrior();
       }
@@ -297,7 +295,18 @@ it.each([
             }
             throw new Error("Unexpected synthetic GitHub API request: " + argv.join(" "));
           }
-          return actual.runCommandBuffered(argv.map(toBare), options);
+          const mapped = argv.map(toBare);
+          if (
+            mapped.includes(bare) &&
+            argv.some((arg) => ["fetch", "push", "ls-remote"].includes(arg))
+          ) {
+            expect(options?.env?.GIT_ALLOW_PROTOCOL).toBe("https");
+            return actual.runCommandBuffered(mapped, {
+              ...options,
+              env: { ...options?.env, GIT_ALLOW_PROTOCOL: "file" },
+            });
+          }
+          return actual.runCommandBuffered(mapped, options);
         },
       );
       mocked.timed.mockImplementation(

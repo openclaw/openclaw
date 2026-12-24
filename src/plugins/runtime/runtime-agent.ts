@@ -11,6 +11,7 @@ import {
   resolveEmbeddedCliBackendDispatchEligibilityAsync,
 } from "../../agents/embedded-agent-runner/cli-backend-dispatch-eligibility.js";
 import { resolveAgentIdentity } from "../../agents/identity.js";
+import { isMemoryImportRequest, memoryImportResult } from "../../agents/knowledge-scribe-scope.js";
 import { resolveThinkingDefault } from "../../agents/model-selection.js";
 import { buildThinkingCatalog } from "../../agents/model-thinking-default-core.js";
 import {
@@ -67,6 +68,7 @@ import { createRuntimeSessionEntry } from "./runtime-agent-session-create.js";
 import { ensurePluginAgentWorkspace } from "./runtime-agent-workspace.js";
 import { defineCachedValue } from "./runtime-cache.js";
 import { createRuntimeConfig } from "./runtime-config.js";
+import { readToolPolicyCeilingOrigin } from "./tool-policy-ceiling.js";
 import type { PluginRuntime } from "./types.js";
 
 type RuntimeSession = PluginRuntime["agent"]["session"];
@@ -79,14 +81,12 @@ const loadToolAvailabilityRuntime = createLazyRuntimeModule(
   () => import("../../agents/tool-availability-explanation.js"),
 );
 const loadAgentCommandRuntime = createLazyRuntimeModule(async () => {
-  const [command, identity, readIngressSenderAdmission] = await Promise.all([
+  const [command, identity, admission] = await Promise.all([
     import("../../agents/agent-command.js"),
     import("../../agents/agent-command-execution-identity.js"),
-    import("../../gateway/operator-admission.js").then(
-      (admission) => admission.readIngressSenderAdmission,
-    ),
+    import("../../gateway/operator-admission.js"),
   ]);
-  return { command, identity, readIngressSenderAdmission };
+  return { command, identity, admission };
 });
 
 function getSessionEntry(params: RuntimeSessionStoreReadParams): SessionEntry | undefined {
@@ -165,7 +165,10 @@ async function runWithSessionWorkAdmission<T>(
             owner.assertCurrent();
             const current = retained?.readCurrent();
             if (retained && !current) {
-              throw session.createSessionWorkStartChangedError(params.sessionKey);
+              throw session.createSessionWorkStartChangedError(
+                params.sessionKey,
+                "session state changed",
+              );
             }
             return current ? current.entry : initialEntry;
           });
@@ -202,6 +205,7 @@ async function runWithSessionWorkAdmission<T>(
         const interruption = new AbortController();
         const signal = AbortSignal.any([turnSignal, interruption.signal]);
         const effect = await beginSessionEffect({
+          producer: "plugin-agent",
           target,
           operation,
           agentId,
@@ -213,11 +217,13 @@ async function runWithSessionWorkAdmission<T>(
           assertAllowed: () => {
             const currentEntry = readCurrentEntry();
             if (memory) {
-              const changed = initialEntry
-                ? !currentEntry || currentEntry.sessionId !== initialEntry.sessionId
-                : Boolean(currentEntry);
-              if (changed) {
-                throw session.createSessionWorkStartChangedError(params.sessionKey);
+              const change = initialEntry
+                ? !currentEntry
+                  ? "session removed"
+                  : currentEntry.sessionId !== initialEntry.sessionId && "session replaced"
+                : currentEntry && "session created";
+              if (change) {
+                throw session.createSessionWorkStartChangedError(params.sessionKey, change);
               }
             }
             const startError = session.resolveSessionWorkStartError(
@@ -230,7 +236,6 @@ async function runWithSessionWorkAdmission<T>(
           },
         });
         try {
-          // Nested mutations exclude this callback's own retained effect from drain.
           return await effect.run(async () => await run(signal));
         } finally {
           effect.release();
@@ -255,7 +260,6 @@ function bindDiscordVoiceRead(
     runId,
     sessionKey,
     sessionId,
-    expiresWithRun: true,
     channelReadSource: {
       requesterAccountId: accountId,
       requesterSenderId: senderId,
@@ -268,15 +272,10 @@ function bindDiscordVoiceRead(
   };
 }
 
-/**
- * `config` is the host-owned facade: the path-loaded runtime has its own module graph,
- * so config reads for new members go through the host instead of this graph's snapshot.
- */
 export function createRuntimeAgent(
   config: PluginRuntime["config"] = createRuntimeConfig(),
 ): PluginRuntime["agent"] {
   const agentRuntime = {
-    // Deprecated compatibility values; core never selects them.
     defaults: { model: "gpt-6-astra", provider: DEFAULT_PROVIDER },
     resolveAgentDir,
     resolveAgentWorkspaceDir,
@@ -333,7 +332,7 @@ export function createRuntimeAgent(
   defineCachedValue(agentRuntime, "runCommandFromIngress", () =>
     createLazyRuntimeMethod(
       loadAgentCommandRuntime,
-      ({ command, identity, readIngressSenderAdmission }) =>
+      ({ command, identity, admission }) =>
         async (
           opts: Parameters<PluginRuntime["agent"]["runCommandFromIngress"]>[0],
           runtime: Parameters<PluginRuntime["agent"]["runCommandFromIngress"]>[1],
@@ -341,6 +340,20 @@ export function createRuntimeAgent(
           const channelTurn = opts.messageChannel !== undefined;
           const { pluginId, pluginOrigin, pluginTrustedOfficialInstall } =
             getPluginRuntimeGatewayRequestScope() ?? {};
+          const memoryImport = opts.toolBindings?.knowledge_memory_import_progress;
+          if (
+            memoryImport !== undefined &&
+            (pluginId !== "knowledge" ||
+              pluginOrigin !== "bundled" ||
+              channelTurn ||
+              opts.deliver !== false ||
+              !opts.agentId ||
+              opts.sessionKey ||
+              opts.sessionId ||
+              !isMemoryImportRequest(memoryImport))
+          ) {
+            throw new Error("Memory imports require the bundled Knowledge service.");
+          }
           const voice =
             pluginId === "discord" &&
             opts.messageChannel === "discord" &&
@@ -355,7 +368,6 @@ export function createRuntimeAgent(
               compatibility: "The host ignores the claim and decides owner from the sender.",
             });
           }
-          // Like runEmbeddedAgent, a bridge consult may outlive the request that opened it.
           return await runWithGatewayDetachedWorkContinuation(
             async () => {
               const cfg = channelTurn ? config.current({ clone: true }) : undefined;
@@ -363,22 +375,41 @@ export function createRuntimeAgent(
                 voice && (pluginOrigin === "bundled" || pluginTrustedOfficialInstall)
                   ? bindDiscordVoiceRead(opts)
                   : undefined;
-              const result = await command.agentCommandFromGatewayIngress(
-                {
-                  ...identity.sanitizePublicAgentCommandIngressOpts(opts),
-                  ...read?.command,
-                  senderIsOwner: cfg
-                    ? readIngressSenderAdmission(cfg, {
-                        ...opts,
-                        senderId: opts.runContext?.senderId,
-                      }).grant.owner
-                    : opts.senderIsOwner === true,
-                  // The plugin-scoped wrapper admitted these bindings for the caller's own tools.
-                  toolBindings: opts.toolBindings,
-                },
-                runtime,
-                undefined,
-              );
+              const { toolPolicyCeilingSessionKey, ...ingressOpts } = opts;
+              const toolPolicyCeilingOrigin = toolPolicyCeilingSessionKey
+                ? await readToolPolicyCeilingOrigin(
+                    config.current({ clone: true }),
+                    toolPolicyCeilingSessionKey,
+                  )
+                : undefined;
+              const execute = () =>
+                command.agentCommandFromGatewayIngress(
+                  {
+                    ...identity.sanitizePublicAgentCommandIngressOpts(ingressOpts),
+                    ...read?.command,
+                    toolPolicyCeilingOrigin,
+                    senderIsOwner: cfg
+                      ? admission.readIngressSenderAdmission(cfg, {
+                          ...opts,
+                          senderId: opts.runContext?.senderId,
+                        }).grant.owner
+                      : memoryImport
+                        ? admission.LOCAL_HOST.grant.owner
+                        : opts.senderIsOwner === true,
+                    ...(memoryImport
+                      ? {
+                          sessionId: randomUUID(),
+                          operatorDirectRoot: true,
+                          toolBindings: { knowledge_scribe: memoryImport.selection },
+                        }
+                      : { toolBindings: opts.toolBindings }),
+                  },
+                  runtime,
+                  undefined,
+                );
+              const result = memoryImport
+                ? await memoryImportResult.run(memoryImport.onResult, execute)
+                : await execute();
               if (cfg && voice) {
                 const { resolveDiscordVoiceReply } = await import("./discord-voice-reply.js");
                 return resolveDiscordVoiceReply(result, cfg, opts.accountId);

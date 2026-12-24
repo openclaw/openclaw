@@ -94,7 +94,6 @@ function createPublisherRepo(tempDirs: PublisherTempDirs) {
   const remote = join(root, "remote.git");
   mkdirSync(repoDir);
   const { env, git } = createPublisherGit(repoDir);
-  // A detached maintenance process must not mutate the seed while cases copy it.
   env.GIT_CONFIG_PARAMETERS =
     `${env.GIT_CONFIG_PARAMETERS ?? ""} 'maintenance.auto=false' 'gc.auto=0'`.trim();
   git("init", "-q", "-b", "prep");
@@ -175,7 +174,6 @@ export function createPublisherRepoFactory(dirs: {
     const repoDir = join(root, "repo");
     const remote = join(root, "remote.git");
     const copyOptions = { recursive: true, mode: fsConstants.COPYFILE_FICLONE };
-    // The sibling-relative origin follows the copy; Git state is never shared.
     cpSync(template.repoDir, repoDir, copyOptions);
     cpSync(template.remote, remote, copyOptions);
     const { env, git } = createPublisherGit(repoDir);

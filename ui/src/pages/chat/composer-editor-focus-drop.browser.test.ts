@@ -41,6 +41,7 @@ it.each([
       narrow: () => false,
       selectReplacement: vi.fn(),
       adoptNavigation: vi.fn(),
+      warmSnapshot: () => undefined,
     });
     const editor = rich ? await fixture("chat", true) : undefined;
     function mount(sessionKey: string, value: string, existing?: typeof editor) {
@@ -113,7 +114,6 @@ it.each([false, true])("keeps dropped files as attachments with rich=%s", async 
       clientY: rect.top + 4,
     }),
   );
-  // The first attachment lazily loads its preview; cold Vite compilation is not file-read time.
   await vi.dynamicImportSettled();
   await expect.poll(() => f.container.textContent).toContain("audit.txt");
   expect(f.value().draft).toBe(f.draft);

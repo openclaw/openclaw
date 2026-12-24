@@ -30,7 +30,6 @@ const enBoardDocument = {
       remove: en.board.widget.remove,
       kindMcp: "MCP",
       kindHtml: "HTML",
-      kindPlugin: "Plugin",
       kindReport: "Report",
       kindWebsite: "Website",
       kindBrowserDashboard: "Browser dashboard",

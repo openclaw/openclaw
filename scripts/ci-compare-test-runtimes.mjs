@@ -6,7 +6,6 @@ import { inspectActionsArtifactZipWithPolicy } from "./lib/actions-artifact-arch
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { execGhRead } from "./lib/plain-gh.mjs";
 
-// A single archive read avoids gh run view's per-job fallback request ceiling.
 function downloadRunLog(runId, repo) {
   const archive = execGhRead(["api", `repos/${repo}/actions/runs/${runId}/logs`], {
     maxBuffer: 256 * 1024 * 1024,
@@ -33,11 +32,9 @@ function downloadRunLog(runId, repo) {
     .join("\n");
 }
 
-/** Summarize the shard wrapper's output, retaining missing/incomplete timing evidence. */
 export function compareTestRuntimeLogs(log) {
   const rows = new Map();
   for (const raw of log.split("\n")) {
-    // gh run view --log prefixes each line with job, step, and timestamp.
     const columns = raw.split("\t");
     const job = columns.length >= 3 ? columns[0] : "";
     const line = stripVTControlCharacters(columns.at(-1));
@@ -53,7 +50,6 @@ export function compareTestRuntimeLogs(log) {
     const key = JSON.stringify([job, shard, runtime]);
     let row = rows.get(key);
     if (!row && message !== "begin") {
-      // Packed plans use a richer timing key for begin/end than for child output.
       const active = [...new Set(rows.values())].filter(
         (candidate) =>
           candidate.job === job &&
@@ -105,7 +101,6 @@ export function compareTestRuntimeLogs(log) {
     }
     const duration = /^Duration\s+([\d.]+)(ms|s)\b/u.exec(message.trim());
     const failed = /^(Test Files|Tests)\s+(\d+) failed\b/u.exec(message.trim());
-    // The project runner can repeat Vitest's aggregate summary after its reporter.
     const summaryKey = `${row.caseLines}/${row.completedInvocations}/${message.trim()}`;
     const repeatedSummary = row.summaries.has(summaryKey);
     if (duration && !repeatedSummary) {
@@ -140,7 +135,6 @@ export function compareTestRuntimeLogs(log) {
     )
     .map(({ started: _started, summaries: _summaries, ...row }) =>
       Object.assign(row, {
-        // Case times overlap under parallel execution; they are never wall time.
         wallSeconds:
           row.completedInvocations && row.wrapperSeconds > 0
             ? row.wrapperSeconds

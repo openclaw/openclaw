@@ -2,6 +2,7 @@ import { colorize, isRich, theme } from "../../../packages/terminal-core/src/the
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { withLiveStateReads } from "../../state/artifact-preserving-state-reads.js";
 import { formatCliJsonFailure } from "../failure-output.js";
 import { resolveGatewayLocalPortOverride } from "../gateway-port-option.js";
 import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
@@ -18,7 +19,6 @@ function failDaemonStatus(opts: DaemonStatusOptions, message: string): void {
   defaultRuntime.exit(1);
 }
 
-/** Run Gateway status diagnostics and apply --require-rpc exit behavior. */
 export async function runDaemonStatus(opts: DaemonStatusOptions) {
   if (opts.runtimeIntentOnly && opts.requireRpc) {
     failDaemonStatus(
@@ -70,13 +70,16 @@ export async function runDaemonStatus(opts: DaemonStatusOptions) {
     status = await gatherDaemonStatus(statusOptions);
     if (deadlineMs !== undefined && !status.rpc?.ok && deadlineMs > performance.now()) {
       const { waitForGatewayDiagnosticReadiness } = await import("./diagnostic-readiness.js");
-      const readiness = await waitForGatewayDiagnosticReadiness({
-        ...opts.rpc,
-        localPortOverride: status.gateway?.port ?? resolveGatewayLocalPortOverride(opts.rpc),
-        timeoutMs: Math.ceil(deadlineMs - performance.now()),
-        deadlineMs,
-        signal,
-      });
+      const localPortOverride = status.gateway?.port ?? resolveGatewayLocalPortOverride(opts.rpc);
+      const readiness = await withLiveStateReads(() =>
+        waitForGatewayDiagnosticReadiness({
+          ...opts.rpc,
+          localPortOverride,
+          timeoutMs: Math.ceil(deadlineMs - performance.now()),
+          deadlineMs,
+          signal,
+        }),
+      );
       signal?.throwIfAborted();
       const remainingMs = Math.ceil(deadlineMs - performance.now());
       if (readiness && remainingMs > 0) {

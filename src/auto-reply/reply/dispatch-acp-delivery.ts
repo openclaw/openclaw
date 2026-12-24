@@ -138,7 +138,6 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
   let drainBlockText: ((text: string) => Promise<boolean>) | undefined;
 
   const settleDirectVisibleText = async () => {
-    // Exact payload settlements own custody and coverage before final fallback reads them.
     await waitForReplyDispatcherIdle(
       {
         waitForIdle: async () => {
@@ -173,8 +172,6 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
       return;
     }
     state.startedReplyLifecycle = true;
-    // Delivery and lifecycle suppression are separate: message-tool-only turns
-    // suppress automatic user delivery but still need typing/lifecycle signals.
     if (params.suppressReplyLifecycle) {
       return;
     }
@@ -231,7 +228,6 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
       setBlockReplyDelivery(Promise.resolve({ outcome: "cancelled" }));
     }
     const transcriptSource = meta?.transcriptSource;
-    // Snapshot coverage before preparation/TTS can yield to another payload.
     const coveredBlocks =
       kind === "final"
         ? state.blockTexts.filter(
@@ -286,7 +282,6 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     const rawBlockText = isStatusNotice ? undefined : rawBlockPayloadText;
     let blockSource: BlockReplySource | undefined;
     if (rawBlockText) {
-      // Preserve authored line boundaries when the cleaner tests a fence continuation.
       const cleanerInput =
         visiblePayload.text?.replace(/^[^\S\r\n]+|[^\S\r\n]+$/g, "") ?? rawBlockText;
       state.accumulatedBlockTtsText = appendTtsBlockSource(
@@ -409,10 +404,8 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
           deliveredBlock.needsFinalDelivery = false;
         }
       };
-      const recordPendingDelivery = (tracksVisibleText: boolean) => {
-        recordVisibleBlock(tracksVisibleText, false);
-        // Coverage belongs to this payload. Hidden text and independent final audio
-        // remain deliverable, and commentary never stands in for an answer.
+      const recordPendingDelivery = (tracksVisibleText: boolean, visible = false) => {
+        recordVisibleBlock(tracksVisibleText, visible);
         const pendingAnswer =
           tracksVisibleText &&
           sendKind !== "tool" &&
@@ -426,7 +419,6 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
       const recordFinalReply = () => {
         if (sendKind === "final") {
           state.deliveredFinalReply = true;
-          // A generated final owns the answer; a block-derived send owns only its snapshot.
           state.deliveredAnswerFinalToUser ||=
             !recoveringBlock &&
             isAnswerBearingFinal &&
@@ -501,11 +493,10 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
           result.suppressed &&
           (tracksVisibleText || (outcome === "channel-transform" && ttsPayload.text?.trim()))
         ) {
-          // A channel veto covers its actual text even on a terminal-only surface.
           deliveredBlock.needsFinalDelivery = false;
         }
         if (pending) {
-          recordPendingDelivery(tracksVisibleText);
+          recordPendingDelivery(tracksVisibleText, result.delivered && !result.ambiguous);
           return true;
         }
         if (shouldRetryReplyDispatch(outcome) && hasFinalTtsMedia && ttsPayload.text?.trim()) {
@@ -544,13 +535,6 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
           }
           return true;
         }
-        if (!result.ok) {
-          logVerbose(
-            `dispatch-acp: route-reply (acp/${sendKind}) partially failed after delivery: ${
-              result.error ?? "unknown error"
-            }`,
-          );
-        }
         if (sendKind === "tool" && meta?.toolCallId && result.messageId) {
           state.toolMessageByCallId.set(meta.toolCallId, {
             channel: params.originatingChannel,
@@ -566,7 +550,6 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
       }
 
       if (sendKind === "tool" && hasPendingDirectBlockReplyDelivery) {
-        // Block admission stays non-blocking; a later tool cannot overtake its visible delivery.
         hasPendingDirectBlockReplyDelivery = false;
         await waitForReplyDispatcherIdle(params.dispatcher, params.abortSignal);
       }
@@ -607,7 +590,6 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
             recordDeliveredReply(tracksVisibleText);
           } else {
             if (!shouldRetryReplyDispatch(outcome)) {
-              // The dispatcher's terminal decision covers only text included in this attempt.
               if (deliveredBlock && ttsPayload.text?.trim()) {
                 deliveredBlock.needsFinalDelivery = false;
               }
@@ -622,8 +604,6 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
         });
         state.pendingTranscriptOutcomes.push(settlement);
         if (sendKind === "final") {
-          // Outer dispatch races cancellation. This owner retains the admitted final
-          // until its receipt can safely decide fallback and cancelled-turn history.
           await settlement;
         }
       } else if (delivered) {
@@ -686,7 +666,6 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
       }
     },
     getAccumulatedVisibleBlockText: () => joinAcpBlockText(state.blockTexts),
-    // Live chat previews use the same paragraph join as the final webchat message.
     getVisibleBlockDisplayText: () =>
       combineNonStreamingReplyParts(
         state.blockTexts.map((block) => trimTextPreservingCode(block.payload.text ?? "")),
@@ -705,7 +684,6 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     getAccumulatedTranscriptText: () =>
       state.accumulatedFinalText || getAcpBlockTranscriptText(state.blockTexts, pendingBlockSource),
     resolveAccumulatedDeliveredTranscriptText: async () => {
-      // Transcript and fallback observers must await the same delivery settlements.
       await Promise.all(state.pendingTranscriptOutcomes);
       await Promise.all(
         state.blockTexts.flatMap((block) => (block.source ? [block.source.settle()] : [])),

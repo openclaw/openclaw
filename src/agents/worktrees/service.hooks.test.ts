@@ -152,7 +152,6 @@ describe("ManagedWorktreeService repository code isolation", () => {
       await withinTest(
         Promise.race([
           receipts.waitFor(pidFile, "ready"),
-          // A child can exit before its side-channel receipt reaches the test.
           outcome.then((cause) => {
             if (!hasPid()) {
               throw new Error(`Child settled before writing ${pidFile}`, { cause });

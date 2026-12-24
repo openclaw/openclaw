@@ -1,5 +1,3 @@
-// Subagent registry tests cover run state, completion capture, archive cleanup,
-// persistence, lifecycle hooks, and live completion scheduling.
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
@@ -151,7 +149,6 @@ vi.mock("../announce/subagent-announce.js", () => ({
 }));
 
 vi.mock("../../../browser-lifecycle-cleanup.js", { spy: true });
-// Manual mocks can bypass concurrent lazy imports in Vitest; warm the autospy once.
 vi.mock("../announce/subagent-announce.requester-settle-wake.js", { spy: true });
 const wakeRequester = vi.mocked(maybeWakeRequesterAfterAllChildrenSettled);
 // mock-isolation: Lifecycle fixtures supply their own registries without loading installed plugins.
@@ -185,12 +182,13 @@ describe("subagent registry seam flow", () => {
     dispatchSessionMethod: async <T>(
       method: string,
       params: unknown,
-      options?: { timeoutMs?: number },
+      options?: Parameters<GatewayLifecycleRuntime["dispatchSessionMethod"]>[2],
     ) =>
       (await mocks.callGateway({
         method,
         params: params as Record<string, unknown>,
         timeoutMs: options?.timeoutMs,
+        onDispatch: options?.onDispatch,
       })) as T,
     dispatchAgent: mocks.dispatchRecoveryAgent as GatewayLifecycleRuntime["dispatchAgent"],
     waitForAgent: (params, timeoutMs) =>
@@ -304,7 +302,6 @@ describe("subagent registry seam flow", () => {
       await params.completeBatch([params.settledEntry]);
       return false;
     });
-    // SQLite worker deadlines share the native monotonic clock across threads.
     vi.useFakeTimers({ toNotFake: ["hrtime", "performance"] });
     vi.setSystemTime(new Date("2026-03-24T12:00:00Z"));
     mocks.lifecycleGeneration = "test-generation";
@@ -1373,7 +1370,7 @@ describe("subagent registry seam flow", () => {
         cleanupHandled: true,
         ...(kind === "session"
           ? { cleanupCompletedAt: now - 6 * 60_000 }
-          : { cleanup: "delete", archiveAtMs: now - 1 }),
+          : { cleanup: "delete", cleanupCompletedAt: now - 7_000, archiveAtMs: now - 1 }),
       });
     }
 

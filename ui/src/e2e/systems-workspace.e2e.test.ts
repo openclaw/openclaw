@@ -93,6 +93,25 @@ function installSystemsGateway(
   });
 }
 
+const systemsTitle = (page: Page) => page.locator("openclaw-systems-page h1.page-title");
+const screenAction = (page: Page, name: "View screen" | "Hide screen") =>
+  page.locator("openclaw-systems-page .systems-actions").getByRole("button", { name, exact: true });
+
+/** Opens an online machine's page from its overview card. */
+async function openMachineCard(page: Page, name: string) {
+  await page.locator("openclaw-systems-page button.systems-card").filter({ hasText: name }).click();
+  await expect.poll(() => systemsTitle(page).textContent()).toBe(name);
+}
+
+/** Opens any inventory row from the sidebar, expanding the drawer when it is collapsed. */
+async function openFromSidebar(page: Page, name: RegExp) {
+  const row = page.locator(".systems-sidebar").getByRole("button", { name });
+  if (!(await row.isVisible())) {
+    await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
+  }
+  await row.click();
+}
+
 suite.define(() => {
   it.each([
     { id: "gateway", reorder: false },
@@ -102,9 +121,12 @@ suite.define(() => {
     "keeps keyboard focus on $id across a background device refresh (reorder: $reorder)",
     async ({ id, reorder }) => {
       await suite.withPage(
-        { locale: "en-US", viewport: { width: 1280, height: 800 } },
+        { locale: "en-US", viewport: { width: 1280, height: 900 } },
         async ({ page }) => {
-          const machines = (online: boolean) => ({
+          // Neighbours sort ahead of Studio Mac; taking them offline moves them into the collapsed
+          // Offline group, so the focused row changes position without leaving its own group.
+          const neighbours = reorder ? ["Annex A", "Annex B", "Annex C"] : ["Annex A"];
+          const machines = (neighboursOnline: boolean) => ({
             environments: [
               { id: "gateway", type: "local", label: "Gateway machine", status: "available" },
               {
@@ -112,24 +134,23 @@ suite.define(() => {
                 type: "node",
                 label: "Studio Mac",
                 platform: "darwin",
-                status: online ? "available" : "unavailable",
+                status: "available",
               },
-              ...(reorder
-                ? ["Workshop A", "Workshop B", "Workshop C"].map((label, index) => ({
-                    id: "node:workshop-" + index,
-                    type: "node",
-                    label,
-                    status: "available",
-                  }))
-                : []),
+              ...neighbours.map((label, index) => ({
+                id: "node:annex-" + index,
+                type: "node",
+                label,
+                status: neighboursOnline ? "available" : "unavailable",
+              })),
             ],
           });
           const gateway = await installSystemsGateway(page, 0, {
-            "environments.list": machines(!reorder),
+            "environments.list": machines(true),
           });
           await page.goto(suite.server.baseUrl + "systems");
           const list = page.locator(".systems-sidebar");
           const node = list.getByRole("button", { name: /Studio Mac/ });
+          const neighbour = list.getByRole("button", { name: /Annex A/ });
           const target =
             id === "gateway" ? list.getByRole("button", { name: /Gateway machine/ }) : node;
           await target.focus();
@@ -138,18 +159,12 @@ suite.define(() => {
           expect(await target.evaluate((el) => el === document.activeElement)).toBe(true);
           const original = await target.evaluateHandle((el) => el);
           const order = () =>
-            list.locator(".systems-group .systems-machine__name").allTextContents();
-          if (reorder) {
-            expect((await order()).at(-1)).toBe("Studio Mac");
-          }
-          await gateway.setMethodResponse("environments.list", machines(reorder));
+            list.locator('[data-group="machines"] .systems-machine__name').allTextContents();
+          expect(await order()).toEqual(["Gateway machine", ...neighbours, "Studio Mac"]);
+          await gateway.setMethodResponse("environments.list", machines(false));
           await gateway.emitGatewayEvent("node.runnerInventory.changed", {});
-          await expect
-            .poll(() => node.getAttribute("data-status"))
-            .toBe(reorder ? "available" : "unavailable");
-          if (reorder) {
-            expect((await order())[0]).toBe("Studio Mac");
-          }
+          await expect.poll(order).toEqual(["Gateway machine", "Studio Mac"]);
+          expect(await neighbour.count()).toBe(0);
           if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
             await page.screenshot({
               path:
@@ -163,6 +178,9 @@ suite.define(() => {
           expect(await original.evaluate((el) => el === document.activeElement)).toBe(true);
           await page.keyboard.press("Enter");
           await expect.poll(() => target.getAttribute("aria-pressed")).toBe("true");
+          await expect
+            .poll(() => systemsTitle(page).textContent())
+            .toBe(id === "gateway" ? "Gateway machine" : "Studio Mac");
         },
       );
     },
@@ -202,6 +220,14 @@ suite.define(() => {
           await page.goto(suite.server.baseUrl + "new");
           await installScriptedRfbServer(page);
           await page.evaluate(() => window.openclawControlUi!.navigate("systems"));
+          const card = page
+            .locator("openclaw-systems-page button.systems-card")
+            .filter({ hasText: "Gateway machine" });
+          await card.click();
+          await expect.poll(() => systemsTitle(page).textContent()).toBe("Gateway machine");
+          expect(await gateway.getRequests("desktop.observe")).toHaveLength(0);
+          // The screen action is localized; it is the only button beside the range control.
+          await page.locator("openclaw-systems-page .systems-actions > button").click();
           expect((await gateway.waitForRequest("desktop.observe")).params).toEqual({
             source: { kind: "host" },
             control: false,
@@ -260,52 +286,51 @@ suite.define(() => {
             },
           });
           await page.goto(new URL("systems", suite.server.baseUrl).href);
-          const workspace = page.locator(".systems-workspace");
-          const desktop = workspace.locator(".systems-state");
-          await desktop
-            .getByRole("heading", { name: "No desktop available", exact: true })
-            .waitFor();
+          const systems = page.locator("openclaw-systems-page");
+          const workspace = systems.locator(".systems-workspace");
+          const subtitle = systems.locator(".hub-page-header .page-subtitle");
+          await openMachineCard(page, "Gateway machine");
+          const screen = workspace.locator(".systems-screen");
+          const refreshHint =
+            "Refresh devices to check screen-sharing availability on this computer.";
+          await screen.getByText(refreshHint, { exact: true }).waitFor();
           await gateway.setOnline(false);
-          const recovery = "Reconnect to refresh devices or open a desktop.";
-          await desktop.getByRole("heading", { name: recovery, exact: true }).waitFor();
-          const repeatedMessages = await workspace
+          const recovery = "Devices can refresh once the Gateway reconnects.";
+          await subtitle.getByText(recovery, { exact: true }).waitFor();
+          const repeatedMessages = await systems
             .getByText(recovery, { exact: true })
             .filter({ visible: true })
             .count();
-          const prematureRefreshHint = await desktop
-            .getByText("Refresh devices to check screen-sharing availability on this computer.", {
-              exact: true,
-            })
+          const prematureRefreshHint = await workspace
+            .getByText(refreshHint, { exact: true })
+            .count();
+          const railRepeatedMessage = await workspace
+            .locator(".systems-rail")
+            .getByText(recovery, { exact: true })
             .count();
           const artifacts =
             process.env.OPENCLAW_CAPTURE_UI_PROOF === "1"
               ? createControlUiE2eArtifactDir("systems-recovery-" + width)
               : undefined;
           if (artifacts) {
-            const frame = await takeControlUiScreenshotFrame(
-              page,
-              workspace,
-              [desktop.getByRole("heading")],
-              { animations: "disabled" },
-            );
+            const frame = await takeControlUiScreenshotFrame(page, systems, [subtitle, screen], {
+              animations: "disabled",
+            });
             await writeFile(artifacts + "/offline.png", frame.png);
           }
-          await workspace.locator('.systems-toolbar button[aria-label="Device details"]').click();
-          const details = workspace.locator(".systems-details");
-          await details.locator("dd").getByText("Offline", { exact: true }).waitFor();
-          const detailsRepeatedMessage = await details.getByText(recovery, { exact: true }).count();
+          expect(await systemsTitle(page).textContent()).toBe("Gateway machine");
           await gateway.setOnline(true);
-          await desktop
-            .getByRole("heading", { name: "No desktop available", exact: true })
-            .waitFor();
-          await details.getByRole("button", { name: "Close details", exact: true }).click();
-          await details.waitFor({ state: "hidden" });
+          await expect.poll(() => subtitle.textContent()).toContain("Online");
+          await screen.getByText(refreshHint, { exact: true }).waitFor();
+          expect(await systemsTitle(page).textContent()).toBe("Gateway machine");
           expect(repeatedMessages, "One connection problem needs one recovery explanation").toBe(1);
           expect(
             prematureRefreshHint,
             "Refreshing devices cannot help while the Gateway is disconnected",
           ).toBe(0);
-          expect(detailsRepeatedMessage, "Details already reports its disconnected status").toBe(0);
+          expect(railRepeatedMessage, "The header already reports the disconnected Gateway").toBe(
+            0,
+          );
         },
       );
     },
@@ -316,17 +341,25 @@ suite.define(() => {
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 390, height: 844 } },
       async ({ page }) => {
         await installSystemsGateway(page, 0);
-        const header = page.locator(".systems-toolbar");
-        const gutter = () =>
-          header.evaluate((element) => {
-            const { x, width } = element.getBoundingClientRect();
-            return { x, width };
-          });
+        const header = page.locator("openclaw-systems-page .hub-page-header");
+        const workspace = page.locator("openclaw-systems-page .systems-workspace");
+        const contentBox = (element: Element) => {
+          const style = getComputedStyle(element);
+          const { left, right } = element.getBoundingClientRect();
+          return {
+            start: left + Number.parseFloat(style.paddingLeft),
+            end: right - Number.parseFloat(style.paddingRight),
+          };
+        };
+        const gutter = async () => ({
+          header: await header.evaluate(contentBox),
+          workspace: await workspace.evaluate(contentBox),
+        });
         const capture = async (name: string) => {
           const frame = await takeControlUiScreenshotFrame(
             page,
             page.locator("body"),
-            [header, page.locator(".systems-mobile-picker")],
+            [header, page.locator("openclaw-systems-page .systems-band")],
             { animations: "disabled" },
           );
           await writeFile(`${proofDir}/${name}.png`, frame.png);
@@ -334,7 +367,6 @@ suite.define(() => {
         const navigate = async (path: "activity" | "systems") => {
           await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
           if (path === "activity") {
-            // Activity heads the Users section; on a phone People only opens its list.
             await page.locator('[data-navigation-view="online"]').click();
             await page.locator(".sidebar-online__overview a").click();
             return;
@@ -342,22 +374,21 @@ suite.define(() => {
           await page.locator("[data-rail-more]").click();
           await page.locator(`.sidebar-pages-menu a[href$="/${path}"]`).click();
           await waitForControlUiRoute(page, { routeId: path });
-          // Systems opens in the phone drawer; dismiss it to measure the page itself.
           await page.keyboard.press("Escape");
         };
         await page.goto(suite.server.baseUrl + "systems");
-        await page
-          .locator('.systems-mobile-picker option[value="worker-one"]')
-          .waitFor({ state: "attached" });
+        await page.locator("openclaw-systems-page button.systems-card").first().waitFor();
         await capture("cold");
         const cold = await gutter();
+        expect(cold.header.start, "the title shares the overview gutter").toBe(
+          cold.workspace.start,
+        );
         await navigate("activity");
         await waitForControlUiRoute(page, { routeId: "activity" });
         await navigate("systems");
         await header.waitFor();
         await capture("activity-return");
         expect(await gutter()).toEqual(cold);
-        expect(cold).toEqual({ x: 8, width: 374 });
         await page.locator(".header-new-session").click();
         await page.locator(".new-session-page__message").waitFor();
         const inset = () =>
@@ -365,7 +396,6 @@ suite.define(() => {
             .locator("main.content")
             .evaluate((element) => getComputedStyle(element).paddingInline);
         expect(await inset()).toBe("0px");
-        // New session shows the Sessions drawer, collapsed; Expand sidebar reopens it.
         await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
         await page.locator('.sidebar-recent-session[data-session-key="agent:main:task-0"]').click();
         await page.locator(".chat-thread").waitFor();
@@ -380,7 +410,7 @@ suite.define(() => {
     );
   });
   it.each([400, 820, 1280].flatMap((width) => [1, 12].map((diskCount) => ({ width, diskCount }))))(
-    "keeps the overview steady at $width px with $diskCount disks",
+    "keeps the fleet overview steady at $width px with $diskCount disks",
     async ({ width, diskCount }) => {
       await suite.withPage(
         { locale: "en-US", serviceWorkers: "block", viewport: { width, height: 900 } },
@@ -397,7 +427,6 @@ suite.define(() => {
           });
           await page.goto(suite.server.baseUrl + "new");
           await waitForControlUiRoute(page, { routeId: "new-session" });
-          // New session also lists environments for its place picker; hold only the Systems read.
           const inventoryRead = { includeDesktopSetup: true };
           const inventoryReads = await gateway.deferNext("environments.list", inventoryRead);
           await page.evaluate(() => {
@@ -408,16 +437,18 @@ suite.define(() => {
             after: inventoryReads,
           });
           await waitForControlUiRoute(page, { routeId: "systems" });
-          await page.locator(".systems-body").waitFor();
+          const workspace = page.locator("openclaw-systems-page .systems-workspace");
+          const skeleton = workspace.locator('.systems-fleet[aria-busy="true"]');
+          await skeleton.waitFor();
           const shifts = await observeLayoutShifts(page);
-          if (width <= 640) {
-            await page.getByRole("button", { name: "Show statistics" }).click();
-          }
-          await page.locator(".systems-overview .systems-vital.skeleton").first().waitFor();
-          const body = page.locator(".systems-body");
-          expect(await body.locator(".systems-state").isVisible()).toBe(false);
-          const position = () => body.evaluate((element) => element.getBoundingClientRect().y);
+          expect(await systemsTitle(page).textContent()).toBe("Command center");
+          const position = () => workspace.evaluate((element) => element.getBoundingClientRect().y);
+          const fleetTop = () =>
+            workspace
+              .locator(".systems-fleet")
+              .evaluate((element) => element.getBoundingClientRect().y);
           const initialY = await position();
+          const skeletonTop = await fleetTop();
           await expect
             .poll(() =>
               page.evaluate(() =>
@@ -432,17 +463,10 @@ suite.define(() => {
             )
             .toBe(true);
           await gateway.resolveDeferred("environments.list");
-          await page.locator(".systems-volume-summary").waitFor();
+          await workspace.locator("button.systems-card").first().waitFor();
+          expect(await skeleton.count()).toBe(0);
           await expect.poll(position).toBe(initialY);
-          expect(await body.locator(".systems-state").isVisible()).toBe(true);
-          expect(await page.locator(".systems-volume-summary li:not([aria-hidden])").count()).toBe(
-            Math.min(3, diskCount),
-          );
-          expect(
-            await page
-              .locator(".systems-overview")
-              .evaluate((element) => element.scrollHeight <= element.clientHeight),
-          ).toBe(true);
+          expect(await fleetTop(), "the fleet replaces its skeleton in place").toBe(skeletonTop);
           await page.evaluate(
             () =>
               new Promise((resolve) => {
@@ -453,114 +477,122 @@ suite.define(() => {
           expect(layoutShifts.value, JSON.stringify(layoutShifts, null, 2)).toBe(0);
           await shifts.evaluate((probe) => probe.stop());
           await shifts.dispose();
-          const more = page.locator(".systems-volumes-link");
-          await more.focus();
-          await page.keyboard.press("Enter");
-          await page.locator(".systems-details").waitFor();
-          expect(await page.locator(".systems-details .systems-vital--disk").count()).toBe(
-            diskCount,
-          );
-          expect(
-            await page
-              .locator(".systems-details")
-              .evaluate((element) => element === document.activeElement),
-          ).toBe(true);
-          await page.getByRole("button", { name: "Close details" }).click();
-          await expect
-            .poll(() => more.evaluate((element) => element === document.activeElement))
-            .toBe(true);
 
-          // Selecting a worker may have no telemetry; the overview keeps its space.
-          const picker = page.locator(".systems-mobile-picker");
-          if (await picker.isVisible()) {
-            await picker.selectOption("worker-one");
-          } else {
-            const worker = page
-              .locator(".systems-sidebar")
-              .getByRole("button", { name: /Cloud worker/ });
-            if (!(await worker.isVisible())) {
-              await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
-            }
-            await worker.click();
+          await openMachineCard(page, "Gateway machine");
+          const diskChips = workspace.locator(".systems-chips li").filter({ hasText: / disk$/ });
+          // Several volumes are summed into one disk fact on the machine page.
+          if (diskCount > 1) {
+            await expect.poll(() => diskChips.count()).toBe(1);
           }
-          await expect
-            .poll(() => page.locator(".systems-heading h1").textContent())
-            .toBe("Cloud worker");
+          expect(await position()).toBe(initialY);
+
+          await openFromSidebar(page, /Cloud worker/);
+          await expect.poll(() => systemsTitle(page).textContent()).toBe("Cloud worker");
           expect(await position()).toBe(initialY);
         },
       );
     },
   );
-  it("opens on the viewer at phone width until the operator chooses stats", async () => {
+  it("opens on the fleet overview at phone width and shows a screen only on request", async () => {
     await suite.withPage(
-      { locale: "en-US", serviceWorkers: "block", viewport: { width: 390, height: 844 } },
+      {
+        locale: "en-US",
+        serviceWorkers: "block",
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+      },
       async ({ page }) => {
-        await installSystemsGateway(page, 0);
-        await page.goto(suite.server.baseUrl + "systems");
-        await page.locator(".systems-mobile-picker option[value='worker-one']").waitFor({
-          state: "attached",
+        const gateway = await installSystemsGateway(page, 0, {
+          "environments.list": {
+            environments: [
+              {
+                id: "gateway",
+                type: "local",
+                label: "Gateway machine",
+                status: "available",
+                desktop: true,
+              },
+              { id: "worker-one", type: "worker", label: "Cloud worker", status: "available" },
+            ],
+          },
+          "desktop.observe": observe("sizing"),
         });
-        const overview = page.locator(".systems-overview");
-        const stats = page.locator(".systems-overview__telemetry");
-        const toolbarBottom = () =>
-          page
-            .locator(".systems-toolbar")
-            .evaluate((element) => element.getBoundingClientRect().bottom);
-        const bodyTop = () =>
-          page.locator(".systems-body").evaluate((element) => element.getBoundingClientRect().top);
+        await page.goto(suite.server.baseUrl + "new");
+        await installScriptedRfbServer(page);
+        await page.evaluate(() => window.openclawControlUi!.navigate("systems"));
+        const systems = page.locator("openclaw-systems-page");
+        const viewer = systems.locator("openclaw-desktop-panel");
+        await systems.locator("button.systems-card").first().waitFor();
+        expect(await systemsTitle(page).textContent()).toBe("Command center");
+        expect(await systems.locator(".systems-band").isVisible()).toBe(true);
+        expect(await viewer.count()).toBe(0);
 
-        expect(await overview.isVisible()).toBe(false);
-        expect(await stats.count()).toBe(0);
-        expect(await bodyTop()).toBe(await toolbarBottom());
+        await openMachineCard(page, "Gateway machine");
+        expect(await viewer.count()).toBe(0);
+        expect(await gateway.getRequests("desktop.observe")).toHaveLength(0);
+        await systems
+          .locator(".systems-screen")
+          .getByText("Screen sharing is ready.", { exact: true })
+          .waitFor();
+        await screenAction(page, "View screen").click();
+        expect((await gateway.waitForRequest("desktop.observe")).params).toEqual({
+          source: { kind: "host" },
+          control: false,
+        });
+        await viewer.waitFor();
 
-        const show = page.getByRole("button", { name: "Show statistics" });
-        await show.click();
-        await stats.waitFor();
-        expect(await bodyTop()).toBeGreaterThan(await toolbarBottom());
-
-        // The choice survives leaving the page and overrides the width default.
         await page.evaluate(() => {
           window.openclawControlUi!.navigate("dashboards");
         });
-        await expect.poll(() => page.locator("openclaw-systems-page").isVisible()).toBe(false);
+        await expect.poll(() => systems.isVisible()).toBe(false);
         await page.evaluate(() => {
           window.openclawControlUi!.navigate("systems");
         });
-        await stats.waitFor();
+        await expect.poll(() => systemsTitle(page).textContent()).toBe("Gateway machine");
+        await viewer.waitFor();
 
-        await page.getByRole("button", { name: "Hide statistics" }).click();
-        await expect.poll(() => stats.count()).toBe(0);
+        await screenAction(page, "Hide screen").click();
+        await expect.poll(() => viewer.count()).toBe(0);
         await page.setViewportSize({ width: 1280, height: 900 });
-        expect(await page.getByRole("button", { name: "Show statistics" }).isVisible()).toBe(true);
-        expect(await overview.isVisible()).toBe(false);
+        await screenAction(page, "View screen").waitFor();
+        expect(await viewer.count()).toBe(0);
       },
     );
   });
 
-  it("follows the viewport until the operator chooses", async () => {
-    await suite.withPage(
-      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
-      async ({ page }) => {
-        const sampledAt = Date.UTC(2026, 0, 1);
-        await page.clock.setFixedTime(sampledAt);
-        const gateway = await installSystemsGateway(page, 0);
-        await page.goto(suite.server.baseUrl + "systems");
-        const stats = page.locator(".systems-overview__telemetry");
-        await stats.waitFor();
-        await page.setViewportSize({ width: 390, height: 844 });
-        await expect.poll(() => stats.count()).toBe(0);
-        const samples = (await gateway.getRequests("system.info")).length;
-        // Expire the Date-based sample without advancing the separate polling timer.
-        await page.clock.setFixedTime(sampledAt + 10_100);
-        await page.setViewportSize({ width: 1280, height: 900 });
-        await stats.waitFor();
-        // Revealing stats must request a fresh sample before the 15-second polling tick.
-        await expect
-          .poll(async () => (await gateway.getRequests("system.info")).length, { timeout: 2_000 })
-          .toBeGreaterThan(samples);
-      },
-    );
-  });
+  it.each([390, 1440])(
+    "shows machine information without loading sessions at %ipx",
+    async (width) => {
+      await suite.withPage(
+        { viewport: { width, height: 844 }, hasTouch: width === 390 },
+        async ({ page }) => {
+          const gateway = await installSystemsGateway(page, 0);
+          await page.goto(suite.server.baseUrl + "systems");
+          const systems = page.locator("openclaw-systems-page");
+          const card = systems.getByRole("button", { name: /Gateway machine/ });
+          await card.waitFor();
+          expect(await systems.textContent()).not.toMatch(/sessions?\b/i);
+          await card.click();
+          await systems.getByRole("region", { name: "Connection" }).waitFor();
+          expect(await systems.textContent()).not.toMatch(/sessions?\b/i);
+          if (width === 390) {
+            await page.getByRole("button", { name: "Expand sidebar", exact: true }).tap();
+            await page.getByRole("searchbox", { name: "Find a device…" }).waitFor();
+          }
+          expect(await gateway.getRequests("sessions.list")).toHaveLength(0);
+          if (width === 1440) {
+            await page.locator('[data-navigation-view="sessions"]').click();
+            await page
+              .locator('.sidebar-recent-session[data-session-key="agent:main:task-0"]')
+              .waitFor();
+            expect(await gateway.getRequests("sessions.list", { source: "sidebar" })).toHaveLength(
+              1,
+            );
+          }
+        },
+      );
+    },
+  );
 
   it("keeps search, filter and refresh reachable in the touch drawer", async () => {
     await suite.withPage(
@@ -577,7 +609,8 @@ suite.define(() => {
         await gateway.waitForRequest("environments.list");
         await page.getByRole("button", { name: "Expand sidebar", exact: true }).tap();
         const inventory = page.locator(".systems-sidebar");
-        await inventory.getByRole("searchbox", { name: "Find a device…" }).waitFor();
+        const search = inventory.getByRole("searchbox", { name: "Find a device…" });
+        await search.waitFor();
         await inventory.getByRole("button", { name: "Filter & sort devices" }).waitFor();
         const refresh = inventory.getByRole("button", { name: "Refresh devices" });
         await expect.poll(() => refresh.isEnabled()).toBe(true);
@@ -585,6 +618,12 @@ suite.define(() => {
         const reads = (await gateway.getRequests("environments.list")).length;
         await refresh.tap();
         await gateway.waitForRequest("environments.list", { after: reads });
+        await search.fill("cloud");
+        await expect
+          .poll(() => inventory.locator(".systems-group .systems-machine").count())
+          .toBe(1);
+        await inventory.getByRole("button", { name: /Cloud worker/ }).tap();
+        await expect.poll(() => systemsTitle(page).textContent()).toBe("Cloud worker");
       },
     );
   });
@@ -637,28 +676,28 @@ suite.define(() => {
         });
         await page.goto(suite.server.baseUrl + "systems");
         const inventory = page.locator(".systems-sidebar");
+        const machineMeta = inventory.locator('[data-group="machines"] .systems-machine__meta');
         await inventory.getByRole("button", { name: /Gateway Mac/ }).waitFor();
 
         await expect
-          .poll(() => inventory.locator(".systems-machine__meta").allTextContents())
-          .toEqual(["macOS 27.0.0", "macOS 27.0.0"]);
-        expect(await page.locator(".systems-state").textContent()).toContain(
-          "Screen Sharing is available",
-        );
+          .poll(() => machineMeta.allTextContents())
+          .toEqual(["Gateway · macOS 27.0.0", "macOS 27.0.0"]);
+        await openFromSidebar(page, /Gateway Mac/);
+        await expect.poll(() => systemsTitle(page).textContent()).toBe("Gateway Mac");
+        const screen = page.locator("openclaw-systems-page .systems-screen");
+        await screen.getByText("Screen Sharing is available", { exact: true }).waitFor();
         expect((await gateway.getRequests("environments.list"))[0]?.params).toEqual({
           includeDesktopSetup: true,
         });
         expect(await gateway.getRequests("config.patch")).toHaveLength(0);
         expect(await gateway.getRequests("desktop.observe")).toHaveLength(0);
         await inventory.getByRole("searchbox", { name: "Find a device…" }).fill("macOS");
-        await expect.poll(() => inventory.locator(".systems-machine").count()).toBe(2);
-        await page
-          .locator(".systems-toolbar")
-          .getByRole("button", { name: "Device details" })
-          .click();
-        expect(await page.locator(".systems-details dd").allTextContents()).toContain(
-          "macOS 27.0.0",
-        );
+        await expect
+          .poll(() => inventory.locator(".systems-group .systems-machine").count())
+          .toBe(2);
+        expect(
+          await page.locator("openclaw-systems-page .systems-chips li").allTextContents(),
+        ).toContain("macOS 27.0.0");
         const systemReads = (await gateway.getRequests("system.info")).length;
         await gateway.deferNext("system.info");
         await inventory.getByRole("button", { name: "Refresh devices" }).click();
@@ -668,10 +707,10 @@ suite.define(() => {
           message: "Host information unavailable",
         });
         await expect
-          .poll(() => inventory.locator(".systems-machine__meta").allTextContents())
-          .toEqual(["macOS", "macOS 27.0.0"]);
+          .poll(() => machineMeta.allTextContents())
+          .toEqual(["Gateway · macOS", "macOS 27.0.0"]);
 
-        const enable = page.getByRole("button", { name: "Enable desktop access in OpenClaw" });
+        const enable = screen.getByRole("button", { name: "Enable desktop access in OpenClaw" });
         const connectionCount = await gateway.getSocketCount();
         await gateway.deferNext("config.patch");
         await enable.click();
@@ -710,7 +749,7 @@ suite.define(() => {
           config: enabledConfig,
           hash: "desktop-config-1",
         });
-        await page.getByRole("heading", { name: "Desktop access is enabled" }).waitFor();
+        await screen.getByText("Desktop access is enabled", { exact: true }).waitFor();
 
         expect(await gateway.getRequests("config.patch")).toHaveLength(2);
 
@@ -734,6 +773,13 @@ suite.define(() => {
           ],
         });
         await gateway.emitGatewayEvent("config.changed", { hash: "desktop-config-1" });
+        const view = screenAction(page, "View screen");
+        await view.waitFor();
+        expect(
+          await gateway.getRequests("desktop.observe"),
+          "the screen opens only when requested",
+        ).toHaveLength(0);
+        await view.click();
         const observed = await gateway.waitForRequest("desktop.observe");
         expect(observed.params).toEqual({ source: { kind: "host" }, control: false });
         await page.getByLabel("macOS username").waitFor();
@@ -763,7 +809,8 @@ suite.define(() => {
             },
           });
           await page.goto(suite.server.baseUrl + "systems");
-          const next = page.getByRole("button", {
+          await openMachineCard(page, "Gateway machine");
+          const next = page.locator("openclaw-systems-page .systems-screen").getByRole("button", {
             name: state === "managed" ? "Enable desktop access in OpenClaw" : "Check again",
           });
           await next.waitFor();
@@ -787,7 +834,6 @@ suite.define(() => {
         viewport: { width: 1440, height: 900 },
       },
       async ({ page }) => {
-        // The middle column no longer includes the navigation stack: overflow its own roster.
         await installSystemsGateway(page, 40);
         await page.goto(suite.server.baseUrl + "systems");
         const home = page.locator(".sidebar-rail__bottom .sidebar-footer-bar__home");
@@ -843,7 +889,90 @@ suite.define(() => {
     );
   });
 
-  it("loads the lazy workspace and keeps its machine picker aligned after navigation", async () => {
+  it("scrolls the command center and a machine page to their last content at 1440×800", async () => {
+    await suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1440, height: 800 } },
+      async ({ page }) => {
+        const nodes = ["Studio Mac", "Laptop", "Linux server", "Build box"];
+        const nodeId = (label: string) => label.toLowerCase().replaceAll(" ", "-");
+        await installSystemsGateway(page, 0, {
+          "environments.list": {
+            environments: [
+              { id: "gateway", type: "local", label: "Gateway machine", status: "available" },
+              { id: "node:offline", type: "node", label: "Offline laptop", status: "unavailable" },
+              ...nodes.map((label) => ({
+                id: "node:" + nodeId(label),
+                type: "node",
+                label,
+                status: "available",
+              })),
+            ],
+          },
+          "node.list": {
+            nodes: nodes.map((label) => ({
+              nodeId: nodeId(label),
+              displayName: label,
+              connected: true,
+              paired: true,
+              hostStats: {
+                cpuCount: 8,
+                loadAverage: [2, 1, 1],
+                memoryTotalBytes: 16 * 1024 ** 3,
+                memoryFreeBytes: 8 * 1024 ** 3,
+                diskTotalBytes: 1024 ** 4,
+                diskAvailableBytes: 256 * 1024 ** 3,
+                networkRxBytes: 1_000,
+                networkTxBytes: 1_000,
+                updatedAtMs: Date.now(),
+              },
+            })),
+          },
+        });
+        await page.goto(suite.server.baseUrl + "systems");
+        const content = page.locator("main.content");
+        const cards = page.locator("openclaw-systems-page .systems-card");
+        await expect.poll(() => cards.count()).toBe(5);
+        const reachable = async (selector: string) => {
+          const target = page.locator(selector).last();
+          await target.waitFor();
+          await page.locator("openclaw-systems-page .systems-workspace").hover();
+          await page.mouse.wheel(0, 4000);
+          await expect
+            .poll(() =>
+              target.evaluate((element) => {
+                const main = element.closest("main")!.getBoundingClientRect();
+                return element.getBoundingClientRect().bottom <= main.bottom + 1;
+              }),
+            )
+            .toBe(true);
+        };
+
+        expect(
+          await content.evaluate((element) => element.scrollHeight > element.clientHeight),
+        ).toBe(true);
+        await reachable("openclaw-systems-page .systems-card");
+        await reachable("openclaw-systems-page .systems-offline-list");
+        expect(await content.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+        const proof = async (name: string) => {
+          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            await page.screenshot({
+              path: `${suite.artifactDir}/${name}.png`,
+              animations: "disabled",
+            });
+          }
+        };
+        await proof("systems-scroll-overview-1440x800");
+
+        await page.mouse.wheel(0, -4000);
+        await openMachineCard(page, "Studio Mac");
+        await reachable('.systems-chart-row[data-metric="network"]');
+        await reachable("openclaw-systems-page .systems-chart-axis");
+        await proof("systems-scroll-machine-1440x800");
+      },
+    );
+  });
+
+  it("loads the lazy workspace and keeps its machine selection after navigation", async () => {
     const context = await suite.browser.newContext({
       locale: "en-US",
       serviceWorkers: "block",
@@ -855,28 +984,18 @@ suite.define(() => {
       await page.goto(suite.server.baseUrl + "systems");
       await gateway.waitForRequest("environments.list");
       const inventory = page.locator(".systems-sidebar");
-      await inventory.getByRole("button", { name: /Cloud worker/ }).click();
-      await expect
-        .poll(() => page.locator(".systems-heading h1").textContent())
-        .toBe("Cloud worker");
+      const worker = inventory.getByRole("button", { name: /Cloud worker/ });
+      await worker.click();
+      await expect.poll(() => systemsTitle(page).textContent()).toBe("Cloud worker");
 
       expect(await inventory.getByRole("button", { name: /worker history/ }).count()).toBe(0);
-      expect(await inventory.locator(".systems-group .systems-machine").count()).toBe(1);
-      // Leave through a page without a sidebar so the Sessions view and its inventory remain.
+      expect(await inventory.locator('[data-group="workers"] .systems-machine').count()).toBe(1);
       await evaluateControlUiContext(page, (app) => app.navigate("usage"));
       await expect.poll(() => page.locator(".systems-sidebar").count()).toBe(0);
       await evaluateControlUiContext(page, (app) => app.navigate("systems"));
       await inventory.waitFor();
-      await expect
-        .poll(() => page.locator(".systems-heading h1").textContent())
-        .toBe("Cloud worker");
-      await page.setViewportSize({ width: 640, height: 900 });
-      const picker = page.locator(".systems-mobile-picker");
-      await expect.poll(() => picker.isVisible()).toBe(true);
-      expect(await picker.inputValue()).toBe("worker-one");
-      expect(await picker.locator("option").allTextContents()).not.toEqual(
-        expect.arrayContaining([expect.stringContaining("worker history")]),
-      );
+      await expect.poll(() => systemsTitle(page).textContent()).toBe("Cloud worker");
+      expect(await worker.getAttribute("aria-pressed")).toBe("true");
       expect(await page.locator("openclaw-systems-page").count()).toBe(1);
       await gateway.setMethodResponse("environments.list", {
         environments: [
@@ -890,12 +1009,15 @@ suite.define(() => {
           },
         ],
       });
-      await page.setViewportSize({ width: 1440, height: 900 });
       await inventory.getByRole("button", { name: "Refresh devices" }).click();
-      await expect.poll(() => inventory.locator(".systems-machine").count()).toBe(1);
-      expect(await inventory.locator(".systems-group").count()).toBe(0);
-      await page.setViewportSize({ width: 640, height: 900 });
-      expect(await picker.locator('option[value="worker-one"]').count()).toBe(0);
+      await expect.poll(() => worker.count()).toBe(0);
+      expect(await inventory.locator('[data-group="workers"]').count()).toBe(0);
+      const missing = page.locator("openclaw-systems-page .systems-state");
+      await missing
+        .getByRole("heading", { name: "This device is no longer listed", exact: true })
+        .waitFor();
+      await missing.getByRole("button", { name: "Back to command center", exact: true }).click();
+      await expect.poll(() => systemsTitle(page).textContent()).toBe("Command center");
     } finally {
       await context.close();
     }

@@ -52,7 +52,6 @@ export function createCarrierLifecycleHarness(
       (async (callId: string, endOptions?: { reason?: "completed" | "error" | "timeout" }) => {
         const reason = endOptions?.reason ?? "hangup-bot";
         try {
-          // Preserve the carrier-settlement tick before publishing the terminal event.
           await Promise.resolve();
           await processEvent({
             id: `manager-ended-${call.providerCallId}`,

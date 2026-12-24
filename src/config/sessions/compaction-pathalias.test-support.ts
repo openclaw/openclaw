@@ -15,7 +15,6 @@ export async function assertCompactionPathAlias(
   canonical: SessionTranscriptRuntimeTarget & { env: NodeJS.ProcessEnv },
   refusal?: "different store" | "changed writer",
 ) {
-  // The writer control must reach the claim guard even before alias handling is repaired.
   const scope = refusal === "changed writer" ? canonical : alias;
   await upsertSessionEntryCore(scope, {
     sessionId: scope.sessionId,

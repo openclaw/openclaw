@@ -49,12 +49,12 @@ const configurePreflight =
         compaction: { keepRecentTokens: 1, ...compaction },
       },
     },
+    tools: { profile: "minimal" },
     plugins: {
       allow: ["memory-core"],
-      // The chat fixture intentionally starts with an empty bundled plugin directory.
       load: { paths: [path.resolve("extensions/memory-core")] },
       slots: { memory: "memory-core" },
-      entries: { "memory-core": { enabled: true, config: { dreaming: { enabled: false } } } },
+      entries: { "memory-core": { enabled: true } },
     },
   });
 
@@ -66,7 +66,7 @@ it(
     const requests: string[] = [];
     const held: ServerResponse[] = [];
     const chatEvents: Array<Record<string, unknown>> = [];
-    let closedAfterMs: number | undefined;
+    const closedAfterMs: number[] = [];
     const fixture = createChatFixture("preflight-stall", {
       onEvent: ({ event, payload }) => {
         if (event === "chat" && payload && typeof payload === "object") {
@@ -81,12 +81,11 @@ it(
         const kind = body.includes(CHECKPOINT_INSTRUCTION_MARKER) ? "summary" : "reply";
         requests.push(kind);
         if (kind === "summary") {
-          // Accept the request, emit one delta, then go silent while keeping the socket open.
           openMessageStream(response, "msg_stall");
           writeDelta(response, "msg_stall", "Partial");
           const lastOutputAt = performance.now();
           response.once("close", () => {
-            closedAfterMs = performance.now() - lastOutputAt;
+            closedAfterMs.push(performance.now() - lastOutputAt);
           });
           held.push(response);
           return undefined;
@@ -96,7 +95,6 @@ it(
     });
     try {
       await fixture.start();
-      // Over the compaction threshold but inside the window, so a failed compaction still replies.
       await seedLongSession(110_000, "preflight-stall");
       const { runId } = await fixture.client.request<{ runId: string }>("chat.send", {
         sessionKey,
@@ -109,13 +107,12 @@ it(
         { timeoutMs: 65_000 },
       );
       const delivered = JSON.stringify(chatEvents.filter((event) => event.runId === runId));
-      // Bound the stalled request, not the work that delivers the foreground reply.
-      await expect.poll(() => closedAfterMs).toBeDefined();
-      expect(closedAfterMs).toBeGreaterThanOrEqual(silenceSeconds * 1000 - 250);
-      expect(closedAfterMs).toBeLessThan(silenceSeconds * 1000 + 15_000);
+      await expect.poll(() => closedAfterMs).toHaveLength(2);
+      for (const elapsed of closedAfterMs) {
+        expect(elapsed).toBeGreaterThanOrEqual(silenceSeconds * 1000 - 250);
+        expect(elapsed).toBeLessThan(silenceSeconds * 1000 + 15_000);
+      }
       expect(delivered).not.toContain("stopped making progress");
-      // Each silent summary attempt (warm, then cold) times out on its own before the reply
-      // watchdog's backstop, and a prompt that still fits continues to the reply.
       expect(requests).toEqual(["summary", "summary", "reply"]);
       expect(wait.status).toBe("ok");
       expect(delivered).toContain("The foreground reply arrived.");
@@ -128,8 +125,6 @@ it(
   },
 );
 
-// Four answers of `totalTokens` chars each hold about `totalTokens` estimated tokens. Measured
-// usage counts only for the model that produced it, so seed the fixture's own model.
 async function seedLongSession(totalTokens: number, fixtureName: string) {
   const now = Date.now();
   const scope = {
@@ -169,5 +164,4 @@ async function seedLongSession(totalTokens: number, fixtureName: string) {
       },
     });
   }
-  return scope;
 }

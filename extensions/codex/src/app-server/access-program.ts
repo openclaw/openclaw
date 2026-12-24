@@ -2,12 +2,17 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { CodexAppServerClient } from "./client.js";
-import type { CodexAppServerModel } from "./models.js";
+import {
+  CODEX_MODEL_CACHE_TTL_MS,
+  newerCodexModelListing,
+  mergeCodexAudioInputs,
+  type CodexAudioInputs,
+  type CodexModelListing,
+  type CodexAppServerModel,
+} from "./models.js";
 
-/** A local admission failure, not a failed model request or credential. */
 export class CodexAccessProgramUnavailableError extends Error {}
 
-/** Session override wins; an empty model setting leaves the native default unchanged. */
 export function resolveCodexCyberAccessProgram(
   params: CodexRunAttemptParams,
 ): "standard" | "daybreakBlue" | "daybreakRed" | undefined {
@@ -36,12 +41,10 @@ export function resolveCodexCyberAccessProgram(
         : undefined;
 }
 
-export const CODEX_MODEL_CACHE_TTL_MS = 300_000;
-
-export type CodexAccessProgramCatalog = {
+export type CodexAccessProgramCatalog = CodexModelListing & {
   account: string;
+  audioInputs?: CodexAudioInputs;
   models: readonly CodexAppServerModel[];
-  listedAt: number;
   isCurrent: () => boolean;
 };
 
@@ -54,9 +57,20 @@ export function rememberCodexAccessProgramCatalog(
   client: CodexAppServerClient,
   catalog: CodexAccessProgramCatalog,
 ): void {
-  if (catalog.isCurrent()) {
-    accessProgramCatalogs.set(client, catalog);
+  if (!catalog.isCurrent() || performance.now() - catalog.listedAt >= CODEX_MODEL_CACHE_TTL_MS) {
+    return;
   }
+  const previous = readCodexAccessProgramCatalog(client);
+  const newest = !previous || newerCodexModelListing(catalog, previous);
+  if (!newest && previous.account !== catalog.account) {
+    return;
+  }
+  const audioInputs = mergeCodexAudioInputs(
+    catalog,
+    catalog.models,
+    previous?.account === catalog.account ? previous.audioInputs : undefined,
+  );
+  accessProgramCatalogs.set(client, { ...(newest ? catalog : previous), audioInputs });
 }
 
 export function readCodexAccessProgramCatalog(

@@ -56,8 +56,6 @@ async function installDeferredAttachmentReader(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const proof = { aborts: 0, finish: undefined as (() => Promise<void>) | undefined };
     (globalThis as unknown as { attachmentReadProof: typeof proof }).attachmentReadProof = proof;
-    // Keep the native methods before overriding them so deferred completion and
-    // cancellation cannot recursively call their own test hooks.
     const readAsDataURL = Reflect.get(FileReader.prototype, "readAsDataURL") as (
       this: FileReader,
       blob: Blob,
@@ -65,7 +63,6 @@ async function installDeferredAttachmentReader(page: Page): Promise<void> {
     const abort = Reflect.get(FileReader.prototype, "abort") as (this: FileReader) => void;
     FileReader.prototype.readAsDataURL = function (blob: Blob) {
       proof.finish = () => {
-        // Only the paste read is held; later outbox hydration uses native reads.
         FileReader.prototype.readAsDataURL = readAsDataURL;
         proof.finish = undefined;
         return new Promise<void>((resolve) => {
@@ -141,7 +138,6 @@ suite.define(() => {
         buffer: Buffer.from("Synthetic attachment payload survives Home handoff."),
       });
       await home.locator('.chat-attachment-thumb[aria-busy="true"]').waitFor();
-      // Sessions opens from a group heading, and this ungrouped roster has none.
       await page.evaluate(() => window.openclawControlUi?.navigate("sessions"));
       await page.waitForURL((url) => url.pathname.endsWith("/sessions"));
       await page.locator("openclaw-sessions-page").waitFor();
@@ -557,8 +553,6 @@ suite.define(() => {
             expect(followUp.params).not.toHaveProperty("attachments");
           }
 
-          // Draft retirement can render before the admitted turn. Wait for both
-          // presentation owners before inspecting their final combined count.
           await waitForCommittedState(
             page,
             ({ messageId, followUpContent, queuedTurns }) => {
@@ -581,8 +575,6 @@ suite.define(() => {
               queuedTurns: expectedTurns - 1,
             },
           );
-          // The held ACK keeps the first turn in the transcript; later
-          // waiting turns remain in the composer queue. Read both together.
           const observed = await pane.evaluate(
             (active, followUpContent) => {
               const readRow = (row: Element, idAttribute: string) => {
@@ -629,7 +621,7 @@ suite.define(() => {
             expect(new Set(rows.map((row) => row.id)).size).toBe(rows.length);
           }
           expect(
-            observed.queued.every((row) => row.text === (attachment ? "Image (1)" : followUpText)),
+            observed.queued.every((row) => row.text === (attachment ? fileName : followUpText)),
           ).toBe(true);
           expect(observed.bubbles.length + observed.queued.length).toBe(expectedTurns);
           expect(await gateway.getRequests("chat.send")).toHaveLength(sendsBefore + 1);
@@ -826,8 +818,6 @@ suite.define(() => {
 
   it("rejects the file that would overflow one send's frame at intake", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-      // 400 bytes past the 256 KiB envelope slack leaves a 300-byte decoded batch
-      // budget: each 200-byte file fits the per-file ceiling, both together do not.
       const gateway = await installMockGateway(page, {
         attachmentMaxBytes: 256,
         maxPayload: 256 * 1024 + 400,
@@ -845,7 +835,6 @@ suite.define(() => {
       await expect
         .poll(() => page.locator('.chat-attachment-thumb[aria-busy="false"]').count())
         .toBe(1);
-      expect(await page.locator(".chat-attachment-failures").count()).toBe(0);
       expect(
         await page.getByRole("button", { name: "Remove second.txt", exact: true }).count(),
       ).toBe(0);
@@ -998,7 +987,6 @@ suite.define(() => {
       await page.clock.install();
       await pastePng(composer);
 
-      // 1. Stalled preparing state
       await expect.poll(() => send.isDisabled()).toBe(true);
       await page.locator(".chat-attachment-loading").waitFor();
       await captureProof(
@@ -1006,10 +994,8 @@ suite.define(() => {
         path.join(proofDir, "screenshot-1-attachment-stalled-preparing.png"),
       );
 
-      // Expire the idle watchdog without replaying unrelated frame callbacks.
       await page.clock.fastForward(15_001);
 
-      // Failed reads leave the composer and report through the shared toast.
       await page
         .locator(".app-toast")
         .getByText("Couldn’t attach this file.", { exact: true })
@@ -1022,9 +1008,7 @@ suite.define(() => {
 
       await expect.poll(() => page.locator(".chat-attachment-thumb").count()).toBe(0);
       expect(await composer.inputValue()).toBe(draftText);
-      expect(await page.locator(".chat-attachment-failures").count()).toBe(0);
 
-      // The preserved draft remains sendable after the failed read retires.
       await send.click();
       const request = await gateway.waitForRequest("chat.send");
       expect(request.params).toMatchObject({

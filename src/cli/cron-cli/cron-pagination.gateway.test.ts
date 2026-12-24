@@ -1,4 +1,3 @@
-// Cron CLI pagination exercises real Gateway handlers and canonical cron snapshots.
 import { expectDefined } from "@openclaw/normalization-core";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -96,7 +95,6 @@ function installGateway(
   } = {},
 ) {
   const state = createMockCronStateForJobs({ jobs });
-  // Pagination observes the loaded snapshot of a running Gateway.
   state.schedulerStarted = true;
   const config = options.config ?? {};
   state.deps.defaultAgentId = tryResolveAmbientOwnerAgentId(config);
@@ -381,6 +379,29 @@ it.each(["job-200", "JOB-200"])("prefers ID %s with raw JSON", async (id) => {
     payload: { model },
     state: { lastError },
   });
+});
+
+it("shows the job by its listed display name regardless of case", async () => {
+  installGateway([createJob(0, { name: "daily-brief", displayName: "Morning brief" })]);
+
+  await runCron(["list"], "automations");
+  expectIncludes(output("log"), "job-000", "Morning brief");
+  await runCron(["show", "MORNING BRIEF", "--json"], "automations");
+  expect(readJson()).toMatchObject({
+    id: "job-000",
+    name: "daily-brief",
+    displayName: "Morning brief",
+  });
+});
+
+it("reports both IDs when a display name matches a disabled job's stable name", async () => {
+  installGateway([
+    createJob(0, { name: "daily-brief", displayName: "Morning brief" }),
+    createJob(1, { name: "Morning brief", displayName: "Retired report", enabled: false }),
+  ]);
+
+  await expectFailure(["show", "Morning brief"], "Multiple automations match this name");
+  expectIncludes(output("error"), "job-000", "job-001");
 });
 
 it.each([true, false])("protects ambiguous choices in JSON=%s or legacy text", async (json) => {

@@ -1,4 +1,3 @@
-// Keep the publication fixture installed before importing runtime consumers.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { createApiRegistry, createNodeLlmRuntime } from "@openclaw/ai";
@@ -26,14 +25,12 @@ const oldUrl = "http://127.0.0.1:21431/v1";
 const currentUrl = "http://127.0.0.1:21432/v1";
 const remoteUrl = "https://model.example/v1";
 const attempt = vi.fn<(params: EmbeddedRunAttemptParams) => Promise<EmbeddedRunAttemptResult>>();
-// Load the runtime during collection, before lifecycle hook deadlines start.
 
 installScriptedRunnerMocks({
   runEmbeddedAttempt: (params) => attempt(params),
   resolveModel: false,
   backoff: { computeBackoff: () => 0, sleepWithAbort: async () => {} },
 });
-// The transport and credentials must come from production preparation, not fixture answers.
 vi.doUnmock("./prepared-model-runtime.js");
 vi.doUnmock("./runtime-plan/prepare-auth.js");
 vi.doUnmock("./runtime-plan/materialize-model.js");
@@ -65,7 +62,7 @@ beforeEach(() => {
 function config(
   current = false,
   options: {
-    api?: "google-interactions";
+    api?: "google-interactions" | "openai-responses";
     baseUrl?: string;
     noAuth?: boolean;
     limits?: { contextWindow: number; maxTokens: number };
@@ -144,7 +141,12 @@ type TransportCase = {
   serverError?: boolean;
 };
 
-async function run(cfg: OpenClawConfig, runId: string, disableTools = true) {
+async function run(
+  cfg: OpenClawConfig,
+  runId: string,
+  disableTools = true,
+  thinkLevel?: "high" | "ultra" | "persistent",
+) {
   const admission = prepareSystemAgentRunAdmission(cfg, runId, "test", "transport-refresh-fixture");
   try {
     return await runEmbeddedAgent({
@@ -166,6 +168,7 @@ async function run(cfg: OpenClawConfig, runId: string, disableTools = true) {
       model: "chat",
       prompt: "Preserve this admitted request exactly.",
       disableTools,
+      thinkLevel,
       timeoutMs: 5000,
       enqueue: immediateEnqueue,
     });
@@ -324,6 +327,74 @@ it.each(["rejecting release", "hung release", "rejecting discard"] as const)(
   },
 );
 
+it("retries a rejected Persistent request at the offered off level", async () => {
+  const initial = config(false, { api: "openai-responses" });
+  Object.assign(initial.models.providers["local-fixture"].models[0]!, {
+    reasoning: true,
+    params: { persistentReasoning: { api: "openai-responses", baseUrl: oldUrl, deadline: "24h" } },
+    compat: {
+      thinkingLevels: ["off", "high", "persistent"],
+      supportedReasoningEfforts: ["none", "high"],
+    },
+  });
+  await publish(initial);
+  attempt.mockImplementationOnce(async ({ sessionId }) =>
+    makeEmbeddedRunnerAttempt({
+      sessionIdUsed: sessionId,
+      terminal: {
+        kind: "failed",
+        source: "prompt",
+        error: new Error("Unsupported reasoning_effort. Supported values are: off."),
+      },
+    }),
+  );
+  attempt.mockImplementationOnce(async ({ sessionId }) => success(sessionId));
+  const result = await run(initial, "persistent-retry", true, "persistent");
+  expect(attempt.mock.calls.map(([p]) => p.thinkLevel)).toEqual(["persistent", "off"]);
+  expect(result.payloads?.[0]?.text).toBe("recovered");
+});
+
+it.each([
+  ["high", oldUrl, "low"],
+  ["high", currentUrl, "high"],
+  ["ultra", currentUrl, "ultra"],
+] as const)("retries %s at the offered level and recovers on %s", async (choice, url, expected) => {
+  const initial = config();
+  const current = config(true, { baseUrl: url });
+  for (const cfg of [initial, current]) {
+    Object.assign(cfg.models.providers["local-fixture"].models[0]!, {
+      reasoning: true,
+      compat: {
+        thinkingLevels: ["off", "low", "high"],
+        supportedReasoningEfforts: ["low", "high"],
+      },
+    });
+  }
+  await publish(initial);
+  attempt.mockImplementationOnce(async ({ sessionId }) =>
+    makeEmbeddedRunnerAttempt({
+      sessionIdUsed: sessionId,
+      terminal: {
+        kind: "failed",
+        source: "prompt",
+        error: new Error("Reasoning is mandatory for this endpoint. Supported values are: low."),
+      },
+    }),
+  );
+  attempt.mockImplementationOnce(async ({ sessionId }) => {
+    await publish(current);
+    return failure(sessionId);
+  });
+  attempt.mockImplementationOnce(async ({ sessionId }) => success(sessionId));
+  const result = await run(initial, `effort-${choice}-${expected}`, true, choice);
+  expect(attempt.mock.calls.map(([p]) => [p.model.baseUrl, p.thinkLevel])).toEqual([
+    [oldUrl, choice],
+    [oldUrl, "low"],
+    [url, expected],
+  ]);
+  expect(result.payloads?.[0]?.text).toBe("recovered");
+});
+
 it.each<TransportCase>([
   { label: "changed origin" },
   { label: "unchanged origin", assistantFailure: true },
@@ -380,7 +451,6 @@ it.each<TransportCase>([
           terminal: assistantFailure
             ? { kind: "ok" }
             : failure(params.sessionId, serverError).terminal,
-          // The SDK can retain the connection class only in a diagnostic, without an error code.
           lastAssistant: assistantFailure
             ? buildEmbeddedRunnerAssistant({
                 api: "openai-completions",

@@ -14,10 +14,10 @@ export type DoctorStartupMigration = {
   pending: "work" | "none" | "undecidable";
   databasePaths: readonly string[];
   fileTargets?: readonly { path: string; engine: "file" }[];
+  prepareBackup?: () => Promise<DoctorStartupMigrationResult>;
   apply: () => Promise<DoctorStartupMigrationResult>;
 };
 
-/** Prepare the existing Doctor data owners; the caller owns backup and rollback. */
 export async function planDoctorStartupMigrations(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -47,6 +47,22 @@ export async function planDoctorStartupMigrations(params: {
         (await hasLegacyCronStoreRepairWork({ cfg, state, recoverQuarantinedScheduleJobs: true }))
       ? "work"
       : "none";
+  const failedMemory = (error: unknown): DoctorStartupMigration => ({
+    id: "retired-memory-state",
+    pending: "work",
+    databasePaths: [],
+    apply: async () => {
+      throw error;
+    },
+  });
+  let workspace: DoctorStartupMigration | undefined;
+  try {
+    const { planRetiredMemoryStartup } = await import("./doctor-retired-memory.js");
+    workspace = await planRetiredMemoryStartup(cfg, env);
+  } catch (error) {
+    workspace = failedMemory(error);
+  }
+  let deferred: DoctorStartupMigration | undefined;
   return [
     {
       id: "cron-payloads",
@@ -65,14 +81,26 @@ export async function planDoctorStartupMigrations(params: {
           storePath,
           readOnly: true,
         });
-        return current
-          ? applyLegacyCronStoreRepair({
-              cfg,
-              state: current,
-              recoverQuarantinedScheduleJobs: true,
-            })
-          : { changes: [], warnings: [] };
+        if (!current) {
+          return { changes: [], warnings: [] };
+        }
+        let backup: DoctorStartupMigrationResult | undefined;
+        try {
+          backup = await workspace?.prepareBackup?.();
+        } catch (error) {
+          deferred = failedMemory(error);
+        }
+        const result = await applyLegacyCronStoreRepair({
+          cfg,
+          state: current,
+          recoverQuarantinedScheduleJobs: true,
+        });
+        return {
+          changes: [...(backup?.changes ?? []), ...result.changes],
+          warnings: result.warnings,
+        };
       },
     },
+    ...(workspace ? [{ ...workspace, apply: () => (deferred ?? workspace).apply() }] : []),
   ];
 }

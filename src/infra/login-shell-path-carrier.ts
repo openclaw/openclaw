@@ -1,4 +1,3 @@
-/** Carry a PATH prefix through shell startup without interpolating it as shell code. */
 export function prependShellPath(
   command: string,
   env: Record<string, string | undefined>,

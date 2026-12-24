@@ -9,6 +9,10 @@ import { Picker, type PickerParams } from "../select-picker.ts";
 
 export type { ModelPickerOption, ModelPickerParams } from "../model-picker-options.ts";
 
+// Loading the windowing code on first open costs more scripting than rendering
+// 200 simple rows in Search. Count models before adding fallback choices.
+export const MIN_WINDOWED_MODELS = 500;
+
 type ModelSelectOption = ReturnType<typeof modelPickerOptions>["options"][number];
 
 export function ModelPicker(props: ModelPickerParams & { windowed?: boolean }) {
@@ -42,24 +46,25 @@ export function ModelPicker(props: ModelPickerParams & { windowed?: boolean }) {
         provider?: string;
         description?: string;
         labels: string[];
+        selectedLabel?: string;
       }
     >();
+    const selected = selectedValue();
     for (const option of visible) {
-      // Every provider icon has the same 20px track. Equal detail text therefore
-      // lets one multiline label reproduce a group's widest intrinsic row.
       const key = `${Boolean(option.provider)}:${option.description ?? ""}`;
       let group = groups.get(key);
       if (!group) {
-        // Unusual catalogs with many distinct details keep their original sizing
-        // and rendering instead of growing a second large set of row owners.
         if (groups.size === 32) {
           return undefined;
         }
         group = { key, provider: option.provider, description: option.description, labels: [] };
         groups.set(key, group);
       }
-      // Labels normally collapse CSS whitespace; only our separators start lines.
-      group.labels.push(option.label.replace(/[ \t\n\r\f]+/g, " ").replace(/^ | $/g, ""));
+      if (option.value === selected) {
+        group.selectedLabel = option.label;
+      } else {
+        group.labels.push(option.label.replace(/[ \t\n\r\f]+/g, " ").replace(/^ | $/g, ""));
+      }
     }
     return (
       <div class="picker-select__sizer" aria-hidden="true" inert>
@@ -72,6 +77,14 @@ export function ModelPicker(props: ModelPickerParams & { windowed?: boolean }) {
                 )}
               </Show>
               <span class="picker-select__copy">
+                {group().selectedLabel && (
+                  <span
+                    class="picker-select__label"
+                    style={{ "font-weight": "var(--control-ui-font-weight-semibold)" }}
+                  >
+                    {group().selectedLabel}
+                  </span>
+                )}
                 <span class="picker-select__label" style={{ "white-space": "pre" }}>
                   {group().labels.join("\n")}
                 </span>
@@ -95,7 +108,6 @@ export function ModelPicker(props: ModelPickerParams & { windowed?: boolean }) {
     title: props.title,
     placement: props.placement,
     searchable: true,
-    // The model picker's phone form belongs to its own overhaul.
     phoneSheet: false,
     windowed: props.windowed ? renderWindowSizer : undefined,
     searchPlaceholder: props.searchPlaceholder,

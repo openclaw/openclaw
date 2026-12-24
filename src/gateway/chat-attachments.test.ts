@@ -35,11 +35,12 @@ vi.mock("../media/media-probe.js", () => ({
   probeMediaFilesWithinBudget: probeMediaFilesWithinBudgetMock,
 }));
 
-import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
+import { MAX_AUDIO_BYTES, MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import {
   DEFAULT_WORKER_PENDING_BYTES,
   getWorkerComputeCapacity,
 } from "../infra/worker-task-capacity.js";
+import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import {
   canonicalizePersistedUserMessageMedia,
   readPersistedMediaFacts,
@@ -52,18 +53,21 @@ import { resolveChatAttachmentPolicy } from "./chat-attachment-policy.js";
 import {
   type ChatAttachment,
   discardPreparedInboundMedia,
+  initialRecordingError,
   MediaOffloadError,
   parseMessageWithAttachments,
   persistInboundImagesForTranscript,
   stripImageMediaMarkers,
 } from "./chat-attachments.js";
 import { sanitizeChatHistoryMessages } from "./chat-display-projection.sanitize.js";
-import { normalizeRpcAttachmentsToChatAttachments } from "./server-methods/attachment-normalize.js";
+import {
+  initialAudioInspection,
+  normalizeRpcAttachmentsToChatAttachments,
+} from "./server-methods/attachment-normalize.js";
 
 const PNG_1x1 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/woAAn8B9FD5fHAAAAAASUVORK5CYII=";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-// ISO-BMFF's generic brand identifies the container, not its audio/video tracks.
 const GENERIC_MP4 = Buffer.from(
   "0000001c6674797069736f6d0000020069736f6d69736f326d70343100000008",
   "hex",
@@ -104,7 +108,6 @@ function boundedImageFixture(kind: string): Buffer {
     "webp-extended": "52494646b8d4010057454250565038580a000000000000001f00000f0000",
   };
   const exif = "ffe1002245786966000049492a0008000000010012010300010000000600000000000000";
-  // TIFF IFD offset 59,970 puts the orientation entry at APP1 byte 59,980.
   const orientation =
     kind === "jpeg-large-exif"
       ? "ffe1ea6245786966000049492a0042ea0000" +
@@ -114,7 +117,6 @@ function boundedImageFixture(kind: string): Buffer {
       : kind === "jpeg-rotated" || kind === "jpeg-fallback"
         ? exif
         : "";
-  // Five APP2 segments put SOF and EXIF beyond the 256KiB prefix cap.
   const app2 = kind === "jpeg-fallback" ? ("ffe2ea62" + "00".repeat(60_000)).repeat(5) : "";
   const frame = kind === "jpeg-progressive" ? "ffc2" : "ffc0";
   const header = Buffer.from(
@@ -278,7 +280,6 @@ describe("persistInboundImagesForTranscript", () => {
       } else if (kind === "offloaded" || kind === "worker") {
         bytes = Buffer.concat([bytes, Buffer.alloc(kind === "worker" ? 1_900_000 : 2_000_000)]);
       } else if (kind === "mime-hint") {
-        // MIME sniffing misses this permissive JPEG header reader's late SOF.
         bytes = Buffer.alloc(70);
         bytes.set(Buffer.from("ffd8e00032", "hex"));
         bytes.set(Buffer.from("ffc0000b08001e0028", "hex"), 53);
@@ -413,7 +414,6 @@ describe("parseMessageWithAttachments", () => {
   });
 
   it("keeps mixed image/PDF markers in normal and image-stripped routing order", async () => {
-    // Non-image offloads must not enter imageOrder and reorder hydration.
     const bigPng = Buffer.alloc(2_100_000);
     bigPng.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
     const parsed = await parseMessageWithAttachments("x", [
@@ -491,7 +491,6 @@ describe("parseMessageWithAttachments validation errors", () => {
   ])(
     "surfaces structured inbound %s facts %#",
     async (kind, mimeType, fileName, content, expectedMimeType) => {
-      // A probe augments the audio facts; unprobed video keeps its supplied duration.
       const durationMs = kind === "audio" ? 2345 : 1500;
       if (kind === "audio") {
         probeMediaFilesWithinBudgetMock.mockResolvedValueOnce([{ durationMs }]);
@@ -533,6 +532,82 @@ describe("parseMessageWithAttachments validation errors", () => {
       "see these\n[image attachment omitted: text-only attachment limit reached]",
     );
   });
+
+  it("accepts only byte-confirmed images for a model that reads them before saving anything", async () => {
+    const imagesForModelOnly = { refusal: "images only" };
+    const untyped = pngAttachment({ fileName: "shot", mimeType: "application/octet-stream" });
+    const mislabeled = pngAttachment({ fileName: "shot.txt", mimeType: "text/plain" });
+    const parsed = await parseMessageWithAttachments(
+      "see",
+      [pngAttachment(), untyped, mislabeled],
+      { imagesForModelOnly },
+    );
+    expect(parsed.images).toHaveLength(3);
+    expect(parsed.offloadedRefs).toEqual([]);
+    probeMediaFilesWithinBudgetMock.mockClear();
+
+    const text = Buffer.from("plain notes").toString("base64");
+    const offloadSized = pngAttachment({
+      content: Buffer.concat([Buffer.from(PNG_1x1, "base64"), Buffer.alloc(2_100_000)]).toString(
+        "base64",
+      ),
+    });
+    const png = Buffer.from(PNG_1x1, "base64");
+    const padded = Buffer.concat([png, Buffer.alloc(9001 + ((4 - ((png.length + 9001) % 3)) % 3))]);
+    const encoded = padded.toString("base64");
+    const offCanonical = pngAttachment({ content: `${encoded.slice(0, -3)}B==` });
+    for (const [attachments, options] of [
+      [[offCanonical], {}],
+      [[offloadSized, pdfAttachment()], {}],
+      [[pngAttachment({ content: text, mimeType: "application/octet-stream" })], {}],
+      [[pngAttachment({ fileName: "notes.txt", content: text, mimeType: "text/plain" })], {}],
+      [[pngAttachment(), pdfAttachment()], {}],
+      [[pngAttachment()], { supportsImages: false }],
+      [[{ type: "video", videoUploadId: "upload-1" }], { claimVideo: vi.fn() }],
+    ] as const) {
+      await expect(
+        parseMessageWithAttachments("see", [...attachments], { ...options, imagesForModelOnly }),
+      ).rejects.toThrow("images only");
+    }
+    expect(saveMediaBufferMock).not.toHaveBeenCalled();
+    expect(probeMediaFilesWithinBudgetMock).not.toHaveBeenCalled();
+  });
+
+  it("claims and then deletes an uploaded video when a later attachment is invalid", async () => {
+    const video = savedMedia("clip.mp4", "video/mp4", 30);
+    const claimVideo = vi.fn(async () => video);
+    await expect(
+      parseMessageWithAttachments(
+        "see",
+        [{ type: "video", videoUploadId: "upload-1" }, pngAttachment({ content: "" })],
+        { claimVideo },
+      ),
+    ).rejects.toThrow();
+    expect(claimVideo).toHaveBeenCalledWith("upload-1");
+    expect(deleteMediaBufferMock).toHaveBeenCalledWith(video.id, "inbound");
+  });
+
+  it("saves nothing when a later attachment in the batch is invalid", async () => {
+    const offloadSized = pngAttachment({
+      content: Buffer.concat([Buffer.from(PNG_1x1, "base64"), Buffer.alloc(2_100_000)]).toString(
+        "base64",
+      ),
+    });
+    const oversized = pngAttachment({
+      content: Buffer.concat([
+        Buffer.from(PNG_1x1, "base64"),
+        Buffer.alloc(MAX_IMAGE_BYTES + 1),
+      ]).toString("base64"),
+    });
+    for (const options of [{}, { imagesForModelOnly: { refusal: "images only" } }]) {
+      for (const later of [pngAttachment({ content: "" }), oversized]) {
+        await expect(
+          parseMessageWithAttachments("see", [offloadSized, later], options),
+        ).rejects.toThrow();
+      }
+    }
+    expect(saveMediaBufferMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("attachment validation", () => {
@@ -566,7 +641,7 @@ describe("attachment validation", () => {
     expect(saveMediaBufferMock).not.toHaveBeenCalled();
   });
 
-  it("cleans earlier offloads when cancelled capability resolution returns false", async () => {
+  it("saves nothing when capability resolution is cancelled", async () => {
     const controller = new AbortController();
     const reason = new Error("upload cancelled");
     await expect(
@@ -578,9 +653,16 @@ describe("attachment validation", () => {
         },
       }),
     ).rejects.toBe(reason);
-    expect(saveMediaBufferMock).toHaveBeenCalledOnce();
-    const saved = await saveMediaBufferMock.mock.results[0]?.value;
-    expect(deleteMediaBufferMock).toHaveBeenCalledWith(saved?.id, "inbound");
+    expect(saveMediaBufferMock).not.toHaveBeenCalled();
+  });
+
+  it("deletes earlier offloads when a later save fails", async () => {
+    const first = savedMedia("first.pdf", "application/pdf", 8);
+    saveMediaBufferMock.mockResolvedValueOnce(first).mockRejectedValueOnce(new Error("disk full"));
+    await expect(
+      parseMessageWithAttachments("read these", [pdfAttachment(), pdfAttachment()]),
+    ).rejects.toThrow(/Failed to save intercepted media/);
+    expect(deleteMediaBufferMock).toHaveBeenCalledWith(first.id, "inbound");
   });
 
   it.each(["image", "request"] as const)(
@@ -605,4 +687,74 @@ describe("attachment validation", () => {
       expect(saveMediaBufferMock).not.toHaveBeenCalled();
     },
   );
+});
+
+function wavOfSize(size: number) {
+  const clip = Buffer.alloc(size);
+  Buffer.from(
+    "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+    "hex",
+  ).copy(clip);
+  clip.writeUInt32LE(clip.length - 8, 4);
+  clip.writeUInt32LE(clip.length - 44, 40);
+  return clip;
+}
+
+it.each([false, true])(
+  "keeps a 17 MiB batch of uploads together as files (audio model: %s)",
+  async (supportsAudio) => {
+    const mib = 1024 * 1024;
+    const files: ChatAttachment[] = [
+      { origin: "file", mimeType: "audio/wav", content: wavOfSize(9 * mib).toString("base64") },
+      { origin: "paste", mimeType: "audio/wav", content: wavOfSize(8 * mib).toString("base64") },
+    ];
+    expect(initialAudioInspection(files, MAX_AUDIO_BYTES).length).toBe(0);
+    const parsed = await parseMessageWithAttachments("", files, {
+      supportsAudio: async () => supportsAudio,
+    });
+    expect(parsed.offloadedRefs.map((ref) => [ref.origin, ref.sizeBytes, ref.nativeAudio])).toEqual(
+      [
+        ["file", 9 * mib, undefined],
+        ["paste", 8 * mib, undefined],
+      ],
+    );
+  },
+);
+
+it("accepts the audio limit with a non-audio sibling before session creation", async () => {
+  const half = wavOfSize(MAX_AUDIO_BYTES / 2).toString("base64");
+  const upload: ChatAttachment = { origin: "paste", content: half };
+  expect(initialAudioInspection([upload, upload], MAX_AUDIO_BYTES / 2)).toEqual([]);
+  expect(initialAudioInspection([upload], MAX_AUDIO_BYTES / 2 - 1)).toHaveLength(1);
+  const batch = initialAudioInspection(
+    [
+      upload,
+      { type: "native-audio", content: half },
+      { origin: "file", fileName: "misleading.wav", mimeType: "audio/wav", content: "aGk=" },
+    ],
+    MAX_AUDIO_BYTES,
+  );
+  await expect(initialRecordingError(batch, MAX_AUDIO_BYTES)).resolves.toBeUndefined();
+  expect(saveMediaBufferMock).not.toHaveBeenCalled();
+});
+
+it("checks large recording bytes off-thread and rejects oversize before scanning", async () => {
+  const clip = wavOfSize(MAX_AUDIO_BYTES);
+  const check = (bytes: Buffer) =>
+    initialRecordingError(
+      [{ type: "native-audio", mimeType: "audio/wav", content: bytes.toString("base64") }],
+      20 * 1024 * 1024,
+    );
+  using tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
+  await expect(check(clip)).resolves.toBeUndefined();
+  expect(tasks).toHaveBeenCalledOnce();
+  const result = await tasks.mock.results[0]?.value;
+  expect(result).toMatchObject({ sizeBytes: MAX_AUDIO_BYTES, byteMime: "audio/wav" });
+  expect(result).not.toHaveProperty("buffer");
+  tasks.mockClear();
+  await expect(check(Buffer.alloc(MAX_AUDIO_BYTES + 1024 * 1024))).resolves.toMatch(
+    /exceeds.*limit/i,
+  );
+  expect(tasks).not.toHaveBeenCalled();
+  expect(saveMediaBufferMock).not.toHaveBeenCalled();
 });

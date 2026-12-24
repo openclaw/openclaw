@@ -25,7 +25,6 @@ import { handleEmbeddedAttemptPromptError } from "./attempt-prompt-submit.js";
 import { SESSIONS_YIELD_ABORT_REASON } from "./attempt-sessions-yield.js";
 import { prepareCatalogExecutor } from "./attempt-stream-prepare.test-support.js";
 
-/** Uses the owning stream suite's registration and session lifecycle. */
 export function registerPreparationSteeringTests() {
   it("does not inject an owner's message into a participating turn", async () => {
     const prepared = prepareCatalogExecutor({
@@ -83,7 +82,6 @@ export function registerPreparationSteeringTests() {
                 toolAuthorityFingerprint: fingerprint,
               },
             });
-            // All ingress here is in-memory; let its current preparation microtasks drain.
             await nextEventLoopTurn();
             return { content: [{ type: "text" as const, text: "Batch complete" }], details: {} };
           },
@@ -158,7 +156,7 @@ export function registerPreparationSteeringTests() {
           yieldAbortSettled: null,
           yieldDetected: yielded,
           yieldMessage: null,
-          withdrawnYieldMail: stream.withdrawnYieldMail,
+          withdrawnMail: stream.withdrawnMail,
         });
         const saved = session.sessionManager
           .buildSessionContext()

@@ -1,4 +1,3 @@
-// Gateway Ws Client script supports OpenClaw repository automation.
 import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
 import { rawDataToString } from "../../packages/gateway-client/src/websocket-data.ts";
@@ -113,7 +112,6 @@ export function createGatewayWsClient(params: {
     if (!options?.retryStartup) {
       return requestOnce(method, paramsObj, timeoutMs);
     }
-    // Only pre-admission startup refusals are safe to replay; never retry transport errors.
     const deadline = performance.now() + Math.min(timeoutMs, 120_000);
     for (;;) {
       const remainingMs = deadline - performance.now();

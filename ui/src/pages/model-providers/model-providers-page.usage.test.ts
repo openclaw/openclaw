@@ -1,12 +1,13 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
   ModelAuthProfileRenameResult,
   ModelAuthStatusResult,
 } from "../../../../src/gateway/server-methods/models-auth-status.types.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import "../../lib/toast-host.tsx";
 import {
   expectAbsent,
@@ -31,11 +32,7 @@ import {
   publishRouteData,
 } from "./model-providers-page.test-support.tsx";
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true, realTimers: true });
 
 describe("ModelProvidersPage usage convergence", () => {
   it.each(["refused", "accepted with a status warning", "missing its reply"])(
@@ -247,7 +244,6 @@ describe("ModelProvidersPage usage convergence", () => {
       "Loading…",
       "Signed-in account: Offline · Refresh to try again.",
     ]);
-    // Opening the pending account adds credential actions, not a second copy of the grid outcome.
     bars.querySelectorAll<HTMLButtonElement>(".model-providers__segment-name")[1]!.click();
     const expanded = () =>
       openai.querySelector('[data-profile-id="openai:two"] .model-providers__account-limits');

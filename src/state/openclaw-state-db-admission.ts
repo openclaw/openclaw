@@ -28,7 +28,6 @@ function getStateSchemaFacts(database: EngineConnection) {
     : getAdmittedSqliteSchemaFacts(database);
 }
 
-/** PostgreSQL admits the current schema; SQLite may still expose a pre-feature version. */
 export function isStateSchemaVersionAtLeast(database: EngineConnection, version: number): boolean {
   return (
     isPostgresSqlConnection(database) ||
@@ -73,7 +72,6 @@ type StateSchemaAdmission<Value> = {
   admissionId: string;
 };
 
-/** Row-backed metadata is valid only for its admitted schema, even if replacement DDL has the same shape. */
 export function createStateSchemaAdmission<Value>(
   name: string,
   read: SqliteDatabaseAdmissionKey<Value>["read"],
@@ -171,12 +169,6 @@ function rememberConnectionVersion(database: EngineConnection, value?: Connectio
   }
 }
 
-function schemaVersionKey(
-  admissionId: string,
-): SqliteDatabaseAdmissionKey<StateSchemaVersionFacts> {
-  return { name: `state.schema-version:${admissionId}`, read: versionKey.read };
-}
-
 export function getStateSchemaVersionAdmission(database: EngineConnection) {
   const schema = getStateSchemaFacts(database);
   if (!schema) {
@@ -186,33 +178,25 @@ export function getStateSchemaVersionAdmission(database: EngineConnection) {
   if (retained?.schema === schema) {
     return retained.facts;
   }
-  const history = getSqliteDatabaseAdmission(database, schemaVersionKey(schema.admissionId));
-  const currentSchema = history ? undefined : getSqliteDatabaseAdmission(database, schemaAdmission);
   if (
-    !history &&
     !isPostgresSqlConnection(database) &&
-    currentSchema?.admissionId !== schema.admissionId
+    getSqliteDatabaseAdmission(database, schemaAdmission)?.admissionId !== schema.admissionId
   ) {
-    // An unknown or historical snapshot cannot borrow the current catalog's marker.
     return undefined;
   }
-  const facts = history ?? getSqliteDatabaseAdmission(database, versionKey);
+  const facts = getSqliteDatabaseAdmission(database, versionKey);
   if (facts) {
     rememberConnectionVersion(database, { schema, facts });
-    if (!history) {
-      publishSqliteDatabaseAdmission(database, schemaVersionKey(schema.admissionId), facts);
-    }
   }
   return facts;
 }
 
-/** A cold snapshot may discover historical facts without replacing a newer publication. */
 export function rememberStateSchemaVersionAdmission(
   database: EngineConnection,
   facts: StateSchemaVersionFacts,
 ): void {
   const schema = getStateSchemaFacts(database);
-  if (!schema) {
+  if (!schema || ("userVersion" in schema && schema.userVersion !== facts.userVersion)) {
     return;
   }
   rememberConnectionVersion(database, { schema, facts });
@@ -220,7 +204,6 @@ export function rememberStateSchemaVersionAdmission(
   if (!isPostgresSqlConnection(database) && current?.admissionId !== schema.admissionId) {
     return;
   }
-  publishSqliteDatabaseAdmission(database, schemaVersionKey(schema.admissionId), facts);
   publishSqliteDatabaseAdmission(database, versionKey, facts);
 }
 
@@ -232,17 +215,11 @@ export function publishStateSchemaVersionAdmission(
   const schema = getStateSchemaFacts(database);
   if (schema) {
     rememberConnectionVersion(database, { schema, facts });
-    publishSqliteDatabaseAdmission(database, schemaVersionKey(schema.admissionId), facts);
   } else {
     rememberConnectionVersion(database);
   }
 }
 
-/**
- * A peer process (the Gateway's update-run watcher) may publish the deferred
- * 2026.9.2 schema version after this connection admitted its floor. Adopt it
- * only when the header and metadata both read current inside this connection.
- */
 export function adoptPeerPublishedStateSchemaVersion(
   database: DatabaseSync,
   metadata: { schema_version?: unknown } | undefined,
@@ -260,12 +237,10 @@ export function adoptPeerPublishedStateSchemaVersion(
   return true;
 }
 
-/** Runtime shape and integrity are physical-file facts, independent of live write authority. */
 export function getStateRuntimeSchemaAdmission(database: EngineConnection) {
   return runtimeAdmission.get(database);
 }
 
-/** Read the owner's published readiness without opening or checking the pathname again. */
 export function isStateRuntimeSchemaReadyAtPath(pathname: string): boolean {
   return runtimeAdmission.peek(pathname)?.startupReady === true;
 }

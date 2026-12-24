@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isSupported, readProcessIdentity } from "@openclaw/proc-safe/identity";
+import { resolveRuntimeScriptEnv } from "../../cli-invocation.mjs";
 import { resolveStateDir } from "../config/paths.js";
 import { DURABLE_PROCESS_LAUNCHD_LABEL_PREFIX } from "../daemon/constants.js";
 import { hasErrnoCode } from "../infra/errors.js";
@@ -28,7 +29,6 @@ type WrapperStatus =
       exitSignal: NodeJS.Signals | null;
       reason: "exit" | "signal" | "overall-timeout" | "spawn-error";
       durationMs: number;
-      /** The command's group; wrappers from before root-exit completion omit both. */
       pgid?: number;
       startedAt?: number;
     };
@@ -67,8 +67,6 @@ async function requireDurableProcessHost(): Promise<void> {
     if (process.platform !== "darwin" || typeof process.getuid !== "function") {
       throw failure();
     }
-    // Only the Aqua session's gui domain runs jobs for a logged-in user; SSH and
-    // background sessions report another manager and cannot host durable work.
     const manager = await command(["launchctl", "managername"]);
     if (manager.exitCode !== 0 || manager.stdout.trim() !== "Aqua") {
       throw failure();
@@ -92,7 +90,6 @@ async function readStatus(label: string): Promise<WrapperStatus | undefined> {
   return JSON.parse(text) as WrapperStatus;
 }
 
-/** Bare `launchctl list` prints documented PID, last exit status and label columns. */
 async function listJob(
   label: string,
   signal?: AbortSignal,
@@ -117,9 +114,6 @@ async function listJob(
   return undefined;
 }
 
-// EPERM means the process (or a group member) exists; only ESRCH proves it gone. An id
-// recorded before the last boot is never this job's (it may belong to another program).
-// Accepted edge case: an id reused within one boot after the wrapper died reads as alive.
 function alive(id: number, startedAt: number): boolean {
   if (Date.now() - os.uptime() * 1000 > startedAt) {
     return false;
@@ -132,7 +126,6 @@ function alive(id: number, startedAt: number): boolean {
   }
 }
 
-/** What the command left running in its group; a process started after `endedAt` reused the id. */
 function leftovers(pgid: number, startedAt: number, endedAt: number) {
   if (!alive(-pgid, startedAt)) {
     return [];
@@ -142,7 +135,11 @@ function leftovers(pgid: number, startedAt: number, endedAt: number) {
       return false;
     }
     const identity = isSupported() ? readProcessIdentity(row.pid) : null;
-    return !identity || identity.startTimeMicros / 1000 <= endedAt;
+    return (
+      !identity ||
+      Math.floor((identity.startTimeMicros - 2 * identity.startTimeResolutionMicros) / 1000) <=
+        endedAt
+    );
   });
 }
 
@@ -172,7 +169,6 @@ async function readDurableProcess(
     return exited(before);
   }
   const job = await listJob(label, signal);
-  // The wrapper can record its exit between the two reads.
   const status = await readStatus(label);
   if (status?.phase === "exited") {
     return exited(status);
@@ -181,9 +177,6 @@ async function readDurableProcess(
     return { state: "running", pid: job.pid };
   }
   if (status?.phase === "running") {
-    // The wrapper is gone (for example SIGKILL), so check the command it recorded at start
-    // (the group leader). A wrapper first seen in this read may have finished between the
-    // reads; read again.
     return before?.phase !== "running" || alive(status.pgid, status.startedAt)
       ? { state: "running" }
       : {
@@ -199,8 +192,6 @@ async function readDurableProcess(
   if (!job) {
     return { state: "missing" };
   }
-  // Loaded without a PID or status file: launchd has not started the wrapper yet. A
-  // nonzero last exit status proves the wrapper ended before recording the command's group.
   return job.status === 0
     ? { state: "running" }
     : {
@@ -216,7 +207,6 @@ async function readDurableProcess(
 async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ unitName: string }> {
   const label = durableProcessUnitName(params.id);
   const digest = createHash("sha256").update(DURABLE_LAUNCHD_WRAPPER_SOURCE).digest("hex");
-  // Content-addressed: an update never rewrites the copy a running job executes.
   const wrapperPath = path.join(directory(), `durable-wrapper-${digest.slice(0, 16)}.cjs`);
   await writeFile(wrapperPath, DURABLE_LAUNCHD_WRAPPER_SOURCE, { flag: "wx", mode: 0o600 }).catch(
     (error: unknown) => {
@@ -226,10 +216,15 @@ async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ uni
     },
   );
   const specPath = file(label, ".spec.json");
+  const wrapperEnv = resolveRuntimeScriptEnv({});
+  const env = { ...params.env };
+  if (wrapperEnv.BUN_BE_BUN) {
+    delete env.BUN_BE_BUN;
+  }
   const spec = {
     argv: params.argv,
     cwd: params.cwd,
-    env: params.env,
+    env,
     logPath: params.logPath,
     statusPath: file(label, ".status.json"),
     timeoutMs: params.timeoutMs ?? 0,
@@ -238,6 +233,9 @@ async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ uni
   await writeFile(specPath, JSON.stringify(spec), { flag: "wx", mode: 0o600 });
   const strings = (values: string[]) =>
     values.map((value) => `<string>${escapeXml(value)}</string>`).join("");
+  const environment = wrapperEnv.BUN_BE_BUN
+    ? `<key>EnvironmentVariables</key><dict><key>BUN_BE_BUN</key>${strings([wrapperEnv.BUN_BE_BUN])}</dict>\n`
+    : "";
   const plistPath = file(label, ".plist");
   await writeFile(
     plistPath,
@@ -246,7 +244,7 @@ async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ uni
 <plist version="1.0"><dict>
 <key>Label</key><string>${label}</string>
 <key>ProgramArguments</key><array>${strings([process.execPath, wrapperPath, specPath])}</array>
-<key>WorkingDirectory</key>${strings([directory()])}
+${environment}<key>WorkingDirectory</key>${strings([directory()])}
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><false/>
 <key>ProcessType</key><string>Interactive</string>
@@ -259,7 +257,6 @@ async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ uni
 `,
     { flag: "wx" },
   );
-  // launchd refuses group- or other-writable plists; umask must not decide this.
   await chmod(plistPath, 0o644);
   const result = await command(["launchctl", "bootstrap", domain(), plistPath], {
     assertCurrent: params.assertCurrent,
@@ -271,14 +268,10 @@ async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ uni
   return { unitName: label };
 }
 
-/** Ask the wrapper to stop its group, then wait for its recorded outcome. */
 async function stopDurableProcess(label: string, options: StopOptions = {}): Promise<void> {
   assertLabel(label);
   const deadline = Date.now() + KILL_GRACE_MS + 5_000;
   let signalled = false;
-  // A job still starting has nothing to signal yet; keep checking until it can be stopped.
-  // Accepted edge case: once the wrapper is gone (killed from outside), nothing here signals
-  // its orphaned group; stop reports unconfirmed, and the run settles as unknown when it ends.
   let observed = await readDurableProcess(label);
   while (observed.state === "running") {
     if (observed.pid && !signalled) {
@@ -296,7 +289,6 @@ async function stopDurableProcess(label: string, options: StopOptions = {}): Pro
   }
 }
 
-/** The registry records the real result before the job and its files are released. */
 async function cleanupDurableProcess(label: string, options?: StopOptions): Promise<boolean> {
   assertLabel(label);
   const reply = await command(["launchctl", "bootout", `${domain()}/${label}`], options);

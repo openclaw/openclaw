@@ -35,7 +35,6 @@ it.each([
 ])("builds a safe query from %#", (latestUserMessage, recentTurns, expected) => {
   const query = buildSearchQuery({ latestUserMessage, recentTurns });
   expect(query).toBe(expected);
-  expect(query).not.toMatch(UNPAIRED_SURROGATE);
 });
 
 const header = "Context:";

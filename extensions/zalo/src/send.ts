@@ -50,7 +50,6 @@ export async function sendMessageZalo(
   const messageId = response.result.message_id ?? "";
   return {
     messageId,
-    // The receipt names the delivered address with its kind, so it matches the turn's reply target.
     receipt: createMessageReceiptFromOutboundResults({
       results: messageId.trim()
         ? [

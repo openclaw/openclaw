@@ -8,6 +8,8 @@ import {
 } from "../agents/cli-image-turn-correlation.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../agents/transcript-sanitize.js";
+import { buildInboundMediaNoteProjection } from "../auto-reply/media-note.js";
+import { latestRunCacheHitRate } from "../shared/prompt-cache-hit-rate.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
@@ -113,6 +115,31 @@ const caption = { type: "text", text: "real caption" };
 const document = { type: "document", source: { type: "text", data: "notes" } };
 
 describe("cli session history", () => {
+  it.each([
+    { read: undefined, rate: null },
+    { read: null, rate: null },
+    { read: -1, rate: null },
+    { read: 0, rate: 0 },
+    { read: 900, rate: 0.9 },
+  ])(
+    "preserves cache measurement on Claude history replay (read $read)",
+    async ({ read, rate }) => {
+      const usage = { input_tokens: 100, cache_read_input_tokens: read };
+      const { messages } = await readImportedHistory([
+        { ...nativeReply, message: { ...nativeReply.message, usage } },
+      ]);
+      const projected = projectChatDisplayMessages(messages);
+      expect(projected).toHaveLength(1);
+      expect(projected[0]).toMatchObject({
+        usage:
+          rate === null
+            ? { input: 100, cacheTelemetry: { state: "unavailable" } }
+            : { input: 100, cacheRead: read },
+      });
+      expect(latestRunCacheHitRate(projected)).toBe(rate);
+    },
+  );
+
   it("omits isMeta rows and records internal Claude context provenance", async () => {
     const notification =
       "<task-notification>\n<task-id>task-1</task-id>\n<status>completed</status>\n<summary>Background review finished.</summary>\n</task-notification>";
@@ -214,13 +241,71 @@ describe("cli session history", () => {
     });
   });
 
+  it.each([1, 2])("matches repeated uploads of %i native Claude images by turn", async (count) => {
+    const uploadCaption = "Same caption";
+    const { media, text: note } = buildInboundMediaNoteProjection({
+      media: Array.from({ length: count }, (_, index) => ({
+        kind: "image",
+        contentType: "image/png",
+        path: `/media/turn-input-test/media/inbound/openclaw-staged-test/shape-${index}.png`,
+        url: `media://inbound/shape-${index}.png`,
+        fileName: `shape-${index}.png`,
+        sizeBytes: 1024,
+        messageId: `upload-${index}`,
+      })),
+    });
+    const ids = ["first", "second"];
+    const local = ids.map((id, i) => user(uploadCaption, i + 1, { id, media }));
+    const entries = ids.map((id) => {
+      const marker = formatCliImageTurnContext(hashCliImageTurnEntryId(id));
+      const text = `${note}\n${uploadCaption}\n\n${marker}`;
+      return claudeUser([{ type: "text", text }, ...media.map(() => nativeImage)], {
+        uuid: `native-${id}`,
+      });
+    });
+    const { messages } = await readBoundHistory(entries, local);
+    expect(messages).toMatchObject(
+      ids.map((id) => user(uploadCaption, undefined, { id, media, externalId: `native-${id}` })),
+    );
+  });
+
+  it("keeps the image turn identity when recovery removes a receipt-matched prompt", async () => {
+    const original = imageTurn("upload", "Look here", 1, "shape");
+    const marker = formatCliImageTurnContext(hashCliImageTurnEntryId("upload"));
+    const text = `${transformedPrompt}\n\n${marker}`;
+    const { messages } = await readBoundHistory(
+      [claudeUser([{ type: "text", text }, nativeImage], { uuid: "recovered" })],
+      [original],
+      receipt(text),
+    );
+    expect(messages).toMatchObject([
+      { ...original, __openclaw: { ...original["__openclaw"], externalId: "recovered" } },
+    ]);
+  });
+
+  it("matches an oversized native image without retaining its prompt or image bytes", async () => {
+    const id = "large-upload";
+    const marker = formatCliImageTurnContext(hashCliImageTurnEntryId(id));
+    const image = {
+      ...nativeImage,
+      source: { ...nativeImage.source, data: "A".repeat(1_228_800) },
+    };
+    const entry = claudeUser([{ type: "text", text: `Large image\n\n${marker}` }, image], {
+      uuid: "native-large",
+    });
+    const { messages } = await readImportedHistory([entry]);
+    expect(messages).toMatchObject([
+      { content: "[Claude CLI history record omitted from context because it exceeded 1 MiB.]" },
+    ]);
+    const original = imageTurn(id, "Large image", 1, "large");
+    expect(merge([original], messages)).toMatchObject([
+      { ...original, __openclaw: { ...original["__openclaw"], externalId: "native-large" } },
+    ]);
+  });
+
   it("merges a path-referenced image turn whose local row has no media facts", () => {
     const timestamp = Date.parse("2026-12-01T01:00:00.000Z");
     const localEntryId = "local-image-path";
-    // A prompt that names a local image by path is stored as plain text: no
-    // persisted media fact, yet the CLI runner still tags the turn with a
-    // correlation block. The imported row must fold into this local turn rather
-    // than duplicate it (media prompts skip the text fallback).
     const localMessage = user("look at /tmp/shot.png", timestamp, { id: localEntryId });
     const importedMessage = user(
       `look at /tmp/shot.png\n\n${imagePrompt(localEntryId)}`,
@@ -464,16 +549,12 @@ describe("cli session history", () => {
       name: "does not assign identities backward across nonchronological rows",
       localMessages: [answer(window * 2), answer(0)],
       importedMessages: [answer(0, "first"), answer(window * 2, "second")],
-      // Expanded history keeps local transcript order. The earlier import still
-      // binds to the timestamp-0 local, not the local row written first.
       expected: [answer(window * 2), answer(0, "first"), answer(window * 2, "second")],
     },
     {
       name: "shares order across identity-specific indexes",
       localMessages: [answer(window * 2), answer(0)],
       importedMessages: [answer(0), answer(window * 2, "later", null)],
-      // Local transcript order wins once history expands. The other cli
-      // identity stays a separate row.
       expected: [answer(window * 2), answer(0), answer(window * 2, "later", null)],
     },
     {
@@ -531,7 +612,6 @@ describe("cli session history", () => {
     expect(merge(localMessages, importedMessages)).toEqual(expected);
   });
 
-  // 257 crosses both the 65-row insert batches and the 256-row ordinal batches.
   it.each([2, 257])(
     "preserves metadata-only local order with bounded lookups (%i rows)",
     (count) => {
@@ -721,13 +801,11 @@ describe("cli session history", () => {
     const { messages } = await readBoundHistory(
       [
         { type: "user", uuid: "prompt", message: { role: "user", content: "Spawn and yield" } },
-        // Skill context arrives as a meta row inside the same turn.
         claudeUser("Base directory for this skill", {
           isMeta: true,
           sourceToolUseID: "toolu_skill",
         }),
         ...toolTurn("asked"),
-        // A synthetic wake opens a turn no local row owns.
         { type: "user", uuid: "wake", isMeta: true, message: { role: "user", content: "Woke" } },
         ...toolTurn("woken"),
       ],

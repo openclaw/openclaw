@@ -8,13 +8,10 @@ import {
   projectPluginMetadataSnapshot,
 } from "./plugin-metadata-snapshot.js";
 import { createColdPluginFixture } from "./test-helpers/cold-plugin-fixtures.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
-const tempDirs: string[] = [];
-
-afterEach(() => {
+const makePluginDir = usePluginTempDir(afterEach, "openclaw-account-policy-", () => {
   clearPluginMetadataLifecycleCaches();
-  cleanupTrackedTempDirs(tempDirs);
 });
 
 describe("channel account-key metadata ownership", () => {
@@ -26,7 +23,7 @@ describe("channel account-key metadata ownership", () => {
     "loadPluginMetadataSnapshot preserves maintenance policy with enabled-owner precedence ($firstEnabled, $secondEnabled)",
     ({ firstEnabled, secondEnabled }) => {
       const selectedFirst = firstEnabled || !secondEnabled;
-      const rootDir = makeTrackedTempDir("openclaw-account-policy-", tempDirs);
+      const rootDir = makePluginDir();
       const plugins = ["first", "second"].map((pluginId) => {
         const pluginRoot = path.join(rootDir, pluginId);
         fs.mkdirSync(pluginRoot);

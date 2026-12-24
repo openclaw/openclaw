@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { PluginHookReplyPayloadSendingEvent } from "openclaw/plugin-sdk/core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -109,6 +111,9 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
         },
       });
       expect(http.texts()).toEqual([prefix + finalText, prefix + "Separate status."]);
+      for (const send of sends()) {
+        expect(send.fields).not.toHaveProperty("disable_notification");
+      }
     },
   );
 
@@ -320,7 +325,6 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
         for (let index = 1; index < acceptedTypingAt.length; index += 1) {
           expect(acceptedTypingAt[index]! - acceptedTypingAt[index - 1]!).toBeLessThan(5_000);
         }
-        // SQLite workers use wall time, not this test's simulated typing clock.
         vi.setSystemTime(vi.getRealSystemTime());
       },
       { mode: "off", finalReply: { text: "Long-running work complete." } },
@@ -351,6 +355,257 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       expect(http.acceptedFor("sendChatAction")).toHaveLength(typingCount);
     }
   });
+
+  it.each([
+    { mode: "partial", source: "partial", format: "presentation", richMessages: false },
+    { mode: "partial", source: "partial", format: "presentation", richMessages: true },
+    { mode: "partial", source: "partial", format: "native", richMessages: false },
+    { mode: "partial", source: "partial", format: "web app", richMessages: true },
+    { mode: "partial", source: "partial", format: "fallback text", richMessages: true },
+    { mode: "partial", source: "two partials", format: "presentation", richMessages: false },
+    { mode: "partial", source: "block", format: "presentation", richMessages: false },
+    { mode: "progress", source: "block", format: "presentation", richMessages: false },
+    { mode: "progress", source: "block after a tool", format: "presentation", richMessages: false },
+  ] as const)(
+    "keeps the answer above a buttons-only final ($mode, $source, $format, rich=$richMessages)",
+    async ({ mode, source, format, richMessages }) => {
+      const answer = "The report is ready. Which version should I send to the team?";
+      const url = "https://example.com/short";
+      const button = { label: "Short", ...(format === "web app" ? { webApp: { url } } : { url }) };
+      const finalReply: ReplyPayload =
+        format === "native"
+          ? { channelData: { telegram: { buttons: [[{ text: "Short", url }]] } } }
+          : {
+              presentation: { blocks: [{ type: "buttons", buttons: [button] }] },
+              ...(format === "fallback text"
+                ? { text: `- Short: ${url}`, presentationTextMode: "fallback" }
+                : {}),
+            };
+      await runTurn(
+        async (options) => {
+          if (source === "two partials") {
+            const start = "The report is ready. Which version";
+            await options?.onPartialReply?.({ text: start });
+            await waitForBotApiCall((call) => JSON.stringify(call.fields).includes(start));
+            await options?.onPartialReply?.({ text: answer });
+          } else if (source === "partial") {
+            await options?.onPartialReply?.({ text: answer });
+            await waitForBotApiCall((call) => JSON.stringify(call.fields).includes(answer));
+          } else {
+            if (source === "block after a tool") {
+              await tool(options, "exec", "first");
+              await waitForBotApiCall((call) => call.method === "sendMessage");
+            }
+            await options?.onBlockReply?.({ text: answer });
+          }
+        },
+        {
+          mode,
+          toolProgress: source === "block after a tool",
+          telegramCfg: { richMessages },
+          finalReply,
+        },
+      );
+      const visible = JSON.stringify([...visibleMessages.values()]);
+      expect(visible.split(answer)).toHaveLength(2);
+      assertExcludes(visible, "Choose an option.");
+      const withButtons = [...visibleMessages.keys()].filter((id) =>
+        JSON.stringify(visibleMarkup.get(id) ?? null).includes(url),
+      );
+      expect(withButtons).toHaveLength(1);
+      expect(JSON.stringify(visibleMessages.get(withButtons[0]!))).toContain(answer);
+    },
+  );
+
+  it.each([
+    { mode: "partial", name: "buttons in the next message", text: undefined },
+    { mode: "partial", name: "a written prompt", text: "Choose an option." },
+    { mode: "progress", name: "buttons in the next message", text: undefined },
+  ] as const)(
+    "shows an earlier answer once and $name on its own ($mode)",
+    async ({ mode, text }) => {
+      const answer = "The report is ready.";
+      const url = "https://example.com/short";
+      const sentAtOnce: ReplyPayload = {
+        presentation: {
+          blocks: [
+            { type: "buttons", buttons: [{ label: "Open", url: "https://example.com/report" }] },
+          ],
+        },
+      };
+      await runTurn(
+        async (options) => {
+          await options?.onBlockReply?.({
+            text: answer,
+            ...(mode === "progress" ? sentAtOnce : {}),
+          });
+          await waitForBotApiCall((call) => JSON.stringify(call.fields).includes(answer));
+          await options?.onAssistantMessageStart?.();
+        },
+        {
+          mode,
+          finalReply: {
+            text,
+            presentation: { blocks: [{ type: "buttons", buttons: [{ label: "Short", url }] }] },
+          },
+        },
+      );
+      const visible = [...visibleMessages.entries()].map(([id, message]) => ({
+        message: JSON.stringify(message),
+        markup: JSON.stringify(visibleMarkup.get(id) ?? null),
+      }));
+      expect(visible.filter((item) => item.message.includes(answer))).toHaveLength(1);
+      const withButtons = visible.filter((item) => item.markup.includes(url));
+      expect(withButtons).toHaveLength(1);
+      expect(withButtons[0]!.message).toContain("Choose an option.");
+    },
+  );
+
+  type LateButtonsCase = {
+    name: string;
+    mode?: "partial" | "progress";
+    events?: string;
+    final?: {
+      text?: string;
+      title?: string;
+      blocks?: NonNullable<ReplyPayload["presentation"]>["blocks"];
+      file?: boolean;
+      disabled?: boolean;
+      first?: string;
+    };
+    expected: string[];
+  };
+  it.each<LateButtonsCase>([
+    { name: "an unseen fragment", events: "fragment", expected: ["Choose an option. [Short]"] },
+    {
+      name: "a short finished block",
+      events: "short block",
+      expected: ["All done.", "Choose an option. [Short]"],
+    },
+    {
+      name: "a final with its own text",
+      final: { text: "Pick a version." },
+      expected: ["Pick a version. [Short]"],
+    },
+    {
+      name: "a final with a text block",
+      final: { blocks: [{ type: "text", text: "Pick a version." }] },
+      expected: ["Pick a version. [Short]"],
+    },
+    {
+      name: "a final with a title",
+      final: { title: "Pick a version" },
+      expected: ["Pick a version [Short]"],
+    },
+    {
+      name: "a final with a file",
+      final: { file: true },
+      expected: ["Choose an option. [Short]", "file"],
+    },
+    {
+      name: "a final with a disabled button",
+      final: { disabled: true },
+      expected: ["Actions:\n\n• Short"],
+    },
+    { name: "tool progress", events: "tool", expected: ["Choose an option. [Short]"] },
+    {
+      name: "tool progress after an answer",
+      mode: "progress",
+      events: "block, tool",
+      expected: ["Choose an option. [Short]"],
+    },
+    {
+      name: "a question that was already asked",
+      events: "question",
+      expected: ["ANSWER [Open]", "Choose an option. [Short]"],
+    },
+    {
+      name: "an answer in the previous message",
+      events: "block, new message",
+      expected: ["ANSWER [Short]"],
+    },
+    {
+      name: "a progress answer in the previous message",
+      mode: "progress",
+      events: "block, new message",
+      expected: ["ANSWER [Short]"],
+    },
+    {
+      name: "a second final",
+      mode: "progress",
+      events: "block",
+      final: { first: "All sent." },
+      expected: ["All sent.", "Choose an option. [Short]"],
+    },
+  ])(
+    "shows the right text above the buttons for $name",
+    async ({ mode = "partial", events = "partial", final = {}, expected }) => {
+      const answer = "The report is ready. Which version should I send to the team?";
+      const waitForAnswer = () =>
+        waitForBotApiCall((call) => JSON.stringify(call.fields).includes(answer));
+      const workspace = http.state.workspaceDir;
+      const file = path.join(workspace, "report.txt");
+      await fs.writeFile(file, "Report\n");
+      const button = { label: "Short", url: "https://example.com/short", disabled: final.disabled };
+      const buttonsOnly: ReplyPayload = {
+        text: final.text,
+        mediaUrl: final.file ? file : undefined,
+        presentation: {
+          title: final.title,
+          blocks: [...(final.blocks ?? []), { type: "buttons", buttons: [button] }],
+        },
+      };
+      await runTurn(
+        async (options) => {
+          if (events === "fragment") {
+            await options?.onPartialReply?.({ text: "I'll check" });
+          } else if (events === "partial") {
+            await options?.onPartialReply?.({ text: answer });
+            await waitForAnswer();
+          } else if (events === "short block") {
+            await options?.onBlockReply?.({ text: "All done." });
+          } else if (events === "question") {
+            await options?.onBlockReply?.({
+              text: answer,
+              channelData: { askUser: { questionId: "ask_0123456789abcdef0123456789abcdef" } },
+              presentation: {
+                blocks: [
+                  {
+                    type: "buttons",
+                    buttons: [{ label: "Open", url: "https://example.com/open" }],
+                  },
+                ],
+              },
+            });
+            await waitForAnswer();
+          } else if (events.startsWith("block")) {
+            await options?.onBlockReply?.({ text: answer });
+          }
+          if (events.endsWith("new message")) {
+            if (mode === "partial") {
+              await waitForAnswer();
+            }
+            await options?.onAssistantMessageStart?.();
+          }
+          if (events.endsWith("tool")) {
+            await tool(options, "exec", "first");
+            await waitForBotApiCall((call) => call.method === "sendMessage");
+          }
+        },
+        {
+          mode,
+          toolProgress: events.endsWith("tool"),
+          cfg: { agents: { entries: { default: { workspace } } } },
+          finalReply: final.first ? [{ text: final.first }, buttonsOnly] : buttonsOnly,
+        },
+      );
+      const visible = [...visibleMessages.entries()].map(([id, message]) => {
+        const labels = JSON.stringify(visibleMarkup.get(id) ?? "").match(/(?<="text":")[^"]*/g);
+        return `${message || "file"}${labels ? ` [${labels.join(",")}]` : ""}`;
+      });
+      expect(visible).toEqual(expected.map((text) => text.replace("ANSWER", answer)));
+    },
+  );
 
   it.each(["control-only", "immediate", "buffered"] as const)(
     "delivers presentation controls through %s",
@@ -462,7 +717,6 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       });
       const answer = [...visibleMessages].find(([id]) => visibleMarkup.has(id));
       const deploy = { text: "Deploy", callback_data: "env|prod" };
-      // Native disabled buttons follow the rich-message opt-in; plain accounts keep the label as text.
       expect(answer && visibleMarkup.get(answer[0])).toEqual({
         inline_keyboard: [richMessages ? [deploy, { text: "✓ Staging", disabled: {} }] : [deploy]],
       });
@@ -484,7 +738,6 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
             await http.waitForText(answer, "sendMessage");
             await tool(options, "exec", "first", "update");
           } else {
-            // Callback start order matters: the queued partial must retire before the tool.
             const partial = options?.onPartialReply?.({ text: answer, delta: answer });
             const started = tool(options, "exec", "first");
             await Promise.all([partial, started]);
@@ -632,7 +885,6 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
           expect(await channelOptions?.onToolResult?.({ text: " \n " })).toBe(false);
           expect(calls.slice(beforeEmpty).map((call) => call.method)).not.toContain("sendMessage");
           if (mode === "progress") {
-            // A preamble replaces reasoning rows, so verify token updates before it arrives.
             await options?.onReasoningProgress?.({ progressTokens: 50 });
             await options?.onReasoningProgress?.({ progressTokens: 200 });
             await http.waitForContaining("200 tokens");

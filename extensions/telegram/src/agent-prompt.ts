@@ -9,8 +9,6 @@ export const telegramAgentPrompt: NonNullable<ChannelPlugin["agentPrompt"]> = {
   messageToolHints: telegramMessageToolHints,
   messageToolCapabilities: (params) =>
     resolveTelegramInlineButtonsScope(params) === "off" ? [] : ["inlineButtons"],
-  // The only Telegram formatting contract, including `<details>`. Core delivers it to
-  // every turn whose output reaches this account: replies, heartbeats, cron, announces.
   inboundFormattingHints: ({ cfg, accountId }) => {
     if (resolveTelegramRichMessages({ cfg, accountId })) {
       return {

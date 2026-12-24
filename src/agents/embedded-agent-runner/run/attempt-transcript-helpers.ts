@@ -16,6 +16,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
+import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { log } from "../logger.js";
 import { canContinueFromMessage, trimToContinuableTail } from "./compaction-timeout.js";
 import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.js";
@@ -25,7 +26,6 @@ import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type AttemptSessionManager = ReturnType<typeof guardSessionManager>;
 
-/** Reuse the admitted prompt target, otherwise resolve the dispatch's exact transcript. */
 export async function resolveAttemptDispatchSessionTarget(params: {
   agentId: string;
   config?: OpenClawConfig;
@@ -56,17 +56,16 @@ export async function resolveAttemptDispatchSessionTarget(params: {
     : undefined;
 }
 
-/** The loop records the boundary's stop as a local assistant error; it is not conversation. */
 export async function removeTrailingRequestBoundaryCompactedMessage(params: {
   activeSession: { agent: { state: { messages: AgentMessage[] } } };
   sessionManager: AttemptSessionManager;
 }): Promise<void> {
   const messages = params.activeSession.agent.state.messages;
   const removedActiveError = isRequestBoundaryCompactedMessage(messages.at(-1));
-  const persistedTail = params.sessionManager
-    .getEntries()
-    .findLast((entry) => !preserveTrailingTranscriptMetadata(entry));
-  // New guarded writes omit the signal. Retain cleanup for an already-persisted legacy error.
+  // Same view as the removal below, without copying loaded history to read one entry.
+  const persistedTail = params.sessionManager[sessionManagerReadTranscriptBranch]().findLast(
+    (entry) => !preserveTrailingTranscriptMetadata(entry),
+  );
   const hasPersistedError =
     persistedTail?.type === "message" && isRequestBoundaryCompactedMessage(persistedTail.message);
   const removedPersistedError =
@@ -97,8 +96,6 @@ export async function normalizeCompactionRecoveryTranscriptTail(params: {
   const messages = params.activeSession.agent.state.messages;
   const continuableMessages = trimToContinuableTail(messages) ?? [];
 
-  // This is the single recovery owner for compaction exits that hand control
-  // back to a continuation. AgentCore rejects assistant tails before providers run.
   const removedEntries = await params.sessionManager.removeTrailingEntriesAsync(
     (entry) => entry.type === "message" && !canContinueFromMessage(entry.message),
     { preserveTrailing: preserveTrailingTranscriptMetadata },
@@ -114,7 +111,6 @@ export async function normalizeCompactionRecoveryTranscriptTail(params: {
   return removedEntries;
 }
 
-// Applies quota-resume TTL maintenance to only the active attempt session.
 export async function loadAttemptSessionEntryAfterQuotaMaintenance(
   params: { agentId: string; storePath: string; sessionKey: string },
   assertCurrent: SessionSourceAssertion,
@@ -179,7 +175,6 @@ export async function resolveExistingAttemptTranscriptState(params: {
   sessionKey?: string;
   sessionTarget?: EmbeddedRunAttemptParams["sessionTarget"];
 }) {
-  // The supplied manager owns this transcript; a borrowed durable identity is not its history.
   if (params.sessionManager) {
     return {
       hasBootstrapTranscriptState: params.sessionManager

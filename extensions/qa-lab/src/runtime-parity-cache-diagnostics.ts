@@ -18,7 +18,6 @@ export type RuntimeParityCacheDiagnostics = {
   unmeasuredPostWarmTurns: number[];
 };
 
-/** Detect complete cache losses only after this conversation has actually warmed its cache. */
 export function buildRuntimeParityCacheDiagnostics(
   turns: readonly (RuntimeParityUsage & { cacheScope?: string; cacheWarmthEligible?: boolean })[],
 ): RuntimeParityCacheDiagnostics {
@@ -54,8 +53,6 @@ export function buildRuntimeParityCacheDiagnostics(
     }
     diagnostics.cacheTelemetryTurns += 1;
     const missedInputTokens = usage.inputTokens + cacheWrite;
-    // A zero-read rewrite still reprocesses the entire prefix; the write only
-    // repopulates the cache for a later turn and must not conceal this miss.
     if (cacheWasWarmBeforeTurn && cacheRead === 0 && missedInputTokens > 0) {
       diagnostics.cacheMisses.push({
         turn: index + 1,
