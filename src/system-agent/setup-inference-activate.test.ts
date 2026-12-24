@@ -811,6 +811,31 @@ describe("setup activation credentials and configuration", () => {
     expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);
   });
 
+  it.each([
+    ["may load a plugin for the first model", undefined, false],
+    ["keeps a model in use working", `${modelRef}@openai:fixture`, true],
+  ])("with a key already saved, a new sign-in %s", async (_case, primary, preserved) => {
+    const setup = await fixture();
+    const configured = structuredClone(setup.config);
+    assert(configured.agents?.defaults);
+    if (primary) {
+      configured.agents.defaults.model = { primary };
+    } else {
+      delete configured.agents.defaults.model;
+    }
+    configured.auth = { profiles: { "openai:fixture": { provider: "openai", mode: "api_key" } } };
+    await saveProfile(setup, "openai:fixture", configured, credential);
+    await writeConfig(setup, configured);
+    vi.mocked(setup.prompter.confirm).mockResolvedValue(true);
+    const commit = vi.spyOn(activationTransition, "commitSetupInferenceActivation");
+
+    expect(await setup.activate()).toMatchObject({ ok: true, modelRef });
+    expect(commit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ preserveWorkingConnection: preserved }),
+    );
+    expect(readAuthStore(setup.agentDir).profiles["openai:fixture"]).toEqual(credential);
+  });
+
   it("keeps working credentials and rotation after rejected replacement", async () => {
     const setup = await fixture();
     const originalProfileId = "openai:fixture";
