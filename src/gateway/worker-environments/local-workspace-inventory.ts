@@ -25,6 +25,7 @@ import {
 } from "./workspace-manifest.js";
 import { workspacePathAncestors } from "./workspace-path-ancestors.js";
 import {
+  BUILD_CACHE_ROOT_PATHS,
   buildCacheInputPaths,
   IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS,
 } from "./workspace-path-exclusions.js";
@@ -129,13 +130,38 @@ export function createLocalWorkspaceManifestReader(params: {
   };
 }
 
-function decodeLocalWorkspaceGitPaths(listed: Buffer): string[] {
+function decodeLocalWorkspaceGitPaths(
+  listed: Buffer,
+  requiredMarkers?: readonly string[],
+): string[] {
   if (!isUtf8(listed)) {
     throw new Error(
       "Local sandbox source paths must be UTF-8; rename the invalid Git path before retrying",
     );
   }
-  return listed.toString("utf8").split("\0").filter(Boolean);
+  let start = 0;
+  let end = listed.length;
+  if (requiredMarkers) {
+    let first = listed.length;
+    let last = -1;
+    for (const marker of requiredMarkers) {
+      const offset = listed.indexOf(marker);
+      if (offset >= 0) {
+        first = Math.min(first, offset);
+        last = Math.max(last, listed.lastIndexOf(marker));
+      }
+    }
+    if (last < 0) {
+      return [];
+    }
+    // Keep whole names so a marker inside a nested path cannot become a root.
+    start = first === 0 ? 0 : listed.lastIndexOf(0, first - 1) + 1;
+    const terminator = listed.indexOf(0, last);
+    if (terminator >= 0) {
+      end = terminator;
+    }
+  }
+  return listed.toString("utf8", start, end).split("\0").filter(Boolean);
 }
 
 export function parseLocalWorkspaceSourcePaths(value: string): string[] {
@@ -245,7 +271,8 @@ export async function prepareLocalWorkspaceBuildInputs(params: {
       { signal, beforeRun: assertCurrent },
     );
     assertCurrent();
-    for (const entryPath of buildCacheInputPaths(decodeLocalWorkspaceGitPaths(archived))) {
+    const candidates = decodeLocalWorkspaceGitPaths(archived, BUILD_CACHE_ROOT_PATHS);
+    for (const entryPath of buildCacheInputPaths(candidates)) {
       retained.add(entryPath);
       paths.add(entryPath);
     }
