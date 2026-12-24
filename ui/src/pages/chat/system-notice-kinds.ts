@@ -8,7 +8,7 @@ export type PendingInputStatus =
   | "cancelled";
 
 export const loadNoticeContent = lazyModule(() =>
-  retryControlUiImport(() => import("./chat-notice-content.ts")),
+  retryControlUiImport(() => import("./chat-notice-content.tsx")),
 );
 
 let failedRead: { error: unknown } | undefined;
