@@ -525,6 +525,9 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     let session: ReturnType<typeof readSession> = undefined;
     let admissionRoute: ReturnType<typeof lifecycle.admissionRoute>;
     let utilityModelRef: string | undefined;
+    if (isRunStart && currentAudience !== "direct" && !lifecycle.hasRetainedSession(scopeKey)) {
+      return;
+    }
     const watchesModel = currentAudience === "direct" && !disabledRuns.has(event.runId);
     if (!state || state.runId !== event.runId) {
       const cfg = deps.getConfig();
