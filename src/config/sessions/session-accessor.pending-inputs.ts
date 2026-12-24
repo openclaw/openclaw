@@ -628,7 +628,12 @@ async function stagePreparedPendingInput(
         owner.settling = true;
       }
       const settleDisposition = async () => {
-        if (terminal && owner && !owner.consumed && !owner.preserveQueuedForRestart) {
+        if (
+          terminal &&
+          owner &&
+          !owner.consumed &&
+          (!owner.preserveQueuedForRestart || terminal.endCause === "reset")
+        ) {
           const receipt = await store.mutate(
             {
               ...settlementIdentity(),

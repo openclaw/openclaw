@@ -87,6 +87,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
   }
 
   switch (controlUiBootManifestKey(id)) {
+    case "ui/src/plugins/control-ui-actions.ts":
+      return "plugin-actions-runtime";
     case "node_modules/katex/src/symbols.ts":
       return "markdown-math-symbols";
     case "ui/src/components/markdown-math.runtime.ts":
@@ -171,9 +173,10 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "src/shared/html-escape.ts":
     case "src/utils/message-channel-constants.ts":
     case "src/utils/string-readers.ts":
-    // Shared path helpers must stay neutral or settings pull in the chat bundle.
+    // Shared text helpers must stay neutral or settings pull in the chat bundle.
     case "ui/src/components/file-kind.ts":
     case "ui/src/lib/shortest-suffix-labels.ts":
+    case "ui/src/lib/text-direction.ts":
     case "ui/src/lib/reactive/application-native.ts":
     case "ui/src/lib/chat/follow-up-mode.ts":
     case "ui/src/lib/sessions/session-archive-reason.ts":
@@ -540,7 +543,6 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("ui/src/pages/chat/chat-model-recovery.runtime.ts");
               }
               if (route === "shared") {
-                modules.add("ui/src/plugins/control-ui-actions.ts");
                 modules.add("node_modules/@solidjs/signals/dist/prod/deferred.js");
                 modules.add("ui/src/lib/reactive/callback-owner.ts");
                 modules.add("ui/src/lib/reactive/visible-poll.ts");

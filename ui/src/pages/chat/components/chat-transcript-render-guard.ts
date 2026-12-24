@@ -111,11 +111,6 @@ export function transcriptContextDependencies(
   loadedSources: ReadonlyMap<string, LoadedReplySource>,
   props: Pick<
     ChatThreadProps,
-    | "messages"
-    | "connected"
-    | "historyState"
-    | "selectedSession"
-    | "userId"
     | "runActive"
     | "onRetryRun"
     | "retryTimer"
@@ -124,6 +119,9 @@ export function transcriptContextDependencies(
     | "onStartNewSession"
     | "runFailureModelsAction"
     | "onRefreshRunFailure"
+    | "readUsageLimitDetails"
+    | "onRefresh"
+    | "connected"
     | "failureActionsRunId"
     | "failureRetirement"
     | "modelCatalog"
@@ -142,23 +140,15 @@ export function transcriptContextDependencies(
         : []),
       props.onRetryRun,
       item.runError?.cause?.rateLimitResetAt !== undefined ? props.retryTimer : undefined,
-      item.runError ? props.onChooseRunFailureModel : undefined,
+      item.runError || item.fallbackRunError ? props.onChooseRunFailureModel : undefined,
       item.runError ? props.providerFailureContinue : undefined,
       props.onStartNewSession,
-      item.runError ? props.runFailureModelsAction : undefined,
+      item.runError || item.fallbackRunError ? props.runFailureModelsAction : undefined,
       item.runError ? props.onRefreshRunFailure : undefined,
+      item.runError || item.fallbackRunError ? props.readUsageLimitDetails : undefined,
+      ...(item.fallbackRunError ? [props.onRefresh, props.connected, props.runActive] : []),
       ...(item.runError && item.runError.runId === props.failureActionsRunId
-        ? [
-            presented,
-            props.messages,
-            props.connected,
-            props.runActive,
-            props.userId,
-            props.historyState?.currentSessionId,
-            props.historyState?.sessionKey,
-            props.selectedSession?.sessionId,
-            props.sessionKey,
-          ]
+        ? [props.runActive, props.sessionKey]
         : []),
       props.failureActionsRunId,
       item.runError && props.failureRetirement?.(item.runError.runId),

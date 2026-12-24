@@ -61,6 +61,25 @@ describe("web-fetch-utils", () => {
     expect(markdownToText(markdown)).toBe(expected);
   });
 
+  it.each([
+    ["SELECT \\`order\\` FROM \\`sales\\`;", "SELECT `order` FROM `sales`;"],
+    ["\\`left and right`", "`left and right`"],
+    ["\\`\\`double\\`\\`", "``double``"],
+    ["\\\\`code` and [\\`label\\`](https://example.com)", "\\code and `label`"],
+  ])("keeps escaped backticks literal in text mode: %s", (markdown, expected) => {
+    expect(markdownToText(markdown)).toBe(expected);
+  });
+
+  it.each([
+    ["run `npm test` now", "run npm test now"],
+    ["```\nSELECT \\`order\\`\n```", "SELECT \\`order\\`"],
+  ])(
+    "still strips delimiters for genuine code and leaves fenced escapes: %s",
+    (markdown, expected) => {
+      expect(markdownToText(markdown)).toBe(expected);
+    },
+  );
+
   it.each<[string, string, ("text" | "markdown")?]>([
     ["<p hidden>Before<bloc\u212aquote>Secret</bloc\u212aquote></p><p>Visible</p>", "Visible"],
     ["<p hidden>Before<div.foo>Secret</div.foo></p><p>Visible</p>", "Visible"],

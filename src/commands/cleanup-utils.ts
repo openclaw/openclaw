@@ -802,7 +802,7 @@ async function resolveStateCleanupWorkspaces(
       ? await resolveMacosInstallationPaths(cleanup.env ?? process.env, opts.preserveInstallation)
       : undefined;
   const paths = new Set([...workspaceTargets.keys(), ...(kept?.preserveInstallations ?? [])]);
-  if (opts?.preserveInstallation === "cli") {
+  if (opts?.preserveInstallation) {
     const launcher = path.join(stateDir, "bin", "openclaw");
     const tools = path.join(stateDir, "tools");
     const node = path.join(tools, "node");

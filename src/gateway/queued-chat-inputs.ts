@@ -364,6 +364,7 @@ export async function continueSessionQueuedInputs(
     }
     let admitted: Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined;
     let dispatchAttempted = false;
+    let awaitingAdmission = true;
     let recoveringScriptWake = false;
     let cancellation: Promise<void> | undefined;
     const cancel = (cause: SessionPendingInputEndCause) =>
@@ -487,6 +488,9 @@ export async function continueSessionQueuedInputs(
             },
             cancelBeforeReattach: (signal) =>
               cancel(resolvePendingInputEndCause(signal) ?? "failed"),
+            onAdmitted: () => {
+              awaitingAdmission = false;
+            },
             requestFingerprint: row.request_hash.startsWith("request:")
               ? row.request_hash.slice(8)
               : row.request_hash,
@@ -547,6 +551,7 @@ export async function continueSessionQueuedInputs(
         undefined,
         error,
         dispatchAttempted ? "failed" : "restart-unrecoverable",
+        awaitingAdmission && !recoveringScriptWake && !owedKind,
       );
       if (endCause === undefined) {
         context.logGateway.warn(
