@@ -7,6 +7,7 @@ import fs from "node:fs/promises";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
@@ -150,8 +151,6 @@ const run = (bin, args, options = {}) =>
     maxBuffer: 32 * 1024 * 1024,
     ...options,
   });
-const clockTicks = Number(run("getconf", ["CLK_TCK"]));
-assert(Number.isSafeInteger(clockTicks) && clockTicks > 0);
 const execute = (bin, args, options = {}) =>
   promisify(execFile)(bin, args, {
     env,
@@ -251,6 +250,9 @@ for (const arm of ["stable", "before", "after"]) {
 }
 let gateway;
 let mock;
+let cpuClock;
+let cpuClockReader;
+let cpuClockClosed;
 let currentArm;
 let gatewayTrace;
 let storeVerified = false;
@@ -345,7 +347,7 @@ async function stop(child = gateway) {
   ]);
   await closed;
 }
-function gatewayResources() {
+async function gatewayResources() {
   const lock = JSON.parse(
     readFileSync(
       path.join(env.OPENCLAW_STATE_DIR, "tmp", `openclaw-${process.getuid()}`, "gateway.state.lock"),
@@ -356,19 +358,16 @@ function gatewayResources() {
   assert.equal(lock.port, port);
   assert(Number.isSafeInteger(lock.pid) && lock.pid > 0);
   const proc = `/proc/${lock.pid}`;
-  const statFields = (pathname) => {
-    const stat = readFileSync(pathname, "utf8");
-    return stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/u);
-  };
-  const processStat = statFields(`${proc}/stat`);
+  const stat = readFileSync(`${proc}/stat`, "utf8");
+  const processStat = stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/u);
   assert.equal(Number(processStat[2]), gateway.pid, "Gateway process group changed");
   assert.equal(Number(processStat[19]), lock.startTime, "Gateway process identity changed");
-  const cpuMs = (stat) => ((Number(stat[11]) + Number(stat[12])) * 1000) / clockTicks;
+  const processCpuMs =
+    Number(await cpuClock.question(`${lock.pid}\n`, { signal: AbortSignal.timeout(5000) })) / 1e6;
   const status = readFileSync(`${proc}/status`, "utf8");
   const rssMiB = Number(/^VmRSS:\s+(\d+)\s+kB$/mu.exec(status)?.[1]) / 1024;
   const peakRssMiB = Number(/^VmHWM:\s+(\d+)\s+kB$/mu.exec(status)?.[1]) / 1024;
-  const processCpuMs = cpuMs(processStat);
-  const mainThreadCpuMs = cpuMs(statFields(`${proc}/task/${lock.pid}/stat`));
+  const mainThreadCpuMs = Number(readFileSync(`${proc}/schedstat`, "utf8").split(" ")[0]) / 1e6;
   assert([rssMiB, peakRssMiB, processCpuMs, mainThreadCpuMs].every(Number.isFinite));
   return { processCpuMs, mainThreadCpuMs, rssMiB, peakRssMiB };
 }
@@ -409,7 +408,7 @@ const counts = (rows) =>
   }, {});
 async function measured(name, sessionKey, expected) {
   const offset = commands().length;
-  const beforeResources = gatewayResources();
+  const beforeResources = await gatewayResources();
   const health = [];
   const sampling = { active: true };
   const sampler = (async () => {
@@ -434,7 +433,7 @@ async function measured(name, sessionKey, expected) {
   try {
     await turn(sessionKey);
     elapsedMs = performance.now() - began;
-    afterResources = gatewayResources();
+    afterResources = await gatewayResources();
     rows = commands()
       .slice(offset)
       .filter((row) => row.trace === gatewayTrace);
@@ -720,13 +719,33 @@ try {
     managedEntries: (await fs.readdir(path.join(data, "sandboxes"))).length,
     running: saved.filter((x) => x.running).length,
   });
+  cpuClockReader = spawn(
+    "python3",
+    [
+      "-I",
+      "-u",
+      "-c",
+      `import ctypes, os, sys, time
+libc = ctypes.CDLL(None)
+for line in sys.stdin:
+    clock = ctypes.c_int()
+    error = libc.clock_getcpuclockid(int(line), ctypes.byref(clock))
+    if error:
+        raise OSError(error, os.strerror(error))
+    print(time.clock_gettime_ns(clock.value))`,
+    ],
+    { env, stdio: ["pipe", "pipe", "inherit"] },
+  );
+  await once(cpuClockReader, "spawn");
+  cpuClockClosed = once(cpuClockReader, "close");
+  cpuClock = createInterface({ input: cpuClockReader.stdout, output: cpuClockReader.stdin });
   for (let sample = 0; sample < (values["overlap-only"] ? 0 : pairs); sample++) {
     for (const arm of ["before", "after"]) {
       await reset(saved);
       await fs.writeFile(path.join(proof, "commands.jsonl"), "");
       await fs.writeFile(path.join(proof, "measure"), "");
       const readyMs = await start(arm, `${arm}-${sample}`);
-      const readyResources = gatewayResources();
+      const readyResources = await gatewayResources();
       const first = await measured("first", key(0), runtimeFor(key(0)));
       const warm = [];
       for (let n = 0; n < repetitions; n++) {
@@ -907,8 +926,13 @@ try {
     process.exitCode = 1;
   }
 } finally {
+  cpuClock?.close();
+  cpuClockReader?.stdin.end();
   await stop();
   await stop(mock);
+  if (cpuClockClosed) {
+    await cpuClockClosed;
+  }
   try {
     if (storeVerified) {
       for (const id of runtimeIds()) {
