@@ -774,7 +774,7 @@ it.each([
           : savedStateResponse(url);
     }
     void stream.send({ type: "agent.session.requires_action" });
-    await expect(reportedAtCall.promise).resolves.toBe(entry.reported);
+    await expect(Promise.race([reportedAtCall.promise, result])).resolves.toBe(entry.reported);
     if (entry.reported) {
       expect(onToolOutcome).toHaveBeenCalledWith(
         expect.objectContaining({ resultContentSource: "network" }),
