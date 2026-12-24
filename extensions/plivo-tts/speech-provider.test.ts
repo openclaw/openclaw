@@ -130,6 +130,34 @@ describe("plivo speech provider", () => {
     ).toBe(false);
   });
 
+  it("says so when the auth id is malformed", async () => {
+    await expect(
+      provider.synthesize({
+        ...request,
+        providerConfig: { authId: "not/an-id", apiKey: AUTH_TOKEN },
+      }),
+    ).rejects.toThrow(/auth ID is invalid/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("cancels the Koyal request when the turn is stopped", async () => {
+    const controller = new AbortController();
+    let requestSignal: AbortSignal | null | undefined;
+    fetchMock.mockImplementationOnce(
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          requestSignal = init.signal;
+          init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+    );
+    const pending = provider.synthesize({ ...request, signal: controller.signal });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    controller.abort();
+    // Checked right away, so the request timeout cannot satisfy this instead.
+    expect(requestSignal?.aborted).toBe(true);
+    await expect(pending).rejects.toThrow();
+  });
+
   it("rejects an unsupported language", async () => {
     await expect(
       provider.synthesize({

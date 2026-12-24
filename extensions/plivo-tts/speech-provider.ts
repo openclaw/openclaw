@@ -111,6 +111,18 @@ function resolvePlivoCredentials(
   return { authId, authToken };
 }
 
+function requirePlivoCredentials(config: Pick<PlivoProviderConfig, "authId" | "apiKey">) {
+  const credentials = resolvePlivoCredentials(config);
+  if (credentials) {
+    return credentials;
+  }
+  const authId = config.authId ?? trimToUndefined(process.env.PLIVO_AUTH_ID);
+  if (authId && !PLIVO_AUTH_ID_PATTERN.test(authId)) {
+    throw new Error("Plivo auth ID is invalid: expected 20 uppercase letters and digits");
+  }
+  throw new Error("Plivo auth ID and auth token missing (PLIVO_AUTH_ID, PLIVO_AUTH_TOKEN)");
+}
+
 function basicAuthHeader(credentials: { authId: string; authToken: string }): string {
   return `Basic ${Buffer.from(`${credentials.authId}:${credentials.authToken}`).toString("base64")}`;
 }
@@ -139,10 +151,7 @@ async function synthesizePlivo(
   outputFormat: PlivoOutputFormat,
 ): Promise<Buffer> {
   const config = readPlivoProviderConfig(req.providerConfig);
-  const credentials = resolvePlivoCredentials(config);
-  if (!credentials) {
-    throw new Error("Plivo auth ID and auth token missing (PLIVO_AUTH_ID, PLIVO_AUTH_TOKEN)");
-  }
+  const credentials = requirePlivoCredentials(config);
   const { resolveGeneratedMediaMaxBytes } =
     await import("openclaw/plugin-sdk/media-generation-runtime");
   const { assertOkOrThrowProviderError, readProviderBinaryResponse } =
@@ -178,6 +187,7 @@ async function synthesizePlivo(
       body: JSON.stringify(body),
     },
     timeoutMs: req.timeoutMs,
+    signal: req.signal,
     requireHttps: true,
     policy: { hostnameAllowlist: [PLIVO_API_HOSTNAME] },
     auditContext: "plivo.tts",
@@ -198,10 +208,7 @@ async function synthesizePlivo(
 }
 
 async function listPlivoVoices(config: PlivoProviderConfig, timeoutMs?: number) {
-  const credentials = resolvePlivoCredentials(config);
-  if (!credentials) {
-    throw new Error("Plivo auth ID and auth token missing (PLIVO_AUTH_ID, PLIVO_AUTH_TOKEN)");
-  }
+  const credentials = requirePlivoCredentials(config);
   const { assertOkOrThrowProviderError } = await import("openclaw/plugin-sdk/provider-http");
   const { fetchWithSsrFGuard } = await import("openclaw/plugin-sdk/ssrf-runtime");
   const authorization = basicAuthHeader(credentials);
