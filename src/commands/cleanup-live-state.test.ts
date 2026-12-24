@@ -506,9 +506,9 @@ function runCleanup(
     : resetCommand(runtime, { ...options, scope: "full" });
 }
 
-it.skipIf(process.platform === "win32")(
-  "keeps the install-cli.sh launcher and private Node installation through full reset",
-  async () => {
+it.skipIf(process.platform === "win32").for(["reset", "uninstall"] as const)(
+  "keeps the install-cli.sh launcher and private Node installation through full %s",
+  async (command) => {
     const state = await makeState();
     const runtime = "tools/node-v24.24.0";
     const pkg = `${runtime}/lib/node_modules/openclaw`;
@@ -519,7 +519,17 @@ it.skipIf(process.platform === "win32")(
     await fs.symlink(state.statePath(runtime), state.statePath("tools/node"));
     const other = await state.writeText("tools/other", "remove");
 
-    await runCleanup(false, quietRuntime());
+    if (command === "uninstall") {
+      await uninstallCommand(quietRuntime(), {
+        service: true,
+        state: true,
+        workspace: true,
+        yes: true,
+        nonInteractive: true,
+      });
+    } else {
+      await runCleanup(false, quietRuntime());
+    }
 
     expect(await fs.readFile(launcher, "utf8")).toBe("launcher");
     expect(await fs.readFile(state.statePath("tools/node/bin/node"), "utf8")).toBe("node");
