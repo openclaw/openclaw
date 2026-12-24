@@ -85,7 +85,9 @@ export function createModelProviderLogin(options: {
     requestFailedMessage: () => t("modelProviders.requestFailed"),
     sessionExpiredMessage: () => t("modelProviders.login.sessionExpired"),
     recovery: {
-      onRetry: () => signIn.restart(),
+      get onRetry() {
+        return signIn.restart;
+      },
       onOpenSettings: () => {
         reset();
         options.getScope().context.navigate("connection");

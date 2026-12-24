@@ -252,6 +252,8 @@ export function createLoginSignIn(
             .find((choice) => choice.id === recovery.authChoice);
     if (selected) {
       adopt(selected, allowSetup);
+    } else {
+      lastSignIn = undefined;
     }
     own(scope);
     startStatus = authStatus;
@@ -271,7 +273,10 @@ export function createLoginSignIn(
       adopt(selected, allowSetup);
       lastSignIn?.restart();
     },
-    restart: () => lastSignIn?.restart(),
+    /** Absent after a reload that no longer lists the sign-in's provider. */
+    get restart() {
+      return lastSignIn?.restart;
+    },
     get mode() {
       return mode;
     },

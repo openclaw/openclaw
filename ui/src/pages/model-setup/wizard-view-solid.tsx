@@ -59,7 +59,8 @@ export type WizardViewProps = {
   onAnswer: (value: unknown, includeValue?: boolean) => void;
   onCancel: () => void;
   onClose: () => void;
-  recovery?: { onRetry: () => void; onOpenSettings: () => void };
+  /** Without `onRetry`, the page no longer knows which sign-in failed, so none is offered again. */
+  recovery?: { readonly onRetry?: () => void; onOpenSettings: () => void };
 };
 
 export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
@@ -132,11 +133,13 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
       return undefined;
     }
     const { reason } = props.state;
-    return isProviderAuthFailureReason(reason)
+    const action = isProviderAuthFailureReason(reason)
       ? resolveProviderAuthRecovery(reason)
       : props.mode === "auth"
         ? "restart"
         : undefined;
+    const retries = action === "retry" || action === "restart" || action === "fix-paste";
+    return retries && !props.recovery.onRetry ? undefined : action;
   };
   return (
     <Show when={displayPhase() !== "idle"}>
@@ -414,7 +417,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                   onClick={() =>
                     recovery() === "open-settings"
                       ? props.recovery?.onOpenSettings()
-                      : props.recovery?.onRetry()
+                      : props.recovery?.onRetry?.()
                   }
                 >
                   {t(

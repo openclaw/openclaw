@@ -35,6 +35,7 @@ async function startSignIn(
     config?: () => unknown;
     providers?: () => unknown[];
     pluginEntry?: boolean;
+    listed?: () => boolean;
   } = {},
 ) {
   await page.addInitScript(() => {
@@ -64,25 +65,28 @@ async function startSignIn(
         "models.authStatus": () => ({
           ts: 1,
           providers: replies.providers?.() ?? [],
-          providerCapabilities: [
-            {
-              provider: "example",
-              apiKeySupported: false,
-              quickApiKeySetup: false,
-              loginOptions: [
-                {
-                  id: "example-browser",
-                  brandId: "example",
-                  label: "Example browser sign-in",
-                  kind: "oauth",
-                  featured: true,
-                  ...(replies.pluginEntry
-                    ? { pluginId: "example", groupLabel: "Example", requiresSetup: true }
-                    : {}),
-                },
-              ],
-            },
-          ],
+          providerCapabilities:
+            replies.listed?.() === false
+              ? []
+              : [
+                  {
+                    provider: "example",
+                    apiKeySupported: false,
+                    quickApiKeySetup: false,
+                    loginOptions: [
+                      {
+                        id: "example-browser",
+                        brandId: "example",
+                        label: "Example browser sign-in",
+                        kind: "oauth",
+                        featured: true,
+                        ...(replies.pluginEntry
+                          ? { pluginId: "example", groupLabel: "Example", requiresSetup: true }
+                          : {}),
+                      },
+                    ],
+                  },
+                ],
         }),
       },
     },
@@ -215,6 +219,22 @@ suite.define(() => {
       await page.reload();
       await page.locator("[data-models-catalog-provider]").first().waitFor();
       expect(await dialog.getByText("This sign-in session ended.").count()).toBe(0);
+    });
+  });
+
+  it("offers no new sign-in when the reloaded page no longer lists its provider", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      let next: unknown = pasteStep;
+      let listed = true;
+      await startSignIn(page, { next: () => next, listed: () => listed });
+      next = wizardNotFound;
+      listed = false;
+      await page.reload();
+      const dialog = page.locator("openclaw-modal-dialog");
+      await dialog.getByText("This sign-in session ended.", { exact: false }).waitFor();
+      expect(await dialog.getByRole("button", { name: "Start sign-in again" }).count()).toBe(0);
+      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      await dialog.waitFor({ state: "detached" });
     });
   });
 });
