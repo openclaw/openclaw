@@ -459,14 +459,12 @@ After a PostgreSQL major-version upgrade, run `REINDEX` on the `idx_memory_index
 
 ### Server recovery captures
 
-Before a risky change, OpenClaw saves a rollback copy of the affected stores. By default the copy is a local directory that you can restore without the original server.
+Ordinary restarts do not clone unchanged stores. When an upgrade raises the minimum reader version, the Gateway copies each affected PostgreSQL store into a `restore_<uuid>` schema on the same server for rollback, even with `database.postgres.recoveryCaptures: "portable"`. Budget disk space and WAL for rows and indexes. Temporary `openclaw_check_<uuid>` and `port_verify_<uuid>` schemas check definitions without copying rows.
 
-With `database.postgres.recoveryCaptures: "server"`, the rows are copied into a `restore_<uuid>` schema in the same database instead.
+Separately, Doctor and pre-migration update snapshots default to local exports. `recoveryCaptures: "server"` keeps those copies in PostgreSQL except for shared-state update snapshots. Keep a separate [backup](#capture-both-server-data-and-local-state).
 
-- If you lose the server, you lose the copy. Run `openclaw backup create` as well.
-- Copies use database disk space. A successful update deletes its own. To delete a Doctor copy, delete its local directory.
-- Shared-state update copies stay local.
-- Remove this setting before you downgrade to a version that does not support it.
+- Successful updates retire their snapshots. To remove a Doctor copy, delete its local directory. Never drop schemas by prefix: a restored store can be live.
+- Remove the setting before downgrading to an unsupported version.
 
 ### Timeouts and durability
 
