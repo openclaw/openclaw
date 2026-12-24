@@ -60,6 +60,7 @@ import {
 } from "../../daemon/service.js";
 import { isNonFatalSystemdInstallProbeError } from "../../daemon/systemd-exec.js";
 import { renderSystemdUnavailableHints } from "../../daemon/systemd-hints.js";
+import { isNodeSystemdEnvironment } from "../../daemon/systemd-service-files.js";
 import { findInstalledSystemdGatewayScope } from "../../daemon/systemd.js";
 import { installGatewayTerminalCli } from "../../daemon/terminal-cli.js";
 import { resolveGatewayAuth } from "../../gateway/auth.js";
@@ -650,7 +651,9 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   }
 
   if (loaded && !opts.force && !autoRefreshMessage) {
-    await warnIfGatewayStopsAtLogout(warn);
+    if (!isNodeSystemdEnvironment(existingServiceCommand?.environment ?? {})) {
+      await warnIfGatewayStopsAtLogout(warn);
+    }
     emitMessage({
       ok: true,
       result: "already-installed",

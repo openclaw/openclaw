@@ -21,10 +21,13 @@ async function readGatewayServiceLingerStatus(env: NodeJS.ProcessEnv) {
 }
 
 export async function warnIfSystemdUserLingerDisabled(
-  serviceName: string,
+  serviceName: "Gateway" | "node",
   warn: (message: string) => void,
 ): Promise<void> {
-  if (process.platform !== "linux" || !(await isSystemdUserServiceAvailable())) {
+  if (
+    process.platform !== "linux" ||
+    (serviceName === "node" && !(await isSystemdUserServiceAvailable()))
+  ) {
     return;
   }
   const status = await readGatewayServiceLingerStatus(process.env);

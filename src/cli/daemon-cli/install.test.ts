@@ -9,6 +9,7 @@ import {
 } from "../../daemon/service-inspection-error.js";
 import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-authority.js";
 import type { GatewayServiceCommandConfig } from "../../daemon/service.js";
+import { isSystemdUserServiceAvailable } from "../../daemon/systemd.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
 import * as wsl from "../../infra/wsl.js";
 import { distroboxTestEnv, setHostUserRuntime } from "../../test-utils/container-host-fs.js";
@@ -35,7 +36,7 @@ vi.mock("../../daemon/systemd-user-transport.js", async (importOriginal) => ({
 vi.mock("../../daemon/systemd.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../daemon/systemd.js")>()),
   findInstalledSystemdGatewayScope,
-  isSystemdUserServiceAvailable: async () => true,
+  isSystemdUserServiceAvailable: vi.fn(async () => true),
   resolveSystemdUserServiceAccount: () => "pi",
   readSystemdUserLingerStatus: async () => ({ user: "pi", linger: "no" }),
 }));
@@ -130,19 +131,36 @@ describe("runDaemonInstall", () => {
   it.each([
     { name: "a new user service", scope: "user", warns: true },
     { name: "an already installed user service", scope: "user", loaded: true, warns: true },
+    {
+      name: "a selected node service",
+      scope: "user",
+      loaded: true,
+      unit: "custom.service",
+      kind: "node",
+      warns: false,
+    },
+    {
+      name: "a custom Gateway with a node unit name",
+      scope: "user",
+      loaded: true,
+      unit: "openclaw-node.service",
+      kind: "gateway",
+      warns: true,
+    },
     { name: "a system service", scope: "system", warns: false },
     { name: "an update", scope: "user", updating: true, warns: false },
   ])("warns that the Gateway stops at logout for $name: $warns", async (testCase) => {
-    const { scope, loaded, updating, warns } = testCase;
+    const { scope, loaded, updating, warns, unit, kind } = testCase;
     mockProcessPlatform("linux");
+    vi.mocked(isSystemdUserServiceAvailable).mockClear();
     findInstalledSystemdGatewayScope.mockResolvedValue({ scope });
     onTestFinished(() => void findInstalledSystemdGatewayScope.mockReset());
     vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", updating ? "1" : undefined);
+    vi.stubEnv("OPENCLAW_SYSTEMD_UNIT", unit);
     if (loaded) {
-      buildGatewayInstallPlanMock.mockResolvedValueOnce({
-        ...loadedService(),
-        environment: {},
-        workingDirectory: "/tmp",
+      loadedService({
+        programArguments: ["openclaw", kind ?? "gateway", "run"],
+        environment: kind ? { OPENCLAW_SERVICE_KIND: kind } : {},
       });
     } else {
       installDaemonServiceAndEmitMock.mockImplementationOnce(async (params) => {
@@ -161,6 +179,7 @@ describe("runDaemonInstall", () => {
         : [],
     );
     expect(actionState.emitted.at(-1)?.result).toBe(loaded ? "already-installed" : undefined);
+    expect(isSystemdUserServiceAvailable).not.toHaveBeenCalled();
   });
 
   it("runs pin admission before planning and preserves the service on refusal", async () => {
