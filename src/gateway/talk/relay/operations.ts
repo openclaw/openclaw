@@ -360,7 +360,7 @@ export function submitTalkRealtimeRelayToolResult(
     .finally(() => accepted.delete(callId));
 }
 
-/** The steered replies that have to go out before the final of this call. */
+/** The steered replies that have to be sent and answered before the final of this call goes out. */
 function pendingRepliesBefore(
   session: RelaySession,
   callId: string,
@@ -370,11 +370,8 @@ function pendingRepliesBefore(
   if (!runId || session.toolCalls.hasCancelled(callId)) {
     return undefined;
   }
-  // The final of a forced consult is a prompt, which would cut off a reply without audio yet.
-  return (
-    session.pendingSteeredReplies?.get(runId) ??
-    (isForcedConsultCall(session, callId) ? session.playback.waitForResponse(signal) : undefined)
-  );
+  // Sent right after a prompt, a final can go unanswered, or cut the prompt off if it is one itself.
+  return session.pendingSteeredReplies?.get(runId) ?? session.playback.waitForResponse(signal);
 }
 
 /** Settles with the provider, so internal callers can rely on the order. */
@@ -476,10 +473,15 @@ export async function submitTalkRealtimeRelayRunResult(params: {
     const cut =
       isForcedConsultCall(session, callId) &&
       (spoken?.text.length ?? 0) > FORCED_CONSULT_RESULT_MAX_CHARS;
-    const output =
-      settled() === undefined && !isSuperseded() ? waitForRelayOutput(session, signal) : undefined;
-    if (output) {
-      await output;
+    // Awaits only what is open, so that a reply with nothing before it goes out at once.
+    for (const wait of [
+      () => session.playback.waitForResponse(signal),
+      () => waitForRelayOutput(session, signal),
+    ]) {
+      const pending = settled() === undefined && !isSuperseded() ? wait() : undefined;
+      if (pending) {
+        await pending;
+      }
     }
     const early = settled();
     if (early !== undefined) {

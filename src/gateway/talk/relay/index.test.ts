@@ -1856,9 +1856,11 @@ describe("talk realtime gateway relay", () => {
       } else {
         consultCall(captured.request, "steered-item", "steered", "And the photos?");
       }
+      captured.request?.onResponseDone?.({ status: "completed" });
       await registerRun(session, "steered", "run-steered");
       const reply = "a".repeat(length);
       await submitSteeredReply(reply, "run-1");
+      captured.request?.onResponseDone?.({ status: "completed" });
       await nextEventLoopTurn();
 
       await submitResult(session, "call-1", { result: `${reply}\n\nStorage is fine.` });
@@ -1922,6 +1924,7 @@ describe("talk realtime gateway relay", () => {
     for (let second = 0; second < 10; second += 1) {
       fixture.speak();
     }
+    await fixture.endResponse();
     const submission = submitSteeredReply("Photos are added.", "run-1");
     // Nothing to wait for: Android gives up on this request after 15 seconds.
     const submitFinal = () =>
@@ -1939,6 +1942,8 @@ describe("talk realtime gateway relay", () => {
     await expect(submission).resolves.toBe(true);
     await vi.advanceTimersByTimeAsync(0);
     expect(submitFinal()).toBeUndefined();
+    expect(fixture.submitToolResult).toHaveBeenCalledOnce();
+    await fixture.endResponse();
 
     expect(fixture.submitToolResult.mock.calls).toEqual([
       ["steered-call", { result: "Photos are added." }, undefined],
@@ -1976,7 +1981,7 @@ describe("talk realtime gateway relay", () => {
     expect(fixture.submitUserMessage).not.toHaveBeenCalled();
     fixture.acknowledge(String(eventPayloads(fixture.events, "mark").at(-1)?.markName));
     await later;
-    await vi.advanceTimersByTimeAsync(0);
+    await fixture.endResponse();
 
     expect(fixture.submitUserMessage.mock.calls).toEqual([
       [expect.stringContaining(LOOKUP_ANSWER), { signal: expect.any(AbortSignal) }],
@@ -2000,6 +2005,7 @@ describe("talk realtime gateway relay", () => {
     await vi.advanceTimersByTimeAsync(0);
     await fixture.endResponse();
     await later;
+    await fixture.endResponse();
     await submitResult(fixture.session, "call-1", { result: `${text}\n\nStorage is fine.` });
 
     expect(fixture.submitUserMessage).toHaveBeenCalledOnce();
@@ -2049,37 +2055,44 @@ describe("talk realtime gateway relay", () => {
     expect(fixture.submitUserMessage).toHaveBeenCalledOnce();
   });
 
-  it("accepts a forced final at once and speaks it after the later text", async () => {
-    const fixture = await createSteeredPlaybackFixture();
-    laterCalls = steeredCalls();
-    const relay = expectDefined(relaySessions.get(fixture.session.relaySessionId), "relay");
-    relay.harness.forcedConsults.markStarted(
-      expectDefined(
-        relay.harness.forcedConsults.prepare("Check the storage", { id: "forced-call" }),
-        "forced consult",
-      ),
-    );
-    await registerRun(fixture.session, "forced-call", "run-1");
-    const later = speakLaterText(LOOKUP_ANSWER);
-    await vi.advanceTimersByTimeAsync(0);
-    await fixture.endResponse();
-    await later;
-    await vi.advanceTimersByTimeAsync(0);
+  it.each([{ forced: true }, { forced: false }])(
+    "accepts a final at once and sends it after the answer to the later text (forced: $forced)",
+    async ({ forced }) => {
+      const fixture = await createSteeredPlaybackFixture();
+      laterCalls = steeredCalls();
+      const callId = forced ? "forced-call" : "call-1";
+      if (forced) {
+        const relay = expectDefined(relaySessions.get(fixture.session.relaySessionId), "relay");
+        relay.harness.forcedConsults.markStarted(
+          expectDefined(
+            relay.harness.forcedConsults.prepare("Check the storage", { id: callId }),
+            "forced consult",
+          ),
+        );
+        await registerRun(fixture.session, callId, "run-1");
+      }
+      const later = speakLaterText(LOOKUP_ANSWER);
+      await vi.advanceTimersByTimeAsync(0);
+      await fixture.endResponse();
+      await later;
+      await vi.advanceTimersByTimeAsync(0);
 
-    expect(
-      submitResult(fixture.session, "forced-call", {
-        result: `${LOOKUP_ANSWER}\n\nStorage is fine.`,
-      }),
-    ).toBeUndefined();
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(fixture.submitUserMessage).toHaveBeenCalledOnce();
-    await fixture.endResponse();
+      expect(
+        submitResult(fixture.session, callId, { result: `${LOOKUP_ANSWER}\n\nStorage is fine.` }),
+      ).toBeUndefined();
+      const sent = () =>
+        [
+          ...fixture.submitUserMessage.mock.calls.map(([text]) => text),
+          ...fixture.submitToolResult.mock.calls.map(([, result]) => JSON.stringify(result)),
+        ].filter((text) => text.includes("Storage is fine."));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sent()).toEqual([]);
+      await fixture.endResponse();
 
-    const final = String(fixture.submitUserMessage.mock.calls.at(-1)?.[0]);
-    expect(fixture.submitUserMessage).toHaveBeenCalledTimes(2);
-    expect(final).toContain("Storage is fine.");
-    expect(final).not.toContain(LOOKUP_ANSWER);
-  });
+      expect(sent()).toHaveLength(1);
+      expect(sent()[0]).not.toContain(LOOKUP_ANSWER);
+    },
+  );
 
   it.each([
     { label: "leaves it to the final", activeRunId: "run-1", sent: 0 },
@@ -2098,6 +2111,7 @@ describe("talk realtime gateway relay", () => {
     await vi.advanceTimersByTimeAsync(0);
     await fixture.endResponse();
     await later;
+    await fixture.endResponse();
     await submitResult(fixture.session, "call-1", {
       result: `${LOOKUP_ANSWER}\n\nStorage is fine.`,
     });
@@ -2182,6 +2196,7 @@ describe("talk realtime gateway relay", () => {
   it("reports an accepted final that the provider refuses later", async () => {
     const fixture = await createSteeredPlaybackFixture();
     fixture.speak();
+    await fixture.endResponse();
     void submitSteeredReply("Photos are added.", "run-1");
     fixture.submitToolResult
       .mockResolvedValueOnce(undefined)
@@ -2191,6 +2206,7 @@ describe("talk realtime gateway relay", () => {
 
     fixture.acknowledge(fixture.playbackMark());
     await vi.advanceTimersByTimeAsync(0);
+    await fixture.endResponse();
 
     expect(eventPayloads(fixture.events, "error")).toMatchObject([
       {

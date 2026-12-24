@@ -1048,6 +1048,7 @@ it("gives commentary after a tool call to the newest of several steered voice co
     await vi.waitFor(() =>
       expect(providerResults(newer)).toEqual([{ result: "SHARED_COMMENTARY_REPLY" }]),
     );
+    relay.endResponse();
     await vi.waitFor(() => expect(providerResults(older)).toEqual([CLIENT_PLACEHOLDER]));
   } finally {
     await active.finish();
