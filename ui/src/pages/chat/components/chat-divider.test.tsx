@@ -8,6 +8,7 @@ import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createInitializationContext } from "../chat-application-context.test-support.ts";
 import { projectChatSystemNotice } from "../chat-system-notice.ts";
 import { loadNoticeContent } from "../system-notice-kinds.ts";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatNotice } from "./chat-notice-view.tsx";
 
 it("keeps row-specific provider presentation after the lazy notice icon resolves", async () => {
@@ -184,7 +185,10 @@ it.for(["named", "unavailable", "global", "unscoped"] as const)(
     );
     document.body.append(provider);
     const container = provider.appendChild(document.createElement("div"));
-    const view = mountSolid(() => <ChatNotice item={item} />, { container });
+    const view = mountSolid(() => <ChatNotice item={item} />, {
+      container,
+      wrapper: ChatLazyBoundary,
+    });
     onTestFinished(() => {
       view.unmount();
       provider.remove();

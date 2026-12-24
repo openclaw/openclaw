@@ -6,7 +6,7 @@ export type PendingInputStatus =
   | "waitingForWorkspaceSync"
   | "cancelled";
 
-export const loadNoticeContent = lazyModule(() => import("./chat-notice-content.ts"));
+export const loadNoticeContent = lazyModule(() => import("./chat-notice-content.tsx"));
 
 export function readNoticeContent() {
   return loadNoticeContent.peek() ?? createMemo(loadNoticeContent)();
