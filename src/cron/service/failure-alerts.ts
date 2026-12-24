@@ -22,11 +22,7 @@ import {
 } from "../../gateway/operator-refusal.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatZonedTimestamp } from "../../infra/format-time/format-datetime.js";
-import {
-  resolveTargetPrefixedChannel,
-  stripOutboundTargetKindPrefix,
-  stripTargetProviderPrefix,
-} from "../../infra/outbound/channel-target-prefix.js";
+import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import {
   normalizeTargetForProvider,
   stripNormalizedTargetProviderPrefixes as stripPrefixes,
@@ -399,18 +395,26 @@ function resolveReportDefaults(
   );
 }
 
-/** An address without channel, kind, topic and case. If two of these differ, the chats differ. */
-function looseAddress({ channel, to = "" }: { channel: string; to?: string }) {
-  const bare = to.replace(/:(?:direct-)?topic:.+$/i, "").replace(/^(?:[a-z][\w-]*:)+(?=.*\D)/i, "");
-  return stripOutboundTargetKindPrefix(stripTargetProviderPrefix(bare, channel, "telegram", "tg"))
-    .replace(/:\d+$/, "")
-    .replace(/^(?:(?:(?:https?:)?\/\/)?t\.me\/|@)/i, "")
-    .toLowerCase();
+type AlertRoute = Pick<ResolvedFailureAlert, "channel" | "to">;
+
+/** Reads a numeric chat ID or a Telegram username, each with an optional topic. */
+function readChatAddress({ to = "" }: AlertRoute) {
+  const [, id, name, topic] =
+    /^(?:(-?\d+)|(?:@|(?:https?:\/\/)?t\.me\/)?(\w+))(?::(?:(?:direct-)?topic:)?(\d+))?$/i.exec(
+      stripPrefixes(to, ["telegram", "tg", "group"]),
+    ) ?? [];
+  return { id, name: name?.toLowerCase(), topic };
 }
 
-function hasTopicAddress({ channel, to = "" }: { channel: string; to?: string }) {
-  const target = channel === "telegram" ? stripPrefixes(to, ["telegram", "tg", "group"]) : "";
-  return /:(?:direct-)?topic:\d+$/i.test(to) || /:\d+$/.test(target);
+/** A name and an ID can be the same chat, so only like addresses prove that the chat changed. */
+function isAnotherChat(before: AlertRoute, after: AlertRoute) {
+  const channels = [before.channel, after.channel].filter((channel) => channel !== "last");
+  const [from, to] = [readChatAddress(before), readChatAddress(after)];
+  return (
+    (channels.length === 2 && channels[0] !== channels[1]) ||
+    (from.id && to.id && from.id !== to.id) ||
+    (channels.includes("telegram") && from.name && to.name && from.name !== to.name)
+  );
 }
 
 export function prepareDeclaredFailureAlert(
@@ -426,7 +430,6 @@ export function prepareDeclaredFailureAlert(
   const oldAlert =
     original.threadId != null && resolveFailureAlert(state, asAnnouncement(previous));
   const newAlert = oldAlert && resolveFailureAlert(state, announcement);
-  // Addresses that may name the same chat keep the existing handling.
   const moved =
     oldAlert &&
     newAlert &&
@@ -434,10 +437,7 @@ export function prepareDeclaredFailureAlert(
     newAlert.mode === "announce" &&
     oldAlert.to &&
     newAlert.to &&
-    ((oldAlert.channel !== newAlert.channel &&
-      oldAlert.channel !== "last" &&
-      newAlert.channel !== "last") ||
-      looseAddress(oldAlert) !== looseAddress(newAlert));
+    isAnotherChat(oldAlert, newAlert);
   if (
     !moved &&
     oldAlert &&
@@ -450,16 +450,23 @@ export function prepareDeclaredFailureAlert(
   const candidate = { ...next, failureAlert: { ...original } };
   if (moved) {
     // Another chat uses its own topic, or the report's when it is the report's chat.
+    const { threadId: _, ...failureAlert } = original;
     const defaults = resolveReportDefaults(state, announcement);
-    const configured = resolveCronFailureAlertDefaults(defaults);
+    const report = resolveCronDeliveryPlan(announcement, defaults);
+    const ownTopic = resolveFailureAlert(state, { ...announcement, failureAlert })?.threadId;
     const destination = delivery?.failureDestination;
     if (
-      (destination && "threadId" in destination) ||
-      (!destination?.to && configured?.to && configured.threadId != null) ||
-      hasTopicAddress(newAlert) ||
-      !sameFailureAlertRecipient(resolveCronDeliveryPlan(announcement, defaults), newAlert)
+      ((destination && "threadId" in destination) ||
+        (resolveCronFailureAlertDefaults(defaults)?.to &&
+          ownTopic != null &&
+          String(ownTopic) !== String(report.threadId)) ||
+        (newAlert.channel === "telegram" && readChatAddress(newAlert).topic) ||
+        !sameFailureAlertRecipient(report, newAlert)) &&
+      // Without any route of its own, an owned alert would become an owner repair.
+      (!hasFailureRepairOwner(next) ||
+        hasJobFailureDestination({ ...next, failureAlert }, "announce"))
     ) {
-      delete candidate.failureAlert.threadId;
+      candidate.failureAlert = failureAlert;
     }
   }
   retargetFailureDelivery(state, previous, candidate, { delivery });

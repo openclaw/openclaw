@@ -514,25 +514,27 @@ it.each([
 
 it.each([
   ["keeps its topic when a username changes case", tg, b, "@FixtureNews", "@fixturenews", 41],
+  ["keeps its topic when a name may be the same chat", tg, b, "@FixtureNews", c, 41],
   [
-    "keeps its topic when a room loses its kind",
-    "matrix",
-    "!r:x.org",
-    "room:!o:x.org",
-    "!o:x.org",
+    "keeps its topic on a channel with other names",
+    "mattermost",
+    "channel:r",
+    "channel:ops",
+    "#ops",
     41,
   ],
   ["keeps its topic when an address loses it", "last", b, "fixturechat:41", "fixturechat", 41],
   [
-    "drops the old topic in another channel",
-    "discord",
-    "channel:1",
-    "channel:2",
-    "channel:3",
+    "uses the topic in a username address",
+    tg,
+    "fixturechat",
+    "@FixtureOps",
+    "fixturechat:topic:88",
     undefined,
   ],
-  ["uses the topic in a username address", tg, "fixturechat", c, "fixturechat:topic:88", undefined],
+  ["drops the old topic for another username", tg, b, "@FixtureNews", "@FixtureOps", undefined],
   ["uses the configured alert topic", tg, b, c, undefined, undefined],
+  ["uses the configured topic of a repeated address", tg, b, c, b, undefined],
 ] as const)(
   "a re-declared alert %s",
   async (_name, channel, reportTo, firstTo, nextTo, threadId) => {
@@ -564,6 +566,23 @@ it.each([
     });
   },
 );
+
+it("keeps a re-declared owned alert out of owner repair", async () => {
+  await withCronGatewayState(async (fixture) => {
+    fixture.state.deps.cronConfig = { failureAlert: { enabled: true, channel: tg, to: c } };
+    const report = { mode: "announce" as const, channel: tg, to: b, threadId: 77 };
+    const input = makeCronJob({
+      id: crypto.randomUUID(),
+      declarationKey: crypto.randomUUID(),
+      owner: { sessionKey: "agent:main:owner" },
+      delivery: { ...report, failureDestination: { mode: "announce", channel: tg, to: "-1001" } },
+      failureAlert: { after: 1, threadId: 41 },
+    });
+    const job = await fixture.cron.add(input);
+    await fixture.cron.add({ ...input, delivery: report, failureAlert: undefined });
+    expect((await readJob(fixture, job.id))?.failureAlert).toEqual({ after: 1, threadId: 41 });
+  });
+});
 
 it("keeps nested accounts with their channel beneath an overriding alert policy", async () => {
   await withCronGatewayState(async (fixture) => {
