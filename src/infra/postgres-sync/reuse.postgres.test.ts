@@ -376,7 +376,10 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       if (configured) {
         dsn.searchParams.set("application_name", configured);
       }
-      const label = dsn.searchParams.getAll("application_name").at(-1);
+      const label = dsn.searchParams
+        .getAll("application_name")
+        .at(-1)
+        ?.replace(/[^ -~]/gu, encodeURIComponent);
       const expected = (family: string, prefix: string) => {
         const suffix = `:${family}:${process.pid}`;
         return label ? label.slice(0, 63 - suffix.length) + suffix : inherited || prefix + suffix;
@@ -409,7 +412,7 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       db,
       "SELECT application_name AS name, octet_length(application_name) AS bytes FROM pg_stat_activity WHERE pid = pg_backend_pid()",
     )!;
-    expect(name).toMatch(new RegExp(`^west-.+:team-reports:${process.pid}$`));
+    expect(name).toMatch(new RegExp(`^west-%C3%A9.+:team-reports:${process.pid}$`));
     expect(bytes).toBeLessThanOrEqual(63);
   });
 
