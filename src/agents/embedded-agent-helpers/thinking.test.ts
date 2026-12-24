@@ -46,6 +46,21 @@ describe("pickFallbackThinkingLevel", () => {
   });
 
   it.each([
+    { code: "server_error" },
+    { code: "rate_limit_exceeded" },
+    { type: "overloaded_error" },
+  ])("keeps transient diagnostics out of the effort retry chain (%j)", (fields) => {
+    const message = "Unsupported value. Supported values are: low.";
+    const error = { message, param: "reasoning.effort", ...fields };
+    for (const info of [
+      captureApiRejection(message, JSON.stringify({ error })),
+      { message: JSON.stringify({ error }) },
+    ]) {
+      expect(pickFallbackThinkingLevel({ ...info, attempted: new Set(["high"]) })).toBeUndefined();
+    }
+  });
+
+  it.each([
     ["The requested parameter is not supported for this model", undefined],
     ["Unsupported value: high. Supported values are: low.", "low"],
   ] as const)(

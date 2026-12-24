@@ -54,7 +54,14 @@ beforeEach(async () => {
   prepared = await fixture.prepareSession();
 });
 
-type CheckpointFailure = { message: string; param?: string; status?: number; streamCode?: string };
+type CheckpointFailure = {
+  message: string;
+  param?: string;
+  code?: string;
+  type?: string;
+  status?: number;
+  streamCode?: string;
+};
 type RetryCase = {
   first?: CheckpointFailure;
   second: CheckpointFailure;
@@ -448,6 +455,14 @@ it.each([
   [
     "rate limit with a field and offer",
     { second: { status: 429, ...structuredEffort }, outcome: "recovered" },
+  ],
+  [
+    "structured server failure",
+    { second: { ...structuredEffort, code: "server_error" }, outcome: "recovered" },
+  ],
+  [
+    "structured overload",
+    { second: { ...structuredEffort, type: "overloaded_error" }, outcome: "recovered" },
   ],
   [
     "server failure after HTTP success",

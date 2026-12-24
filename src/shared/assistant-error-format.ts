@@ -338,7 +338,7 @@ function apiErrorInfo(initialPayload: ErrorPayload, status?: number) {
 export type ApiRejection = {
   message: string;
   status?: number;
-  rejection?: { message: string; param?: string; code?: string };
+  rejection?: { message: string; param?: string; code?: string; type?: string };
 };
 
 // SDKs can put the field in a separate body or on a thrown error. Only
@@ -375,7 +375,7 @@ export function captureApiRejection(message = "", details?: unknown): ApiRejecti
     status === undefined || (typeof details === "string" && extractErrorHttpStatus(message))
       ? { message }
       : { message, status };
-  if (!matched || (!info.param && !info.code && !proxy)) {
+  if (!matched || (!info.param && !info.code && !info.type && !proxy)) {
     return result;
   }
   return {
@@ -384,6 +384,7 @@ export function captureApiRejection(message = "", details?: unknown): ApiRejecti
       message: matched,
       ...(info.param ? { param: info.param } : {}),
       ...(info.code ? { code: info.code } : {}),
+      ...(info.type && info.type !== info.code ? { type: info.type } : {}),
     },
   };
 }
