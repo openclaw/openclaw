@@ -486,6 +486,21 @@ it.each([
     },
   ],
   [
+    "authentication failure in the final proxy attempt",
+    {
+      second: {
+        message: "All target providers failed.",
+        attempts: [
+          {
+            status: 401,
+            details: { error: { message: "Invalid API key. Requested reasoning_effort: high." } },
+          },
+        ],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
     "status in the final proxy attempt",
     {
       second: {

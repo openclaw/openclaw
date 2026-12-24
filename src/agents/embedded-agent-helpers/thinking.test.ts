@@ -226,6 +226,20 @@ describe("pickFallbackThinkingLevel", () => {
     ).toBe("low");
   });
 
+  it("keeps an explicit effort offer when reasoning is required and summaries are optional", () => {
+    const error = {
+      param: "reasoning",
+      message:
+        "Reasoning is required. Reasoning summaries are optional. Unsupported reasoning effort 'off'. Supported values are: low.",
+    };
+    expect(
+      pickFallbackThinkingLevel({
+        message: `400 ${JSON.stringify({ error })}`,
+        attempted: new Set(["off"]),
+      }),
+    ).toBe("low");
+  });
+
   it("retains an effort offer when the message also describes optional summaries", () => {
     expect(
       pickFallbackThinkingLevel({

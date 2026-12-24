@@ -11,14 +11,17 @@ import {
   isTimeoutErrorMessage,
   isUnsupportedReasoningEffortParameterError,
 } from "../failover/message-patterns.js";
-import { isRetryableProviderHttpStatus } from "../failover/retry-evidence.js";
+
+function isNonValidationStatus(status: number | undefined): boolean {
+  return status !== undefined && status !== 400 && status !== 422;
+}
 
 export function readThinkingRejection(params: Partial<ApiRejection>) {
   const envelope = params.message?.trim() ?? "";
   const status = params.status ?? extractErrorHttpStatus(envelope)?.code;
-  // Only validation failures reject the request. A rate limit can name
-  // the same parameter and still clear before the next checkpoint.
-  if (status !== undefined && status !== 400 && status !== 422) {
+  // The proxy and its last attempt can report different statuses. Neither
+  // an auth failure nor a rate limit proves these request bytes were invalid.
+  if (isNonValidationStatus(status)) {
     return undefined;
   }
   const error = parseApiErrorInfo(envelope) ?? params.rejection;
@@ -28,8 +31,8 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
   const code = error ? error.code : params.errorCode;
   const type = error ? error.type : params.errorType;
   if (
-    (error?.upstreamStatus !== undefined && isRetryableProviderHttpStatus(error.upstreamStatus)) ||
-    (code && /^[45]\d{2}$/.test(code) && isRetryableProviderHttpStatus(Number(code))) ||
+    isNonValidationStatus(error?.upstreamStatus) ||
+    (code && /^[45]\d{2}$/.test(code) && isNonValidationStatus(Number(code))) ||
     [raw, code, type].some(
       (value) =>
         value &&
@@ -45,10 +48,16 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
   const param = error?.param;
   const parent = !param || /^(?:reasoning|think(?:ing)?)$/i.test(param);
   const requiresReasoning = isReasoningConstraintErrorMessage(raw);
+  // A summary constraint is not an effort constraint. A separate sentence
+  // about optional summaries must not erase an explicit reasoning requirement.
+  const summary = /\b(?:reasoning|thinking)[._\s-]+summar(?:y|ies)\b/i;
   if (
     parent &&
     requiresReasoning &&
-    /\b(?:reasoning|thinking)[._\s-]+summar(?:y|ies)\b/i.test(raw)
+    summary.test(raw) &&
+    !raw
+      .split(/[.!?]\s+/)
+      .some((part) => !summary.test(part) && isReasoningConstraintErrorMessage(part))
   ) {
     return undefined;
   }
