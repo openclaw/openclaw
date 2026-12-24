@@ -106,8 +106,7 @@ function recoveryCommand(stateDir: string, review: Parameters<typeof recoverDevi
     );
 }
 
-async function interruptedConversationEdit() {
-  const sessionId = randomUUID();
+async function interruptedConversationEdit(sessionId: string) {
   const services: Array<{ stop: () => unknown }> = [];
   const { api, stateDir } = hostApi(realpathSync(temp.make("knowledge-recovery-")), {
     policy: { writesEnabled: true },
@@ -137,8 +136,9 @@ async function interruptedConversationEdit() {
   }
 }
 
-it("accepts the exact conversation scope reported by Knowledge status for offline recovery", async () => {
-  const { owner, review, scope, settings, access } = await interruptedConversationEdit();
+it.each(["UUID", "hex"])("recovers the conversation scope from status (%s)", async (format) => {
+  const sessionId = format === "UUID" ? randomUUID() : "a".repeat(36);
+  const { owner, review, scope, settings, access } = await interruptedConversationEdit(sessionId);
   const preview = recoverDevice(review, owner);
   const run = recoveryCommand(owner.stateDir, { ...review, scope });
   expect(JSON.parse(run())).toEqual(preview);
@@ -147,7 +147,10 @@ it("accepts the exact conversation scope reported by Knowledge status for offlin
     /expected one matching accepted write/,
   );
   expect(() => recoverDevice({ ...apply, scope: scope + ":extra" }, owner)).toThrow(
-    /invalid conversation scope/,
+    /invalid --scope.*knowledge_status.*before the interruption/,
+  );
+  expect(() => recoverDevice({ ...apply, vault: "a".repeat(36) }, owner)).toThrow(
+    "invalid vault ID",
   );
   expect(recoverDevice(apply, owner)).toEqual({ ...preview, applied: true });
   const reopened = new KnowledgeStorage(settings);

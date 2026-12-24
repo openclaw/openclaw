@@ -15,6 +15,7 @@ import { Check } from "typebox/value";
 import { annotationEvidence } from "./src/annotations.js";
 import { EvidenceInspector } from "./src/evidence-files.js";
 import { stateSchema } from "./src/identity-store.js";
+import { Scope } from "./src/model.js";
 import { Receipt } from "./src/mutation-contract.js";
 import { PublicationFiles } from "./src/publication-files.js";
 import { digest } from "./src/scan-primitives.js";
@@ -179,9 +180,12 @@ function recoveryScope(scope: string) {
   if (!scope.startsWith(prefix)) {
     return scope;
   }
-  const sessionId = scope.slice(prefix.length);
-  requireMatch(uuid.test(sessionId), "invalid conversation scope");
-  return scopeKey({ visibility: "conversation", sessionId });
+  const conversation: Scope = { visibility: "conversation", sessionId: scope.slice(prefix.length) };
+  requireMatch(
+    Check(Scope, conversation),
+    "invalid --scope. Copy the scope reported by knowledge_status before the interruption",
+  );
+  return scopeKey(conversation);
 }
 
 export function recoverDevice(
