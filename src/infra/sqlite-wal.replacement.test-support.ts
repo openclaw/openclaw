@@ -7,6 +7,7 @@ import { Worker } from "node:worker_threads";
 import { isPostgresSqlConnection } from "./sql-connection.js";
 import { onSqliteWalCheckpoint } from "./sqlite-wal-checkpoint.js";
 import { observeSqliteWalPeriodicWork } from "./sqlite-wal-scheduler.test-support.js";
+import { registerDeferredSqliteWalWriteAdmission } from "./sqlite-wal-write-admission.js";
 import { configureSqliteWalMaintenance, type SqliteWalMaintenance } from "./sqlite-wal.js";
 
 const [role, databasePath, staleCloseMarker] = process.argv.slice(2);
@@ -114,6 +115,9 @@ if (role === "worker") {
     fs.writeFileSync(staleCloseMarker, "closed");
     close();
   };
+  // Natural exit closes registered databases. Without this marker, that disposal
+  // guard can impersonate the scheduled scan while a write lease is still pending.
+  process.prependOnceListener("exit", () => fs.writeFileSync(staleCloseMarker, "process exit"));
   const nextMessage = once(process, "message");
   process.stdout.write("stale-ready\n");
   const [message] = await nextMessage;
@@ -128,7 +132,12 @@ if (role === "worker") {
   } else if (message === "dispose") {
     stale[Symbol.dispose]();
   } else {
-    assert.equal(message, "tick");
+    if (message === "deferred") {
+      // The retained worker can wait for a write lease longer than a full scan interval.
+      registerDeferredSqliteWalWriteAdmission(stale);
+    } else {
+      assert.equal(message, "tick");
+    }
     await tick();
   }
   process.send?.("survived");

@@ -25,6 +25,7 @@ import {
 } from "./sqlite-database-admission.js";
 import { isSqliteLockError } from "./sqlite-error-diagnostics.js";
 import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.js";
+import { observeSqliteNativeClose } from "./sqlite-native-observer.js";
 import { schemaAdmission } from "./sqlite-schema-admission.js";
 import {
   createSqliteWalCheckpoint,
@@ -321,9 +322,6 @@ export function guardSqliteWalWriteback(
   let inspecting = false;
   let invalidated = false;
   const reportScanFailure = (error: unknown) => {
-    // Restricted procfs stays unavailable. Descriptor pressure on one checkpoint
-    // must not silence every subsequent check on this connection.
-    enabled = !hasErrnoCode(error, "EACCES") && !hasErrnoCode(error, "EPERM");
     const message = enabled
       ? "SQLite WAL sidecar inspection failed"
       : "SQLite WAL split-brain detection disabled";
@@ -370,21 +368,32 @@ export function guardSqliteWalWriteback(
     get invalidated() {
       return invalidated;
     },
-    inspect: async () => {
-      if (!enabled || !databasePath || invalidated) {
+    inspect: async (exclusive: boolean) => {
+      if (!enabled || !databasePath || invalidated || !db.isOpen) {
         return;
       }
-      inspecting = true;
+      // Only a full local pass reserves the connection. Short ticks and idle
+      // worker scans must allow retirement, which rechecks identity synchronously.
+      if (exclusive) {
+        inspecting = true;
+      }
       try {
         let event: SqliteWalSplitBrainEvent | undefined;
         try {
           event = await detectSqliteWalSplitBrain(databasePath);
         } catch (error) {
+          // A synchronous lookup follows descriptor links. Its permission failures
+          // do not establish that the periodic fstat path is unavailable.
+          enabled = !hasErrnoCode(error, "EACCES") && !hasErrnoCode(error, "EPERM");
           reportScanFailure(error);
         }
-        contain(event);
+        if (db.isOpen) {
+          contain(event);
+        }
       } finally {
-        inspecting = false;
+        if (exclusive) {
+          inspecting = false;
+        }
       }
     },
   };
@@ -700,7 +709,7 @@ function configureSqliteWalMaintenanceInternal(
     };
   };
   let stopCheckpointTick: (() => void) | undefined;
-  const maintain = createSqliteWalMaintenanceScheduler(
+  const { maintain, drain } = createSqliteWalMaintenanceScheduler(
     db,
     (request, inspected) => maintainPeriodic(request, undefined, undefined, inspected),
     (maxPages) =>
@@ -829,6 +838,16 @@ function configureSqliteWalMaintenanceInternal(
     return cancelSqliteWalWriteAdmission(db);
   };
 
+  // Direct native close and Symbol.dispose can retire a handle without calling
+  // maintenance.close(). Fence queued work once native close has succeeded.
+  if (timerIntervalMs > 0) {
+    observeSqliteNativeClose(db, () => {
+      if (!scope.signal.aborted) {
+        void beginClose();
+      }
+    });
+  }
+
   return {
     get health() {
       return checkpointOwner.health;
@@ -854,11 +873,12 @@ function configureSqliteWalMaintenanceInternal(
         await beginClose();
       } finally {
         await runInDetachedAsyncContext(() => scope.stop());
+        await drain();
       }
     },
     close: (closeOptions) => {
       void beginClose();
-      if (sidecars.invalidated || sidecars.inspecting) {
+      if (!db.isOpen || sidecars.invalidated || sidecars.inspecting) {
         return false;
       }
       if (isSqliteWalWorkerMaintained(db)) {

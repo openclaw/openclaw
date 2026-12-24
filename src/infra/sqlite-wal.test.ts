@@ -567,7 +567,7 @@ describe("sqlite WAL maintenance", () => {
       const fd = fs.openSync(wal, "wx");
       try {
         const passes: number[] = [];
-        const run = createSqliteWalMaintenanceScheduler(
+        const { maintain: run } = createSqliteWalMaintenanceScheduler(
           resources.open(),
           ({ maxPages }) => {
             passes.push(maxPages);
@@ -623,6 +623,41 @@ describe("sqlite WAL maintenance", () => {
       }
     },
   );
+
+  it.runIf(process.platform === "linux").each([
+    { tracked: true, method: "retire" },
+    { tracked: false, method: "dispose" },
+  ])("allows healthy $method during a short sidecar scan", async ({ tracked, method }) => {
+    const clock = sqliteSchedulerClock();
+    const { writer, maintenance } = resources.wal({ checkpointIntervalMs: 60_000 }, {}, tracked);
+    writer.exec("CREATE TABLE events (value TEXT NOT NULL);");
+    const prepare = vi.spyOn(writer, "prepare");
+    const inspection = createDeferredCore<string[]>();
+    const read = vi.spyOn(directoryFs, "readdir").mockReturnValueOnce(inspection.promise);
+    const check = vi.spyOn(fs, "readdirSync");
+    const disposed = vi.fn();
+    registerNodeSqliteDisposeCallback(writer, disposed);
+
+    const running = clock.advanceBy(10_000);
+    try {
+      expect(read).toHaveBeenCalledWith("/proc/self/fd");
+      if (method === "retire") {
+        expect(maintenance.close()).toBe(true);
+        writer.close();
+      } else {
+        writer[Symbol.dispose]();
+      }
+      expect(check).toHaveBeenCalledWith("/proc/self/fd");
+      expect(writer.isOpen).toBe(false);
+      expect(disposed).toHaveBeenCalledOnce();
+      prepare.mockClear();
+    } finally {
+      inspection.resolve([]);
+      await running;
+    }
+    expect(prepare).not.toHaveBeenCalled();
+    expect(clock.armedAtMs).toBeNull();
+  });
 
   it.runIf(process.platform === "linux")(
     "keeps descriptor enumeration asynchronous on short and full maintenance ticks",
@@ -706,6 +741,7 @@ describe("sqlite WAL maintenance", () => {
     ["main", "tick", "open"],
     ["worker", "tick", "open"],
     ["agent", "tick", "open"],
+    ["agent", "deferred", "open"],
     ["shared", "tick", "open"],
     ["agent", "close", "open"],
     ["shared", "close", "open"],
@@ -837,7 +873,9 @@ describe("sqlite WAL maintenance", () => {
 
         expect(childResult, stale.stderr()).toEqual({ code: null, signal: "SIGKILL" });
         expect(containmentWatchdogFired).toBe(false);
-        expect(fs.existsSync(staleCloseMarker)).toBe(false);
+        if (fs.existsSync(staleCloseMarker)) {
+          throw new Error(`Stale connection reached ${fs.readFileSync(staleCloseMarker, "utf8")}`);
+        }
         expect(snapshot().every((file, index) => file.equals(before[index]))).toBe(true);
         const fatalEvents = stale
           .stderr()
@@ -893,15 +931,15 @@ describe("sqlite WAL maintenance", () => {
     30_000,
   );
 
-  it.runIf(process.platform === "linux")(
-    "keeps scheduled and explicit checks active after transient descriptor exhaustion",
-    async () => {
+  it.runIf(process.platform === "linux").each(["EMFILE", "EACCES", "EPERM"])(
+    "keeps scheduled and explicit checks active after a synchronous %s",
+    async (code) => {
       const clock = sqliteSchedulerClock();
       const { writer, maintenance } = resources.wal({ checkpointIntervalMs: 100 });
       writer.exec("CREATE TABLE events (value TEXT NOT NULL);");
       const scheduled = vi.spyOn(directoryFs, "readdir");
       const explicit = vi.spyOn(fs, "readdirSync").mockImplementationOnce(() => {
-        throw Object.assign(new Error("descriptor limit"), { code: "EMFILE" });
+        throw Object.assign(new Error("descriptor lookup failed"), { code });
       });
 
       expect(maintenance.checkpoint()).toBe(true);

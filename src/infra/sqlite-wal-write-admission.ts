@@ -72,9 +72,9 @@ export function createSqliteWalMaintenanceScheduler(
   prepare: (maxPages: number) => SqliteWalPeriodicRequest | undefined,
   observe: (snapshot: SqliteWalCheckpointSnapshot) => void,
   onError: (error: unknown) => void,
-  inspect: (() => Promise<void>) | undefined,
+  inspect: ((exclusive: boolean) => Promise<void>) | undefined,
   stopCheckpointTick: () => void,
-): (maxPages?: number) => Promise<void> {
+) {
   const existingAdmission = admissions.get(database);
   admissions.set(database, { ...existingAdmission, stopCheckpointTick });
   let pending: Promise<void> | undefined;
@@ -84,7 +84,7 @@ export function createSqliteWalMaintenanceScheduler(
     // when the next write lease flushes the operation.
     const scan = admissions.get(database)?.admit ? undefined : inspect;
     if (scan) {
-      await scan();
+      await scan(requestedPages > 0);
     }
     let remaining = requestedPages;
     requestedPages = 0;
@@ -123,11 +123,11 @@ export function createSqliteWalMaintenanceScheduler(
         if (!prepare(remaining)) {
           return;
         }
-        await scan();
+        await scan(true);
       }
     }
   };
-  return (maxPages = 0) => {
+  const maintain = (maxPages = 0) => {
     // A full pass arriving during a short tick must survive the shared
     // inspection and any continuation of the previous pass.
     requestedPages = Math.max(requestedPages, maxPages);
@@ -147,8 +147,14 @@ export function createSqliteWalMaintenanceScheduler(
         }
       })();
     }
+    // Keep the periodic clock running while a worker waits for its next lease.
+    // Observe on every interval, but only flush can admit the queued write.
+    if (maxPages > 0 && inspect && admissions.get(database)?.admit) {
+      return inspect(false);
+    }
     return pending;
   };
+  return { maintain, drain: () => pending };
 }
 
 export function registerDeferredSqliteWalWriteAdmission(

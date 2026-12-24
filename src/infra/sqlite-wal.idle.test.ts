@@ -722,7 +722,7 @@ describe("idle WAL checkpoint ticks", () => {
     const inspected = createDeferredCore();
     const budgets: number[] = [];
     const scan = vi.fn(() => inspected.promise);
-    const run = createSqliteWalMaintenanceScheduler(
+    const { maintain: run } = createSqliteWalMaintenanceScheduler(
       resources.open(),
       (request) => {
         budgets.push(request.maxPages);
@@ -752,7 +752,7 @@ describe("idle WAL checkpoint ticks", () => {
     const queued = createDeferredCore();
     const budgets: number[] = [];
     const scan = vi.fn(() => Promise.resolve());
-    const run = createSqliteWalMaintenanceScheduler(
+    const { maintain: run } = createSqliteWalMaintenanceScheduler(
       db,
       ({ maxPages }, inspected) => {
         expect(inspected).toBe(false);
@@ -773,22 +773,24 @@ describe("idle WAL checkpoint ticks", () => {
       () => {},
     );
     const short = run();
-    const periodic = run(512);
+    await run(512);
+    await run(512);
     expect(budgets).toEqual([]);
+    expect(scan).toHaveBeenCalledTimes(2);
     flush(vi.fn());
     await Promise.race([queued.promise, short]);
     expect(budgets).toEqual([0]);
     flush(vi.fn());
-    await Promise.all([short, periodic]);
+    await short;
     expect(budgets).toEqual([0, 512]);
-    expect(scan).not.toHaveBeenCalled();
+    expect(scan).toHaveBeenCalledTimes(2);
   });
 
   it("stops scheduler continuation passes immediately when a pass reports deferred", async () => {
     const databasePath = resources.file();
     const db = resources.open(databasePath);
     let calls = 0;
-    const run = createSqliteWalMaintenanceScheduler(
+    const { maintain: run } = createSqliteWalMaintenanceScheduler(
       db,
       () => {
         calls += 1;
