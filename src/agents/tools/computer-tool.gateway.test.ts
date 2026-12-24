@@ -502,6 +502,23 @@ describe("computer Gateway and node targets", () => {
     expect(listNodesMock).toHaveBeenCalledTimes(target === "gateway" ? 0 : 1);
   });
 
+  it("does not fall back to a paired computer when Gateway control is off", async () => {
+    gatewayComputerStatusMock.mockResolvedValue({
+      configured: true,
+      available: false,
+      error: "Gateway desktop control is off",
+    });
+    listNodesMock.mockResolvedValue([macComputerNode()]);
+    const tool = createHostedComputerTool();
+    await expect(tool.execute("auto", { action: "screenshot" })).rejects.toThrow("control is off");
+    await expect(
+      tool.execute("explicit", { action: "screenshot", target: "gateway" }),
+    ).rejects.toThrow("control is off");
+    expect(callGatewayToolMock).not.toHaveBeenCalled();
+    const paired = await tool.execute("paired", { action: "screenshot", target: "node" });
+    expect(paired.details).toMatchObject({ node: "mac-1" });
+  });
+
   it("explains the paired-node retry for an explicit Gateway target when no Gateway provider is configured", async () => {
     gatewayComputerStatusMock.mockResolvedValue({ configured: false, available: false });
     listNodesMock.mockResolvedValue([macComputerNode()]);

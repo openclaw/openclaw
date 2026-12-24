@@ -222,6 +222,28 @@ async function expectCleanupHeld<T>(
 }
 
 describe("Gateway computer service", () => {
+  it("retires the managed worker and rejects stale actions when a selected desktop is turned off", async () => {
+    f.config.desktop!.computer = logicalId;
+    expect((await f.service.status()).available).toBe(true);
+    await f.invoke();
+    f.calls({ leases: 1, start: 1, snapshot: 1 });
+    f.config.desktop!.computer = "off";
+    await f.service.reconcileRuntimePolicy();
+    expect(f.children[0]?.close).toHaveBeenCalledOnce();
+    f.calls({ release: 1, close: 1 });
+    await expect(f.service.invoke(f.click("stale"))).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+    expect((await f.service.status()).available).toBe(false);
+    f.calls({ leases: 1, start: 1, act: 0 });
+  });
+
+  it("does not acquire a managed lease on startup with explicit Off", async () => {
+    f.config.desktop!.computer = "off";
+    const off = { configured: true, available: false, error: expect.stringContaining("off") };
+    expect(await f.service.status()).toMatchObject(off);
+    expect(await f.declared()).toMatchObject(off);
+    f.calls({ leases: 0, start: 0 });
+  });
+
   it("reads declared and recorded capabilities without starting or waiting for a computer", async () => {
     const cold = await f.declared();
     expect(cold).toMatchObject({

@@ -7,6 +7,7 @@ import { resetConfigRuntimeState } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasComputerConsent } from "../gateway/desktop/computer-consent.js";
 import * as computer from "../gateway/desktop/computer-process.js";
+import { resolveGatewayComputerTarget } from "../gateway/desktop/computer-target.js";
 import * as machine from "../infra/current-machine-identity.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
@@ -236,6 +237,42 @@ it("keeps a manually enabled provider unchanged until an explicit successful ret
     await expect(work.run(() => attempt(["test"]))).rejects.toThrow("cancelled retest");
     expect(await read()).toEqual(verified);
     expect(await hasComputerConsent(verified.desktop!.computer!)).toBe(true);
+  });
+});
+
+it("keeps managed hosting intact but blocks computer control after Off until the override is removed", async () => {
+  await fixture(active, async ({ attempt, read, check, restore }) => {
+    check.mockResolvedValueOnce();
+    await attempt(["test"]);
+    const approved = await read();
+    const selection = approved.desktop!.computer!;
+    const host = { enabled: true, managed: true };
+    const managed = { ...approved, desktop: { host, computer: selection } };
+    await restore(managed);
+    expect(resolveGatewayComputerTarget(await read())).toBe("managed");
+    await attempt(["test"]);
+    expect(await read()).toEqual(managed);
+    expect(await hasComputerConsent(selection)).toBe(true);
+    await attempt(["off"]);
+    const off = await read();
+    expect(off).toMatchObject({ ...active, desktop: { host, computer: "off" } });
+    expect(await hasComputerConsent(selection)).toBe(false);
+    expect(resolveGatewayComputerTarget(off)).toBe("off");
+    const blocked = await attempt([]);
+    expect(blocked.select).not.toHaveBeenCalled();
+    expect(check).toHaveBeenCalledOnce();
+    expect(await read()).toEqual(off);
+    await restore({ ...off, desktop: { computer: "off" } });
+    check.mockRejectedValueOnce(new Error("DESKTOP_CHECK_FAILED:capture"));
+    await attempt(["allow", "skip"]);
+    expect(check).toHaveBeenCalledTimes(2);
+    expect((await read()).desktop?.computer).toBe("off");
+    expect(await hasComputerConsent(selection)).toBe(false);
+    check.mockResolvedValueOnce();
+    await attempt(["allow"]);
+    const renewed = (await read()).desktop!.computer!;
+    expect(renewed).not.toBe(selection);
+    expect(await hasComputerConsent(renewed)).toBe(true);
   });
 });
 

@@ -2,7 +2,7 @@ import { hostname } from "node:os";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveGatewayComputerTarget } from "../gateway/desktop/computer-target.js";
+import { hasManagedComputerOverride } from "../gateway/desktop/computer-target.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { WizardPrompter } from "./prompts.js";
 import { readSetupConfigAuthority, writeWizardConfigFile } from "./setup.shared.js";
@@ -47,7 +47,7 @@ async function readDesktopTarget(
     current.gateway?.mode === "remote" ||
     current.plugins?.entries?.[provider]?.enabled !== enabled ||
     current.desktop?.computer !== selection ||
-    (resolveGatewayComputerTarget(current) === "managed" && !selection)
+    (hasManagedComputerOverride(current) && !selection)
   ) {
     return undefined;
   }
@@ -119,7 +119,7 @@ export async function setupGatewayDesktop(params: {
   if (!manage && (enabled !== undefined || selection)) {
     return config;
   }
-  if (resolveGatewayComputerTarget(config) === "managed" && (!selection || selection === "off")) {
+  if (hasManagedComputerOverride(config) && (!selection || selection === "off")) {
     if (manage) {
       await prompter.note(
         "This Gateway uses a managed desktop. It has not been switched to your signed-in desktop.",
@@ -181,10 +181,7 @@ export async function setupGatewayDesktop(params: {
     );
     return saved;
   }
-  if (
-    resolveGatewayComputerTarget(current) === "managed" ||
-    process.env.OPENCLAW_CUA_DRIVER_ENDPOINT
-  ) {
+  if (hasManagedComputerOverride(current) || process.env.OPENCLAW_CUA_DRIVER_ENDPOINT) {
     await prompter.note(
       "A managed desktop or manual driver endpoint is selected. Remove that override before testing the signed-in desktop.",
       title,
