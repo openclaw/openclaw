@@ -60,10 +60,14 @@ export async function applyMediaUnderstanding(params: {
   deliveredImageIndexes?: ReadonlySet<number>;
 }): Promise<ApplyMediaUnderstandingResult> {
   const { ctx, cfg } = params;
-  const commandCandidates = [ctx.CommandBody, ctx.RawBody, ctx.Body];
-  const originalUserText = commandCandidates
-    .map((value) => normalizeOptionalString(value))
-    .find(Boolean);
+  // Body can carry channel history. Use it only when the channel supplied no separate user text;
+  // an empty RawBody or CommandBody means the sender typed nothing.
+  const originalUserText =
+    normalizeOptionalString(ctx.CommandBody) ??
+    normalizeOptionalString(ctx.RawBody) ??
+    ((ctx.CommandBody ?? ctx.RawBody) === undefined
+      ? normalizeOptionalString(ctx.Body)
+      : undefined);
 
   const media = normalizeMediaFacts(ctx.media);
   const attachments = normalizeMediaAttachments(ctx);

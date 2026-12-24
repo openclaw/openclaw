@@ -12,6 +12,7 @@ import type {
 } from "../config/types.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { formatAudioTranscriptForAgent } from "../shared/audio-transcript.js";
+import { expandExplicitSkillReferences } from "../skills/discovery/chat-command-invocation.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { createSafeAudioFixtureBuffer } from "./runner.test-utils.js";
@@ -496,6 +497,56 @@ describe("applyMediaUnderstanding", () => {
       }
     },
   );
+
+  // Channels put recent history in Body. With no typed caption, that history must not become the
+  // command: a "$skill" someone typed earlier would be expanded in place of the spoken words.
+  it("uses the transcript, not the channel envelope, as a captionless voice note's command", async () => {
+    const envelope =
+      "[Recent chat messages - for context]\nuser: $catchup\n[Current message - respond to this]\nuser:";
+    const ctx: MsgContext = {
+      ...(await createAudioCtx({ body: envelope })),
+      RawBody: "",
+      CommandBody: "",
+      BodyForAgent: "",
+    };
+
+    await applyAudio(ctx, "please check the timeout");
+
+    expect(ctx).toMatchObject({
+      CommandBody: "please check the timeout",
+      RawBody: "please check the timeout",
+      BodyForCommands: "please check the timeout",
+      BodyForAgent: "[Audio]\nTranscript:\nplease check the timeout",
+    });
+    expect(
+      expandExplicitSkillReferences({
+        text: ctx.BodyForCommands ?? "",
+        skillCommands: [{ name: "catchup", skillName: "catchup", description: "" }],
+      }).skills,
+    ).toEqual([]);
+  });
+
+  it("keeps a captionless image's command empty instead of using the channel envelope", async () => {
+    const ctx: MsgContext = {
+      ...mediaCtx([await attachment("photo.jpg", "image-bytes", "image/jpeg")], "user: $catchup"),
+      RawBody: "",
+      CommandBody: "",
+      BodyForAgent: "",
+    };
+    const cfg = configuredMedia([
+      { type: "cli", command: "gemini", args: ["{{MediaPath}}"], capabilities: ["image"] },
+    ]);
+    runExecMock.mockResolvedValue({ stdout: "image description\n", stderr: "" });
+
+    await applyMediaUnderstanding({ ctx, cfg, deliveredImageIndexes: new Set([0]) });
+
+    expect(ctx).toMatchObject({
+      CommandBody: "",
+      RawBody: "",
+      BodyForCommands: "",
+      BodyForAgent: "[Image]\nDescription:\nimage description",
+    });
+  });
 
   it("renders recorded outcomes for every image candidate when no model is configured", async () => {
     const ctx: MsgContext = {
