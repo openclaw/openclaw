@@ -143,19 +143,11 @@ struct ChatReplyPhaseTests {
             Self.text("Done", at: 4, phase: "final_answer").answered(by: "google", model: "gemini-3-pro"),
         ]
         #expect(Self.shape(Self.fold(mixed)) == ["user", "work:2", "Done"])
-        let hostWork = [
-            Self.user,
-            {
-                var message = Self.call("read", at: 2)
-                message.provider = "openclaw"
-                return message
-            }(),
-            {
-                var message = Self.text("Published the change.", at: 3)
-                message.provider = "openclaw"
-                return message
-            }(),
-        ]
+        var hostCall = Self.call("read", at: 2)
+        hostCall.provider = "openclaw"
+        var hostReply = Self.text("Published the change.", at: 3)
+        hostReply.provider = "openclaw"
+        let hostWork = [Self.user, hostCall, hostReply]
         #expect(Self.shape(Self.fold(hostWork)) == ["user", "tool", "Published the change."])
     }
 
