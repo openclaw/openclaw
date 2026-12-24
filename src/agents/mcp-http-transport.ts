@@ -27,7 +27,6 @@ import { parseRetryAfterHeaderSeconds } from "../infra/retry-after.js";
 import { isSecretValueRegisteredForRedaction } from "../logging/secret-redaction-registry.js";
 import { monotonicDeadlineAfter } from "../shared/monotonic-time.js";
 import { recordMcpInitializeRetryDeadline } from "./mcp-startup-backoff.js";
-import { carryMcpTaskHandle } from "./mcp-task.js";
 
 const STREAM_RETRY_EXHAUSTED_RE = /^Maximum reconnection attempts \(\d+\) exceeded\.$/;
 const SESSION_TERMINATION_TIMEOUT_MS = 5_000;
@@ -361,10 +360,6 @@ abstract class OpenClawMcpHttpTransport implements Transport {
   protected closed = false;
   private closeEmitted = false;
 
-  protected get offersTasks(): boolean {
-    return false;
-  }
-
   protected emitClose(): void {
     if (this.closeEmitted) {
       return;
@@ -391,9 +386,7 @@ abstract class OpenClawMcpHttpTransport implements Transport {
               ...message,
               error: { ...message.error, message: this.redactErrorMessage(message.error.message) },
             }
-          : this.offersTasks
-            ? carryMcpTaskHandle(message)
-            : message,
+          : message,
       );
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     this.transport.onclose = () => this.emitClose();
@@ -610,10 +603,6 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
     return this.transport.protocolVersion;
   }
 
-  protected override get offersTasks(): boolean {
-    return Boolean(this.modernClientCapabilities) && (this.protocolVersion ?? "") >= "2026-07-28";
-  }
-
   protected onTransportError(error: Error): void {
     if (this.closed) {
       setTimeout(() => void this.transport.close(), 0).unref();
@@ -638,7 +627,7 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
     if (
       this.modernClientCapabilities &&
       "method" in message &&
-      (message.method === "server/discover" || this.offersTasks)
+      (message.method === "server/discover" || (this.protocolVersion ?? "") >= "2026-07-28")
     ) {
       return this.transport.send(
         {

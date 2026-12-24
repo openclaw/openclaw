@@ -284,7 +284,7 @@ async function connectTaskServer(seen: string[]) {
       }
       seen.push(`${method} ${target}`);
       const { id } = (await request.json()) as { id: number };
-      const task = { taskId: target, status: "working", ttlMs: null, pollIntervalMs: 1 };
+      const task = { taskId: target, status: "working", pollIntervalMs: 1 };
       if (method === "tasks/get" && target === "refuses") {
         return new Response("no access", { status: 403 });
       }
@@ -295,7 +295,7 @@ async function connectTaskServer(seen: string[]) {
       const outcome =
         method === "tools/call"
           ? target === "ordinary"
-            ? { content: [], _meta: { "openclaw/mcpTask": task } }
+            ? { content: [] }
             : {
                 ...task,
                 resultType: "task",
@@ -319,6 +319,13 @@ async function connectTaskServer(seen: string[]) {
   });
   return await connect((request, response) => void serve(request, response));
 }
+
+it("follows a job that leaves out its dates and lifetime", async () => {
+  const runtime = await connectTaskServer([]);
+  await expect(runtime.callTool("fixture", "finishes", {})).resolves.toMatchObject({
+    content: [{ type: "text", text: "done" }],
+  });
+});
 
 it("follows a call the server turns into a task and cancels it when the caller stops", async () => {
   const seen: string[] = [];
@@ -491,6 +498,7 @@ it.each([
   ["an HTTP 500", 500],
   ["an empty HTTP 202", 202],
   ["silence", 0],
+  ["an unknown method error", -32601],
 ])("keeps an older server that answers the probe with %s", async (_answer, status) => {
   const methods: string[] = [];
   let legacyCapabilities: ClientCapabilities | undefined;
@@ -512,7 +520,10 @@ it.each([
         legacyCapabilities = message.params?.capabilities;
       }
       if (message.method === "server/discover") {
-        if (status) {
+        if (status < 0) {
+          const error = { code: status, message: "Method not found" };
+          respondJson(response, { jsonrpc: "2.0", id: message.id, error });
+        } else if (status) {
           response.writeHead(status).end();
         }
         return;
@@ -545,4 +556,5 @@ it.each([
   });
   expect(methods.slice(0, 2)).toEqual(["server/discover", "initialize"]);
   expect(legacyCapabilities?.elicitation).toEqual({ form: {}, url: {} });
+  expect(legacyCapabilities?.extensions).not.toHaveProperty("io.modelcontextprotocol/tasks");
 });

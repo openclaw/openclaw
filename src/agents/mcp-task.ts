@@ -1,9 +1,7 @@
-import { randomUUID } from "node:crypto";
 import {
   ProtocolError,
   SdkHttpError,
   type CallToolResult,
-  type JSONRPCMessage,
   type StandardSchemaV1,
 } from "@modelcontextprotocol/client";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -15,7 +13,6 @@ import type { McpFollowedTask } from "./agent-bundle-mcp-types.js";
 import { McpSessionInputRefusalError, redactMcpDiagnosticError } from "./mcp-error.js";
 import { mcpCallToolResultSchema } from "./mcp-sdk-compatibility.js";
 
-const TASK_META_KEY = `openclaw/mcpTask:${randomUUID()}`;
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const MIN_POLL_INTERVAL_MS = 500;
 const UNREACHABLE_SERVER_GRACE_MS = 5 * 60_000;
@@ -44,24 +41,8 @@ export function describeUnconfirmedMcpStop(error: unknown): string {
 
 export class McpTaskLostError extends Error {}
 
-export function carryMcpTaskHandle(message: JSONRPCMessage): JSONRPCMessage {
-  if (!("result" in message) || message.result.resultType !== "task") {
-    return message;
-  }
-  return {
-    ...message,
-    result: {
-      resultType: "complete",
-      isError: true,
-      content: [{ type: "text", text: "The MCP server started a task that was not followed." }],
-      _meta: { [TASK_META_KEY]: message.result },
-    },
-  };
-}
-
 export function readMcpTaskHandle(result: CallToolResult): McpTask | undefined {
-  const handle = result._meta?.[TASK_META_KEY];
-  return handle === undefined ? undefined : mcpTaskSchema.parse(handle);
+  return result.resultType === "task" ? mcpTaskSchema.parse(result) : undefined;
 }
 
 async function readCompletedTask(
