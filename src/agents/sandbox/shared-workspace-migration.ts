@@ -23,7 +23,9 @@ import { containerState } from "./container-inspect.js";
 import { resolveDockerSourceNamespace, type InspectedSandboxMount } from "./docker-mount-source.js";
 import {
   getSandboxHostPathPolicyKey,
+  isSandboxHostPathInside,
   resolveSandboxHostPathViaExistingAncestor,
+  sameSandboxHostPath,
 } from "./host-paths.js";
 import { bindPodmanSandboxEngine, resolvePodmanSandboxRuntimeInfo } from "./podman-runtime.js";
 import {
@@ -270,31 +272,38 @@ export async function assertLegacySharedWorkspaceRetired(
   const recordedMigrations = new Map<SharedWorkspaceRuntime, SharedWorkspaceMigration>();
   const currentTarget = (backend: "docker" | "podman") =>
     inventory.currentTarget(backend, params.signal);
-  const overlaps = (left: string, right: string) =>
-    isPathInside(left, right) || isPathInside(right, left);
-  const replacementRoot = (migration: SharedWorkspaceMigration) => {
+  const overlaps = async (left: string, right: string) =>
+    (await isSandboxHostPathInside(left, right)) || (await isSandboxHostPathInside(right, left));
+  const replacementRoot = async (migration: SharedWorkspaceMigration) => {
     const root = resolveSandboxHostPathViaExistingAncestor(migration.rootDir);
     if (
-      root === canonicalRoot ||
+      (await sameSandboxHostPath(root, canonicalRoot)) ||
       (migration.runtime.entry.sessionKey === "shared" &&
         migration.runtime.entry.workspaceDir &&
-        resolveSandboxHostPathViaExistingAncestor(migration.runtime.entry.workspaceDir) ===
-          canonicalRoot)
+        (await sameSandboxHostPath(
+          resolveSandboxHostPathViaExistingAncestor(migration.runtime.entry.workspaceDir),
+          canonicalRoot,
+        )))
     ) {
       return params.rootDir;
     }
-    return root === requestedWorkspace ? (params.workspaceDir ?? params.rootDir) : undefined;
+    return (await sameSandboxHostPath(root, requestedWorkspace))
+      ? (params.workspaceDir ?? params.rootDir)
+      : undefined;
   };
-  const relevant = (runtime: SharedWorkspaceRuntime, receipt?: SharedWorkspaceMigration) => {
+  const relevant = async (runtime: SharedWorkspaceRuntime, receipt?: SharedWorkspaceMigration) => {
     const recorded = [runtime.entry.workspaceDir, receipt?.rootDir].filter(
       (value): value is string => Boolean(value),
     );
-    return (
-      recorded.length === 0 ||
-      recorded.some((value) =>
-        overlaps(resolveSandboxHostPathViaExistingAncestor(value), requestedWorkspace),
-      )
-    );
+    if (recorded.length === 0) {
+      return true;
+    }
+    for (const value of recorded) {
+      if (await overlaps(resolveSandboxHostPathViaExistingAncestor(value), requestedWorkspace)) {
+        return true;
+      }
+    }
+    return false;
   };
   const recoveryError = (runtime: SharedWorkspaceRuntime, cause: unknown) => {
     const command = formatCliCommand(
@@ -355,6 +364,23 @@ export async function assertLegacySharedWorkspaceRetired(
       }
     }
     const runtimeSource = (source: string) => getSandboxHostPathPolicyKey(source);
+    const physicalRuntimeOverlap = async (source: string) => {
+      if (!namespace) {
+        return await overlaps(source, requestedWorkspace);
+      }
+      for (const mount of namespace) {
+        if (mount.type === "bind" && isPathInside(mount.source, source)) {
+          const gatewayPath = path.posix.join(
+            mount.destination,
+            path.posix.relative(mount.source, source),
+          );
+          if (await overlaps(gatewayPath, requestedWorkspace)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
     const verifiedRuntimeSource = (source: string): string | undefined => {
       const sourceKey = runtimeSource(source);
       if (!namespace) {
@@ -383,6 +409,7 @@ export async function assertLegacySharedWorkspaceRetired(
       daemonSource,
       runtimeSource,
       verifiedRuntimeSource,
+      physicalRuntimeOverlap,
       namespaced: namespace !== undefined,
     };
   };
@@ -438,7 +465,7 @@ export async function assertLegacySharedWorkspaceRetired(
       (runtime.kind === "container" ? runtime.entry.backendTarget : undefined);
     try {
       if (!recordedTarget && (selectedRuntime || !configuredBackends.has(backend))) {
-        if (selectedRuntime || relevant(runtime, receipt)) {
+        if (selectedRuntime || (await relevant(runtime, receipt))) {
           throw new Error("The original container engine is not recorded.");
         }
         continue;
@@ -455,20 +482,23 @@ export async function assertLegacySharedWorkspaceRetired(
       selected.owners.set(runtime.entry.containerName, runtime);
     } catch (cause) {
       params.signal?.throwIfAborted();
-      if (selectedRuntime || relevant(runtime, receipt)) {
+      if (selectedRuntime || (await relevant(runtime, receipt))) {
         throw recoveryError(runtime, cause);
       }
     }
   }
-  const retireRetained = (engine: SandboxContainerEngine, migration: SharedWorkspaceMigration) =>
+  const retireRetained = async (
+    engine: SandboxContainerEngine,
+    migration: SharedWorkspaceMigration,
+  ) =>
     inventory.retire(
       engine,
       migration.id,
-      migration.replacementReadyAtMs === undefined ? replacementRoot(migration) : undefined,
+      migration.replacementReadyAtMs === undefined ? await replacementRoot(migration) : undefined,
     );
   for (const migration of retained) {
     if (migration.replacementReadyAtMs === undefined) {
-      inventory.retainRoot(replacementRoot(migration));
+      inventory.retainRoot(await replacementRoot(migration));
     }
   }
   params.assertCurrent();
@@ -487,7 +517,7 @@ export async function assertLegacySharedWorkspaceRetired(
       ) {
         continue;
       }
-      if (!relevant(runtime, migration)) {
+      if (!(await relevant(runtime, migration))) {
         const original = await containerState(engine, migration.id, {
           strict: true,
           signal: probeSignal(),
@@ -512,7 +542,7 @@ export async function assertLegacySharedWorkspaceRetired(
         signal: params.signal,
         pending: engine.id === "docker" ? { ...migration, engineTarget: target } : migration,
       });
-      inventory.retire(engine, migration.id, replacementRoot(migration));
+      inventory.retire(engine, migration.id, await replacementRoot(migration));
     }
     let comparison: Awaited<ReturnType<typeof loadComparison>> | undefined;
     for (const migration of retained) {
@@ -525,7 +555,7 @@ export async function assertLegacySharedWorkspaceRetired(
       ) {
         continue;
       }
-      retireRetained(engine, migration);
+      await retireRetained(engine, migration);
     }
     const reconciledOwners = new Map<
       string,
@@ -548,7 +578,13 @@ export async function assertLegacySharedWorkspaceRetired(
       if (
         selectedRuntime ||
         configured ||
-        [...owners.values()].some((runtime) => relevant(runtime, recordedMigrations.get(runtime)))
+        (
+          await Promise.all(
+            [...owners.values()].map((runtime) =>
+              relevant(runtime, recordedMigrations.get(runtime)),
+            ),
+          )
+        ).some(Boolean)
       ) {
         throw cause;
       }
@@ -602,7 +638,7 @@ export async function assertLegacySharedWorkspaceRetired(
         throw recoveryError(selectedRuntime, new Error("Workspace recovery owns this runtime."));
       }
       if (migration.phase === "retained") {
-        retireRetained(engine, migration);
+        await retireRetained(engine, migration);
         return true;
       }
       let runtime = migration.runtime;
@@ -624,7 +660,7 @@ export async function assertLegacySharedWorkspaceRetired(
         }
       }
       if (
-        !relevant(runtime, migration) &&
+        !(await relevant(runtime, migration)) &&
         (await containerState(engine, migration.id, { strict: true, signal: probeSignal() })).exists
       ) {
         reconciledOwners.set(migration.id, { runtime, migration });
@@ -641,7 +677,7 @@ export async function assertLegacySharedWorkspaceRetired(
         pending: engine.id === "docker" ? { ...migration, engineTarget: target } : migration,
       });
       params.assertCurrent();
-      inventory.retire(engine, migration.id, replacementRoot(migration));
+      inventory.retire(engine, migration.id, await replacementRoot(migration));
       return true;
     };
     for (const runtime of owners.values()) {
@@ -670,7 +706,7 @@ export async function assertLegacySharedWorkspaceRetired(
           assertCurrent: params.assertCurrent,
           signal: params.signal,
         });
-      } else if (selectedRuntime || relevant(runtime)) {
+      } else if (selectedRuntime || (await relevant(runtime))) {
         throw recoveryError(
           runtime,
           new Error("The original runtime is absent from the configured engine."),
@@ -712,7 +748,7 @@ export async function assertLegacySharedWorkspaceRetired(
         (state.sessionKey !== runtime.entry.sessionKey ||
           (runtime.entry.configHash && state.configHash !== runtime.entry.configHash))
       ) {
-        if (selectedRuntime || relevant(runtime, recorded)) {
+        if (selectedRuntime || (await relevant(runtime, recorded))) {
           throw recoveryError(
             runtime,
             new Error("The runtime does not match its registered owner."),
@@ -726,6 +762,7 @@ export async function assertLegacySharedWorkspaceRetired(
         daemonSource,
         runtimeSource,
         verifiedRuntimeSource,
+        physicalRuntimeOverlap,
         namespaced,
       } = (comparison ??= await loadComparison(engine));
       const layoutOwner = runtime;
@@ -825,44 +862,51 @@ export async function assertLegacySharedWorkspaceRetired(
               normalizeMountContainerPath(mount.destination) ===
                 normalizeMountContainerPath(dockerConfig?.workdir ?? params.cfg.docker.workdir),
           ));
-      if (
-        !state.mounts.some((mount) => {
-          if (mount.type !== "bind") {
-            return false;
-          }
-          const sourceKey = runtimeSource(mount.source);
-          const verifiedSource = verifiedRuntimeSource(mount.source);
-          if (
-            ownsRequestedWorkspace &&
-            verifiedSource !== undefined &&
-            sources.some((candidate) => isPathInside(candidate, verifiedSource))
-          ) {
-            return false;
-          }
-          if (isIntentionalMount(mount)) {
-            return false;
-          }
-          const comparisonSource = verifiedSource ?? sourceKey;
-          const mountOverlaps = sources.some(
+      const exposesWorkspace = async (mount: InspectedSandboxMount) => {
+        if (mount.type !== "bind") {
+          return false;
+        }
+        const sourceKey = runtimeSource(mount.source);
+        const verifiedSource = verifiedRuntimeSource(mount.source);
+        if (
+          ownsRequestedWorkspace &&
+          verifiedSource !== undefined &&
+          sources.some((candidate) => isPathInside(candidate, verifiedSource))
+        ) {
+          return false;
+        }
+        if (isIntentionalMount(mount)) {
+          return false;
+        }
+        const comparisonSource = verifiedSource ?? sourceKey;
+        const mountOverlaps =
+          sources.some(
             (candidate) =>
               isPathInside(comparisonSource, candidate) ||
               isPathInside(candidate, comparisonSource),
+          ) || (await physicalRuntimeOverlap(mount.source));
+        if (!mountOverlaps && !runtime && (!namespaced || verifiedSource === undefined)) {
+          throw new Error(
+            `Cannot establish physical workspace separation for unregistered legacy sandbox ${id}. Preserve it and finish recovery through its original Gateway.`,
           );
-          if (!mountOverlaps && !runtime && (!namespaced || verifiedSource === undefined)) {
-            throw new Error(
-              `Cannot establish physical workspace separation for unregistered legacy sandbox ${id}. Preserve it and finish recovery through its original Gateway.`,
-            );
-          }
-          return (
-            mountOverlaps ||
-            Boolean(
-              (!ownsRequestedWorkspace || verifiedSource === undefined) &&
-              runtime &&
-              relevant(runtime, recorded),
-            )
-          );
-        })
-      ) {
+        }
+        return (
+          mountOverlaps ||
+          Boolean(
+            (!ownsRequestedWorkspace || verifiedSource === undefined) &&
+            runtime &&
+            (await relevant(runtime, recorded)),
+          )
+        );
+      };
+      let exposed = false;
+      for (const mount of state.mounts) {
+        if (await exposesWorkspace(mount)) {
+          exposed = true;
+          break;
+        }
+      }
+      if (!exposed) {
         if (selectedRuntime) {
           selectedRuntimeId = id;
         }
@@ -910,7 +954,7 @@ export async function assertLegacySharedWorkspaceRetired(
           signal: params.signal,
           pending: selectedMigration,
         });
-        inventory.retire(engine, id, replacementRoot(selectedMigration));
+        inventory.retire(engine, id, await replacementRoot(selectedMigration));
       } catch (cause) {
         throw new Error(
           `Legacy sandbox ${id} still exposes managed workspace root ${params.rootDir}. Its runtime and recovery work remain owned; retry after the owning operation settles. ${cause instanceof Error ? cause.message : String(cause)}`,

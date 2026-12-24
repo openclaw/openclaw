@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { settleWithCleanup } from "../../infra/error-graph-internal.js";
 import { FILE_LOCK_TIMEOUT_ERROR_CODE } from "../../infra/file-lock.js";
@@ -12,6 +14,7 @@ import {
 } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
+import { sameSandboxHostPath } from "./host-paths.js";
 import {
   assertSandboxRegistryFactsCurrent,
   captureSandboxRegistryFacts,
@@ -99,21 +102,37 @@ export async function writeSharedWorkspaceFilesMigration(
   );
 }
 
-export async function sharedWorkspaceFilesMigrated(key: string): Promise<boolean> {
-  const migration = await readSharedWorkspaceFilesMigration(key);
+type WorkspaceFilesTarget = Pick<SharedWorkspaceFilesMigration, "key" | "rootDir" | "workspaceDir">;
+
+export async function sharedWorkspaceFilesMigrated(target: WorkspaceFilesTarget): Promise<boolean> {
+  const migration = await readSharedWorkspaceFilesMigration(target);
   return migration !== undefined && migration.phase !== "pending";
 }
 
 export async function readSharedWorkspaceFilesMigration(
-  key: string,
+  target: WorkspaceFilesTarget,
 ): Promise<SharedWorkspaceFilesMigration | undefined> {
   const context = captureOpenClawStateReadWorkerContext();
   const reply = await executeExistingOpenClawStateRead(
     {},
-    { type: "sandboxRegistry.workspaceFilesMigrated", input: { key } },
+    { type: "sandboxRegistry.workspaceFilesMigrated", input: { key: target.key } },
     { context },
   );
-  return reply?.migration;
+  if (reply?.migration) {
+    return reply.migration;
+  }
+  for (const candidate of reply?.candidates ?? []) {
+    if (
+      (await sameSandboxHostPath(candidate.rootDir, target.rootDir)) &&
+      (path.relative(candidate.rootDir, candidate.workspaceDir) ===
+        path.relative(target.rootDir, target.workspaceDir) ||
+        ((await sameSandboxHostPath(candidate.workspaceDir, target.workspaceDir)) &&
+          (await fs.lstat(candidate.workspaceDir)).isDirectory()))
+    ) {
+      return candidate;
+    }
+  }
+  return undefined;
 }
 
 export async function writeSharedWorkspaceMigration(

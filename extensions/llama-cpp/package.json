@@ -33,6 +33,6 @@
     }
   },
   "dependencies": {
-    "@openclaw/fs-safe": "0.31.0"
+    "@openclaw/fs-safe": "0.32.0"
   }
 }

@@ -83,7 +83,7 @@ type WorkspacePreparation = Parameters<typeof migrateSharedWorkspaceFiles>[0] & 
 async function protectSandboxWorkspaceRoots(
   params: Omit<
     Parameters<typeof prepareSharedWorkspaceFilesProtection>[0],
-    "rootDir" | "workspaceDir" | "canonicalProtectedPaths" | "protectRoot"
+    "rootDir" | "workspaceDir" | "canonicalProtectedPaths" | "privateRoots"
   > & {
     configurations: SandboxConfig[];
     config?: OpenClawConfig;
@@ -121,13 +121,13 @@ async function protectSandboxWorkspaceRoots(
     }),
   );
   let protectedCount = 0;
-  for (const [rootDir, repair] of roots) {
+  for (const repair of roots.values()) {
     try {
       const protect = await prepareSharedWorkspaceFilesProtection({
         ...params,
         ...repair,
         canonicalProtectedPaths,
-        protectRoot: privateRoots.has(rootDir),
+        privateRoots,
       });
       if (!protect) {
         continue;
@@ -138,6 +138,9 @@ async function protectSandboxWorkspaceRoots(
       await protect();
       protectedCount++;
     } catch (cause) {
+      if (params.waitForLock === false && hasErrnoCode(cause, FILE_LOCK_TIMEOUT_ERROR_CODE)) {
+        return false;
+      }
       throw new Error(
         `Cannot preserve private workspace exclusions for ${repair.rootDir}: ${cause instanceof Error ? cause.message : String(cause)}`,
         { cause },
@@ -339,6 +342,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
   cursor?: SharedWorkspaceRepairCursor;
   limit?: number;
   onPreparation?: () => void;
+  chooseUnsupportedAccess?: WorkspacePreparation["chooseUnsupportedAccess"];
 }): Promise<{
   pending: boolean;
   repaired: number;
@@ -396,6 +400,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
       guard,
       assertCurrent,
       limit: params.cursor ? limit : undefined,
+      waitForLock: !params.cursor,
     });
   } catch (error) {
     assertAdmissionCurrent();
@@ -461,6 +466,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
           entry.workspaceDir ? [entry.workspaceDir] : [],
         ),
         waitForLock: !params.cursor,
+        chooseUnsupportedAccess: params.chooseUnsupportedAccess,
         retainedWorkspaceRoots: inventory.retainedRoots(),
         guard,
         assertCurrent,

@@ -104,6 +104,14 @@ function getBlockedReasonForSourcePath(
   sourceNormalized: string,
   blockedHostPaths: string[],
 ): BlockedBindSourceReason | null {
+  if (process.platform === "win32" && sourceNormalized.startsWith("//")) {
+    return (
+      getBlockedReasonForSourcePath(path.posix.normalize(sourceNormalized), blockedHostPaths) ?? {
+        kind: "non_absolute",
+        sourcePath: sourceNormalized,
+      }
+    );
+  }
   if (sourceNormalized === "/") {
     return { kind: "covers", blockedPath: "/" };
   }
@@ -132,7 +140,7 @@ function getBlockedHostPaths(): string[] {
   const blocked = new Set(BLOCKED_HOST_PATHS.map(normalizeSandboxHostPath));
   for (const home of getBlockedHomeRoots()) {
     for (const suffix of BLOCKED_HOME_SUBPATHS) {
-      blocked.add(normalizeSandboxHostPath(path.posix.join(home, suffix)));
+      blocked.add(normalizeSandboxHostPath(`${home}/${suffix}`));
     }
   }
   blockedHostPathsCache = { key: cacheKey, paths: [...blocked] };
@@ -213,9 +221,9 @@ function getReservedTargetReason(bind: string): BlockedBindReason | null {
   if (!targetRaw || !targetRaw.startsWith("/")) {
     return null;
   }
-  const target = normalizeSandboxHostPath(targetRaw);
+  const target = path.posix.normalize(targetRaw);
   for (const reserved of RESERVED_CONTAINER_TARGET_PATHS) {
-    if (isPathInsidePolicyPath(reserved, target)) {
+    if (target === reserved || target.startsWith(`${reserved}/`)) {
       return {
         kind: "reserved_target",
         targetPath: target,

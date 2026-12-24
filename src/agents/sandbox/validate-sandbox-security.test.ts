@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { withEnv } from "../../test-utils/env.js";
+import { mockProcessPlatform, withRestoredMocks } from "../../test-utils/vitest-spies.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { buildSandboxCreateArgs } from "./container-allocation.js";
 import { validateNetworkMode, validateSandboxSecurity } from "./validate-sandbox-security.js";
@@ -143,6 +144,18 @@ describe("validateBindMounts", () => {
     ] as const) {
       bindResult(bind).toThrow(expected);
     }
+  });
+
+  it("keeps Windows network paths outside supported binds and normalizes container targets", async () => {
+    const [project] = directories("project", "other");
+    await withRestoredMocks([mockProcessPlatform("win32")], async () => {
+      bindResult("//etc/passwd:/mnt/passwd").toThrow('blocked path "/etc"');
+      bindResult("//Server/Share/team:/mnt").toThrow("non-absolute");
+      bindResult(String.raw`\\Server\Share\team:/mnt`).toThrow("non-absolute");
+      bindResult(`${project}://workspace/child`).toThrow("reserved container path");
+      bindResult(`${project}://other/share/../../workspace`).toThrow("reserved container path");
+      bindResult(`${project}:/workspace/child\\..\\..\\other`).toThrow("reserved container path");
+    });
   });
 
   it("blocks allowed source roots that cover blocked descendants", () => {

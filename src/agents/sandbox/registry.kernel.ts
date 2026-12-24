@@ -573,7 +573,14 @@ function readSharedWorkspaceFilesMigrationInDatabase(
   if (!receipt) {
     return undefined;
   }
-  const value: unknown = JSON.parse(receipt.reportJson);
+  return parseSharedWorkspaceFilesMigration(key, receipt.reportJson);
+}
+
+function parseSharedWorkspaceFilesMigration(
+  key: string,
+  reportJson: string,
+): SharedWorkspaceFilesMigration {
+  const value: unknown = JSON.parse(reportJson);
   if (
     !isRecord(value) ||
     value.key !== key ||
@@ -756,6 +763,15 @@ export const sandboxRegistryReadOperations = {
       type: "sandboxRegistry.workspaceFilesMigrated" as const,
       completed: migration !== undefined && migration.phase !== "pending",
       migration,
+      candidates: migration
+        ? []
+        : executeSqliteQuerySync(
+            db,
+            getNodeSqliteKysely<Pick<DB, "migration_sources">>(db)
+              .selectFrom("migration_sources")
+              .select(["source_key", "report_json"])
+              .where("migration_kind", "=", "sandbox-shared-files-v1"),
+          ).rows.map((row) => parseSharedWorkspaceFilesMigration(row.source_key, row.report_json)),
     };
   },
   "sandboxRegistry.workspaceMigrations": (

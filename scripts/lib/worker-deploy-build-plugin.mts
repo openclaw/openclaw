@@ -87,14 +87,18 @@ const TREE_SITTER_BASH_WASM = 'require.resolve("tree-sitter-bash/tree-sitter-bas
 const FS_SAFE_WATCH_WORKER = 'new URL("./watch-io-worker.js", import.meta.url)';
 const PHOTON_WASM_INIT = `const path = require('path').join(__dirname, 'photon_rs_bg.wasm');
 const bytes = require('fs').readFileSync(path);`;
-const FS_SAFE_NATIVE_BATCH = `    if (options.native) {
-        request.file = process.execPath;
-        request.args = ["--", fileURLToPath(new URL("./owner-dacl-batch-worker.js", import.meta.url))];
-        request.env = {
-            ...Object.fromEntries(Object.entries(invocation.env).filter(([key]) => !["NODE_OPTIONS", "NODE_PATH", "FS_SAFE_OWNER_DACL_BATCH_MODE"].includes(key.toUpperCase()))),
-            FS_SAFE_OWNER_DACL_BATCH_MODE: options.mode,
-        };
-    }`;
+const FS_SAFE_NATIVE_BATCH = `	if (options.native) {
+		request.file = process.execPath;
+		request.args = ["--", fileURLToPath(new URL("./owner-dacl-batch-worker.js", import.meta.url))];
+		request.env = {
+			...Object.fromEntries(Object.entries(invocation.env).filter(([key]) => ![
+				"NODE_OPTIONS",
+				"NODE_PATH",
+				"FS_SAFE_OWNER_DACL_BATCH_MODE"
+			].includes(key.toUpperCase()))),
+			FS_SAFE_OWNER_DACL_BATCH_MODE: options.mode
+		};
+	}`;
 
 function resolveQuickJsWasiAsset(rootDir: string, specifier: string): string {
   const require = createRequire(path.resolve(rootDir, "extensions/code-mode-quickjs/package.json"));
