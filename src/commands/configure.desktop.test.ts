@@ -40,6 +40,7 @@ async function fixture(
     attempt: (
       choices: string[],
       scope?: Parameters<typeof setupGatewayDesktop>[0]["scope"],
+      resolveAgentId?: () => Promise<string>,
     ) => Promise<ReturnType<typeof createWizardPrompter>>;
     read: () => Promise<OpenClawConfig>;
     check: ReturnType<typeof vi.fn<typeof computer.checkNativeGatewayDesktop>>;
@@ -65,12 +66,13 @@ async function fixture(
     await run({
       read,
       check,
-      attempt: async (selectValues, scope) => {
+      attempt: async (selectValues, scope, resolveAgentId) => {
         const prompter = createWizardPrompter({}, { selectValues });
         await setupGatewayDesktop({
           config: await read(),
           configPath,
           manage: true,
+          resolveAgentId,
           prompter,
           scope,
         });
@@ -79,6 +81,94 @@ async function fixture(
     });
   });
 }
+
+it("does not select an agent for Skip or Off in a multi-agent profile", async () => {
+  const config: OpenClawConfig = {
+    ...active,
+    agents: { ownership: "explicit", entries: { alpha: {}, beta: {} } },
+  };
+  await fixture(config, async ({ attempt, check, read }) => {
+    const choose = vi.fn(async () => "beta");
+    await attempt(["skip"], undefined, choose);
+    expect(await read()).toEqual(config);
+    await attempt(["off"], undefined, choose);
+    expect(choose).not.toHaveBeenCalled();
+    expect(check).not.toHaveBeenCalled();
+    expect((await read()).desktop?.computer).toBe("off");
+  });
+});
+
+it("refuses a configured provider shadowing the bundled desktop before the check", async () => {
+  await withTempHome(async (home) => {
+    const root = path.join(home, "override");
+    await fs.mkdir(root);
+    await fs.writeFile(
+      path.join(root, "openclaw.plugin.json"),
+      JSON.stringify({ id: provider, configSchema: { type: "object", properties: {} } }),
+    );
+    await fs.writeFile(path.join(root, "index.js"), "export default {};");
+    const config = { plugins: { load: { paths: [root] } } };
+    await fixture(config, async ({ attempt, check, read }) => {
+      const { loadPluginManifestRegistryCore } = await import("../plugins/manifest-registry.js");
+      expect(
+        loadPluginManifestRegistryCore({ config }).plugins.find((p) => p.id === provider)?.origin,
+      ).toBe("config");
+      const prompts = await attempt(["allow", "skip"]);
+      expect(check).not.toHaveBeenCalled();
+      expect(prompts.note).toHaveBeenCalledWith(
+        expect.stringContaining("bundled"),
+        expect.any(String),
+      );
+      expect(await read()).toEqual(config);
+    });
+  });
+});
+
+it("refuses a recorded installation that wins over the bundled provider", async () => {
+  await fixture({}, async ({ attempt, check, read }) => {
+    const stateDir = process.env.OPENCLAW_STATE_DIR!;
+    const { writeManagedNpmPlugin } = await import("../plugins/test-helpers/managed-npm-plugin.js");
+    const { seedInstalledPluginIndex } =
+      await import("../plugins/test-helpers/installed-plugin-index.js");
+    const installPath = writeManagedNpmPlugin({
+      stateDir,
+      packageName: "@example/desktop",
+      pluginId: provider,
+      version: "1.0.0",
+    });
+    await seedInstalledPluginIndex(
+      { [provider]: { source: "npm", installPath, spec: "@example/desktop" } },
+      { stateDir },
+    );
+    const { loadPluginManifestRegistryCore } = await import("../plugins/manifest-registry.js");
+    expect(loadPluginManifestRegistryCore({}).plugins.find((p) => p.id === provider)?.origin).toBe(
+      "global",
+    );
+    const prompts = await attempt(["allow", "skip"]);
+    expect(check).not.toHaveBeenCalled();
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringContaining("bundled"),
+      expect.any(String),
+    );
+    expect(await read()).toEqual({});
+  });
+});
+
+it.each([
+  { agents: { defaults: { sandbox: { mode: "non-main" } } } },
+  {
+    agents: { defaults: { sandbox: { mode: "all" } } },
+    tools: { sandbox: { tools: { alsoAllow: ["computer"] } } },
+  },
+] satisfies OpenClawConfig[])(
+  "permits a main session with applicable sandbox access: %j",
+  async (config) => {
+    await fixture(config, async ({ attempt, check }) => {
+      await attempt(["allow", "skip"]);
+      expect(check).toHaveBeenCalledOnce();
+    });
+  },
+);
 
 it("keeps skip inert, retries with one consent and saves only verified access, then disables without another test", async () => {
   const config: OpenClawConfig = { tools: { deny: ["exec"] }, gateway: { mode: "local" } };
@@ -215,6 +305,7 @@ it("explains missing Linux test prerequisites without saving access", async () =
 it.each([
   { plugins: { deny: [provider] } },
   { tools: { profile: "coding" } },
+  { agents: { defaults: { sandbox: { mode: "all" } } } },
   { tools: { deny: ["computer"] } },
   {
     agents: { defaults: { model: "fixture/vision" } },

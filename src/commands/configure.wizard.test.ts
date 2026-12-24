@@ -234,6 +234,33 @@ describe("runConfigureWizard", () => {
     expect(mocks.maybeInstallDaemon).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "uses the selected agent for desktop policy (earlier section: %s)",
+    async (earlier) => {
+      agentConfig({
+        gateway: { mode: "local" },
+        agents: {
+          ownership: "explicit",
+          entries: { alpha: {}, beta: { tools: { deny: ["computer"] } } },
+        },
+      });
+      queueWizardPrompts({ select: ["beta"], confirm: [] });
+      const prompter = mocks.createClackPrompter();
+      prompter.select.mockResolvedValueOnce("allow");
+      await runConfigureWizard({ sections: earlier ? ["memory", "desktop"] : ["desktop"] });
+      expect(prompter.note).toHaveBeenCalledWith(
+        expect.stringContaining("tool policy excludes computer"),
+        expect.any(String),
+      );
+      expect(
+        mocks.clackSelect.mock.calls.filter(
+          ([p]) => p.message === "Which agent do you want to configure?",
+        ),
+      ).toHaveLength(1);
+      expect(mocks.writeConfigFile).not.toHaveBeenCalled();
+    },
+  );
+
   it("disables search when plugin policy leaves no available provider", async () => {
     mocks.resolveSearchProviderOptions.mockReturnValue([]);
     queueWizardPrompts({ select: [], confirm: [true, false] });

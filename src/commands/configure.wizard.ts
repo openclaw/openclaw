@@ -533,6 +533,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
           config: nextConfig,
           configPath: snapshot.path,
           manage: true,
+          resolveAgentId: async () => (await resolveSetupTarget()).agentId,
           prompter,
         });
         if (updated !== nextConfig) {

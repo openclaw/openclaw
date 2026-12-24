@@ -19,6 +19,8 @@ import {
   type ComputerHostExecutionClose,
   type ComputerHostOutput,
 } from "./computer-protocol.js";
+import { resolveBundledDesktopProvider } from "./computer-provider.js";
+import { resolveGatewayComputerTarget } from "./computer-target.js";
 
 async function runComputerHost(): Promise<void> {
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -113,10 +115,21 @@ async function runComputerHost(): Promise<void> {
           }
           config = trial.config;
         }
+        const interactive =
+          checkOnly || resolveGatewayComputerTarget(config).startsWith("interactive:");
+        const metadataSnapshot = interactive
+          ? await resolveBundledDesktopProvider(config)
+          : undefined;
+        if (interactive && !metadataSnapshot) {
+          throw new Error(
+            "COMPUTER_DRIVER_UNAVAILABLE: Desktop setup requires the bundled cua-computer provider.",
+          );
+        }
         const context = { config, env: process.env };
         await ensureNodeHostPluginRegistry({
           ...context,
           onlyPluginIds: pluginIds,
+          metadataSnapshot,
           commandAllowlist: new Set(["screen.snapshot", "computer.act"]),
           logger: { info: log, warn: log, error: log, debug: log },
         });

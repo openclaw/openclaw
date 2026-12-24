@@ -85,6 +85,7 @@ export async function setupGatewayDesktop(params: {
   configPath: string;
   prompter: WizardPrompter;
   agentId?: string;
+  resolveAgentId?: () => Promise<string>;
   manage?: boolean;
   scope?: DesktopSetupScope;
 }): Promise<OpenClawConfig> {
@@ -192,7 +193,18 @@ export async function setupGatewayDesktop(params: {
     await import("../agents/tool-policy.js");
   const { resolveSessionAgentId } = await import("../agents/agent-scope.js");
   const { resolveDefaultModelForAgent } = await import("../agents/model-selection-config.js");
-  const agentId = resolveSessionAgentId({ config: current, agentId: params.agentId });
+  const agentId = resolveSessionAgentId({
+    config: current,
+    agentId: params.agentId ?? (await params.resolveAgentId?.()),
+  });
+  const { resolveCanonicalMainSessionKey } = await import("../config/sessions/main-session-key.js");
+  const { resolveSandboxRuntimeStatusAsync } = await import("../agents/sandbox/runtime-status.js");
+  const sessionKey = resolveCanonicalMainSessionKey({
+    agentId,
+    mainKey: current.session?.mainKey,
+    sessionScope: current.session?.scope,
+  });
+  const sandbox = await resolveSandboxRuntimeStatusAsync({ cfg: current, agentId, sessionKey });
   const model = resolveDefaultModelForAgent({ cfg: current, agentId });
   const policy = resolveEffectiveToolPolicy({
     config: current,
@@ -206,6 +218,7 @@ export async function setupGatewayDesktop(params: {
       policy.globalProviderPolicy,
       policy.agentPolicy,
       policy.agentProviderPolicy,
+      sandbox.sandboxed ? sandbox.toolPolicy : undefined,
       mergeAlsoAllowPolicy(resolveToolProfilePolicy(policy.profile), policy.profileAlsoAllow),
       mergeAlsoAllowPolicy(
         resolveToolProfilePolicy(policy.providerProfile),
@@ -214,12 +227,21 @@ export async function setupGatewayDesktop(params: {
     ])
   ) {
     await prompter.note(
-      "The agent’s tool policy excludes computer. Review the profile and tool restrictions before retrying. No permissions changed.",
+      "The agent’s tool policy excludes computer. Review the profile, sandbox and tool restrictions before retrying. No permissions changed.",
       title,
     );
     return config;
   }
+  const { resolveBundledDesktopProvider } = await import("../gateway/desktop/computer-provider.js");
   for (;;) {
+    if (!(await resolveBundledDesktopProvider(plugin.config))) {
+      await prompter.note(
+        "Desktop setup requires the bundled cua-computer provider. Check plugin load paths and installed overrides before retrying.",
+        title,
+      );
+      return config;
+    }
+
     const progress = prompter.progress(`Checking desktop access on ${host}…`);
     let failure: string | undefined;
     let binding: string | null = null;

@@ -374,6 +374,12 @@ describe("Gateway computer service", () => {
     expect((await f.service.status()).available).toBe(false);
     expect(startHost).toHaveBeenCalledOnce();
     check.mockResolvedValue(true);
+    plugin.origin = "config";
+    f.registry.plugins.push({ ...plugin, origin: "bundled", enabled: false, status: "disabled" });
+    expect((await f.service.status()).available).toBe(false);
+    expect(startHost).toHaveBeenCalledOnce();
+    f.registry.plugins.pop();
+    plugin.origin = "bundled";
     expect((await f.service.status()).available).toBe(true);
     expect(startHost).toHaveBeenLastCalledWith(
       expect.objectContaining({ native: true, pluginIds: [plugin.id] }),

@@ -22,6 +22,7 @@ import {
   ComputerHostFinalizationError,
   type ComputerHostExecutionClose,
 } from "./computer-protocol.js";
+import { isBundledDesktopProvider } from "./computer-provider.js";
 import { resolveGatewayComputerTarget } from "./computer-target.js";
 import type { HostDesktopService } from "./host-source.js";
 import type { DesktopComputerLease } from "./managed-linux.js";
@@ -107,13 +108,12 @@ export function createGatewayComputerService(options: {
   ) => {
     assertAvailable();
     if (
-      provider.pluginId !== "cua-computer" ||
       configuredProvider()?.command !== provider.command ||
       configuredDesktopTarget() !== target ||
       process.env.OPENCLAW_CUA_DRIVER_ENDPOINT ||
-      !options
-        .getPluginRegistry()
-        .plugins.some((plugin) => plugin.id === provider.pluginId && plugin.origin === "bundled")
+      !isBundledDesktopProvider(
+        options.getPluginRegistry().plugins.find((plugin) => plugin.id === provider.pluginId),
+      )
     ) {
       throw new Error("The selected desktop requires the bundled local computer provider.");
     }
