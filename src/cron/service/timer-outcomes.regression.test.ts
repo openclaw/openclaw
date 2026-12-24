@@ -791,11 +791,12 @@ it.each([true, false])("schedules a skipped one-shot with a saved provider reset
   expect(job.state.consecutiveErrors).toBe(1);
 });
 
-it("moves a quick retry to a reset just past its backoff instead of the next daily slot", () => {
+it.each([
+  [{ kind: "every", everyMs: 24 * 60 * 60_000, anchorMs: startedAt }, -5_000, 24],
+  [{ kind: "cron", expr: "0 6 * * *", tz: "UTC" }, 1_000, 6],
+] as const)("a forced success cancels the retry for %j", (jobSchedule, endOffsetMs, hours) => {
   const resetAt = startedAt + 45_000;
-  const { job, apply } = outcomeFixture(startedAt, {
-    schedule: { kind: "cron", expr: "0 6 * * *", tz: "UTC" },
-  });
+  const { job, apply } = outcomeFixture(startedAt, { schedule: jobSchedule });
   apply({
     status: "error",
     error: "429 rate limited",
@@ -803,6 +804,12 @@ it("moves a quick retry to a reset just past its backoff instead of the next dai
     rateLimitResetAt: resetAt,
   });
   expect(job.state.nextRunAtMs).toBe(resetAt);
+
+  apply(
+    { status: "ok", startedAt: resetAt - 10_000, endedAt: resetAt + endOffsetMs },
+    { scheduleMode: "preserve" },
+  );
+  expect(job.state.nextRunAtMs).toBe(startedAt + hours * 60 * 60_000);
 });
 
 it.each([

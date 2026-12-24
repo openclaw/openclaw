@@ -463,19 +463,16 @@ export function applyJobResult(
       const preservedNextRunAtMs = previousScheduleState.nextRunAtMs;
       const naturalNext =
         preservedNextRunAtMs !== undefined &&
+        preservedNextRunAtMs > result.startedAt &&
         result.status === "ok" &&
         previousConsecutiveErrors > 0 &&
         isJobEnabled(job) &&
         isRecurringTimeSchedule(job.schedule) &&
         job.pacing === undefined &&
         !job.trigger
-          ? computeNaturalNext(true, result.endedAt)
+          ? computeNaturalNext(true, Math.min(result.endedAt, preservedNextRunAtMs - 1))
           : undefined;
-      if (
-        preservedNextRunAtMs !== undefined &&
-        naturalNext !== undefined &&
-        naturalNext < preservedNextRunAtMs
-      ) {
+      if (naturalNext !== undefined && naturalNext !== preservedNextRunAtMs) {
         job.state.nextRunAtMs = naturalNext;
       } else {
         job.state.nextRunAtMs = preservedNextRunAtMs;
