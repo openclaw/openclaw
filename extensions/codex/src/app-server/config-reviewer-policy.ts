@@ -73,7 +73,7 @@ export function canUseCodexModelBackedApprovalsReviewerForModel(
   if (![params.env?.OPENAI_BASE_URL, params.env?.OPENAI_API_BASE].every(isNativeOpenAIBaseUrl)) {
     return false;
   }
-  if (!matchesNativeCodexConfig(params, isTrustedCodexReviewerConfig)) {
+  if (!nativeCodexConfigIsTrustedForModelBackedReview(params)) {
     return false;
   }
   const config = params.config;
@@ -121,12 +121,11 @@ export function resolveCodexModelBackedReviewerPolicyContext(params: {
   };
 }
 
-export function matchesNativeCodexConfig(
+function nativeCodexConfigIsTrustedForModelBackedReview(
   params: Pick<
     CodexModelBackedReviewerContext,
     "agentDir" | "codexArgs" | "codexConfigToml" | "env" | "homeScope"
-  > & { codexHome?: string },
-  matches: (config: Record<string, unknown>) => boolean,
+  >,
 ): boolean {
   const configToml = readCodexAppServerConfigToml(params);
   if (configToml === false) {
@@ -143,7 +142,7 @@ export function matchesNativeCodexConfig(
       return false;
     }
   }
-  return nativeOverrides.every(matches);
+  return nativeOverrides.every(isTrustedCodexReviewerConfig);
 }
 
 function readNativeCodexReviewerConfigOverrides(

@@ -69,16 +69,17 @@ function expectMcpDisposed() {
 describe("runCodexAppServerAttempt configured MCP ownership", () => {
   it.each([
     { large: true, primary: true, fallback: true, deferred: true },
-    { large: true, primary: "failed", fallback: true, deferred: true },
-    { large: true, primary: "failed", fallback: false, deferred: false },
+    { large: true, primary: true, fallback: true, saved: false, deferred: false },
+    { large: true, primary: "failed", saved: true, fallback: true, deferred: true },
+    { large: true, primary: "failed", saved: true, fallback: false, deferred: false },
     { large: false, primary: true, fallback: true, deferred: false },
     { large: true, primary: false, fallback: true, deferred: false },
     { large: true, primary: true, fallback: false, deferred: false },
   ])(
-    "limits MCP discovery to large catalogs with support on every Codex candidate ($large, $primary, $fallback)",
-    async ({ large, primary, fallback, deferred }) => {
+    "limits MCP discovery to large catalogs with support on every Codex candidate ($large, $primary, $fallback, saved $saved)",
+    async ({ large, primary, fallback, saved, deferred }) => {
       const params = createMcpParams(["fake__show", "session_status"]);
-      if (primary === "failed") {
+      if (saved !== undefined) {
         registerCodexTestSessionIdentity(
           params.sessionFile,
           params.sessionId,
@@ -90,7 +91,7 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
           model: params.modelId,
           modelProvider: "openai",
           restrictedThreadConfigFingerprint: "previous",
-          dynamicToolsContainDeferred: true,
+          dynamicToolsContainDeferred: saved,
           mcpServersFingerprint: "configured-mcp-test-fixture",
         });
       }

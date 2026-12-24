@@ -316,6 +316,21 @@ describe("usesCodexDirectToolEndpoint", () => {
       }),
     ).resolves.toBe(false);
   });
+  it("keeps tools direct when managed requirements override the bundled catalog", async () => {
+    const rpc = vi.fn().mockResolvedValue({
+      config: { model_catalog_json: "/managed/models.json" },
+      origins: {},
+    });
+    await expect(
+      usesCodexDirectToolEndpoint({
+        endpoints: undefined,
+        requireBundledCatalog: true,
+        modelProvider: "openai",
+        cwd: "/fixture",
+        request: rpc,
+      }),
+    ).resolves.toBe(true);
+  });
   it("distinguishes no direct endpoint from an unavailable endpoint snapshot", async () => {
     const rpc = vi.fn().mockRejectedValue(new Error("offline"));
     const params = { cwd: "/fixture", modelProvider: "strict", request: rpc };

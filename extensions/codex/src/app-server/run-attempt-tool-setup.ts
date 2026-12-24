@@ -557,12 +557,14 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         ? { turnSourceThreadId: params.currentThreadTs }
         : {}),
     };
-    const previouslyDeferred =
-      Boolean(mutable.startupBinding?.restrictedThreadConfigFingerprint) &&
-      mutable.startupBinding?.model === effectiveRuntimeModelId &&
-      mutable.startupBinding?.dynamicToolsContainDeferred === true;
+    const savedDeferred =
+      mutable.startupBinding?.restrictedThreadConfigFingerprint &&
+      mutable.startupBinding.model === effectiveRuntimeModelId
+        ? mutable.startupBinding.dynamicToolsContainDeferred
+        : undefined;
     const deferMcp =
       !nativeToolSurfaceEnabled &&
+      savedDeferred !== false &&
       nativeSpecs === undefined &&
       !connection.usesSupervisionConnection &&
       !mutable.startupBinding?.preserveNativeModel &&
@@ -576,17 +578,17 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         model: effectiveRuntimeModelId,
         signal: runAbortController.signal,
       })) ??
-        previouslyDeferred);
+        savedDeferred === true);
     const endpoints = pluginConfig.appServer?.directToolEndpoints;
     let directToolEndpoint = false;
     if (
-      endpoints?.length &&
-      (deferMcp || (nativeToolSurfaceEnabled && !connection.appServer.codeModeOnly)) &&
+      (deferMcp ||
+        (endpoints?.length && nativeToolSurfaceEnabled && !connection.appServer.codeModeOnly)) &&
       !connection.usesSupervisionConnection &&
       !isCodexResponsesOAuth(connection.startupPreparedAuth) &&
       !flattenCodexDynamicToolFunctions(nativeSpecs).some((tool) => tool.deferLoading)
     ) {
-      directToolEndpoint = deferMcp && !previouslyDeferred;
+      directToolEndpoint = deferMcp && !savedDeferred;
       const { modelProvider } = await resolveCodexAppServerThreadModelSelection({
         ...runtimeParams,
         model: effectiveRuntimeModelId,
@@ -629,6 +631,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
           });
           const matched = await usesCodexDirectToolEndpoint({
             endpoints,
+            requireBundledCatalog: deferMcp,
             modelProvider,
             preparedAuthKind: codexPreparedInferenceAuthKind(connection.startupPreparedAuth),
             cwd,

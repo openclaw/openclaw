@@ -2,7 +2,6 @@ import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "ope
 import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import type { CodexPreparedInferenceAuthKind } from "./auth-types.js";
 import type { CodexAppServerClient } from "./client.js";
-import { matchesNativeCodexConfig } from "./config-reviewer-policy.js";
 import {
   type CodexAppServerRuntimeOptions,
   resolveCodexAppServerStartOptionsForAgent,
@@ -46,16 +45,7 @@ export async function supportsCodexCodeModeDiscovery(params: {
     start.transport !== "stdio" ||
     start.commandSource !== "managed" ||
     start.homeScope === "user" ||
-    isCodexAppServerProxyLaunch(start.args) ||
-    !matchesNativeCodexConfig(
-      { agentDir: params.agentDir, codexHome: start.codexHome, codexArgs: start.args },
-      (config) =>
-        config.model_catalog_json == null &&
-        (config.model_providers == null ||
-          (isJsonObject(config.model_providers) && config.model_providers.openai == null)) &&
-        config.code_mode == null &&
-        (config.model_provider == null || config.model_provider === "openai"),
-    )
+    isCodexAppServerProxyLaunch(start.args)
   ) {
     return false;
   }
@@ -209,12 +199,16 @@ export async function resolveCodexProviderWebSearchSupport(params: {
 
 export async function usesCodexDirectToolEndpoint(params: {
   endpoints: readonly string[] | undefined;
+  requireBundledCatalog?: boolean;
   modelProvider: string | undefined;
   preparedAuthKind?: CodexPreparedInferenceAuthKind;
   cwd: string;
   request: CodexAppServerScopedRequest;
 }): Promise<boolean | undefined> {
-  if (!params.endpoints?.length || params.preparedAuthKind === "host-oauth") {
+  if (
+    (!params.endpoints?.length && !params.requireBundledCatalog) ||
+    params.preparedAuthKind === "host-oauth"
+  ) {
     return false;
   }
   try {
@@ -222,6 +216,18 @@ export async function usesCodexDirectToolEndpoint(params: {
       method: "config/read",
       requestParams: { cwd: params.cwd, includeLayers: false },
     });
+    if (
+      params.requireBundledCatalog &&
+      (config.model_catalog_json != null ||
+        config.code_mode != null ||
+        (config.model_provider != null && config.model_provider !== "openai") ||
+        (isJsonObject(config.model_providers) && config.model_providers.openai != null))
+    ) {
+      return true;
+    }
+    if (!params.endpoints?.length) {
+      return false;
+    }
     let provider = config.model_provider ?? "openai";
     if (params.modelProvider && params.modelProvider !== provider) {
       const { requirements } = await params.request<CodexConfigRequirementsReadResponse>({
