@@ -533,10 +533,18 @@ export const cronHandlers: GatewayRequestHandlers = {
         editsAnotherRequesterCronJob(currentJob, editorProfileId);
       if (keepsRequester) {
         keepExecutionSource = true;
-        if (agentTurnRenamed) {
+        if (nextJob.name !== currentJob.name) {
           keepPromptName(currentJob, definitionPatch);
           nextJob = await validateUpdate(currentJob);
         }
+      }
+      if (
+        currentJob.displayName &&
+        patch.name !== undefined &&
+        definitionPatch.displayName === undefined &&
+        (singleField || nextJob.name !== currentJob.name)
+      ) {
+        definitionPatch.displayName = null;
       }
       operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
       if (

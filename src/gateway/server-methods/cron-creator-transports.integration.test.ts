@@ -389,7 +389,7 @@ it("edits the requester’s personal automations from any conversation without b
     [byAlice, undefined, { enabled: true }],
     [byAlice, undefined, { schedule: { kind: "every", everyMs: 120_000 } }],
     [byAlice, admin, { name: "Bob's label" }],
-    [byAlice, undefined, { enabled: false }],
+    [byAlice, undefined, { name: original.name, enabled: false }],
     [byBob, admin, { schedule: { kind: "every", everyMs: 180_000 } }],
   ] as const) {
     await edit(bob, session, job, scopes && [...scopes]);
@@ -407,10 +407,17 @@ it("edits the requester’s personal automations from any conversation without b
     sourceConversation: original.sourceConversation,
   });
   const requester = async () => (await stored()).operatorSource?.source.snapshot.profileId;
-  await edit(bob, byAlice, { payload: { kind: "agentTurn", message: "Bob's instructions" } });
+  await edit(bob, byAlice, { name: original.name });
+  expect((await stored()).displayName).toBeUndefined();
+  await edit(bob, byAlice, {
+    displayName: "Bob's label",
+    payload: { kind: "agentTurn", message: "Bob's instructions" },
+  });
   expect(await requester()).toBe(bob);
-  await edit(alice, byAlice, { schedule: { kind: "every", everyMs: 60_000 } });
+  await edit(alice, byAlice, { name: "Morning brief" });
   expect(await requester()).toBe(alice);
+  expect(await stored()).toMatchObject({ name: "Morning brief" });
+  expect((await stored()).displayName).toBeUndefined();
   await ensureMcpLoopbackServer();
   try {
     await turn(
