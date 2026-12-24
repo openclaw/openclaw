@@ -9,6 +9,19 @@ import {
 import { listConfiguredSessionStoreAgentIds } from "./targets-configured-agents.js";
 import type { SessionStoreTarget } from "./targets.js";
 
+export function createFormerDirectoryDatabaseMatcher(
+  env: NodeJS.ProcessEnv,
+  cfg: OpenClawConfig,
+): (sqlitePath: string) => boolean {
+  const resolveFormerDirectoryOwner = createFormerDirectoryOwnerResolver(env, cfg, undefined);
+  return (sqlitePath) => {
+    const { agentId } = resolveUnsuffixedSqliteTargetFromSessionStorePath(sqlitePath);
+    return Boolean(
+      agentId && resolveFormerDirectoryOwner({ agentId, storePath: sqlitePath }, sqlitePath),
+    );
+  };
+}
+
 export function createFormerDirectoryOwnerResolver(
   env: NodeJS.ProcessEnv,
   cfg: OpenClawConfig,

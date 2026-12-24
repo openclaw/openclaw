@@ -548,9 +548,13 @@ export async function listDeferredProviderRenameStores(params: {
       if (!(error instanceof SessionCanonicalKeyMigrationRequiredError)) {
         throw error;
       }
-      return hasProviderRenameSessionRoutes(scope, params.providerRenames)
-        ? [target.storePath]
-        : [];
+      if (!hasProviderRenameSessionRoutes(scope, params.providerRenames)) {
+        return [];
+      }
+      if (error.invalidRow) {
+        throw error;
+      }
+      return [target.storePath];
     }
   });
 }
@@ -719,7 +723,9 @@ export async function maybeRepairCodexSessionRoutes(params: {
         hasProviderRenameSessionRoutes(sessionScope, providerRenames ?? [])
       ) {
         warnings.push(
-          `- Left model routes unchanged in ${target.storePath}, a database under a former agent directory with outdated session keys.`,
+          error.invalidRow
+            ? `- Left model routes unchanged in ${target.storePath}, a database under a former agent directory: ${error.message}`
+            : `- Left model routes unchanged in ${target.storePath}, a database under a former agent directory with outdated session keys.`,
         );
       }
       return [];

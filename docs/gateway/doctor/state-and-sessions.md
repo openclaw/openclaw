@@ -58,7 +58,7 @@ Run `openclaw doctor --fix` before you move SQLite stores to PostgreSQL. The mov
 
     If you removed the `main` agent, `openclaw doctor --fix` moves its sessions to the new owner: your only agent, or the one in `agents.defaults.sessionStore.agentId`. If two sessions conflict, the extra one is renamed `agent:<owner>:legacy-main-conflict-<n>` with its transcript intact. Session stores of other removed agents stay untouched.
 
-    If an agent has a session database in a directory with a former agent name, Doctor repairs that database in place. It does not move the sessions or list them with the current ones. Keep the directory. While it holds `agent:main:*` sessions, you cannot create a new agent called `main`. If that database also has outdated session keys and uses a model provider that has a new name, Doctor keeps the old provider name everywhere and tells you how to finish the change.
+    If an agent has a session database in a directory with a former agent name, Doctor repairs that database in place. It does not move the sessions or list them with the current ones. Keep the directory. While it holds `agent:main:*` sessions, you cannot create a new agent called `main`. If that database also has outdated session keys and uses a model provider that has a new name, Doctor keeps the old provider name everywhere and tells you how to finish the change. If it has reserved incognito session keys, moving to PostgreSQL stops and names the database.
 
     **Plugin and channel migrations**
 

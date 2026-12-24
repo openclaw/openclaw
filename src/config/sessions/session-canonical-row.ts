@@ -23,8 +23,9 @@ export { SessionCanonicalKeyMigrationRequiredError } from "./session-canonical-k
 
 export function canonicalSessionKeyMigrationRequiredError(
   detail: string,
+  invalidRow = false,
 ): SessionCanonicalKeyMigrationRequiredError {
-  return new SessionCanonicalKeyMigrationRequiredError(detail);
+  return new SessionCanonicalKeyMigrationRequiredError(detail, invalidRow);
 }
 
 function isCanonicalSessionKey(sessionKey: string): boolean {
@@ -92,6 +93,7 @@ export function validateCanonicalSessionRowEntry(
   if (!entry || (row.entry_valid !== 1 && (mode !== "read" || row.entry_valid !== 0))) {
     throw canonicalSessionKeyMigrationRequiredError(
       `invalid persisted session row requires repair for ${row.session_key}`,
+      true,
     );
   }
   if (
@@ -102,6 +104,7 @@ export function validateCanonicalSessionRowEntry(
   ) {
     throw canonicalSessionKeyMigrationRequiredError(
       `invalid persisted session row requires repair for ${row.session_key}`,
+      true,
     );
   }
   const deliveryCanonicalKey = resolveDeliveryProvenCanonicalSessionKey(row.session_key, entry);

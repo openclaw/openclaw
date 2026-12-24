@@ -19,7 +19,10 @@ import { runInitialConfigWriteHealth } from "../../../flows/doctor-health-contri
 import { runCodexSessionRouteHealth } from "../../../flows/doctor-health-contribution-runners.state.js";
 import type { DoctorHealthFlowContext } from "../../../flows/doctor-health-contribution-types.js";
 import { acquireGatewayStateOwner } from "../../../infra/gateway-state-owner.js";
-import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  openOpenClawAgentDatabase,
+} from "../../../state/openclaw-agent-db.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../../../state/openclaw-state-db-async-lifecycle.js";
 import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import {
@@ -28,7 +31,10 @@ import {
 } from "../../../test-utils/openclaw-test-state.js";
 import { createDoctorPrompter } from "../../doctor-prompter.js";
 import { createTestModelDefinition } from "../../test-runtime-config-helpers.js";
-import { maybeRepairCodexSessionRoutes } from "./codex-route-session-repair.js";
+import {
+  listDeferredProviderRenameStores,
+  maybeRepairCodexSessionRoutes,
+} from "./codex-route-session-repair.js";
 import { migrateLegacyOpenAICodexProvider } from "./legacy-config-migrations.runtime.models.codex.js";
 import { maybeRepairProviderRenameCronJobs } from "./provider-rename-state.js";
 import {
@@ -282,6 +288,45 @@ describe("persisted provider rename", () => {
       });
     },
   );
+
+  it("reports an invalid row in a former directory instead of outdated keys", async () => {
+    await withOpenClawTestState({ label: "provider-rename-invalid-row" }, async (state) => {
+      const { cfg } = await fixture(state, sourceConfig());
+      const former = {
+        databaseAgentId: "main",
+        databasePath: path.join(state.agentDir("former"), "openclaw-agent.sqlite"),
+      };
+      for (const key of ["agent:main:retained", "agent:main:mismatched"]) {
+        seedClaim({
+          ...former,
+          key,
+          entry: { sessionId: key, updatedAt: 1, ...selection("ollama", "previous") },
+        });
+      }
+      openOpenClawAgentDatabase({ agentId: "main", path: former.databasePath })
+        .db.prepare("UPDATE session_nodes SET parent_session_key = ? WHERE session_key = ?")
+        .run("agent:main:retained", "agent:main:mismatched");
+      const invalid = "invalid persisted session row requires repair for agent:main:mismatched";
+
+      await expect(
+        listDeferredProviderRenameStores({ cfg, env: state.env, providerRenames: renames }),
+      ).rejects.toThrow(invalid);
+      await expect(
+        listDeferredProviderRenameStores({
+          cfg,
+          env: state.env,
+          providerRenames: [{ ...renames[0]!, from: "custom" }],
+        }),
+      ).resolves.toEqual([]);
+      const { warnings } = await maybeRepairCodexSessionRoutes({
+        cfg,
+        env: state.env,
+        shouldRepair: true,
+      });
+      expect(warnings.join("\n")).toContain(invalid);
+      expect(warnings.join("\n")).not.toContain("outdated session keys");
+    });
+  });
 
   it("repairs all cron partitions under the state owner, retries config-last, then leaves later local selections alone", async () => {
     await withOpenClawTestState({ label: "provider-rename-resume" }, async (state) => {

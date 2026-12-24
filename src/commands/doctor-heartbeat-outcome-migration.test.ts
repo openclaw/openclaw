@@ -16,6 +16,7 @@ import {
   resolveSqliteScope,
   toDatabaseOptions,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
+import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
@@ -25,7 +26,10 @@ import {
   useSessionStoreTempDirs,
 } from "../test-utils/session-state-cleanup.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
-import { migrateHeartbeatOutcomes } from "./doctor-heartbeat-outcome-migration.js";
+import {
+  hasPendingHeartbeatOutcomes,
+  migrateHeartbeatOutcomes,
+} from "./doctor-heartbeat-outcome-migration.js";
 import { insertLegacySession } from "./doctor-session-canonical-keys.test-support.js";
 
 const roots = useSessionStoreTempDirs(afterEach, "doctor-outcomes-");
@@ -121,10 +125,17 @@ describe("Doctor pending heartbeat context", () => {
         .values({ ...f.row, session_key: former.key, run_session_key: former.key }),
     );
     const before = readClaim(former);
+    const databases = [
+      resolveSqliteTargetFromSessionStorePath(f.scope.storePath, { agentId: "main", env: f.env })
+        .path,
+      former.databasePath,
+    ].map((pathname) => ({ agentId: "main", storePath: pathname, sqlitePath: pathname }));
+    expect(await hasPendingHeartbeatOutcomes(f.cfg, databases, f.env)).toBe(true);
 
     await migrateHeartbeatOutcomes(f.cfg, f.env);
 
     expect(f.pending()).toEqual([]);
+    expect(await hasPendingHeartbeatOutcomes(f.cfg, databases, f.env)).toBe(false);
     expect(readClaim(former)).toEqual(before);
     expect(historical.prepare("SELECT session_key FROM heartbeat_outcomes").all()).toEqual([
       { session_key: former.key },
