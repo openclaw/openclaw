@@ -79,13 +79,11 @@ export function showChatSelectionToolbar(
   const container = range.commonAncestorContainer;
   const selectionElement = container instanceof Element ? container : container.parentElement;
   const bubble = selectionElement?.closest<HTMLElement>(".chat-bubble");
-  if (
-    !bubble ||
-    !threadRoot.contains(bubble) ||
-    (!bubble.dataset.messageId && !bubble.dataset.entryId)
-  ) {
+  if (!bubble || !threadRoot.contains(bubble)) {
     return;
   }
+  // Only Add to chat places a pin in this transcript. Other destinations accept a quote.
+  const canPin = Boolean(bubble.dataset.messageId || bubble.dataset.entryId);
   const addToHome = actions.onAddToHomeAgent ?? homeQuoteAction(actions, threadRoot);
   const currentRange = (text = selection.toString()) => {
     if (selection.rangeCount !== 1 || !text.trim()) {
@@ -136,7 +134,7 @@ export function showChatSelectionToolbar(
           aria-label={t("chat.messages.selectionActions")}
           onPointerDown={(pointerEvent) => pointerEvent.preventDefault()}
         >
-          {actions.onAddToChat ? (
+          {canPin && actions.onAddToChat ? (
             <button
               type="button"
               aria-label={t("chat.messages.addToChat")}
