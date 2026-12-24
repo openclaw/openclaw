@@ -25,6 +25,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -166,6 +167,7 @@ internal fun ControlUiWebView(
   url: String,
   modifier: Modifier = Modifier,
   interactive: Boolean = true,
+  onUnhandledBack: (() -> Unit)? = null,
   onLeaveRoute: (() -> Unit)? = null,
   onExternalLink: ((String) -> Unit)? = null,
 ) {
@@ -183,6 +185,15 @@ internal fun ControlUiWebView(
   // The reload is safe because both Control UI surfaces reattach to server-side state: the shell
   // outlives the page, and the desktop session lingers on the Gateway long enough to re-observe.
   key(page, currentUrl, darkAppearance, rendererGeneration) {
+    var activeView by remember { mutableStateOf<WebView?>(null) }
+    if (onUnhandledBack != null) {
+      BackHandler {
+        val view = activeView ?: return@BackHandler onUnhandledBack()
+        view.evaluateJavascript("window.dispatchEvent(new Event('openclaw:native-file-back', { cancelable: true }))") { result ->
+          if (result != "false" && view.isAttachedToWindow) onUnhandledBack()
+        }
+      }
+    }
     AndroidView(
       modifier = modifier,
       factory = {
@@ -231,6 +242,7 @@ internal fun ControlUiWebView(
           )
         webView.webViewClient = client
         if (client.installAuth(webView, download) && client.isGatewayPage(currentUrl)) {
+          if (onUnhandledBack != null) activeView = webView
           webView.loadUrl(client.authenticatedUrl(currentUrl))
         } else {
           // Never silently create a separately paired browser identity for an invalid route.

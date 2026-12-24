@@ -1853,11 +1853,13 @@ const enSettings = {
         notifications: { title: "Notifications", hint: "Show desktop alerts for agent activity." },
         accessibility: {
           title: "Accessibility",
-          hint: "Control UI elements when an action requires it.",
+          hint: "Full access lets OpenClaw click and type in your apps.",
         },
         eventPosting: {
-          title: "Event Posting",
-          hint: "Send keyboard and pointer input when a computer action requires it.",
+          title: "Mouse and keyboard control",
+          hint: "After you grant full Accessibility access, quit and reopen OpenClaw.",
+          limitedHint:
+            "OpenClaw can click in approved apps. Typing requires full Accessibility access.",
         },
         screenRecording: {
           title: "Screen Recording",

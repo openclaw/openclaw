@@ -10,8 +10,8 @@ import { requireElement, threadProps, useTranscriptDom } from "./chat-transcript
 
 const LOAD_LIMIT = 20;
 const notice = vi.hoisted(() => ({ loads: 0, available: false }));
-const content = await vi.importActual("../chat-notice-content.ts");
-vi.mock("../chat-notice-content.ts", () => {
+const content = await vi.importActual("../chat-notice-content.tsx");
+vi.mock("../chat-notice-content.tsx", () => {
   notice.loads += 1;
   if (!notice.available && notice.loads < LOAD_LIMIT) {
     throw new Error("Notice content could not load");

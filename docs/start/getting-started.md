@@ -187,12 +187,12 @@ on your computer first. Then:
 Run:
 
 ```bash
-openclaw triage
+openclaw triage --non-interactive
 ```
 
-It runs read-only health checks and writes a sanitized summary. Then it offers to hand the summary to Claude Code, Codex CLI, or the built-in OpenClaw agent. Pick "just print the commands" to do that yourself.
+It saves a sanitized summary of read-only checks and shows the next step without starting an agent. It omits secrets, tokens, raw chats, and raw logs.
 
-Nothing leaves your machine until you choose an agent. The summary leaves out secrets, tokens, raw chats, and raw logs.
+In an interactive terminal, [`openclaw triage`](/cli/triage) can start a coding agent without asking. The agent uses your account to attempt repairs.
 
 To read the findings yourself instead, run [`openclaw doctor`](/cli/doctor). For symptom-first routes, see [Troubleshooting](/help/troubleshooting).
 
