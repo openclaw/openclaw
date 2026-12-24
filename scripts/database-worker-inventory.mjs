@@ -848,6 +848,17 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/config/sessions/session-accessor.sqlite-model-context.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["readSessionForkTurnEntries"],
+        evidence:
+          "Only session-history-read-operation.worker.ts calls this ancestor walk, for a fork whose bounded context no longer holds the turn's input.",
+      },
+    ],
+  ],
+  [
     "src/config/sessions/session-accessor.sqlite-active-events.ts",
     [
       {
