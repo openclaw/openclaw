@@ -26,7 +26,11 @@ import {
   selectLlamaServerAsset,
 } from "./llama-server-assets.js";
 import { ensureLlamaServerInstalled } from "./llama-server-install.js";
-import { assertMediaPresetLimits, type ManagedLlamaModel } from "./llama-server-preset.js";
+import {
+  assertCpuModelDevices,
+  assertMediaPresetLimits,
+  type ManagedLlamaModel,
+} from "./llama-server-preset.js";
 import {
   ensureLlamaCppModel,
   prepareManagedLlamaServer,
@@ -194,6 +198,8 @@ export async function runLlamaCppMediaSetup(
   if (!consent) {
     return { profiles: [] };
   }
+  const selectedIds = new Set(recipes.map((recipe) => recipe.id));
+  assertCpuModelDevices(existing, selectedIds);
   const progress = ctx.prompter.progress("Preparing local OCR and vision…");
   let presetPath: string | undefined;
   let verificationDir: string | undefined;
@@ -250,7 +256,6 @@ export async function runLlamaCppMediaSetup(
       signal: ctx.signal,
     });
     presetPath = resolveLlamaCppPresetPath(managed);
-    const selectedIds = new Set(recipes.map((recipe) => recipe.id));
     const provider = buildLlamaCppProviderConfig({
       existing,
       managed,

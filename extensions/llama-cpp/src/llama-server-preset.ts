@@ -1,3 +1,4 @@
+import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   DEFAULT_LLAMA_CPP_CONTEXT_SIZE,
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
@@ -34,6 +35,7 @@ export type LlamaServerPresetOptions = {
     args?: readonly string[];
     env?: Readonly<Record<string, string | undefined>>;
   };
+  cpuOnly?: boolean;
   defaultDirectIo?: boolean;
   routerTracked?: boolean;
 };
@@ -97,6 +99,8 @@ const PRESET_KEY_ALIASES: Record<string, string> = {
   LLAMA_ARG_N_PARALLEL: "parallel",
   dev: "device",
   LLAMA_ARG_DEVICE: "device",
+  devd: "spec-draft-device",
+  "device-draft": "spec-draft-device",
   sm: "split-mode",
   LLAMA_ARG_SPLIT_MODE: "split-mode",
   lm: "load-mode",
@@ -145,6 +149,38 @@ export function assertMediaPresetLimits(
 
 const PRESET_SETTING_PATTERN =
   /(?<![^\r\n])([a-zA-Z_][a-zA-Z0-9_.-]*)([ \t]*=[ \t]*)([^\r\n]*?)([ \t]*(?:[;#][^\r\n]*)?)(\r\n|\n|\r|(?![\s\S]))/g;
+
+function assertCpuDevice(setting: string, value: string | undefined): void {
+  if (value !== "none") {
+    throw new Error(
+      `The managed CPU runtime cannot use ${setting}. Remove this setting or set it to none, then retry. Existing configuration is unchanged.`,
+    );
+  }
+}
+
+export function assertCpuModelDevices(
+  provider: ModelProviderConfig | undefined,
+  replaced?: ReadonlySet<string>,
+): void {
+  for (const { id, baseUrl, params } of provider?.models ?? []) {
+    if (replaced?.has(id) || (baseUrl && baseUrl !== provider?.baseUrl)) {
+      continue;
+    }
+    const device = params?.device;
+    if (typeof device === "string" && device) {
+      assertCpuDevice(`[${id}] params.device`, device);
+    }
+  }
+}
+
+function assertCpuPresetDevices(id: string, section: string): void {
+  for (const [, key = "", , value] of section.matchAll(PRESET_SETTING_PATTERN)) {
+    const option = PRESET_KEY_ALIASES[key] ?? key;
+    if (option === "device" || option === "mmproj-device" || option === "spec-draft-device") {
+      assertCpuDevice(`preset [${id}] ${key}`, value);
+    }
+  }
+}
 
 function readSettingKeys(section: string | undefined): Set<string> {
   return new Set(
@@ -514,6 +550,12 @@ export function buildLlamaServerPreset(
   const embeddingSection = sections.get(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID);
   if (!embeddingSection && params.mediaModels === undefined) {
     throw new Error("llama.cpp embedding model path is required for a new managed preset");
+  }
+  if (params.cpuOnly) {
+    assertCpuPresetDevices("default", header);
+    for (const [id, section] of sections) {
+      assertCpuPresetDevices(id, section);
+    }
   }
   sections.delete(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID);
   const orderedSections = [

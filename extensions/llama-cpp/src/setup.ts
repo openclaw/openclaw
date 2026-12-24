@@ -48,6 +48,7 @@ import {
   UnsupportedLlamaServerHostError,
 } from "./llama-server-install.js";
 import {
+  assertCpuModelDevices,
   hasLlamaCppDraftOverride,
   hasManagedLlamaCppDraft,
   type ManagedLlamaChatModel,
@@ -631,12 +632,42 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     `${ctx.embeddingOnly && runtimeNote ? `${runtimeNote}\n` : ""}Preparing managed llama.cpp server…`,
   );
   try {
-    await ensureLlamaServerInstalled({
-      asset,
-      localService: managedExisting?.localService,
-      signal: ctx.signal,
-      onProgress: (status) => progress.update(formatDownloadProgress("llama.cpp runtime", status)),
-    });
+    const installRuntime = (runtime: LlamaServerAsset, label = "llama.cpp runtime") =>
+      ensureLlamaServerInstalled({
+        asset: runtime,
+        localService: managedExisting?.localService,
+        signal: ctx.signal,
+        onProgress: (status) => progress.update(formatDownloadProgress(label, status)),
+      });
+    let draftPath: string | undefined;
+    if (plan.kind === "chat" && plan.draft?.enabled) {
+      try {
+        await installRuntime(plan.draft.asset, "llama.cpp graphics card runtime");
+        draftPath =
+          plan.draft.cachedPath ??
+          (await ensureLlamaCppModel({
+            source: plan.draft.recipe.source,
+            cacheDir,
+            download: true,
+            signal: ctx.signal,
+            onProgress: (status) =>
+              progress.update(formatDownloadProgress("matching speed-up model", status)),
+          }));
+        asset = plan.draft.asset;
+      } catch (error) {
+        ctx.signal?.throwIfAborted();
+        await installRuntime(asset);
+        await ctx.prompter.note(
+          `Could not prepare the speed-up model: ${error instanceof Error ? error.message : String(error)} ${plan.candidate.model.name} runs without it on the CPU.`,
+          "Local model speed-up unavailable",
+        );
+      }
+    } else {
+      await installRuntime(asset);
+    }
+    if (asset.backend === "cpu") {
+      assertCpuModelDevices(managedExisting);
+    }
     let chatModel: ManagedLlamaChatModel;
     if (plan.kind === "chat") {
       const chatModelPath =
@@ -649,35 +680,6 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
           onProgress: (status) =>
             progress.update(formatDownloadProgress(plan.candidate.model.name, status)),
         }));
-      let draftPath: string | undefined;
-      if (plan.draft?.enabled) {
-        try {
-          await ensureLlamaServerInstalled({
-            asset: plan.draft.asset,
-            localService: managedExisting?.localService,
-            signal: ctx.signal,
-            onProgress: (status) =>
-              progress.update(formatDownloadProgress("llama.cpp graphics card runtime", status)),
-          });
-          draftPath =
-            plan.draft.cachedPath ??
-            (await ensureLlamaCppModel({
-              source: plan.draft.recipe.source,
-              cacheDir,
-              download: true,
-              signal: ctx.signal,
-              onProgress: (status) =>
-                progress.update(formatDownloadProgress("matching speed-up model", status)),
-            }));
-          asset = plan.draft.asset;
-        } catch (error) {
-          ctx.signal?.throwIfAborted();
-          await ctx.prompter.note(
-            `Could not prepare the speed-up model: ${error instanceof Error ? error.message : String(error)} ${plan.candidate.model.name} runs without it on the CPU.`,
-            "Local model speed-up unavailable",
-          );
-        }
-      }
       const configuredContext = plan.candidate.model.params?.contextSize;
       chatModel = {
         mode: "configure",

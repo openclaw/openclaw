@@ -111,6 +111,15 @@ function expectNotCalled(...functions: Array<ReturnType<typeof vi.fn>>) {
   }
 }
 
+async function useManagedPreparation() {
+  const actual = await vi.importActual<typeof import("./managed-server.js")>("./managed-server.js");
+  let port = 20010;
+  mocks.prepare.mockImplementation(
+    (params: Parameters<typeof actual.prepareManagedLlamaServer>[0]) =>
+      actual.prepareManagedLlamaServer({ ...params, port: port++ }),
+  );
+}
+
 function modelFile(source: string) {
   return path.join(root, source.includes("mmproj") ? "projector.gguf" : "model.gguf");
 }
@@ -211,13 +220,7 @@ it.each([
 it.each(["chat", "embedding-only"])(
   "retains working image routes, presets and residency through subsequent %s setup",
   async (mode) => {
-    const actual =
-      await vi.importActual<typeof import("./managed-server.js")>("./managed-server.js");
-    let port = 20010;
-    mocks.prepare.mockImplementation(
-      (params: Parameters<typeof actual.prepareManagedLlamaServer>[0]) =>
-        actual.prepareManagedLlamaServer({ ...params, port: port++ }),
-    );
+    await useManagedPreparation();
     const cached = new Set<string>();
     mocks.ensureModel.mockImplementation(async ({ source, download }) => {
       if (!download && !cached.has(source)) {
@@ -341,13 +344,20 @@ it("declining consent neither downloads nor prepares or changes configuration", 
   );
 });
 
-it("asks before switching shared Vulkan chat and embeddings to CPU for local media", async () => {
-  ctx = context(false);
+function useVulkanRouter() {
   const provider = managedProvider();
   assert(provider.localService);
   const asset = selectLlamaServerAsset("linux", "x64", { kind: "vulkan" });
   provider.localService.command = resolveManagedLlamaServerPaths(asset).command;
+  provider.localService.cwd = root;
+  provider.localService.args = ["--models-preset=active.ini"];
   ctx.config = { models: { providers: { "llama-cpp": provider } } };
+  return provider;
+}
+
+it("asks before switching shared Vulkan chat and embeddings to CPU for local media", async () => {
+  ctx = context(false);
+  useVulkanRouter();
 
   expect(await unchangedSetup(ctx)).toEqual({ profiles: [] });
   expect(ctx.prompter.confirm).toHaveBeenCalledWith(
@@ -357,6 +367,71 @@ it("asks before switching shared Vulkan chat and embeddings to CPU for local med
     }),
   );
   expectNotCalled(mocks.install, mocks.prepare, mocks.inference);
+});
+
+it.each([
+  ["media", "chat", "device"],
+  ["media", "embeddinggemma-300m-qat-q8_0", "dev"],
+  ["media", "*", "LLAMA_ARG_DEVICE"],
+  ["media", "chat", "mmproj-device"],
+  ["chat", "embeddinggemma-300m-qat-q8_0", "spec-draft-device"],
+])("rejects a CPU switch during %s setup with retained [%s] %s", async (mode, route, key) => {
+  await useManagedPreparation();
+  const provider = useVulkanRouter();
+  mocks.ensureModel.mockResolvedValue(modelFile("cached"));
+  const id = route === "chat" ? provider.models[0]!.id : route;
+  const active = path.join(root, "active.ini");
+  const contents = `version = 1\n[${id}]\nmodel = /models/old.gguf\n${key} = Vulkan0 ; pinned\n`;
+  await fs.writeFile(active, contents);
+
+  await expect(unchangedSetup(ctx, mode === "media" ? setup : ordinarySetup)).rejects.toThrow(
+    `[${id}] ${key}`,
+  );
+  expectNotCalled(mocks.inference);
+  expect(await fs.readFile(active, "utf8")).toBe(contents);
+  expect((await fs.readdir(root)).filter((file) => file.endsWith(".ini"))).toEqual(["active.ini"]);
+});
+
+it.each(["media", "chat"])(
+  "rejects a retained model device override during %s setup",
+  async (mode) => {
+    const provider = useVulkanRouter();
+    const chat = provider.models[0]!;
+    chat.params = { ...chat.params, device: "Vulkan0" };
+    mocks.ensureModel.mockResolvedValue(modelFile("cached"));
+
+    await expect(unchangedSetup(ctx, mode === "media" ? setup : ordinarySetup)).rejects.toThrow(
+      `[${chat.id}] params.device`,
+    );
+    expectNotCalled(mocks.prepare, mocks.inference);
+  },
+);
+
+it("accepts CPU-compatible routes after pruning stale sections and replacing image devices", async () => {
+  await useManagedPreparation();
+  const provider = useVulkanRouter();
+  const model = provider.models[0]!;
+  provider.models.push(
+    { ...model, id: "glm-ocr-q8_0", params: { device: "Vulkan0" } },
+    { ...model, id: "custom", baseUrl: "https://custom.example/v1", params: { device: "CUDA0" } },
+  );
+  const chat = `[${model.id}]\nmodel = /chat.gguf\ndevice = none # CPU`;
+  const embedding = "[embeddinggemma-300m-qat-q8_0]\nmodel = /embed.gguf";
+  await fs.writeFile(
+    path.join(root, "active.ini"),
+    `version = 1\n${chat}\n${embedding}\n[stale]\ndevice = Vulkan0\n[glm-ocr-q8_0]\ndev = Vulkan0\n`,
+  );
+
+  const result = await unchangedSetup(ctx);
+  const next = resolveLlamaCppPresetPath(
+    result.configPatch?.models?.providers?.["llama-cpp"]?.localService,
+  );
+  assert(next);
+  const contents = await fs.readFile(next, "utf8");
+  expect(contents).toContain(chat);
+  expect(contents).toContain(embedding);
+  expect(contents).not.toContain("Vulkan0");
+  expect(mocks.inference).toHaveBeenCalledTimes(2);
 });
 
 it("leaves configuration untouched outside the verified Linux x64 scope", async () => {

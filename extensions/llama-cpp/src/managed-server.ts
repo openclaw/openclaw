@@ -824,6 +824,7 @@ export async function prepareManagedLlamaServer(params: {
   try {
     presetUpdate = await updatePreset(presetPath, {
       signal: params.signal,
+      cpuOnly: params.isolated && asset?.backend === "cpu",
       defaultDirectIo: await lookupDirectIoDefault({ ...params, command, asset }),
       chatModel: params.chatModel,
       configuredChatModelIds: params.configuredChatModelIds,
