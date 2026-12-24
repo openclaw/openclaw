@@ -460,15 +460,13 @@ After a PostgreSQL major-version upgrade, run `REINDEX` on the `idx_memory_index
 
 ### Server recovery captures
 
-Before a risky change, OpenClaw saves a rollback copy of the affected stores. By default the copy is a local directory that you can restore without the original server.
+Rollback copies default to portable local directories. With `database.postgres.recoveryCaptures: "server"`, copies occupy `restore_<uuid>` schemas on the same server. Losing it destroys them. Also run `openclaw backup create`.
 
-With `database.postgres.recoveryCaptures: "server"`, the rows are copied into a `restore_<uuid>` schema in the same database instead.
-
-- If you lose the server, you lose the copy. Run `openclaw backup create` as well.
-- Copies use database disk space. A successful update deletes its own. To delete a Doctor copy, delete its local directory.
-- To bound Doctor’s verified server copies, set `database.postgres.recoveryCaptureRetention`: `maxEntries` (at least 2, counting protected copies) and/or `maxAgeDays`. The run’s first verified copy and newest copy survive both limits. Other expired copies and their schemas are removed. Unverifiable copies are preserved, excluded from counting, and reported. Cleanup failures warn and retry next capture; lost ownership or a changed anchor stops cleanup. Live schemas, update captures and portable copies are untouched.
-- Shared-state update copies stay local.
-- Remove this setting before you downgrade to a version that does not support it.
+- Successful updates delete their copies. Shared-state update copies stay local.
+- Delete a Doctor copy’s local directory for manual cleanup.
+- For automatic cleanup, set `database.postgres.recoveryCaptureRetention.maxEntries` (minimum 2), `maxAgeDays`, or both. After each capture, Doctor removes expired server copies and schemas per store. Each run’s first verified and latest copies count but survive both limits.
+- Doctor reports unverifiable copies without counting or deleting them. Cleanup failures warn and retry next capture. Ownership loss or anchor changes stop cleanup.
+- Remove unsupported settings before downgrading.
 
 ### Timeouts and durability
 
