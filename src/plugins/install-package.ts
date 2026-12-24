@@ -211,7 +211,7 @@ export async function installPluginFromSourceDir(
   return result.ok ? { ...result, artifactInspection: inspectNativePluginArtifact() } : result;
 }
 
-async function detectNativePackageInstallSource(
+export async function detectNativePackageInstallSource(
   packageDir: string,
 ): Promise<PackageManifest | undefined> {
   const runtime = await loadPluginInstallRuntime();

@@ -255,23 +255,30 @@ it.each([
 });
 
 it.each([
-  ["bare spec", "clawhub:demo", "2026.12.14-beta.1", "error"],
-  ["@latest", "clawhub:demo@latest", "2026.12.14-beta.1", "error"],
-  ["unknown version", "clawhub:demo", undefined, "error"],
-  ["older install", "clawhub:demo", "2026.12.12", "updated"],
+  ["bare spec", "clawhub:demo", "2026.12.14-beta.1", "error", "package.json"],
+  ["@latest", "clawhub:demo@latest", "2026.12.14-beta.1", "error", "package.json"],
+  ["unknown version", "clawhub:demo", undefined, "error", "package.json"],
+  ["older install", "clawhub:demo", "2026.12.12", "updated", "package.json"],
+  ["bundle with package.json", "clawhub:demo", "2026.12.14-beta.1", "error", bundleManifest],
 ] as const)(
   "never falls back below the installed ClawHub version: %s",
-  async (_name, spec, installed, status) => {
+  async (_name, spec, installed, status, versionFile) => {
     await withPluginState("clawhub-fallback-floor", async (state) => {
       vi.stubEnv("OPENCLAW_COMPATIBILITY_HOST_VERSION", "2026.12.14");
-      const entriesFor = (version: string | undefined) => ({
-        ...DEMO_PLUGIN_ARCHIVE_ENTRIES,
-        "package.json": JSON.stringify({
-          name: "demo",
-          version,
-          openclaw: { extensions: ["./index.js"] },
-        }),
-      });
+      const entriesFor = (version = "") =>
+        versionFile === bundleManifest
+          ? {
+              ...bundleEntries(version),
+              "package.json": JSON.stringify({ name: "demo", version: "2026.12.12" }),
+            }
+          : {
+              ...DEMO_PLUGIN_ARCHIVE_ENTRIES,
+              "package.json": JSON.stringify({
+                name: "demo",
+                version: version || undefined,
+                openclaw: { extensions: ["./index.js"] },
+              }),
+            };
       const installPath = await writeInstalledFiles(state, entriesFor(installed));
       const { integrity } = await mockRelease(entriesFor("2026.12.13"), "2026.12.15");
       vi.spyOn(packages, "fetchClawHubPackageArtifact").mockImplementation(async (request) => {
@@ -298,7 +305,7 @@ it.each([
         installPath,
         clawhubUrl: "https://clawhub.ai",
         clawhubPackage: "demo",
-        clawhubFamily: "code-plugin",
+        clawhubFamily: versionFile === bundleManifest ? "bundle-plugin" : "code-plugin",
         artifactKind: "legacy-zip",
       });
       const result = await updateNpmInstalledPlugins({
@@ -307,7 +314,7 @@ it.each([
         onCapabilityConsent: acceptCapabilities,
       });
       const expected = status === "updated" ? "2026.12.13" : installed;
-      const manifest = await fs.readFile(path.join(installPath, "package.json"), "utf8");
+      const manifest = await fs.readFile(path.join(installPath, versionFile), "utf8");
       expect(JSON.parse(manifest).version).toBe(expected);
       expect(result.config.plugins?.installs?.demo).toMatchObject({ spec, version: expected });
       expect(result.outcomes).toMatchObject([

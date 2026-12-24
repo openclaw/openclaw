@@ -53,7 +53,7 @@ import {
 } from "../infra/package-update-utils.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
 import type { RuntimeVersionEnv } from "../version.js";
-import { readInstalledBundleVersion } from "./bundle-manifest.js";
+import { detectBundleManifestFormat, readInstalledBundleVersion } from "./bundle-manifest.js";
 import {
   CLAWHUB_GENERATED_ARCHIVE_METADATA_FILE,
   mapClawHubArchiveReadFailure,
@@ -77,6 +77,7 @@ import {
   type PluginInstallLogger,
 } from "./clawhub-presentation.js";
 import { prepareClawHubInstalledRetention } from "./clawhub-retained-install.js";
+import { detectNativePackageInstallSource } from "./install-package.js";
 import { resolvePluginInstallDir, validatePluginId } from "./install-paths.js";
 import type { InstallSafetyOverrides } from "./install-security-scan.js";
 import { copyPluginInstallTransactionRequest } from "./install-transaction.js";
@@ -86,8 +87,8 @@ import {
   PLUGIN_INSTALL_ERROR_CODE,
   type InstallPluginResult,
 } from "./install.js";
-import { checkMinHostVersion } from "./min-host-version.js";
-import { satisfiesPluginApiRange } from "./package-compat.js";
+import { checkMinHostVersion, parseMinHostVersionRequirement } from "./min-host-version.js";
+import { isValidPluginApiRange, satisfiesPluginApiRange } from "./package-compat.js";
 
 export { CLAWHUB_INSTALL_ERROR_CODE };
 
@@ -477,6 +478,24 @@ async function resolveCompatiblePackageVersion(params: {
   };
 }
 
+function hasDownloadableArtifact(artifact: ClawHubInstallArtifactDecision): boolean {
+  return Boolean(
+    artifact.verification ||
+    normalizeClawHubClawPackInstallFields(artifact.clawpack).clawpackSha256,
+  );
+}
+
+function hasValidCompatibilityMetadata(
+  compatibility: ClawHubPackageCompatibility | null | undefined,
+): boolean {
+  const { pluginApiRange, minGatewayVersion } = compatibility ?? {};
+  return (
+    (!pluginApiRange || isValidPluginApiRange(pluginApiRange)) &&
+    (!minGatewayVersion ||
+      parseMinHostVersionRequirement(minGatewayVersion, { allowLegacyBareSemver: true }) !== null)
+  );
+}
+
 function validateClawHubReleaseCompatibility(params: {
   packageName: string;
   compatibility: ClawHubPackageCompatibility | null | undefined;
@@ -526,31 +545,37 @@ async function resolveNewestCompatiblePackageVersion(
   params: Parameters<typeof resolveCompatiblePackageVersion>[0] & {
     spec: string;
     runtimeVersion: string;
-    installedVersion: string | null | undefined;
+    expectedIntegrity?: string | null;
+    resolveInstalledVersion: () => Promise<string | null | undefined>;
     logger?: PluginInstallLogger;
   },
 ): ReturnType<typeof resolveCompatiblePackageVersion> {
-  const { runtimeVersion, installedVersion } = params;
+  const { runtimeVersion } = params;
   const selected = await resolveCompatiblePackageVersion(params);
   const requested = params.requestedVersion?.toLowerCase();
   if (
     !selected.ok ||
     (requested && requested !== "latest") ||
+    params.expectedIntegrity ||
     !normalizeOpenClawVersionBase(runtimeVersion) ||
-    installedVersion === null ||
-    (installedVersion !== undefined && !isExactSemverVersion(installedVersion))
+    !hasValidCompatibilityMetadata(selected.compatibility)
   ) {
     return selected;
   }
   const name = params.detail.package?.name ?? "";
-  const failure = validateClawHubReleaseCompatibility({
-    packageName: name,
-    compatibility: selected.compatibility,
-    runtimeVersion,
-  });
   if (
-    failure?.code !== CLAWHUB_INSTALL_ERROR_CODE.INCOMPATIBLE_PLUGIN_API &&
-    failure?.code !== CLAWHUB_INSTALL_ERROR_CODE.INCOMPATIBLE_GATEWAY
+    !validateClawHubReleaseCompatibility({
+      packageName: name,
+      compatibility: selected.compatibility,
+      runtimeVersion,
+    })
+  ) {
+    return selected;
+  }
+  const installedVersion = await params.resolveInstalledVersion();
+  if (
+    installedVersion === null ||
+    (installedVersion !== undefined && !isExactSemverVersion(installedVersion))
   ) {
     return selected;
   }
@@ -603,6 +628,7 @@ async function resolveNewestCompatiblePackageVersion(
       return selected;
     }
     if (
+      hasDownloadableArtifact(candidate) &&
       !validateClawHubReleaseCompatibility({
         packageName: name,
         compatibility: candidate.compatibility,
@@ -623,12 +649,12 @@ async function resolveNewestCompatiblePackageVersion(
 async function resolveReplacedPluginVersion(
   params: Pick<
     Parameters<typeof installPluginFromClawHub>[0],
-    "expectedPluginId" | "extensionsDir" | "installedVersion" | "mode"
+    "expectedPluginId" | "extensionsDir" | "installedCopy" | "mode"
   >,
   detail: ClawHubPackageDetail,
 ): Promise<string | null | undefined> {
-  if (params.installedVersion !== undefined || params.mode !== "update") {
-    return params.installedVersion;
+  if (params.mode !== "update") {
+    return undefined;
   }
   const pluginId =
     normalizeOptionalString(params.expectedPluginId) ??
@@ -637,15 +663,18 @@ async function resolveReplacedPluginVersion(
   if (!pluginId || validatePluginId(pluginId)) {
     return null;
   }
-  const installPath = resolvePluginInstallDir(pluginId, params.extensionsDir);
-  if (!(await pathExists(installPath))) {
+  const installPath =
+    params.installedCopy?.installPath ?? resolvePluginInstallDir(pluginId, params.extensionsDir);
+  if (!params.installedCopy && !(await pathExists(installPath))) {
     return undefined;
   }
-  return (
-    (await readInstalledPackageVersion(installPath)) ??
-    readInstalledBundleVersion(installPath, pluginId) ??
-    null
-  );
+  const isBundle =
+    !(await detectNativePackageInstallSource(installPath)) &&
+    detectBundleManifestFormat(installPath) !== null;
+  const version = isBundle
+    ? readInstalledBundleVersion(installPath, pluginId)
+    : await readInstalledPackageVersion(installPath);
+  return version ?? params.installedCopy?.recordedVersion ?? null;
 }
 
 export async function installPluginFromClawHub(
@@ -663,7 +692,7 @@ export async function installPluginFromClawHub(
       confirmInstall?: (warning?: string) => boolean | Promise<boolean>;
       requireClawHubTrust?: boolean;
       retainInstalled?: { record: PluginInstallRecord; installPath: string };
-      installedVersion?: string | null;
+      installedCopy?: { installPath: string; recordedVersion?: string };
       clawhubInstallSource?: ClawHubInstallSource;
     },
 ): Promise<
@@ -721,7 +750,8 @@ export async function installPluginFromClawHub(
       timeoutMs: params.timeoutMs,
       spec: formatClawHubSpecifier(parsed),
       runtimeVersion,
-      installedVersion: await resolveReplacedPluginVersion(params, detail),
+      expectedIntegrity,
+      resolveInstalledVersion: () => resolveReplacedPluginVersion(params, detail),
       logger: params.logger,
     });
     if (!versionState.ok) {
@@ -834,7 +864,7 @@ export async function installPluginFromClawHub(
   ) {
     return buildClawHubInstallFailure("Install cancelled.");
   }
-  if (!versionState.verification && !expectedClawPackSha256) {
+  if (!hasDownloadableArtifact(versionState)) {
     return buildClawHubInstallFailure(
       `ClawHub package "${canonicalPackageName}@${versionState.version}" does not expose a downloadable plugin artifact yet. Use "npm:${canonicalPackageName}@${versionState.version}" for launch installs while ClawHub artifact routing is being rolled out.`,
       CLAWHUB_INSTALL_ERROR_CODE.ARTIFACT_UNAVAILABLE,
