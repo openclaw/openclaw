@@ -1,6 +1,8 @@
 import { APIError } from "openai/core/error";
 import { describe, expect, it } from "vitest";
+import { rejectedModelRequestError } from "../transports/model-request-body.js";
 import { configureProviderErrorRedactor, projectProviderError } from "./provider-error.js";
+import { captureApiRejection, readProviderFailure } from "./provider-failure.js";
 
 describe("projectProviderError", () => {
   it("preserves a gateway's machine error label before clipping verbose instructions", () => {
@@ -181,6 +183,307 @@ describe("projectProviderError", () => {
     expect(projectProviderError({ first: shared, second: shared }).errorMessage).toBe(
       '{"first":{"detail":"safe"},"second":"[Circular]"}',
     );
+  });
+  it.each(["sdk", "wrapped", "json", "redacted"] as const)(
+    "selects a redacted upstream failure independently of the display preview (%s)",
+    (shape) => {
+      const message = "All target providers failed.";
+      const last = {
+        status: 503,
+        details: { error: { message: "Invalid value", code: 503, param: "reasoning.effort" } },
+      };
+      const error = {
+        message,
+        trace: "x".repeat(600),
+        attempts: [
+          { status: 400, details: { error: { message: "x".repeat(600) } } },
+          shape === "json"
+            ? last
+            : { ...last, request: { headers: { authorization: "Bearer synthetic-credential" } } },
+        ],
+      };
+      const headers = new Headers({ "retry-after": "7" });
+      const source =
+        shape === "sdk"
+          ? new APIError(400, error, undefined, headers)
+          : {
+              status: 400,
+              message,
+              body:
+                shape === "wrapped" ? { error, trace: "y".repeat(600) } : JSON.stringify({ error }),
+              headers,
+            };
+      const projection = projectProviderError(source);
+      expect(projection).toMatchObject({ errorCode: "400", retryAfterMs: 7000 });
+      expect(projection.errorMessage).toContain(message);
+      expect(projection.errorBody?.length).toBeLessThanOrEqual(515);
+      const serialized = JSON.stringify(projection);
+      expect(serialized).not.toContain("synthetic-credential");
+      if (shape === "redacted") {
+        expect(projection.errorBody).toBe(malformed);
+        expect(captureApiRejection(projection.errorMessage, projection).rejection).toEqual({
+          message: "",
+        });
+        return;
+      }
+      expect(projection.errorBody).toMatch(/\.\.\. \[truncated\]$/);
+      expect(serialized).not.toContain("Invalid value");
+      const failure = captureApiRejection(projection.errorMessage, projection);
+      expect(failure.rejection).toEqual({
+        message: "Invalid value",
+        code: "503",
+        param: "reasoning.effort",
+        upstreamStatus: 503,
+      });
+      expect(captureApiRejection("400 Unrelated error", projection).rejection).toBeUndefined();
+      expect(readProviderFailure(JSON.parse(serialized), projection.errorMessage)).toBeUndefined();
+    },
+  );
+  it.each([{ code: 503 }, { type: "overloaded_error" }])(
+    "retains both labels of one failure through copy and replay (%j)",
+    (labels) => {
+      const error = {
+        param: "reasoning.effort",
+        message: "Invalid value",
+        code: "invalid_value",
+        type: "invalid_request_error",
+      };
+      const details = { ...labels, error };
+      const message = JSON.stringify({ attempts: [{ details: { error } }] });
+      for (const source of [
+        new APIError(422, details, undefined, new Headers()),
+        new APIError(400, { message, attempts: [{ details }] }, undefined, new Headers()),
+        { status: 422, message: error.message, ...details },
+      ]) {
+        const projected = projectProviderError(source);
+        const failure = captureApiRejection(projected.errorMessage, { ...projected });
+        const replay = projectProviderError(rejectedModelRequestError(failure.message, failure));
+        for (const current of [
+          captureApiRejection(source.message, source),
+          failure,
+          captureApiRejection(replay.errorMessage, replay),
+        ]) {
+          expect(current.rejection).toMatchObject({
+            ...error,
+            additionalLabels: [String(Object.values(labels)[0])],
+          });
+        }
+      }
+    },
+  );
+
+  it.each([400, 503])(
+    "preserves a matching upstream status alongside rendered JSON (%i)",
+    (status) => {
+      const attempts = [
+        { status: 503, details: "Earlier failure" },
+        {
+          status: 422,
+          details: { error: { message: "Invalid value", param: "reasoning.effort" } },
+        },
+      ];
+      const message = JSON.stringify({ attempts });
+      const error = { message, response: { status } };
+      const source = new APIError(400, error, undefined, new Headers());
+      const projected = projectProviderError(source);
+      const wrapped = projectProviderError({
+        status: 400,
+        error,
+        message,
+        body: { message, attempts },
+      });
+      for (const failure of [
+        captureApiRejection(source.message, source),
+        captureApiRejection(projected.errorMessage, projected),
+        captureApiRejection(wrapped.errorMessage, wrapped),
+        captureApiRejection(source.message, { errorBody: error }),
+      ]) {
+        expect(failure.rejection).toEqual({
+          message: "Invalid value",
+          param: "reasoning.effort",
+          upstreamStatus: status === 503 ? 503 : 422,
+        });
+      }
+      const unrelated = { ...error, message: "Another failure" };
+      expect(
+        captureApiRejection(source.message, { errorBody: unrelated }).rejection?.upstreamStatus,
+      ).toBe(422);
+    },
+  );
+
+  it.each([
+    [{}, { code: 503 }, { code: "503" }],
+    [{}, { type: "overloaded_error" }, { type: "overloaded_error" }],
+    [{}, { code: "invalid_api_key" }, { code: "invalid_api_key" }],
+    [{}, { message: "Other failure", code: 503 }, {}],
+    [{}, { param: "service_tier", code: 503 }, {}],
+    [{ code: "invalid_value" }, { code: 503 }, { additionalLabels: ["503"] }],
+    [
+      { type: "invalid_request_error" },
+      { type: "overloaded_error" },
+      { additionalLabels: ["overloaded_error"] },
+    ],
+  ] as const)(
+    "pairs rendered JSON only with its own final labels (%j, %j)",
+    (shown, extra, expected) => {
+      const detail = { message: "Invalid value", param: "reasoning.effort" };
+      const last = (fields: object) => ({
+        status: 422,
+        details: { error: { ...detail, ...fields } },
+      });
+      const message = JSON.stringify({ attempts: [last(shown)] });
+      const error = { message, attempts: [last({ code: "server_error" }), last(extra)] };
+      const source = new APIError(400, error, undefined, new Headers());
+      const projected = projectProviderError(source);
+      const failure = captureApiRejection(projected.errorMessage, { ...projected });
+      const replay = projectProviderError(rejectedModelRequestError(failure.message, failure));
+      for (const record of [
+        captureApiRejection(source.message, source),
+        failure,
+        captureApiRejection(replay.errorMessage, replay),
+      ]) {
+        expect(record.rejection).toEqual({ ...detail, upstreamStatus: 422, ...shown, ...expected });
+      }
+    },
+  );
+
+  it.each([
+    [{}, 400, 503],
+    [{ param: "service_tier" }, 400, 422],
+    [{ message: "Different offer" }, 400, 422],
+    [{ param: "service_tier" }, 429, 429],
+  ] as const)(
+    "separates response and final attempt status (%j, %i)",
+    (extra, responseStatus, expected) => {
+      const detail = { message: "Invalid value", param: "reasoning.effort" };
+      const message = JSON.stringify({ attempts: [{ status: 422, details: detail }] });
+      const error = {
+        message,
+        response: { status: responseStatus },
+        attempts: [{ status: 503, details: { error: { ...detail, ...extra } } }],
+      };
+      const source = new APIError(400, error, undefined, new Headers());
+      const projected = projectProviderError(source);
+      for (const record of [
+        captureApiRejection(source.message, source),
+        captureApiRejection(source.message, JSON.stringify({ error })),
+        captureApiRejection(projected.errorMessage, projected),
+      ]) {
+        expect(record.rejection).toEqual({ ...detail, upstreamStatus: expected });
+      }
+    },
+  );
+
+  it.each([undefined, "The request could not be processed."])(
+    "keeps a typed rejection independent of a wrapper offer (%s)",
+    (message) => {
+      const error = { param: "reasoning.effort", code: "invalid_value", message };
+      const wrapper = {
+        error,
+        message: "Unsupported reasoning effort. Supported values are: low.",
+      };
+      const source = new APIError(422, wrapper, undefined, new Headers());
+      const projected = projectProviderError(source);
+      const failure = captureApiRejection(projected.errorMessage, projected);
+      const replay = projectProviderError(rejectedModelRequestError(failure.message, failure));
+      for (const record of [
+        captureApiRejection(source.message, source),
+        captureApiRejection(source.message, JSON.stringify(wrapper)),
+        failure,
+        captureApiRejection(replay.errorMessage, replay),
+      ]) {
+        expect(record.rejection).toMatchObject({ ...error, message: message ?? "" });
+      }
+    },
+  );
+
+  it.each([0, 600, 5000, 17000])(
+    "keeps the final attempt when the SDK displays the whole proxy body (%i extra bytes)",
+    (length) => {
+      const error = {
+        trace: "x".repeat(length),
+        attempts: [
+          { status: 400, details: "Unsupported reasoning_effort. Supported values are: high." },
+          { status: 503, details: "Invalid reasoning_effort" },
+        ],
+      };
+      const source = new APIError(400, error, undefined, new Headers());
+      const projected = projectProviderError(source);
+      expect(captureApiRejection(projected.errorMessage, projected).rejection).toEqual({
+        upstreamStatus: 503,
+        message: "Invalid reasoning_effort",
+      });
+      expect(captureApiRejection("400 Unrelated error", projected).rejection).toBeUndefined();
+    },
+  );
+  it.each([{ code: 503 }, { type: "overloaded_error" }])(
+    "keeps the final proxy label when its message exceeds the preview (%j)",
+    (label) => {
+      const error = {
+        message: "Proxy failed",
+        attempts: [{ details: { error: { ...label, message: "x".repeat(600) } } }],
+      };
+      const projected = projectProviderError(new APIError(400, error, undefined, new Headers()));
+      expect(projected.errorBody).toContain("[truncated]");
+      expect(captureApiRejection(projected.errorMessage, projected).rejection).toMatchObject(
+        "code" in label ? { code: "503" } : label,
+      );
+    },
+  );
+  it.each(["text", "json"])(
+    "replays a %s rejection with its original preview and retry delay",
+    (format) => {
+      const error = {
+        message: "Unsupported reasoning_effort. Supported values are: low.",
+        trace: "x".repeat(600),
+      };
+      const headers = new Headers({ "retry-after": "5" });
+      const first = projectProviderError(
+        format === "json"
+          ? new APIError(400, error, undefined, headers)
+          : new APIError(400, undefined, error.message, headers),
+      );
+      if (format === "json") {
+        expect(first.errorBody).toContain("[truncated]");
+      } else {
+        expect(first.errorBody).toBeUndefined();
+      }
+      expect(first.retryAfterMs).toBe(5000);
+      const rejection = captureApiRejection(first.errorMessage, first);
+      const replay = rejectedModelRequestError(rejection.message, {
+        ...rejection,
+        errorBody: first.errorBody,
+      });
+      expect(projectProviderError(replay)).toEqual(first);
+    },
+  );
+  it("retains the upstream status when the last detail alone exceeds the preview", () => {
+    const error = {
+      message: "Proxy failed",
+      attempts: [
+        { status: 400, details: { error: { message: "first" } } },
+        { status: 503, details: { error: { message: "x".repeat(600) } } },
+      ],
+    };
+    const projected = projectProviderError(new APIError(400, error, undefined, new Headers()));
+    expect(projected.errorBody?.length).toBeLessThanOrEqual(515);
+    expect(captureApiRejection(projected.errorMessage, projected).rejection?.upstreamStatus).toBe(
+      503,
+    );
+    const long = { ...error, message: "y".repeat(600) };
+    const clipped = projectProviderError(new APIError(400, long, undefined, new Headers()));
+    expect(clipped.errorBody).toContain("... [truncated]");
+    expect(clipped.errorBody?.length).toBeLessThanOrEqual(515);
+    const failure = captureApiRejection(clipped.errorMessage, clipped);
+    expect(failure.rejection?.upstreamStatus).toBe(503);
+    const replay = projectProviderError(
+      rejectedModelRequestError(failure.message, {
+        ...failure,
+        errorBody: clipped.errorBody,
+      }),
+    );
+    expect(captureApiRejection(replay.errorMessage, replay)).toEqual(failure);
+    expect(replay.errorBody).toBe(clipped.errorBody);
   });
   it("does not split surrogate pairs when truncating response bodies", () => {
     const body = `${"x".repeat(499)}😀tail`;

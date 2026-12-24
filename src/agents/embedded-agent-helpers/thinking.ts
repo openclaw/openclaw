@@ -17,44 +17,39 @@ import {
   type ThinkLevel,
 } from "../../auto-reply/thinking.shared.js";
 import type { Model } from "../../llm/types.js";
-import { parseApiErrorInfo } from "../../shared/assistant-error-format.js";
+import type { ApiRejection } from "../../shared/assistant-error-format.js";
 import { mapThinkingLevel } from "../embedded-agent-runner/utils.js";
-import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
-import { isUnsupportedReasoningEffortParameterError } from "../failover/message-patterns.js";
+import { readThinkingRejection } from "./thinking-rejection.js";
 
-export function pickFallbackThinkingLevel(params: {
-  message?: string;
+type ThinkingRetryInput = Partial<ApiRejection> & {
   responseApi?: string;
   thinkingExplicit?: boolean;
   model?: Model;
   attempted: Set<ThinkLevel>;
   retryOnLevel?: ThinkLevel;
   canRetry?: (level: ThinkLevel) => boolean;
-}): ThinkLevel | undefined {
-  const envelope = params.message?.trim() ?? "";
-  const error = parseApiErrorInfo(envelope);
-  // Never combine a previous rejection in a proxy envelope with the final
-  // attempt's alternatives. Plain-text errors carry both in the message.
-  const raw = error ? (error.message ?? "") : envelope;
-  if (isUnsupportedReasoningEffortParameterError(raw)) {
+};
+
+export function pickFallbackThinkingLevel(params: ThinkingRetryInput): ThinkLevel | undefined {
+  return resolveThinkingRetry(params)?.level;
+}
+
+// A rejected body stays rejected even if the offered alternative is unavailable.
+// Another request from the same compaction may still trigger a retry.
+export function resolveThinkingRetry(params: ThinkingRetryInput) {
+  const rejection = readThinkingRejection(params);
+  if (!rejection) {
     return undefined;
   }
-  const requiresReasoning = isReasoningConstraintErrorMessage(raw);
-  // A provider may name the parent object and put the rejected subfield
-  // in the message. An unrelated parameter still rules out this retry.
-  const param = error?.param;
-  const field = !param || /^(?:reasoning|think(?:ing)?)$/i.test(param) ? raw : param;
-  if (
-    !requiresReasoning &&
-    !/(?<![\w./-])(?:think(?:ing)?(?:[._]|\s+)(?:value|level|budget)|reasoning(?:[._]|\s+)(?:effort|level|budget))(?![\w/-]|\.[\w/-])/i.test(
-      field,
-    )
-  ) {
-    return undefined;
+  if (rejection.unsupportedParameter) {
+    return { level: undefined };
   }
-  // A provider's quoted effort can contain a period, as in "provider.low".
+  const { raw, requiresReasoning } = rejection;
+  // Stop at explanatory notes, preserving periods inside provider values.
   const fragment =
-    raw.match(/supported values(?: are)?:\s*([^\r\n]+)/i)?.[1]?.split(/\.(?=\s|$)/, 1)[0] ?? "";
+    raw
+      .match(/supported values(?: are)?:\s*([^\r\n]+)/i)?.[1]
+      ?.split(/\.(?=\s|$)|\s+(?:\(|with\s|when\s)/i, 1)[0] ?? "";
   const quoted = Array.from(fragment.matchAll(/['"]([^'"]+)['"]/g), ([, value]) => value);
   const supported = normalizeStringEntries(
     quoted.length > 0
@@ -63,6 +58,19 @@ export function pickFallbackThinkingLevel(params: {
           .split(/,|\band\b/gi)
           .map((entry) => entry.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "")),
   );
+  if (!requiresReasoning && !supported.length && !/not supported/i.test(raw)) {
+    // The classifier has confirmed the rejection. No offer means there is
+    // no next level here, even if another summary triggers a retry.
+    return { level: undefined };
+  }
+  return { level: selectAllowedLevel(params, supported, requiresReasoning) };
+}
+
+function selectAllowedLevel(
+  params: ThinkingRetryInput,
+  supported: readonly string[],
+  requiresReasoning: boolean,
+): ThinkLevel | undefined {
   // The managed Completions transport can redirect a tool turn to Responses.
   // Use the API reported by the failed request instead of predicting the route.
   const api =
@@ -103,8 +111,7 @@ export function pickFallbackThinkingLevel(params: {
   };
   const attempted = new Set(Array.from(params.attempted, wireEffort));
   if (!requiresReasoning && !supported.length) {
-    return /not supported/i.test(raw) &&
-      !compat?.thinkingRequired &&
+    return !compat?.thinkingRequired &&
       !attempted.has(wireEffort("off")) &&
       params.canRetry?.("off") !== false
       ? "off"
