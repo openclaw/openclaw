@@ -15,6 +15,30 @@ export function createSqliteWorkerBackend(input: {
   const statement = db.prepare("SELECT current_query() AS sql, ?::int AS value");
   return {
     execute(command) {
+      if (command.input === "read-only") {
+        const reader = new PostgresSyncConnection(
+          input.connection,
+          input.schema,
+          anchor,
+          input.schema,
+          { readOnly: true },
+        );
+        try {
+          reader.exec("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+          const errors = [];
+          for (const sql of ["SELECT 1 / 0", "SELECT 42"]) {
+            try {
+              reader.exec(sql);
+            } catch (error) {
+              errors.push(error instanceof Error ? error.message : "unknown");
+            }
+          }
+          reader.exec("ROLLBACK");
+          return errors;
+        } finally {
+          reader.close();
+        }
+      }
       if (command.input === "batch") {
         db.exec("BEGIN; SELECT 'not;a;command' AS value; ROLLBACK");
         return db.isTransaction;

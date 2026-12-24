@@ -253,15 +253,15 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     }
   }
 
-  async function query(sql: string, parameters: readonly unknown[], traceparent?: string) {
-    if (!data.readOnly) {
-      return statements.query(sql, parameters, false, traceparent);
-    }
+  type QueryRequest = Extract<BridgeRequest, { operation: "query" }>;
+
+  async function query(request: QueryRequest, batch?: PostgresStatementBatch) {
     if (
-      /^\s*BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY\s*;?\s*$/i.test(sql) ||
-      /^\s*(?:COMMIT|ROLLBACK(?: TO SAVEPOINT openclaw_tx_nested)?)\s*;?\s*$/i.test(sql)
+      !data.readOnly ||
+      /^\s*BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY\s*;?\s*$/i.test(request.sql) ||
+      /^\s*(?:COMMIT|ROLLBACK(?: TO SAVEPOINT openclaw_tx_nested)?)\s*;?\s*$/i.test(request.sql)
     ) {
-      return statements.query(sql, parameters, true, traceparent);
+      return submit(request, batch);
     }
     const ownTransaction = client.getTransactionStatus() === "I";
     try {
@@ -269,7 +269,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
         await client.query("BEGIN READ ONLY");
       }
       await client.query("SELECT 1");
-      return await statements.query(sql, parameters, true, traceparent);
+      return await submit(request, batch);
     } finally {
       if (ownTransaction && client.getTransactionStatus() !== "I") {
         await client.query("ROLLBACK");
@@ -277,9 +277,15 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     }
   }
 
+  function submit(request: QueryRequest, batch?: PostgresStatementBatch) {
+    return batch && request.trace
+      ? tracedQuery(request, request.trace, batch)
+      : statements.query(request.sql, request.parameters, data.readOnly);
+  }
+
   async function tracedQuery(
-    request: Extract<BridgeRequest, { operation: "query" }>,
-    trace: NonNullable<typeof request.trace>,
+    request: QueryRequest,
+    trace: NonNullable<QueryRequest["trace"]>,
     batch: PostgresStatementBatch,
   ) {
     const { sql, parameters } = request;
@@ -306,7 +312,12 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       client.connection.on("commandComplete", completed);
     }
     try {
-      const results = await query(sql, parameters, trace.comment ? trace.traceparent : undefined);
+      const results = await statements.query(
+        sql,
+        parameters,
+        data.readOnly,
+        trace.comment ? trace.traceparent : undefined,
+      );
       if (!Array.isArray(results) && !batch.statements.length && !batch.dropped) {
         record(results.command, "ok");
       }
@@ -378,13 +389,10 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
           request.reconnectIfIdle === true,
           request.validateIfIdle === true,
         );
-        let results: QueryResult | QueryResult[];
         if (request.trace) {
           batch = { statements: [], dropped: 0 };
-          results = await tracedQuery(request, request.trace, batch);
-        } else {
-          results = await query(request.sql, request.parameters);
         }
+        const results = await query(request, batch);
         const result: QueryResult = Array.isArray(results) ? results.at(-1)! : results;
         const commands = (Array.isArray(results) ? results : [results]).map(
           ({ command }) => command,

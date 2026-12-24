@@ -73,6 +73,10 @@ it.skipIf(!connection)(
       expect(await run()).toEqual({ sql: plain, prepared: 1 });
       expect(await traced(true, "batch")).toBe(false);
       await traced(false, "bulk");
+      expect(await traced(true, "read-only")).toEqual([
+        expect.stringMatching(/division by zero/),
+        expect.stringMatching(/transaction is aborted/),
+      ]);
       await expect(traced(true, "private-value")).rejects.toThrow(/invalid input syntax/);
       await waitForDiagnosticEventsDrained();
       const statement = { operation: "SELECT", store: "agent", outcome: "ok" };
@@ -88,6 +92,13 @@ it.skipIf(!connection)(
           ],
         },
         { dropped: 2 },
+        {
+          statements: [
+            { ...statement, operation: "BEGIN" },
+            { ...statement, outcome: "error" },
+            { ...statement, operation: "ROLLBACK" },
+          ],
+        },
         { statements: [{ ...statement, outcome: "error" }] },
       ]);
       expect(events[3]?.statements).toHaveLength(1024);
