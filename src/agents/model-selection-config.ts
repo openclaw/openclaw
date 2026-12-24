@@ -6,7 +6,10 @@ import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
 } from "../config/model-input.js";
-import { hasSessionAutoModelFallbackProvenance } from "../config/sessions/model-override-provenance.js";
+import {
+  hasSessionAutoModelFallbackProvenance,
+  type ModelOverrideProvenanceEntry,
+} from "../config/sessions/model-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSubagentSessionKey } from "../routing/session-key.js";
@@ -189,7 +192,7 @@ export function resolveAutomaticSpawnFallbacks(cfg: OpenClawConfig, agentId: str
 }
 
 export function sessionModelFallbackSelection(
-  entry: SessionEntry | undefined,
+  entry: (ModelOverrideProvenanceEntry & Pick<SessionEntry, "spawnDepth">) | undefined,
   selected?: ModelRef,
   turnModelOverride?: string,
 ) {

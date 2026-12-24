@@ -949,6 +949,23 @@ it("keeps the failed discovery deadline when a successful create registers a new
   const f = await fixture();
   await f.create("seed");
   expect(recentWorktreeTemplates(process.env).size).toBe(1);
+  await expectDiscoveryCooldownAfterFailure(f, f.create);
+});
+
+it("keeps the failed discovery deadline for a source template restored after restart", async () => {
+  const f = await sandboxFixture();
+  await f.createSession("previous");
+  const recipes = recentWorktreeTemplates(process.env);
+  expect(recipes.size).toBe(1);
+  recipes.clear();
+
+  await expectDiscoveryCooldownAfterFailure(f, f.createSession);
+});
+
+async function expectDiscoveryCooldownAfterFailure(
+  f: Awaited<ReturnType<typeof fixture>>,
+  create: (name: string) => Promise<unknown>,
+) {
   f.tick(31_000);
   const retryAt = Date.now() + 120_000;
   const origin = path.join(f.root, "remote.git");
@@ -961,7 +978,7 @@ it("keeps the failed discovery deadline when a successful create registers a new
     await fs.rename(offline, origin);
   }
 
-  await f.create("resumed");
+  await create("resumed");
   expect(recentWorktreeTemplates(process.env).size).toBe(1);
   const tip = await f.advance("after recovery\n");
   const observed: string[] = [];
@@ -976,7 +993,7 @@ it("keeps the failed discovery deadline when a successful create registers a new
   f.tick(1);
   await f.pass();
   expect(observed).toEqual([tip]);
-});
+}
 
 it("bounds discovery to recent successful creates, idle admission and a repository cooldown", async () => {
   const f = await fixture();

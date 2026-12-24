@@ -16,7 +16,11 @@ import {
 } from "../../agent-run-terminal-outcome.js";
 import { runAgentHarnessSettledTurnFinalization } from "../../harness/selection.js";
 import type { AgentHarnessImplementation } from "../../harness/types.js";
-import { observeReplyDelivery, resolveReplyExpectation } from "../../reply-completion.js";
+import {
+  CUT_OFF_SUMMARY_NOTICE_TEXT,
+  observeReplyDelivery,
+  resolveReplyExpectation,
+} from "../../reply-completion.js";
 import { prepareSessionPlacementSandbox } from "../../session-placement-admission.js";
 import { withSessionManagerWriteAssertion } from "../../sessions/session-manager-write-admission.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
@@ -38,7 +42,6 @@ import {
   resolveSettledTurnFinalizationRequest,
   shouldTreatEmptyAssistantReplyAsSilent,
 } from "./incomplete-turn-recovery.js";
-import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "./incomplete-turn-resolution.js";
 import type { createEmbeddedRunLaneController } from "./lane-controller.js";
 import { preparePlacementReplyMedia } from "./placement-reply-media.js";
 import { createCutOffSummaryNotice } from "./terminal-notices.js";
@@ -80,7 +83,7 @@ async function prepareSettledTurnFinalization(
   let pricing: ReturnType<typeof captureModelCostPricing> | undefined;
   const priceTerminalUsage = async (prepared: ReturnType<typeof prepareEmbeddedRunTerminal>) => {
     const meta = prepared.agentMeta;
-    if (meta.costUsd !== undefined) {
+    if (meta.costUsd !== undefined || meta.usage?.costStatus === "partial") {
       return;
     }
     const costUsd = await estimateAggregateUsageCostAsync({

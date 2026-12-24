@@ -89,6 +89,8 @@ openclaw connect <join-url> --service \
 
 The flag is repeatable, and the list is saved: omitting it later keeps the saved list. Startup fails if none of the commands is available. An allowlist also disables computer use, skill scanning and publication, plugin-tool publication, MCP servers, and worker hosting. It does not enable a disabled plugin.
 
+To update such a node with the [**Update** button](/install/updating/automatic-updates#update-a-node-now), include `node.update.v1` in the list. Automatic updates work without it.
+
 To restore all commands, run `openclaw node run --all-commands`, `openclaw node install --force --all-commands`, or `openclaw connect` with `--all-commands`. Do not combine it with `--commands`.
 
 ### Start a node host (service)
@@ -99,7 +101,7 @@ openclaw node start
 openclaw node restart
 ```
 
-`node install` accepts the flags above except `--session-host`, plus `--runtime <node|bun>` (default: `node`) and `--force` to reinstall. Bun requires version 1.4.3+ with WAL-reset-safe `node:sqlite`; Node remains recommended. `node status`, `node stop`, and `node uninstall` are also available.
+`node install` accepts the flags above except `--session-host`, plus `--runtime <node|bun>` (default: `node`) and `--force` to reinstall. Bun requires version 1.4.4+ with WAL-reset-safe `node:sqlite`; Node remains recommended. `node status`, `node stop`, and `node uninstall` are also available.
 
 `openclaw --profile <name> node install` runs a separate service: `ai.openclaw.node.<name>` on macOS, `openclaw-node-<name>.service` on Linux, or `OpenClaw Node (<name>)` on Windows. Use the same `--profile` for its other commands.
 
@@ -121,7 +123,9 @@ On Unix, `--session-host` requires the state directory (`OPENCLAW_STATE_DIR`, or
 
 Packaged headless nodes check for updates hourly and on every reconnect. They wait until the node is idle, then restart with the same identity, pairing, and launch options, at most once every 12 hours. This does not update the global CLI package or a Gateway on the same machine.
 
-To opt out, set `nodeHost.autoUpdate.enabled: false` on the node; `update.checkOnStart: false` and `OPENCLAW_NO_AUTO_UPDATE=1` also apply. Source checkouts, native app nodes, private workers, `dev`, and `extended-stable` installs do not update themselves, and releases that need database migrations wait for a normal update. See [Headless node updates](/install/updating/automatic-updates#headless-node-updates).
+When a connected device is older than the Gateway or needs an update, select **Update** in its New Session tooltip to start one now. The tooltip shows progress and then the result, including the reason if the update fails. See [Update a node now](/install/updating/automatic-updates#update-a-node-now).
+
+To opt out, set `nodeHost.autoUpdate.enabled: false` on the node; `update.checkOnStart: false` and `OPENCLAW_NO_AUTO_UPDATE=1` also apply. Source checkouts, native app nodes, private workers, `dev`, and `extended-stable` installs do not update themselves, and releases that migrate the shared state database wait for a normal update. Agent databases on the machine do not hold back a node update, unless the node shares sessions from them and the new release cannot read them yet. See [Headless node updates](/install/updating/automatic-updates#headless-node-updates).
 
 ### Pair + name
 

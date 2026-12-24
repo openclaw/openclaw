@@ -354,6 +354,7 @@ export function createStandaloneSourceEntries({
     getPackageDependencies,
     resolve,
     isUnrenderedSource,
+    moduleUrlTargets,
     resolveModuleUrl,
     resolveEmittedModuleUrl,
     resolveImport: (specifier) => importEntries.get(specifier),

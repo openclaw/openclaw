@@ -8,7 +8,9 @@ import { requireGit } from "../../agents/worktrees/git.js";
 import { withWorktreePreparationTiming } from "../../agents/worktrees/preparation-timing.js";
 import * as diagnostics from "../../infra/diagnostic-events.js";
 import { withDiagnosticsTimelineObserver } from "../../infra/diagnostics-timeline.js";
+import * as gitWorker from "../../infra/git-worker.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
+import * as stateReads from "../../state/openclaw-state-db-readonly.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { startChatSendDiagnostics } from "../server-methods/chat-send-diagnostics.js";
 import { prepareSandboxCheckpointFixture } from "./local-workspace-incremental.test-support.js";
@@ -144,32 +146,29 @@ export async function proveWorkspaceWaitAttribution(owner: LocalWorkspaceOwner) 
 
 export async function proveConcurrentWorkspacePreparation(owner: LocalWorkspaceOwner) {
   const stores = await import("./local-workspace-store.js");
-  const withStore = stores.withLocalWorkspaceStore;
   const custody = vi.spyOn(stores, "withLocalWorkspaceStore");
-  let probes = 0;
-  custody.mockImplementation((params, run) =>
-    withStore(params, (store) =>
-      run({
-        ...store,
-        manifest: (row, action) => {
-          if (action.kind === "probe") {
-            probes++;
-          }
-          return store.manifest(row, action);
-        },
-      }),
-    ),
-  );
+  const worker = vi.spyOn(gitWorker, "runGitWorkerOperation");
+  const reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
   for (const cold of [true, false]) {
     custody.mockClear();
-    probes = 0;
+    worker.mockClear();
+    reads.mockClear();
     const preparations = await Promise.all(
       Array.from({ length: 8 }, () => prepareSandboxCheckpointFixture(owner)),
     );
     try {
       expect(new Set(preparations.map((prepared) => prepared.workspaceDir)).size).toBe(1);
       expect.soft(custody).toHaveBeenCalledTimes(cold ? 2 : 1);
-      expect.soft(probes).toBe(cold ? 0 : 2);
+      const probes = reads.mock.calls.flatMap(([, command]) =>
+        command.type === "localWorkspace.manifest" && command.input.action.kind === "probe"
+          ? [command.input]
+          : [],
+      );
+      expect(probes).toHaveLength(cold ? 0 : 2);
+      if (!cold) {
+        const jobs = worker.mock.calls.filter(([job]) => job.type === "workspace.manifest.local");
+        expect(jobs).toHaveLength(new Set(probes.map((probe) => probe.revision)).size);
+      }
       await writeText(preparations[0]!.workspaceDir, "source.txt", "later guest edit\n");
     } finally {
       for (const preparation of preparations) {
@@ -184,8 +183,6 @@ export async function proveConcurrentWorkspacePreparation(owner: LocalWorkspaceO
 
 export async function provePreparationObservationBoundary(owner: LocalWorkspaceOwner) {
   using first = await prepareSandboxCheckpointFixture(owner);
-  const stores = await import("./local-workspace-store.js");
-  const withStore = stores.withLocalWorkspaceStore;
   const observedGate = createEnteredGate();
   const admitted = createTestCheckpoint();
   const projections = await import("./local-workspace-projection.js");
@@ -199,21 +196,20 @@ export async function provePreparationObservationBoundary(owner: LocalWorkspaceO
     return result;
   });
   let paused = false;
-  vi.spyOn(stores, "withLocalWorkspaceStore").mockImplementation((params, run) =>
-    withStore(params, (store) =>
-      run({
-        ...store,
-        manifest: async (row, action) => {
-          const result = await store.manifest(row, action);
-          if (!paused && action.kind === "probe" && action.target === "canonical") {
-            paused = true;
-            await observedGate.hold();
-          }
-          return result;
-        },
-      }),
-    ),
-  );
+  const execute = stateReads.executeExistingOpenClawStateRead;
+  vi.spyOn(stateReads, "executeExistingOpenClawStateRead").mockImplementation(async (...args) => {
+    const command = args[1];
+    if (
+      !paused &&
+      command.type === "localWorkspace.manifest" &&
+      command.input.action.kind === "probe" &&
+      command.input.action.target === "projection"
+    ) {
+      paused = true;
+      await observedGate.hold();
+    }
+    return execute(...args);
+  });
   const early = prepareSandboxCheckpointFixture(owner);
   let late: typeof early | undefined;
   try {
@@ -420,15 +416,15 @@ export async function proveWarmWorkspaceReuseFailure(
     withStore(params, (store) =>
       run({
         ...store,
-        manifest: async (row, action) => {
-          if (action.kind === "probe" && !failed && failure !== "observation") {
+        manifest: async (...args) => {
+          if (args[1].kind === "probe" && !failed && failure !== "observation") {
             failed = true;
             if (failure === "cancel") {
               cancellation.abort(new Error("reuse cancelled"));
             }
             throw new Error("probe read failed");
           }
-          return store.manifest(row, action);
+          return store.manifest(...args);
         },
         accept: async (prepared, authority) => {
           if (failure === "observation") {

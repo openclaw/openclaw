@@ -97,84 +97,101 @@ function stageNextOlderPage(state: ChatPageHost, staged: StagedOlderHistory) {
   })();
 }
 
-export async function prependNativeHistoryPage({
-  state,
-  paneId,
-  staged,
-  first,
-  signal,
-  compactFill,
-  readerIntent,
-  isCurrent,
-  interrupted,
-  clearStaged,
-}: {
-  state: ChatPageHost;
-  paneId: string;
-  staged: StagedOlderHistory;
-  first: OlderHistoryPage | null | undefined;
-  signal: AbortSignal;
-  compactFill: boolean;
-  readerIntent: boolean;
-  isCurrent: () => boolean;
-  interrupted: () => void;
-  clearStaged: () => void;
-}) {
-  if (staged.load && !staged.page) {
-    await staged.load;
-    if (!isCurrent() || signal.aborted) {
-      return undefined;
+export async function prependNativeHistoryPage(
+  pane: {
+    paneId: string;
+    history: {
+      loadingOlder: boolean;
+      olderError: { message: string; retryMessage?: boolean } | null;
+    };
+  },
+  state: ChatPageHost,
+  staged: StagedOlderHistory,
+  read: { controller: AbortController; released: boolean },
+  admitted: ReturnType<typeof captureOlderHistoryWindow>,
+  first: OlderHistoryPage | undefined,
+  {
+    readerIntent,
+    compactFill,
+    isCurrent,
+    clearStaged,
+  }: {
+    readerIntent: boolean;
+    compactFill: boolean;
+    isCurrent: () => boolean;
+    clearStaged: () => void;
+  },
+) {
+  const { paneId, history } = pane;
+  const { signal } = read.controller;
+  const initial = state.chatHistoryPagination;
+  const limit = readerIntent ? 3 : initial.hasMore && initial.needsBoundary ? 2 : 1;
+  for (let index = 0; index < limit; index++) {
+    const window = index === 0 ? admitted : captureOlderHistoryWindow(state);
+    if (!window.selector) {
+      return index > 0;
+    }
+    if (!isCurrent() || !window.isCurrent()) {
+      return false;
+    }
+    if (staged.load || (!staged.page?.isCurrent() && !(index === 0 && first))) {
+      history.loadingOlder = !read.released;
+    }
+    if (staged.load) {
+      await staged.load;
+      if (!isCurrent() || !window.isCurrent()) {
+        return false;
+      }
+    }
+    const { selector } = window;
+    const pagination = state.chatHistoryPagination;
+    if (!pagination.hasMore) {
+      return false;
+    }
+    const expectedSessionId = state.currentSessionId?.trim() ?? "";
+    const boundary =
+      "messageId" in selector
+        ? nativeHistoryMessageSourceIdentity(oldestNativeHistoryMessage(state.chatMessages))
+        : undefined;
+    const ready = staged.page;
+    staged.page = null;
+    const page =
+      (index === 0 ? first : undefined) ??
+      (ready?.isCurrent() ? ready : await readOlderHistoryWindow(window, signal, compactFill));
+    if (!isCurrent()) {
+      return false;
+    }
+    if (!page) {
+      history.olderError = { message: t("chat.thread.earlierInterrupted"), retryMessage: true };
+      return false;
+    }
+    const pageIsCurrent = () => isCurrent() && page.isCurrent();
+    if (!pageIsCurrent()) {
+      return false;
+    }
+    const applied = await applyOlderHistoryPage({
+      state,
+      paneId,
+      result: page.result,
+      expectedSessionId,
+      boundary,
+      requestedCursor: pagination.olderCursor,
+      totalMessages: pagination.totalMessages,
+      readerIntent,
+      isCurrent: pageIsCurrent,
+      clearStaged,
+    });
+    if (!applied || !isCurrent()) {
+      return false;
+    }
+    if (applied.stage && !staged.controller.signal.aborted) {
+      stageNextOlderPage(state, staged);
+    }
+    if (!applied.prepended || applied.visible || index + 1 === limit) {
+      return applied.prepended;
     }
   }
-  const stagedPage = staged.page;
-  staged.page = null;
-  const pagination = state.chatHistoryPagination;
-  const window = captureOlderHistoryWindow(state);
-  const { selector } = window;
-  if (!pagination.hasMore || !selector) {
-    return undefined;
-  }
-  const expectedSessionId = state.currentSessionId?.trim() ?? "";
-  const boundary =
-    "messageId" in selector
-      ? nativeHistoryMessageSourceIdentity(oldestNativeHistoryMessage(state.chatMessages))
-      : undefined;
-  const page =
-    first !== null
-      ? first
-      : stagedPage?.isCurrent()
-        ? stagedPage
-        : await readOlderHistoryWindow(window, signal, compactFill);
-  if (!isCurrent() || signal.aborted) {
-    return undefined;
-  }
-  if (!page) {
-    interrupted();
-    return undefined;
-  }
-  const pageIsCurrent = () => isCurrent() && page.isCurrent();
-  if (!pageIsCurrent()) {
-    return undefined;
-  }
-  const applied = await applyOlderHistoryPage({
-    state,
-    paneId,
-    result: page.result,
-    expectedSessionId,
-    boundary,
-    requestedCursor: pagination.olderCursor,
-    totalMessages: pagination.totalMessages,
-    readerIntent,
-    isCurrent: pageIsCurrent,
-    clearStaged,
-  });
-  if (!applied || !isCurrent()) {
-    return undefined;
-  }
-  if (applied.stage && !staged.controller.signal.aborted) {
-    stageNextOlderPage(state, staged);
-  }
-  return applied;
+  return true;
 }
 
 async function applyOlderHistoryPage({
@@ -201,6 +218,7 @@ async function applyOlderHistoryPage({
   clearStaged: () => void;
 }) {
   if (requiresChatHistoryReload(result, expectedSessionId, boundary)) {
+    delete chatHistoryRequests(state).retireOlderPages;
     clearStaged();
     await reloadChatHistoryWindow(state);
     return { prepended: true, visible: true };
@@ -363,14 +381,35 @@ function hasVisibleOlderHistoryPage(
   ).some((item) => !isHandoffBoundaryItem(item));
 }
 
-export async function catalogPageVisibility(
+export async function revealCatalogPage(
   state: ChatPageHost,
   paneId: string,
-  messages: unknown[],
+  history: { catalogMessages: unknown[]; catalogCursor?: string; catalogLoading: boolean },
+  initialCount: number,
   isCurrent: () => boolean,
-): Promise<boolean | undefined> {
-  const projector = await prepareOlderHistory(messages);
-  return isCurrent() ? hasVisibleOlderHistoryPage(state, paneId, messages, projector) : undefined;
+  load: () => Promise<boolean>,
+): Promise<boolean> {
+  let count = initialCount;
+  for (let page = 1; page <= 3; page++) {
+    const messages = history.catalogMessages.slice(0, history.catalogMessages.length - count);
+    const projector = await prepareOlderHistory(messages);
+    if (!isCurrent()) {
+      return false;
+    }
+    if (
+      !history.catalogCursor ||
+      history.catalogLoading ||
+      page === 3 ||
+      hasVisibleOlderHistoryPage(state, paneId, messages, projector)
+    ) {
+      return true;
+    }
+    count = history.catalogMessages.length;
+    if (!(await load())) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function clearHistoryCursor(state: ChatState, sessionKey: string, agentId?: string): void {

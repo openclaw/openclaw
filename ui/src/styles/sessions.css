@@ -197,6 +197,10 @@
 }
 
 @media not all and (max-width: 640px) {
+  .sessions-controls .sessions-filter-popover__trigger:where(:not(.active)) {
+    padding-inline: 22px;
+  }
+
   @container sessions-hub (max-width: 720px) {
     openclaw-sessions-page .sessions-search {
       flex: 0 0 100%;
@@ -1052,6 +1056,7 @@ a.worktree-row__owner:focus-visible {
 }
 
 .sessions-transcript-search__result-header > strong {
+  flex: 1 1 50%;
   overflow: hidden;
   color: var(--text-strong);
   font-size: 13px;
@@ -1088,6 +1093,7 @@ a.worktree-row__owner:focus-visible {
 }
 
 .sessions-filter-popover__trigger {
+  grid-auto-flow: column;
   flex: 0 0 auto;
 }
 

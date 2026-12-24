@@ -156,7 +156,7 @@ export function invalidateChatMetadataForSessionEvent(
     client,
     {
       ...(scope ?? { agentId, sessionsOnly: true }),
-      sessionModelRevision,
+      ...(source?.reason === "model-retry" ? { catalogChanged: true } : { sessionModelRevision }),
     },
     sessionDefaults,
   );

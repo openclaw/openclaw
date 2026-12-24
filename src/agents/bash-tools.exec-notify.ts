@@ -9,7 +9,7 @@ import { captureSessionEventTargetForHost as captureSessionEventTarget } from ".
 import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
-import { captureQueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
+import { captureOrdinaryOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "../gateway/operator-run-recovery.js";
 import type {
   GatewayContextResolver,
@@ -337,7 +337,7 @@ function prepareExecExitWake(
 }
 
 export function captureExecRequesterSource(target: SessionEventTarget | undefined) {
-  return captureQueuedOperatorRecoverySource(
+  return captureOrdinaryOperatorRecoverySource(
     target && readSessionEventTargetOperatorAuthority(target),
   );
 }

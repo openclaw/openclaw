@@ -6,21 +6,18 @@ read_when:
   - Setting up Fly volumes, secrets, and first-run config
 ---
 
-**Goal:** OpenClaw Gateway running on a [Fly.io](https://fly.io) machine with persistent storage, automatic HTTPS, and Discord/channel access.
+Run the OpenClaw Gateway on a [Fly.io](https://fly.io) machine with persistent storage and automatic HTTPS.
 
 ## What you need
 
 - [flyctl CLI](https://fly.io/docs/hands-on/install-flyctl/) installed
-- Fly.io account (free tier works)
+- Fly.io account
 - Model auth: API key for your chosen model provider
 - Channel credentials: Discord bot token, Telegram token, etc.
 
-## Beginner quick path
+## Set up
 
-1. Clone repo, customize `fly.toml`
-2. Create app + volume, set secrets
-3. Deploy with `fly deploy`
-4. SSH in to create config, or use the Control UI
+<a id="beginner-quick-path" />
 
 <Steps>
   <Step title="Create the Fly app">
@@ -40,7 +37,7 @@ read_when:
   </Step>
 
   <Step title="Configure fly.toml">
-    Edit `fly.toml` to match your app name and requirements. The repo's tracked `fly.toml` is the public template shown below; `deploy/fly.private.toml` is the hardened, no-public-IP variant (see [Private deployment](#private-deployment-hardened)).
+    Edit `fly.toml` in the repo. For a Gateway without a public IP, use `deploy/fly.private.toml` instead; see [Private deployment](#private-deployment-hardened).
 
     ```toml
     app = "my-openclaw"  # your app name
@@ -82,8 +79,6 @@ read_when:
       destination = "/data"
     ```
 
-    The OpenClaw Docker image entrypoint is `tini`, running `node openclaw.mjs gateway` by default. Fly `[processes]` replaces the Docker `CMD` (here it runs `node dist/index.js gateway ...` directly, the same compiled entrypoint) without touching `ENTRYPOINT`, so the process still runs under `tini`.
-
     **Key settings:**
 
     | Setting                        | Why                                                                         |
@@ -91,7 +86,7 @@ read_when:
     | `--bind lan`                   | Binds to `0.0.0.0` so Fly's proxy can reach the gateway                     |
     | `--allow-unconfigured`         | Starts without a config file (you create one after)                        |
     | `internal_port = 3000`         | Must match `--port 3000` (or `OPENCLAW_GATEWAY_PORT`) for Fly health checks |
-    | `path = "/startupz"`          | Admits traffic after Gateway startup finishes, independent of channel health |
+    | `path = "/startupz"`          | Sends traffic once startup finishes, even if a channel is failing |
     | `memory = "2048mb"`            | 512MB is too small; 2GB recommended                                         |
     | `OPENCLAW_STATE_DIR = "/data"` | Persists state on the volume                                                |
 
@@ -113,9 +108,7 @@ read_when:
     fly secrets set DISCORD_BOT_TOKEN=example-discord-bot-token
     ```
 
-    Non-loopback binds (`--bind lan`) require a valid gateway auth path. This example uses `OPENCLAW_GATEWAY_TOKEN`, but `gateway.auth.password` or a correctly configured non-loopback trusted-proxy deployment also satisfy the requirement. See [Secrets management](/gateway/secrets) for the SecretRef contract.
-
-    Treat these tokens like passwords. Prefer env vars/`fly secrets` over the config file for API keys and tokens so secrets stay out of `openclaw.json`.
+    `--bind lan` needs Gateway authentication. This example uses a token; you can also use `gateway.auth.password` or a trusted proxy. Keep API keys and tokens in `fly secrets`, not in `openclaw.json`. See [Secrets management](/gateway/secrets).
 
   </Step>
 
@@ -124,19 +117,19 @@ read_when:
     fly deploy
     ```
 
-    First deploy builds the Docker image. Verify after deployment:
+    The first deploy builds the image. Then check it:
 
     ```bash
     fly status
     fly logs
     ```
 
-    Gateway startup logs `gateway ready` once the HTTP/WebSocket listener is up. Fly checks `/startupz` on `internal_port = 3000` and admits traffic after startup work finishes. The image's Docker `HEALTHCHECK` resolves the active Gateway lock port, so its `/healthz` liveness check also follows this deployment's `--port 3000` override.
+    The log shows `gateway ready` when the Gateway is up.
 
   </Step>
 
   <Step title="Create config file">
-    SSH into the machine to create a proper config:
+    SSH into the machine and create the config:
 
     ```bash
     fly ssh console
@@ -200,14 +193,7 @@ read_when:
     EOF
     ```
 
-    With `OPENCLAW_STATE_DIR=/data`, the config path is `/data/openclaw.json`.
-
-    Replace `https://my-openclaw.fly.dev` with your real Fly app origin. Gateway startup seeds local Control UI origins from the runtime `--bind` and `--port` values so first boot can proceed before config exists, but browser access through Fly still needs the exact HTTPS origin listed in `gateway.controlUi.allowedOrigins`.
-
-    The `channels.discord` block above enables Discord. Its token can come from either:
-
-    - Environment variable `DISCORD_BOT_TOKEN` (recommended for secrets); the configured default account reads it automatically
-    - Config file `channels.discord.token`
+    Replace `https://my-openclaw.fly.dev` with your app's address, or the browser cannot connect. Discord reads its token from the `DISCORD_BOT_TOKEN` secret.
 
     Restart to apply:
 
@@ -227,7 +213,7 @@ read_when:
 
     Or visit `https://my-openclaw.fly.dev/`.
 
-    Authenticate with the configured shared secret: the gateway token from `OPENCLAW_GATEWAY_TOKEN`, or your password if you switched to password auth.
+    Sign in with the `OPENCLAW_GATEWAY_TOKEN` value.
 
     ### Logs
 
@@ -282,19 +268,13 @@ fly machine update <machine-id> --vm-memory 2048 -y
 
 Gateway refuses to start with "already running" errors after a container restart.
 
-With `OPENCLAW_STATE_DIR=/data`, the lock tree lives under
-`/data/tmp/openclaw-<uid>` and persists with the volume. OpenClaw normally
-reclaims stale owners automatically. If startup continues to report an owner,
-first use `fly status` and `fly logs` to verify that no other machine or Gateway
-process is using the volume. Do not delete the lock tree while an owner may
-still be running; see [Gateway lock](/gateway/gateway-lock) for the ownership
-and stale-recovery contract.
+OpenClaw normally clears an old lock by itself. If the error continues, use `fly status` and
+`fly logs` to check that no other machine uses the volume. Do not delete the lock files. See
+[Gateway lock](/gateway/gateway-lock).
 
 ### Config not being read
 
-`--allow-unconfigured` only bypasses the startup guard. It does not create or repair `/data/openclaw.json`, so make sure your real config exists and includes `"gateway": { "mode": "local" }` for a normal local gateway start.
-
-Verify the config exists:
+`--allow-unconfigured` does not create a config. Check that the file exists and includes `"gateway": { "mode": "local" }`:
 
 ```bash
 fly ssh console --command "cat /data/openclaw.json"
@@ -321,7 +301,7 @@ fly ssh console --command "rm /data/openclaw.json"
 
 ### State not persisting
 
-If you lose auth profiles, channel/provider state, or sessions after a restart, the state dir is writing to the container filesystem instead of the volume.
+You lose sign-ins, channels, or sessions after a restart because the state is not on the volume.
 
 **Fix:** set `OPENCLAW_STATE_DIR=/data` in `fly.toml` and redeploy.
 
@@ -334,7 +314,7 @@ fly status
 fly logs
 ```
 
-`git pull` + `fly deploy` is the supervised path here: it rebuilds the image from the Dockerfile, so the CLI/gateway version, the base OS image, and any Dockerfile changes all update together. `openclaw update` inside the running container is not the same operation, since the image ships as a Docker-built `dist/` tree with no `.git` checkout and no npm-managed global install for it to detect; see [Updating](/install/updating) for that flow on VM-style installs.
+[Back up](/install/backups) first. Do not use `openclaw update` inside the container; it does not update the image.
 
 ### Updating the machine command
 
@@ -348,20 +328,14 @@ fly machine update <machine-id> --command "node dist/index.js gateway --port 300
 fly machine update <machine-id> --vm-memory 2048 --command "node dist/index.js gateway --port 3000 --bind lan" -y
 ```
 
-A later `fly deploy` resets the machine command back to whatever is in `fly.toml`; re-apply manual changes after redeploying.
+The next `fly deploy` resets the command to the one in `fly.toml`.
 
 ## Private deployment (hardened)
 
-By default, Fly allocates public IPs, so your gateway is reachable at `https://your-app.fly.dev` and discoverable by internet scanners (Shodan, Censys, etc.).
+By default, anyone on the internet can reach your Gateway's sign-in page at `https://your-app.fly.dev`. `deploy/fly.private.toml` deploys it with **no public IP**. You then connect through a proxy, VPN, or SSH, and webhooks need a tunnel.
 
-Use `deploy/fly.private.toml` for a hardened deployment with **no public IP**: it omits `[http_service]`, so no public ingress is allocated.
-
-### When to use private deployment
-
-- Only outbound calls/messages (no inbound webhooks)
-- ngrok or Tailscale tunnels handle any webhook callbacks
-- Gateway access is via SSH, proxy, or WireGuard instead of a browser
-- The deployment should be hidden from internet scanners
+<a id="when-to-use-private-deployment" />
+<a id="security-tradeoffs" />
 
 ### Setup
 
@@ -445,27 +419,16 @@ Example voice-call config with ngrok, under `plugins.entries.voice-call.config`:
 }
 ```
 
-The ngrok tunnel runs inside the container and provides a public webhook URL without exposing the Fly app itself. Set `webhookSecurity.allowedHosts` to the tunnel hostname so forwarded host headers are accepted.
-
-### Security tradeoffs
-
-| Aspect            | Public       | Private    |
-| ----------------- | ------------ | ---------- |
-| Internet scanners | Discoverable | Hidden     |
-| Direct attacks    | Possible     | Blocked    |
-| Control UI access | Browser      | Proxy/VPN  |
-| Webhook delivery  | Direct       | Via tunnel |
+Set `webhookSecurity.allowedHosts` to the tunnel hostname.
 
 ## Notes
 
-- Fly.io uses x86 architecture; the Dockerfile is compatible with both x86 and ARM.
 - For WhatsApp/Telegram onboarding, use `fly ssh console`.
-- Persistent data lives on the volume at `/data`.
 - Signal requires signal-cli (a Java-based CLI) on the image; use a custom image and keep memory at 2GB+.
 
 ## Cost
 
-With the recommended config (`shared-cpu-2x`, 2GB RAM), expect roughly $10-15/month depending on usage; the free tier covers some baseline allowance. See [Fly.io pricing](https://fly.io/docs/about/pricing/) for current rates.
+With the recommended config (`shared-cpu-2x`, 2GB RAM), expect roughly $10-15/month. See [Fly.io pricing](https://fly.io/docs/about/pricing/).
 
 ## Next steps
 

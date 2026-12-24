@@ -139,6 +139,36 @@ describe("reefOutboundAdapter", () => {
     }
   });
 
+  it("keeps only held conversation turns queued for reply correlation", async () => {
+    const { flow, stores, relay } = await createFlow({
+      verdicts: [{ ...allow, decision: "review" }],
+    });
+    const authority = createReefRuntimeAuthority();
+    authority.activate({ flow, friends: {}, reviews: {} } as never);
+    try {
+      for (const preparedMessageId of [undefined, messageId]) {
+        await expect(
+          reefMessageAdapter.send.text({ ...message, preparedMessageId }),
+        ).rejects.toMatchObject({
+          cause: { reviewOutcome: "pending" },
+          retryable: preparedMessageId !== undefined,
+          ...(preparedMessageId ? { retryAfterReview: true } : {}),
+        });
+      }
+      const held = (await stores.reviews.list()).find((review) => review.id === messageId);
+      await flow.decideReview(held!.approvalDigest, true);
+      await expect(
+        reefMessageAdapter.send.text({ ...message, preparedMessageId: messageId }),
+      ).rejects.toMatchObject({ retryAfterReview: true });
+      expect(relay.sendEnvelope).toHaveBeenCalledOnce();
+    } finally {
+      authority.release();
+    }
+    await expect(
+      reefMessageAdapter.send.text({ ...message, preparedMessageId: messageId }),
+    ).rejects.toMatchObject({ retryWhenConnected: true });
+  });
+
   it("keeps guard availability failures retryable before dispatch", async () => {
     const cause = new PipelineError("guard", "guard unavailable", {
       ...allow,

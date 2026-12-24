@@ -8,6 +8,7 @@ import * as globals from "../../globals.js";
 import { collectReplyMediaEntries } from "../../infra/outbound/reply-media-entries.js";
 import { HostReadMediaTypeError, LocalMediaAccessError } from "../../media/local-media-access.js";
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
+import { withTempDir } from "../../test-utils/temp-dir.js";
 import {
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
@@ -202,7 +203,7 @@ it("drops sandbox-mapped media when staging fails instead of retrying the worksp
   expectNoMedia(result);
   expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(1);
   expectOutboundAttachmentCall(0, path.join("/tmp/sandboxes/session-1", "out", "photo.png"));
-  expect(result.text).toBe("⚠️ photo.png: Delivery failed. Try sending this file again.");
+  expect(result.text).toBe("⚠️ photo.png: Delivery failed. Try again.");
 });
 
 it.each<
@@ -246,6 +247,43 @@ it("stages media using mounted workspace before sandbox mapping", async () => {
   const stagedPath = path.join("/tmp/outbound-media", path.basename(source));
   expectMedia(result, stagedPath, [stagedPath]);
   expectOutboundAttachmentCall(0, path.resolve(workspaceDir, source));
+});
+
+it("stages a file again only after the agent rewrites it", async () => {
+  await withTempDir("reply-media-rewrite-", async (workspaceDir) => {
+    const file = path.join(workspaceDir, "report.txt");
+    await fs.writeFile(file, "draft");
+    const normalize = createTestReplyMediaNormalizer({ workspaceDir });
+    await normalize({ mediaUrls: ["./report.txt"] });
+    await normalize({ mediaUrls: ["./report.txt"] });
+    expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(1);
+    await fs.writeFile(file, "final");
+    await fs.utimes(file, new Date(), new Date(Date.now() + 60_000));
+    await normalize({ mediaUrls: ["./report.txt"] });
+    expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(2);
+  });
+});
+
+it("reuses the staged copy after the source file is deleted", async () => {
+  await withTempDir("reply-media-deleted-", async (workspaceDir) => {
+    const file = path.join(workspaceDir, "report.txt");
+    await fs.writeFile(file, "draft");
+    const normalize = createTestReplyMediaNormalizer({ workspaceDir });
+    const first = await normalize({ mediaUrls: ["./report.txt"] });
+    await fs.rm(file);
+    const second = await normalize({ mediaUrls: ["./report.txt"] });
+    expect(second.mediaUrls).toEqual(first.mediaUrls);
+    expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(1);
+  });
+});
+
+it("shares one staged copy between replies prepared at the same time", async () => {
+  await withTempDir("reply-media-parallel-", async (workspaceDir) => {
+    await fs.writeFile(path.join(workspaceDir, "report.txt"), "draft");
+    const normalize = createTestReplyMediaNormalizer({ workspaceDir });
+    await Promise.all([1, 2, 3].map(() => normalize({ mediaUrls: ["./report.txt"] })));
+    expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(1);
+  });
 });
 
 it("keeps managed media and source spelling", async () => {

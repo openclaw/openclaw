@@ -114,8 +114,6 @@ function createController(params: Partial<ControllerParams> = {}) {
     authStore: { version: 1, profiles: {} },
     authStorage: { setRuntimeApiKey },
     profileCandidates: ["default"],
-    initialThinkLevel: "medium",
-    attemptedThinking: new Set(),
     fallbackConfigured: false,
     allowTransientCooldownProbe: false,
     provider: harness.models.runtime.provider,
@@ -142,7 +140,6 @@ beforeEach(() => {
     runtimeAuthState: null,
     runtimeAuthRefreshCancelled: false,
     profileIndex: 0,
-    thinkLevel: "medium",
   };
   setRuntimeApiKey = vi.fn();
   mocks.prepareProviderRuntimeAuth.mockReset();

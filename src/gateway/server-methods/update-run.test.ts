@@ -20,6 +20,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { deferGatewayRestartUntilIdle } from "../../infra/restart.js";
 import {
   createGatewayUpdateLifecycle,
   type UpdateCheckLifecycle,
@@ -392,6 +393,43 @@ it.each(["git", "package"] as const)(
   },
 );
 
+it.each(["before", "during"])(
+  "keeps one update running when plugin recovery requests a restart %s preparation",
+  async (order) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+    const recovery = vi.fn(() => ({ status: "failed" as const }));
+    const defer = () =>
+      deferGatewayRestartUntilIdle({
+        reason: "config reload: hot reload recovery",
+        getPendingCount: () => (order === "before" ? 1 : 0),
+        maxWaitMs: 300_000,
+        timeoutIntent: { force: true, reason: "config reload forced restart" },
+        emitHooks: { emitRestart: recovery },
+      });
+    const build = createDeferred<{ status: string }>();
+    prepareUpdate.mockImplementationOnce(() => build.promise);
+    let restart = order === "before" ? defer() : undefined;
+    try {
+      const { payload } = await invoke({});
+      expect(payload).toMatchObject({ ok: true, runId: expect.any(String) });
+      expect(prepareUpdate).toHaveBeenCalledOnce();
+      restart ??= defer();
+      await vi.advanceTimersByTimeAsync(301_000);
+      expect(recovery).not.toHaveBeenCalled();
+      build.resolve({ status: "pending" });
+      await vi.waitFor(() =>
+        expect(scheduleGatewayRestart).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ reason: "update.run", updateRunId: payload.runId }),
+        ),
+      );
+    } finally {
+      restart?.cancel();
+      build.resolve({ status: "failed" });
+      vi.useRealTimers();
+    }
+  },
+);
+
 it("restarts into the prepared release after the requested delay", async () => {
   prepareUpdate.mockResolvedValueOnce({
     status: "pending",
@@ -513,6 +551,15 @@ it("prepares package installs through the release path on the stable channel", a
       }),
     ),
   );
+});
+
+it("aborts preparation when the Gateway stops", async () => {
+  await invoke({});
+  await vi.waitFor(() => expect(prepareUpdate).toHaveBeenCalledOnce());
+  const [params] = prepareUpdate.mock.calls[0] as unknown as [{ signal: AbortSignal }];
+  expect(params.signal.aborted).toBe(false);
+  await lifecycle.stop();
+  expect(params.signal.aborted).toBe(true);
 });
 
 it("prepares the channel saved by update --channel before the runtime config reloads", async () => {

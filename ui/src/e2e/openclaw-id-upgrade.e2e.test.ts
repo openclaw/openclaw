@@ -2,10 +2,13 @@ import { writeFile } from "node:fs/promises";
 import { text } from "node:stream/consumers";
 import { expect, it } from "vitest";
 import {
+  bytesToBase64url,
   gatewayKeyId,
   nativeMlDsa87,
   prepareClawBinding,
   prepareGrantSnapshot,
+  sha256,
+  utf8,
   verifyOwnership,
 } from "../../../packages/openclaw-id-protocol/src/index.ts";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-bootstrap-contract.ts";
@@ -127,6 +130,46 @@ suite.define(() => {
         await writeFile(`${suite.artifactDir}/https-${colorScheme}.png`, frame.elements[0]!.png);
       }
       await firstStep.getByRole("button", { name: "Cancel" }).click();
+      expect(await gateway.getRequests(authority)).toHaveLength(0);
+    });
+  }, 45000);
+  it("waits for a click before explaining that Discovery lacks v2", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const reason =
+        "Discovery doesn't support OpenClaw ID v2 yet. Ask the Discovery operator to turn on v2, then try again.";
+      const scenario = {
+        featureMethods: [...defaultControlUiFeatureMethods, "openclawId.status", authority],
+        methodResponses: {
+          "openclawId.status": {
+            ...status,
+            upgrade: { ...status.upgrade, state: "unavailable", reason },
+          },
+        },
+      };
+      const gateway = await installMockGateway(page, scenario);
+      await page.route("**" + CONTROL_UI_BOOTSTRAP_CONFIG_PATH, (route) =>
+        route.fulfill({
+          json: { ...createControlUiMockBootstrapConfig(scenario), openclawIdEnabled: true },
+        }),
+      );
+      await page.goto(new URL("new", suite.server.baseUrl).href);
+      const banner = page.getByTestId("remote-access-banner");
+      await banner.waitFor({ timeout: 8000 });
+      expect(await page.locator("[data-remote-step]").count()).toBe(0);
+      await banner.click();
+      const dialog = page.locator("[data-remote-step]");
+      await dialog.getByText(reason).waitFor({ timeout: 5000 });
+      for (const colorScheme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme });
+        const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [], {
+          animations: "disabled",
+          elements: [dialog],
+        });
+        await writeFile(
+          `${suite.artifactDir}/discovery-v2-${colorScheme}.png`,
+          frame.elements[0]!.png,
+        );
+      }
       expect(await gateway.getRequests(authority)).toHaveLength(0);
     });
   }, 45000);
@@ -314,28 +357,27 @@ suite.define(() => {
           expect(await all.isChecked()).toBe(true);
           await dialog.getByRole("checkbox", { name: /Sam/ }).uncheck();
           expect(await all.isChecked()).toBe(false);
-          await gateway.deferNext(authority, { action: "setup_prepare" });
         }
-        const [popup] = await Promise.all([
-          context.waitForEvent("page"),
-          click(first ? "Sign in with OpenClaw ID" : "Sign in to continue"),
-        ]);
-        await popup.waitForURL("https://issuer.example.test/authorize");
-        await popup.route("**/openclaw-id/callback?*", async (route) => {
-          const response = await page.request.get(suite.server.baseUrl);
-          const body = (await response.text()).replace(
-            /<html\b/i,
-            '<html data-openclaw-id-enabled="true" data-openclaw-control-ui-base-path=""',
-          );
-          await route.fulfill({ response, body });
-        });
-        await popup
-          .goto(new URL("openclaw-id/callback?state=demo&code=demo", suite.server.baseUrl).href)
-          .catch((error: unknown) => {
-            if (!popup.isClosed()) {
-              throw error;
-            }
+        const signIn = async (label: string) => {
+          const [popup] = await Promise.all([context.waitForEvent("page"), click(label)]);
+          await popup.waitForURL("https://issuer.example.test/authorize");
+          await popup.route("**/openclaw-id/callback?*", async (route) => {
+            const response = await page.request.get(suite.server.baseUrl);
+            const body = (await response.text()).replace(
+              /<html\b/i,
+              '<html data-openclaw-id-enabled="true" data-openclaw-control-ui-base-path=""',
+            );
+            await route.fulfill({ response, body });
           });
+          await popup
+            .goto(new URL("openclaw-id/callback?state=demo&code=demo", suite.server.baseUrl).href)
+            .catch((error: unknown) => {
+              if (!popup.isClosed()) {
+                throw error;
+              }
+            });
+        };
+        await signIn(first ? "Sign in with OpenClaw ID" : "Sign in to continue");
         if (first) {
           await dialog.getByRole("textbox").fill("studio");
           await click("Check name");
@@ -343,15 +385,36 @@ suite.define(() => {
           await capture("address");
           expect(await dialog.textContent()).toContain(hostname);
           expect(await dialog.locator("input").count()).toBe(1);
-          await gateway.deferNext(authority, { action: "setup_prepare" });
           await click("Continue");
         }
+        await capture("kit");
+        expect(await dialog.getByRole("checkbox").isChecked()).toBe(false);
+        expect(await dialog.locator("onepassword-save-button").count()).toBe(1);
+        const [download] = await Promise.all([
+          page.waitForEvent("download"),
+          click("Download as text file"),
+        ]);
+        const kit = await text(await download.createReadStream());
+        expect(kit).toMatch(/^OpenClaw Recovery Kit\n\nRecovery code: OCK2(-[0-9A-Z]{4}){14}\n/);
+        expect(kit).toContain(`\nAccount ID: ${accountId}\nClaw ID: ${clawId}\n`);
+        expect(kit).not.toContain("{");
+        const code = /Recovery code: (\S+)/.exec(kit)![1]!;
+        const kitId = /Recovery kit ID: (\S+)/.exec(kit)![1]!;
+        expect(download.suggestedFilename()).toBe(
+          `${hostname}-recovery-${new Date().toISOString().slice(0, 10)}-${kitId}.txt`,
+        );
+        expect(await dialog.getByRole("button", { name: "Continue" }).isDisabled()).toBe(true);
+        await dialog.getByRole("checkbox").check();
+        expect(await gateway.getRequests(authority, { action: "setup_prepare" })).toHaveLength(0);
+        await gateway.deferNext(authority, { action: "setup_prepare" });
+        await click("Continue");
         const request = await gateway.waitForRequest(authority, {
           match: { action: "setup_prepare" },
         });
         const keys = requireRecord(requireRecord(request.params).keys);
         expect(Object.keys(keys).toSorted()).toEqual(["ownerKey", "recoveryKey", "rootPin"]);
         const ownerKey = String(keys.ownerKey);
+        expect(kitId).toBe(bytesToBase64url(await sha256(utf8(ownerKey))).slice(0, 12));
         const recoveryKey = String(keys.recoveryKey);
         const identity = {
           accountId,
@@ -373,43 +436,47 @@ suite.define(() => {
             nodes: [],
           },
         );
-        const binding = {
-          kind: "setup" as const,
-          initial: { ...identity, hostname },
-          ownerKey,
-          gatewayKey,
-          audience,
-          challenge: "A".repeat(43),
-          grantDigest,
+        const resolveApproval = async (challenge: string, expiresAtMs: number) => {
+          const binding = {
+            kind: "setup" as const,
+            initial: { ...identity, hostname },
+            ownerKey,
+            gatewayKey,
+            audience,
+            challenge,
+            grantDigest,
+          };
+          const prepared = await prepareClawBinding(binding);
+          await gateway.resolveDeferred(authority, {
+            request: binding,
+            bindingDigest: prepared.bindingDigest,
+            expiresAtMs,
+          });
+          return prepared;
         };
-        const plan = await prepareClawBinding(binding);
-        await gateway.resolveDeferred(authority, {
-          request: binding,
-          bindingDigest: plan.bindingDigest,
-          expiresAtMs: Date.now() + 120000,
-        });
-        await capture("kit");
-        expect(await dialog.getByRole("checkbox").isDisabled()).toBe(true);
-        const [download] = await Promise.all([
-          page.waitForEvent("download"),
-          click("Download recovery kit"),
-        ]);
-        expect(download.suggestedFilename()).toContain(plan.bindingDigest.slice(0, 12));
-        expect(download.suggestedFilename()).toMatch(
-          /^studio\.example\.test-recovery-\d{4}-\d{2}-\d{2}-/,
-        );
-        const kit = await text(await download.createReadStream());
-        expect(kit.length).toBeGreaterThan(32);
-        expect(await dialog.getByRole("button", { name: "Continue" }).isDisabled()).toBe(true);
-        await dialog.getByRole("checkbox").check();
-        await click("Continue");
+        let plan = await resolveApproval("A".repeat(43), Date.now() + (first ? 120000 : 1000));
         await capture("confirm");
         if (!first) {
           expect(await dialog.textContent()).toContain("Morgan · operator");
           expect(await dialog.textContent()).not.toContain("Sam · reader");
         }
-        expect(await dialog.locator("code").textContent()).toBe(plan.bindingDigest.slice(0, 12));
+        expect(await dialog.locator("code").textContent()).toBe(kitId);
         await dialog.getByRole("checkbox").check();
+        if (!first) {
+          await click("Switch remote access");
+          await capture("expired");
+          expect(await dialog.textContent()).toContain("Your sign-in expired before you confirmed");
+          expect(await dialog.locator("code").textContent()).toBe(kitId);
+          expect(await gateway.getRequests(authority, { action: "setup_commit" })).toHaveLength(0);
+          expect(await gateway.getRequests(authority, { action: "setup_cancel" })).toHaveLength(0);
+          await gateway.deferNext(authority, { action: "setup_prepare" });
+          await signIn("Sign in again");
+          await gateway.waitForRequest(authority, { match: { action: "setup_prepare" }, after: 1 });
+          plan = await resolveApproval(`${"B".repeat(42)}A`, Date.now() + 120000);
+          await page.locator('[data-remote-step="confirm"]').waitFor({ timeout: 5000 });
+          expect(await dialog.locator("code").textContent()).toBe(kitId);
+          await dialog.getByRole("checkbox").check();
+        }
         await gateway.deferNext(authority, { action: "setup_commit" });
         await click(first ? "Finish setup" : "Switch remote access");
         await capture("progress");
@@ -427,7 +494,8 @@ suite.define(() => {
             nativeMlDsa87,
           ),
         ).toBe(true);
-        expect(JSON.stringify(await gateway.getRequests(authority)).includes(kit)).toBe(false);
+        const sent = JSON.stringify(await gateway.getRequests(authority));
+        expect(sent.includes(code) || sent.includes(code.replaceAll("-", "").slice(4))).toBe(false);
         await gateway.setMethodResponse("openclawId.status", {
           ...status,
           link: { version: 2, linked: true, clawId, hostname },

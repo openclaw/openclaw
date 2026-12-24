@@ -23,6 +23,7 @@ import {
   readActiveTranscriptEntryAnchorInTransaction,
   readTranscriptMessageAppendMetadataInTransaction,
   readTranscriptMessageAppendMetadataBatchInTransaction,
+  stampCommittedTranscriptEntryAnchor,
 } from "./session-accessor.sqlite-transcript-anchor.js";
 import type { TranscriptAppendCursor } from "./session-accessor.sqlite-transcript-append.types.js";
 import { createTranscriptAppendBatch } from "./session-accessor.sqlite-transcript-batch.js";
@@ -78,6 +79,7 @@ export type { PreparedTranscriptMessageAppend } from "./session-accessor.sqlite-
 
 type TranscriptMessageCommit<TMessage> = {
   result: TranscriptMessageAppendResult<TMessage>;
+  recordTimestamp?: string;
   membershipChanged?: boolean;
   visibleTailEntryId?: string;
 };
@@ -362,8 +364,15 @@ export function appendFreshLinearTranscriptMessagesInTransaction(
         );
   for (const committed of commits) {
     const facts = metadata.get(committed.result.messageId);
-    if (facts?.anchor) {
-      committed.result.anchor = facts.anchor;
+    const anchor = stampCommittedTranscriptEntryAnchor(
+      database,
+      resolved,
+      facts?.anchor,
+      { timestamp: committed.recordTimestamp, message: committed.result.message },
+      projectionNeedsRebuild ? undefined : postimage?.state,
+    );
+    if (anchor) {
+      committed.result.anchor = anchor;
     }
     if (facts?.visibleTailEntryId !== undefined) {
       committed.visibleTailEntryId = facts.visibleTailEntryId;
@@ -420,8 +429,17 @@ export function appendTranscriptMessageInTransaction<TMessage>(
       entryId: params.messageId,
       message: params.message,
     });
-  const existingAppendResult = (found: { message: unknown; messageId: string }) => {
-    const anchor = readAnchor(found);
+  const existingAppendResult = (found: {
+    message: unknown;
+    messageId: string;
+    timestamp?: string;
+  }) => {
+    const anchor = stampCommittedTranscriptEntryAnchor(
+      database,
+      resolved,
+      readAnchor(found),
+      found,
+    );
     if (pending) {
       if (
         found.messageId !== pending.inputId ||
@@ -564,6 +582,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     const { message: _message, ...envelope } = event;
     eventJson = serializePreparedMessageEvent(envelope, storagePreparation.messageJson);
   }
+  const appendCursor = cursor ?? {};
   const appended = appendTranscriptEventInTransaction(
     database,
     resolved,
@@ -580,7 +599,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
             ? "preserve-owner"
             : "dedupe",
     },
-    cursor,
+    appendCursor,
   );
   if (!appended) {
     const existing =
@@ -641,7 +660,13 @@ export function appendTranscriptMessageInTransaction<TMessage>(
         entryId: messageId,
         message: persistedMessage,
       });
-  const anchor = metadata?.anchor;
+  const anchor = stampCommittedTranscriptEntryAnchor(
+    database,
+    resolved,
+    metadata?.anchor,
+    { timestamp: event.timestamp, message: persistedMessage },
+    appendCursor.appendToIndex?.readPostimage()?.state,
+  );
   if (pending) {
     if (pending.stageRelocation) {
       pending.stageRelocation(messageId);
@@ -658,6 +683,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
         message: persistedMessage,
         messageId,
       },
+      recordTimestamp: event.timestamp,
       membershipChanged,
       ...(metadata?.visibleTailEntryId !== undefined
         ? { visibleTailEntryId: metadata.visibleTailEntryId }

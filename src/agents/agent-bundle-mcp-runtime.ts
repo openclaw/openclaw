@@ -585,13 +585,12 @@ function createServerMcpRuntime(
         const capabilities = summarizeServerCapabilities(session.client.getServerCapabilities());
         let listedTools: Tool[];
         try {
-          listedTools = await runCatalogRequest(() =>
-            initializeWithDiscoveryContext(session!, () =>
-              listAllMcpTools(
-                session!.client,
-                getCatalogListTimeoutMs(rawServer, resolved.requestTimeoutMs),
-                lifecycleAbortController.signal,
-              ),
+          listedTools = await initializeWithDiscoveryContext(session, () =>
+            listAllMcpTools(
+              session!.client,
+              getCatalogListTimeoutMs(rawServer, resolved.requestTimeoutMs),
+              lifecycleAbortController.signal,
+              runCatalogRequest,
             ),
           );
         } catch (error) {

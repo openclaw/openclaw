@@ -1,5 +1,5 @@
 ---
-summary: "Let an agent select plugin themes or create a personal OpenClaw theme"
+summary: "Let an agent select or create a Control UI theme"
 title: "Theme"
 sidebarTitle: "Theme"
 read_when:
@@ -8,35 +8,17 @@ read_when:
   - You need the theme catalog and profile selection contract
 ---
 
-The `theme` tool lets an agent list, inspect, select, and create OpenClaw
-appearance themes. Settings and the agent use the same catalog of built-in,
-plugin, and personal themes. Theme descriptions explain their palette,
-typography, and character so the agent can choose a theme from a request such
-as "make this look like an alien spacecraft."
+The `theme` tool lets an agent list, inspect, select, and create themes for the
+Control UI. For example, ask it to "make this look like an alien spacecraft."
 
-Theme branding is cosmetic and applies to the Control UI, not the CLI or native
-applications. It does not rewrite technical command text, package paths,
-authentication protocols, or legal and copyright notices. An anonymous cold
-login cannot use an authenticated person’s theme until their profile and theme
-catalog have loaded; only the existing locally remembered mascot fallback is
-available before that point. These fields add no Gateway configuration options
-or configuration migrations.
-
-The tool is available in the coding and messaging profiles and `group:ui`.
-It is not offered when `gateway.controlUi.enabled` is `false`. Saved theme
-selections are kept.
-It does not require a connected browser. Personal changes require a trusted
-participant profile.
-
-CRT and Phosphor use a neutral terminal mark, dot working indicators, and no
-Lobsterdex. They retain the OpenClaw name and help links. Other built-in themes,
-including Claw, keep their existing mascot and branding. Hiding Lobsterdex does
-not delete the browser's collection or saved favicon preference.
+Themes change only the look of the Control UI, not the CLI or the native apps. The
+tool is part of the coding and messaging profiles and `group:ui`. It is not offered
+when `gateway.controlUi.enabled` is `false`. A theme is saved to your user profile,
+so the agent needs to know who asked. No browser has to be open.
 
 ## Select a theme
 
-Ask the agent to list available themes or choose one for you. `list` includes
-the current selection, so selecting a theme usually takes two calls:
+Ask the agent to list available themes or choose one for you:
 
 ```json
 { "action": "list" }
@@ -58,34 +40,22 @@ Use an ID returned by `list`. Plugin IDs are qualified as
 | `set`    | `id` and/or `mode`                           | Saves profile overrides and returns the resulting selection.                                                                           |
 | `import` | `id`, `definition`; optional `apply`, `mode` | Saves a personal theme. `apply: true` selects it in the same call.                                                                     |
 
-Every action accepts optional `user`, the person's verified `requester_profile.id`
-from the Control UI message's conversation context. When several people have
-steered the turn, `user` is required; the agent chooses the person who asked or
-asks them if it is unclear. Only the turn's owner or an accepted participant
-can be selected. Reads, including the
-current selection in `list` and `get`, use that person's profile; changes save
-only to that profile. If their access has changed, they must ask again.
+Every action accepts an optional `user`, the person's verified `requester_profile.id`.
+It is required when several people have steered the turn. Reads and changes apply
+only to that person's profile.
 
-`mode` is `system`, `light`, or `dark`. `set` accepts `null` for either `id` or
-`mode` to clear that profile override and inherit the Gateway setting. Setting
-only one field preserves the other override when it is compatible. Selecting or
-applying a single-mode theme also selects its supported mode if the previous
-explicit mode cannot render it. An explicitly requested incompatible mode is
-rejected; `system` follows the available palette:
+`mode` is `system`, `light`, or `dark`. Pass `null` for `id` or `mode` to clear your
+choice and use the Gateway setting:
 
 ```json
 { "action": "set", "id": null, "mode": null }
 ```
 
-`set` and `import` return `application: "saved"` after persistence succeeds.
-The response already includes the resulting state; an extra `get` is not
-necessary. Saving does not assert that a particular browser has rendered the
-theme.
+If you pick a theme with only one palette, its mode is selected too. Asking for a
+mode the theme does not support is an error.
 
-The returned `current.mode` is the saved preference. `current.effectiveMode`
-reports the rendered variant when it can be determined without a browser; with
-two palettes and `system` mode, the device determines it. A plugin reload can
-change available variants without rewriting anyone's saved preferences.
+In the result, `current.mode` is your saved preference and `current.effectiveMode` is
+the variant in use, when it can be known without a browser.
 
 ## Create and apply a personal theme
 
@@ -96,27 +66,26 @@ personal theme. `apply` defaults to `false`.
 A definition requires a name, a short description, and at least one complete
 `light` or `dark` palette. Each palette uses the semantic colors shown below
 and may include `font-sans` and `font-mono`. Use CSS color values such as hex,
-`rgb()`, `hsl()`, or `oklch()`. Font families describe locally available fonts;
-definitions cannot load external stylesheets or resources.
+`rgb()`, `hsl()`, or `oklch()`. Use fonts installed on your device; a theme cannot
+load external stylesheets or resources.
 
-Definitions can also supply these optional presentation fields, shared by built-in, plugin, and personal themes:
+These fields are optional:
 
-- `mascot`: `"claw"` (the default) or `"none"`. `"none"` defaults to a neutral prompt mark and hides the resident lobster and visiting lobster strangers. Ordinary critters can still cross the composer ledge when Lobster visits is enabled; the theme does not change that toggle.
-- `brandName`: a display name of 1–80 printable characters, trimmed before saving. Omit it to keep “OpenClaw.” This is appearance text, not a change to agent identities or product configuration.
-- `brandIcon`: `"claw"` or the neutral `"mark"`. Omission follows `mascot`: claw for `"claw"`, mark for `"none"`. Plugin themes can also select a declared icon artwork ID.
-- `workingIndicator`: `"claw"`, `"dots"`, `"brand"` (the selected brand icon), or `"none"`. Omission uses claw for the claw mascot and dots for no mascot. This choice is independent of long-wait phrases.
-- `lobsterdex` and `communityLinks`: booleans controlling their respective navigation entries. Both default to `true`, independently of `mascot`. Hiding an entry does not delete discoveries or change access permissions.
-- `workingPhrases`: up to 24 literal status phrases, each trimmed to 1–24 characters with no control characters or duplicates after trimming. These authored strings are not translated. Omit the field to use the default whimsical vocabulary, or set it to `[]` to hide long-wait phrases.
-- `critters`: up to 8 unique IDs from the built-in `"penguin"` and `"fedora"` catalog. These add occasional visitors to ordinary composer ledge traffic while Lobster visits is enabled. Omit the field or use `[]` to add none; unknown IDs and duplicates are rejected.
-- `avatarHat`: `"fedora"`, `"crown"`, `"santa"`, `"party"`, or `"pumpkin"` adds an occasional decorative hat to agent avatars. Omit the field for no theme-supplied avatar hat.
+| Field              | Values                                                   | Default                               | Effect                                                                         |
+| ------------------ | -------------------------------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------ |
+| `mascot`           | `"claw"`, `"none"`                                       | `"claw"`                              | `"none"` hides the lobster and visiting lobsters.                              |
+| `brandName`        | 1–80 printable characters                                | "OpenClaw"                            | Display name in the UI.                                                        |
+| `brandIcon`        | `"claw"`, `"mark"`                                       | Follows `mascot`                      | `"mark"` is a neutral icon. Plugin themes can also use their own icon artwork. |
+| `workingIndicator` | `"claw"`, `"dots"`, `"brand"`, `"none"`                  | Claw with the mascot, dots without it | Indicator while the agent works. `"brand"` uses the brand icon.                |
+| `lobsterdex`       | boolean                                                  | `true`                                | Show the Lobsterdex entry. Hiding it does not delete discoveries.              |
+| `communityLinks`   | boolean                                                  | `true`                                | Show community links.                                                          |
+| `workingPhrases`   | Up to 24 phrases of 1–24 characters                      | Built-in phrases                      | Status phrases for long waits. `[]` hides them. Not translated.                |
+| `critters`         | `"penguin"`, `"fedora"`                                  | none                                  | Extra visitors on the composer while **Lobster visits** is on.                 |
+| `avatarHat`        | `"fedora"`, `"crown"`, `"santa"`, `"party"`, `"pumpkin"` | none                                  | An occasional hat on agent avatars.                                            |
 
-Use consistent CSS separators: `rgb(20 30 40 / 50%)` or
-`rgba(20, 30, 40, 0.5)`. Modern functions such as `oklch()` use spaces between
-components and `/` before opacity. Font lists use comma-separated family names;
-quote names containing punctuation or beginning with a digit, such as
-`"123 Font", monospace`. Also quote names containing CSS keywords, such as
-`"Foo serif"`. Malformed colors and unbalanced font quotes are rejected before
-the theme is saved.
+Write colors as `rgb(20 30 40 / 50%)` or `rgba(20, 30, 40, 0.5)`. Quote font names
+that contain punctuation or a CSS keyword, or that start with a digit, such as
+`"123 Font", monospace`. Invalid colors and font lists are rejected.
 
 This example creates and activates a dark theme in one call:
 
@@ -165,27 +134,18 @@ This example creates and activates a dark theme in one call:
 }
 ```
 
-Names are limited to 80 characters, descriptions to 320 characters, and the
-normalized definition to 4096 UTF-8 bytes. The Gateway validates definitions
-before saving them. A personal theme does not require installing a plugin or
-publishing the definition elsewhere.
+Limits: 80 characters for the name, 320 for the description, and 4096 bytes for the
+whole definition.
 
 ## Plugin themes and hot reload
 
-Plugins contribute theme definitions declaratively through their manifest.
-Personal themes use only the built-in brand icon, hat, and critter catalog IDs; plugin themes
-may also reference their own SVG artwork IDs declared in the
-[plugin manifest](/plugins/manifest/surfaces#themes), and their manifest can
-declare light and dark canvas backgrounds. Definitions never contain artwork
-markup or external URLs.
-The shared catalog updates when the plugin is enabled, disabled, or reloaded;
-a Gateway restart is not required. The agent continues using the same `theme`
-tool rather than receiving a new tool for each plugin.
+Plugins can add themes through their [manifest](/plugins/manifest/surfaces#themes),
+including their own SVG artwork and canvas backgrounds. The list updates when you
+enable, disable, or reload the plugin. No Gateway restart is needed.
 
-If a selected plugin theme becomes unavailable, the result includes
-`current.requestedId` while `current.id` identifies the fallback that can be
-rendered. Re-enable the plugin or choose another theme. Listing the catalog
-does not execute plugin theme code.
+If your selected plugin theme becomes unavailable, a fallback is shown.
+`current.requestedId` names your choice and `current.id` names the fallback.
+Re-enable the plugin or choose another theme.
 
 ## Related
 

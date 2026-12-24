@@ -22,6 +22,10 @@ Recovery belongs to the surface. A supported slash command such as /model or /ne
 
 ## Link to the fix
 
+When the cause is unknown, offer **View logs** after the generic sentence if the reader can reach and read the logs. Link to the relevant failure when the destination supports filtering. Otherwise, link to Logs. If access or a reachable address is missing, omit the action. Leave warning emoji, terminal commands, and raw errors out of the notice.
+
+When the cause is known, prefer the fix:
+
 | Where the fix is                                                            | What to add                                           |
 | --------------------------------------------------------------------------- | ----------------------------------------------------- |
 | In an OpenClaw setting                                                      | Link the action phrase to the exact setting.          |
@@ -36,7 +40,7 @@ Render settings destinations using the three forms in [product text](product-tex
 
 The page or message shows the plain sentence. For [ordinary chat notices](product-text.md#system-messages-and-notifications), keep diagnostics out of the row. On surfaces that support disclosure, put diagnostic evidence in nested **Show details** content only when there is more useful information to show. A technical code belongs there only when it changes what the reader does. Keep raw provider bodies, exceptions, tool names, and exit codes out of the headline sentence.
 
-A plain-text channel gets the useful sentence and available action. It need not reproduce an expandable UI. Do not send people to logs as the default next step. Diagnostic details must follow the repository's redaction and disclosure rules.
+A plain-text channel gets the useful sentence and available action. It need not reproduce an expandable UI. Diagnostic details must follow the repository's redaction and disclosure rules.
 
 ## Calm, direct words
 

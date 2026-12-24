@@ -92,6 +92,8 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
     private let databaseURL: URL
     private var session: OpenClawIDDiscoverySession?
     private var freshLogin = false
+    /// The upgraded pairing this sheet replaces. It stays saved until the new one is installed.
+    private var reconnecting: MacOpenClawIDDevice?
     private var idToken: String?
     private var owned: [OpenClawIDV2Claw] = []
     private var owner: OpenClawIDV2Claw?
@@ -184,7 +186,8 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         self.cancel()
         switch intent {
         case .joinNode: return try await self.nodeInvitations.start(.joinNode)
-        case .connect:
+        case .connect, .reconnect:
+            if intent == .reconnect { self.reconnecting = self.environment.store.upgradedDevice }
             if let device = self.environment.store.pendingRecovery() { return .pendingV2(claw: device.hostname) }
             guard let session = self.environment.savedSession(), let step = await self.resumeJoin(session: session)
             else { return .signIn }
@@ -203,8 +206,7 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         case .checkApproval where self.approval == nil:
             return try await self.nodeInvitations.perform(action)
         case .switchAccount:
-            self.cancel()
-            self.freshLogin = true
+            self.restartSignIn()
             return try await self.signIn()
         case .signIn:
             return try await self.signIn()
@@ -242,8 +244,17 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         }
     }
 
+    /// Forgets the account but not which claw the person is reconnecting to.
+    private func restartSignIn() {
+        let reconnecting = self.reconnecting
+        self.cancel()
+        self.reconnecting = reconnecting
+        self.freshLogin = true
+    }
+
     func cancel() {
         self.cancelRequest()
+        self.reconnecting = nil
         self.idToken = nil
         self.owned = []
         self.owner = nil
@@ -271,7 +282,7 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         self.owner = self.owned.first { $0.clawID == id }
         if let owner {
             self.claw = nil
-            return .requestV2(claw: owner.hostname, member: owner.memberRole != nil)
+            return self.requestStep(owner)
         }
         guard let claw = self.claws.first(where: { $0.id == id }) else { throw CocoaError(.featureUnsupported) }
         self.claw = claw
@@ -280,6 +291,14 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
             return .addMemberDevice(claw: claw.hostname, device: self.environment.deviceName())
         }
         return .chooseApproval(claw: claw.hostname, device: self.environment.deviceName())
+    }
+
+    private func requestStep(_ owner: OpenClawIDV2Claw) -> OnboardingOpenClawIDStep {
+        let reconnecting = self.reconnecting.flatMap { device -> OnboardingOpenClawIDStep.Reconnecting? in
+            guard device.hostname == owner.hostname else { return nil }
+            return device.nodeEnrollmentID != nil && owner.memberRole == nil ? .chatAndTools : .chat
+        }
+        return .requestV2(claw: owner.hostname, member: owner.memberRole != nil, reconnecting: reconnecting)
     }
 
     private func performRecovery(_ action: OnboardingOpenClawIDAction) async throws -> OnboardingOpenClawIDStep? {
@@ -292,7 +311,8 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
             }
             self.cancel()
             return .signIn
-        case .back, .joinWithInvite:
+        case .back, .joinWithInvite, .pasteInvite:
+            if case .back = action { self.reconnecting = nil }
             self.owner = nil
             self.cancelRequest()
             return nil
@@ -301,14 +321,17 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         guard let owner, let session, let configuration, let idToken else { return nil }
         switch action {
         case .retry where owner.memberRole != nil:
-            return .requestV2(claw: owner.hostname, member: true)
+            return self.requestStep(owner)
         case .approveFromDevice, .askOwner, .retry:
             return try await self.startApproval(
                 action, owner: owner, configuration: configuration, session: session, idToken: idToken)
         case let .confirmCode(matches):
             guard let answer, let request else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
             self.answer = nil
-            defer { self.withdrawal = nil }
+            defer {
+                self.withdrawal = nil
+                self.environment.store.reconnect.requestClosed(answered: !matches)
+            }
             answer.yield(matches)
             answer.finish()
             do {
@@ -352,6 +375,7 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
             approver = owner.memberRole == nil ? .ownerDevice : .memberDevice
         }
         self.cancelRequest()
+        self.environment.store.reconnect.requestStarted(hostname: owner.hostname)
         let withdrawal = ApprovalSignal()
         self.withdrawal = withdrawal
         let codes = AsyncThrowingStream<String, Error>.makeStream()
@@ -393,6 +417,7 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
     }
 
     private func cancelRequest() {
+        if self.request != nil { self.environment.store.reconnect.requestClosed(answered: false) }
         self.withdrawal = nil
         self.request?.cancel()
         self.request = nil
@@ -404,7 +429,11 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         try Task.checkCancellation()
         if let withdrawn = error as? OpenClawIDV2Enrollment.Withdrawn {
             if let id = withdrawn.stagedID { self.environment.store.clearPendingRecovery(id) }
-            return .requestV2(claw: owner.hostname, member: owner.memberRole != nil)
+            self.environment.store.reconnect.requestClosed(answered: true)
+            return self.requestStep(owner)
+        }
+        if error as? OpenClawIDOwnerEnrollmentError == .denied {
+            self.environment.store.reconnect.requestClosed(answered: true)
         }
         if let pending = self.environment.store.pendingRecovery() {
             if error as? OpenClawIDOwnerEnrollmentError == .denied {
@@ -414,8 +443,7 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
             }
         }
         if error as? OpenClawIDNodeEnrollmentError == .discoveryRejected(401) {
-            self.cancel()
-            self.freshLogin = true
+            self.restartSignIn()
             return .signIn
         }
         return try Self.requestProblem(error, hostname: owner.hostname)
@@ -518,6 +546,7 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         self.idToken = nil
         self.environment.install(device, session)
         self.environment.store.clearPendingRecovery(id)
+        self.environment.store.reconnect.requestClosed(answered: true)
         if let role = device.memberRole {
             return .memberConnected(
                 claw: device.hostname,
@@ -552,6 +581,8 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         let owned = try await self.v2Claws(discovery, session: session)
         guard owned.isEmpty || self.idToken != nil else { return .signIn }
         self.owned = owned
+        if let reconnecting { return try await self.reconnectStep(reconnecting, discovery: discovery, session: session)
+        }
         self.claws = try await discovery.listClaws(session).filter { claw in
             !self.owned.contains { $0.clawID == claw.id || $0.hostname == claw.hostname } &&
                 !self.environment.store.requiresV2(hostname: claw.hostname, clawID: claw.id)
@@ -569,6 +600,26 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
                 online: $0.online)
         }
         return .claws(account: account, claws: claws)
+    }
+
+    /// Goes straight to the successor the pinned Gateway key named. Its v1 predecessor is never offered.
+    private func reconnectStep(
+        _ device: MacOpenClawIDDevice,
+        discovery: OpenClawIDDiscoveryAccount,
+        session: OpenClawIDDiscoverySession) async throws -> OnboardingOpenClawIDStep
+    {
+        let successor = self.environment.store.reconnect.retirement(of: device)?.successorClawID
+        if let claw = self.owned.first(where: { $0.clawID == successor && $0.hostname == device.hostname }) {
+            return try self.selectClaw(claw.clawID)
+        }
+        if case .unsupported? = try? await discovery.hostnameProtocol(device.hostname) {
+            await self.environment.store.refreshAddressProtocol()
+            return .problem(.updateRequired(claw: device.hostname))
+        }
+        return .problem(.notListed(
+            claw: device.hostname,
+            account: session.email ?? session.accountID,
+            member: device.memberRole != nil || device.memberAccountID != nil))
     }
 
     /// Discovery answers 404 here only while it mounts no v2 routes. A Mac that already holds a v2

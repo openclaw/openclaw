@@ -396,7 +396,6 @@ export function createTalkClientAgentConsultRunner(params: {
                   target,
                 );
                 if (owner.requesterFinal) {
-                  const requesterFinal = owner.requesterFinal;
                   const finalRegistration = registerRequesterFinalAttachment({
                     requesterAgentId: agentId,
                     requesterSessionKey: canonicalKey,
@@ -404,7 +403,7 @@ export function createTalkClientAgentConsultRunner(params: {
                     requesterTurnRunId: runId,
                     lifecycleGeneration: owner.lifecycleGeneration,
                     timeoutMs,
-                    append: (text) => requesterFinal.append(text),
+                    append: owner.requesterFinal.append,
                   });
                   owner.requesterFinalRegistration = finalRegistration;
                   requesterFinalRegistration = finalRegistration;

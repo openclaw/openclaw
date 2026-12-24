@@ -113,6 +113,27 @@ export function createMenuRuntime(
   const virtualCatalog = () =>
     options.surface === "listbox" && options.virtualized?.() ? options.items?.() : undefined;
   const isEnabled = (item: MenuNavigationItem) => !item.disabled;
+  const resolveHighlight = (
+    rows: readonly MenuNavigationItem[],
+    selected: string | null | undefined,
+    current?: string | null,
+  ) => {
+    // On refresh, a still-enabled highlight wins even if the selection came first.
+    const preferred = current ?? selected;
+    let fallback: string | null = null;
+    for (const row of rows) {
+      if (!isEnabled(row)) {
+        continue;
+      }
+      if (preferred == null || row.value === preferred) {
+        return row.value;
+      }
+      if (fallback === null || row.value === selected) {
+        fallback = row.value;
+      }
+    }
+    return fallback;
+  };
   const enabledVirtualItems = () => virtualCatalog()?.filter(isEnabled);
   const actions = machine.implementations?.actions;
   const highlightAdjacent =
@@ -386,13 +407,9 @@ export function createMenuRuntime(
         pointerHighlight = false;
       }
       if (open && options.items) {
-        const enabled = options.items().filter(isEnabled);
         service.send({
           type: "HIGHLIGHTED.SET",
-          value:
-            enabled.find((item) => item.value === options.value?.())?.value ??
-            enabled[0]?.value ??
-            null,
+          value: resolveHighlight(options.items(), options.value?.()),
         });
       }
     };
@@ -428,14 +445,10 @@ export function createMenuRuntime(
     if (!catalog) {
       return;
     }
-    const enabled = catalog.filter(isEnabled);
-    if (!enabled.some((item) => item.value === api.highlightedValue)) {
-      const next =
-        enabled.find((item) => item.value === selected)?.value ?? enabled[0]?.value ?? null;
-      if (api.highlightedValue !== next) {
-        pointerHighlight = false;
-        service.service.context.set("highlightedValue", next);
-      }
+    const next = resolveHighlight(catalog, selected, api.highlightedValue);
+    if (api.highlightedValue !== next) {
+      pointerHighlight = false;
+      service.service.context.set("highlightedValue", next);
     }
     if (options.focus === "retain") {
       focusItem(service.service);

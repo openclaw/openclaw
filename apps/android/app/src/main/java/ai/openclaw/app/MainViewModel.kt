@@ -80,6 +80,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -528,7 +529,10 @@ class MainViewModel internal constructor(
     prefs.notificationForwardingMaxEventsPerMinute
 
   val isConnected: StateFlow<Boolean> = runtimeState(initial = false) { it.gatewayConnectionDisplay.map { display -> display.isConnected } }
-  val gatewayControlPage: StateFlow<NodeRuntime.GatewayControlPage?> =
+  val desktopCommands: Flow<DesktopCommandPresentation> =
+    runtimeRef.flatMapLatest { it?.desktopCommands ?: emptyFlow() }
+
+  val gatewayControlPage: StateFlow<GatewayControlPage?> =
     runtimeState(initial = null) { it.gatewayControlPage }
   val desktopObserveAvailable: StateFlow<Boolean> =
     runtimeState(initial = false) { it.desktopObserveAvailable }
@@ -540,6 +544,7 @@ class MainViewModel internal constructor(
   val gatewayConnectionDisplay: StateFlow<GatewayConnectionDisplay> =
     runtimeState(initial = GatewayConnectionDisplay(false, "Offline", null)) { it.gatewayConnectionDisplay }
   val operatorAdminScopeAvailable: StateFlow<Boolean> = runtimeState(initial = false) { it.operatorAdminScopeAvailable }
+  val operatorRoleAllowsAdmin: StateFlow<Boolean?> = runtimeState(initial = null) { it.operatorRoleAllowsAdmin }
   internal val systemAgentChatState: StateFlow<SystemAgentChatState> =
     runtimeState(initial = SystemAgentChatState()) { it.systemAgentChatController.state }
   val serverName: StateFlow<String?> = runtimeState(initial = null) { it.serverName }
@@ -1352,6 +1357,42 @@ class MainViewModel internal constructor(
   internal fun selectedTalkTarget(): SelectedTalkTarget = ensureRuntime().chat.selectedTalkTarget()
 
   internal fun startTalkAfterPermission(target: SelectedTalkTarget): Unit = ensureRuntime().startTalkAfterPermission(target)
+
+  internal data class TalkAudioState(
+    val microphoneMuted: Boolean,
+    val playbackEnabled: Boolean,
+  )
+
+  internal fun currentTalkAudioState(): TalkAudioState =
+    TalkAudioState(
+      microphoneMuted = ensureRuntime().talkMicrophoneMuted.value,
+      playbackEnabled = speakerEnabled.value,
+    )
+
+  internal suspend fun shouldStartWebRtcTalk(target: SelectedTalkTarget): Boolean = ensureRuntime().shouldStartWebRtcTalk(target)
+
+  internal fun requireLiveCameraTransport(target: SelectedTalkTarget) {
+    ensureRuntime().requireLiveCameraTransport(target)
+  }
+
+  internal fun prepareLiveCameraSession(target: SelectedTalkTarget): ai.openclaw.app.voice.LiveCameraSession = ensureRuntime().prepareLiveCameraSession(target, ::reportLiveCameraCleanupFailure)
+
+  private fun reportLiveCameraCleanupFailure() {
+    Toast.makeText(getApplication(), nativeString("Live camera stopped. Gateway cleanup could not be confirmed; reconnect if the call still appears active."), Toast.LENGTH_LONG).show()
+  }
+
+  internal fun closeLiveCameraSession(session: ai.openclaw.app.voice.LiveCameraSession) {
+    session.stop()
+    viewModelScope.launch {
+      try {
+        session.close()
+      } catch (failure: CancellationException) {
+        throw failure
+      } catch (_: Exception) {
+        reportLiveCameraCleanupFailure()
+      }
+    }
+  }
 
   fun setTalkModeEnabled(enabled: Boolean): Unit = ensureRuntime().setTalkModeEnabled(enabled)
 

@@ -39,6 +39,50 @@ const runPowerShell = (args: string[]) =>
   spawnSync(powershell, [...powershellArgs, ...args], { encoding: "utf8" });
 const probe = spawnSync(powershell, ["-NoLogo", "-NoProfile", "-Command", "exit 0"]);
 const runWithPowerShell = probe.status === 0 ? it : it.skip;
+runWithPowerShell("prints recovery guidance after retrying an unpublished npm version", () => {
+  const define = (name: string) => `function ${name} {\n${body(name)}}`;
+  const result = runPowerShell([
+    "-Command",
+    `$ErrorActionPreference = 'Stop'
+${define("Install-OpenClaw")}
+${define("Test-OpenClawSourcePackageInstallSpec")}
+${define("Resolve-NpmOpenClawInstallSpec")}
+${define("Write-NpmInstallFailureDetails")}
+${define("Get-LatestNpmDebugLogPath")}
+function Ensure-Git { return $true }
+function Get-NpmCommandPath { return 'npm.cmd' }
+function Get-WindowsCommandSafeDirectory { return '.' }
+function Get-NpmLifecycleAllowArgument {}
+function Test-NpmConfigRawKey { return $false }
+function Get-NpmDebugLogRootCandidates {}
+function Invoke-NpmCommand {
+    param($CommandPath, $WorkingDirectory, $Arguments)
+    if ($Arguments[0] -eq 'install') {
+        $script:installAttempts++
+        $global:LASTEXITCODE = 1
+        return "npm error notarget No matching version found for $($Arguments[-1])."
+    }
+    $global:LASTEXITCODE = 0
+    return '0'
+}
+$Tag = '2026.12.99'
+$installAttempts = 0
+$installed = Install-OpenClaw
+Write-Output "Installed=$installed, attempts=$installAttempts"`,
+  ]);
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(result.stdout).toContain("Installed=False, attempts=2");
+  expect(result.stdout).toContain(
+    "npm error notarget No matching version found for openclaw@2026.12.99.",
+  );
+  expect(result.stdout).toContain(
+    "If the requested version is not published, or npm cannot reach the registry, run `npm.cmd view openclaw dist-tags` and retry with latest, beta, or an exact published version:",
+  );
+  expect(result.stdout).toContain(
+    '  powershell -c "& ([scriptblock]::Create((irm https://openclaw.ai/install.ps1))) -Tag latest"',
+  );
+  expect(result.stdout).not.toContain("verbose output");
+});
 runWithPowerShell("runs the piped installer and validates optional Node versions", () => {
   const result = runPowerShell([
     "-File",

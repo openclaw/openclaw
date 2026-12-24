@@ -127,6 +127,7 @@ export function isColdStoreIdle(
   options: SessionColdBatchInput["databaseOptions"],
   input: Pick<SessionColdBatchOptions, "beforeMs" | "deferIdlePageReclamation"> &
     Pick<SessionColdBatchInput, "cleanupIdleFingerprint">,
+  assertCurrent: () => void,
 ) {
   const result = withOpenClawAgentDatabaseReadOnly(
     (database) =>
@@ -138,7 +139,6 @@ export function isColdStoreIdle(
             input.cleanupIdleFingerprint === readSessionColdCleanupFingerprint(database);
           return (
             !isPostgresSqlConnection(database.db) &&
-            !hasOldWindow(database, input.beforeMs) &&
             !executeSqliteQueryTakeFirstSync(
               database.db,
               getNodeSqliteKysely<DB>(database.db)
@@ -147,7 +147,8 @@ export function isColdStoreIdle(
                 .$if(cleanupIdle, (query) => query.where("storage", "!=", "file"))
                 .limit(1),
             ) &&
-            (input.deferIdlePageReclamation || readSqliteFreePageCount(database.db) === 0)
+            (input.deferIdlePageReclamation || readSqliteFreePageCount(database.db) === 0) &&
+            selectColdWindows(database, input, 1, [], assertCurrent).length === 0
           );
         },
         { databaseLabel: database.path, operationLabel: "cold transcript idle check" },
@@ -159,7 +160,7 @@ export function isColdStoreIdle(
 
 function selectColdWindows(
   database: Pick<OpenClawAgentDatabase, "db">,
-  input: SessionColdBatchInput,
+  input: { beforeMs: number; liveSessionKeys?: string[] },
   slots: number,
   excluded: string[],
   assertCurrent?: () => void,

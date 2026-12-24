@@ -6,6 +6,7 @@ import { sessionCreatorProfileId } from "../config/sessions/session-entry-proven
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionRevision } from "../infra/gateway-work-metrics.js";
+import { normalizeAgentId } from "../routing/session-key.js";
 import {
   projectSessionOwner,
   projectSessionPersonalProfileIds,
@@ -84,11 +85,14 @@ export function isSelectionRowInScope(
   cfg: OpenClawConfig,
   scope: SelectionScope,
   row: SelectionTarget,
+  canonicalConfiguredIds = false,
 ) {
   return (
     scope.paths.has(row.storeTarget.storePath) &&
     (!scope.agentId || row.agentId === scope.agentId) &&
     (!scope.configuredAgentIds ||
+      (canonicalConfiguredIds &&
+        scope.configuredAgentIds.has(row.selection.parsedKey?.agentId ?? "")) ||
       isConfiguredGatewaySessionEntry(cfg, scope.configuredAgentIds, row.key, row.entry))
   );
 }
@@ -237,6 +241,9 @@ export function createSessionRowSelection(
     }
   };
   const configuredAgentIds = scope.ownerAgentIds;
+  const canonicalConfiguredIds =
+    scope.configuredAgentIds !== undefined &&
+    [...scope.configuredAgentIds].every((id) => normalizeAgentId(id) === id);
   let involvementRevision: object | undefined;
   let activityFacetRevision = {};
   let peopleIndex: Map<string, Set<string>> | undefined;
@@ -356,7 +363,7 @@ export function createSessionRowSelection(
   const update = (id: string, key: string, row?: SelectionTarget, changeScope?: string) => {
     let group = groups.get(key);
     const oldWinner = winners.get(key);
-    const eligible = row && isSelectionRowInScope(cfg, scope, row);
+    const eligible = row && isSelectionRowInScope(cfg, scope, row, canonicalConfiguredIds);
     if (!group && oldWinner && rowIdentity(oldWinner.row) !== id) {
       group = new Map([[rowIdentity(oldWinner.row), oldWinner]]);
     }

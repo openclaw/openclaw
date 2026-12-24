@@ -1,5 +1,5 @@
 ---
-summary: "Config write, workspace tips, repointed aliases"
+summary: "Workspace backup tips, memory file merges, and moved workspace folders (checks 18-20)"
 title: "Workspace tips"
 read_when:
   - Doctor reports a repointed workspace alias or a workspace tip
@@ -9,28 +9,30 @@ read_when:
 
 <AccordionGroup>
   <Accordion title="18. Config write + wizard metadata">
-    Doctor persists any config changes and stamps wizard metadata to record the doctor run.
+    Doctor saves its config changes and records in the config that it ran.
   </Accordion>
   <Accordion title="19. Workspace tips (backup + memory system)">
-    Doctor suggests a workspace memory system when missing and prints a backup tip if the workspace is not already under git.
+    Doctor suggests a memory setup when the workspace has none, and a backup when the workspace is not in git. See [Agent workspace](/concepts/agent-workspace).
 
-    When both `MEMORY.md` and legacy `memory.md` exist, `doctor --fix` can archive and merge the legacy file. Invalid UTF-8 leaves both files unchanged before archiving. If a file becomes invalid during archiving, Doctor leaves the canonical file unwritten and reports the preserved archive. Keep the original bytes, convert a copy to UTF-8, and restore the legacy file from the archive if needed before retrying.
+    When both `MEMORY.md` and the older `memory.md` exist, `openclaw doctor --fix` can merge them. It first saves the originals under `.openclaw-repair/root-memory/`. If the merge fails, `MEMORY.md` stays unchanged. Restore the archived `memory.md` before you retry.
 
-    Before publishing a merge, Doctor saves the original `MEMORY.md` as `MEMORY.md.pre-merge` beside the legacy archive under `.openclaw-repair/root-memory/`. Each repair gets a unique directory so earlier backups remain intact. A failed merge write leaves the live canonical file intact; inspect the repair directory and restore the archived legacy file before retrying. A second run after a completed merge leaves the canonical file unchanged.
-
-    See [/concepts/agent-workspace](/concepts/agent-workspace) for a full guide to workspace structure and git backup (recommended private GitHub or GitLab).
+    Doctor does not merge files that contain invalid UTF-8. Keep the original, convert a copy to UTF-8, and retry.
 
   </Accordion>
   <Accordion title="20. Repointed workspace aliases">
-    If you move a workspace folder and update its symlink, OpenClaw refuses to use the new target until you confirm the move. Incoming messages receive a repair notice instead of remaining stuck in retries.
+    If you move a workspace folder and update its symlink, OpenClaw refuses to use the new target until you confirm the move. People who message the agent get a repair notice.
 
-    Run `openclaw doctor --fix` and confirm only if the destination contains the same workspace. Doctor coordinates an owned managed Gateway; stop a foreground or externally managed Gateway through its owner first. For unattended recovery, `openclaw doctor --fix --force --non-interactive` supplies that confirmation; ordinary non-interactive `--fix` does not. Plain `openclaw doctor` reports the problem without transferring records. Keep the workspace paths and configuration unchanged until Doctor finishes.
+    1. If the new folder is a different workspace, stop here. Restore the old link, or set the new workspace path in config.
+    2. Stop a Gateway that runs in the foreground or under another supervisor. Doctor handles a managed Gateway itself.
+    3. Run `openclaw doctor --fix` and confirm the move. In a script, use `openclaw doctor --fix --force --non-interactive`.
+    4. Start any Gateway you stopped, then send a message to check.
 
-    The repair preserves setup completion, file-verification history, and migration records without changing workspace files. It removes stale path associations so later cleanup of the old location cannot delete the moved workspace's records. Start any Gateway you stopped manually, then send a message to check recovery.
-
-    Doctor leaves records untouched if the original folder still exists, the destination is missing or already owns records, another configured workspace still uses the old location, or inspection facts change. Pending or conflicting migration history must be resolved before the move can proceed. Follow the reported recovery instructions; do not delete workspace records to force a merge.
-
-    If you intended to switch to a different workspace, restore the original link or configure the intended destination directly. Do not confirm a transfer of the old workspace's history.
+    Doctor changes no workspace files. It refuses the move if the old folder still exists, the new folder is missing or already has its own records, or another workspace still uses the old path. Follow the steps it prints. Do not delete workspace records to force the move.
 
   </Accordion>
 </AccordionGroup>
+
+## Related
+
+- [Doctor](/gateway/doctor)
+- [Agent workspace](/concepts/agent-workspace)

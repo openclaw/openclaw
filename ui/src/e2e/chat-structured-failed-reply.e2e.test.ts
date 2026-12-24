@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiSessionUrl,
@@ -22,6 +22,11 @@ const fixtures = {
     description:
       "Choose another login under Models in the OpenClaw app or run `openclaw configure`.",
   },
+  overloaded: {
+    title: "The AI service is busy.",
+    description: "The model provider is handling more requests than it can serve right now.",
+    recoveries: ["retry", "choose_model"],
+  },
   temporarySignIn: {
     title: "OpenClaw couldn't check your sign-in.",
     description: "Wait a moment, then try again.",
@@ -40,7 +45,9 @@ const proofDir = process.env.OPENCLAW_FAILED_REPLY_PROOF_DIR;
 suite.define(() => {
   it.each([
     ["inline", 1280],
-    ["fallback", 320],
+    ["fallback", 320, "touch"],
+    ["overloaded", 340, "touch"],
+    ["overloaded", 320, "mouse"],
     ["savedLogin", 1280],
     ["savedLogin", 320],
     ["temporarySignIn", 1280],
@@ -48,11 +55,16 @@ suite.define(() => {
     ["card", 320],
     ["cardRefresh", 1280],
     ["cardRefresh", 320],
-  ] as const)("shows the %s failure after partial output at %ipx", async (scenario, width) => {
+  ] as const)("shows %s after partial output at %ipx", async (...[scenario, width, pointer]) => {
     const holdAuthRefresh = scenario === "cardRefresh";
     const kind = holdAuthRefresh ? "card" : scenario;
     await suite.withPage(
-      { locale: "en-US", colorScheme: "dark", viewport: { width, height: 900 } },
+      {
+        locale: "en-US",
+        colorScheme: "dark",
+        hasTouch: pointer === "touch",
+        viewport: { width, height: 900 },
+      },
       async ({ page }) => {
         const sessionKey = kind === "card" ? "agent:writer:main" : "agent:main:main";
         const notice = fixtures[kind];
@@ -148,7 +160,7 @@ suite.define(() => {
         if (!before) {
           await row.getByText(notice.title, { exact: true }).waitFor();
           expect(await row.count()).toBe(1);
-          expect(await page.locator(".chat-error--reply").count()).toBe(0);
+          expect(await page.locator(".agent-chat__composer-notices .chat-error").count()).toBe(0);
           expect(await row.textContent()).not.toContain("Synthetic");
           expect(
             await row.locator("details, summary, [popover], [aria-controls], [tabindex]").count(),
@@ -168,6 +180,11 @@ suite.define(() => {
             ).toBe(true);
             expect(await row.locator("a[href]").count()).toBe(0);
             expect(await row.getByRole("button").count()).toBe(1);
+          } else if (kind === "overloaded") {
+            expect(await row.getByRole("button").allTextContents()).toEqual([
+              "Choose another model",
+              "Try again",
+            ]);
           } else if (kind === "fallback") {
             const retry = row.getByRole("button", { name: "Try again", exact: true });
             expect(await retry.evaluate((node) => node.matches(".btn.primary"))).toBe(true);
@@ -188,6 +205,20 @@ suite.define(() => {
           } else {
             expect(await row.getByRole("button").count()).toBe(0);
             expect(await row.locator(".chat-run-failure--card").count()).toBe(0);
+          }
+          if (pointer) {
+            const retry = row.getByRole("button", { name: "Try again", exact: true });
+            const available = await row
+              .locator(".chat-run-failure__actions")
+              .evaluate((group) => group.getBoundingClientRect().width);
+            const box = await retry.boundingBox();
+            assert(box);
+            if (pointer === "touch") {
+              expect(box.height).toBeGreaterThanOrEqual(44);
+              expect(box.width).toBeLessThan(available);
+            } else {
+              expect(box.width).toBe(available);
+            }
           }
           expect(await row.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
         }

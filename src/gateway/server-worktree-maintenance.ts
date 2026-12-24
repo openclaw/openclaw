@@ -21,6 +21,7 @@ export function prepareGatewayWorktreeMaintenance(params: {
         params.logHealth.info(message);
       }
     },
+    onBacklogGrowth: (message) => params.logHealth.error(message),
     onPressureWait: (message) => params.logHealth.error(message),
     onError: (message) => params.logHealth.error(`managed worktree cleanup failed: ${message}`),
   });

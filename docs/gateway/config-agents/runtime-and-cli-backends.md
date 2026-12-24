@@ -7,7 +7,7 @@ read_when:
 title: "Configuration — agent runtime and CLI backends"
 ---
 
-Runtime policy decides which harness executes a model run. It lives on providers and models, not on `agents.defaults`.
+Runtime policy decides which harness runs a model. Set it on providers and models, not on the agent as a whole.
 
 ## Runtime policy
 
@@ -36,14 +36,26 @@ Runtime policy decides which harness executes a model run. It lives on providers
 }
 ```
 
-- `id`: `"auto"`, `"openclaw"`, a registered plugin harness id, or a supported CLI backend alias. The bundled Codex plugin registers `codex`; the bundled Anthropic plugin provides the `claude-cli` CLI backend.
-- `id: "auto"` lets registered plugin harnesses claim effective routes that declare or otherwise satisfy their support contract, and uses OpenClaw when no harness matches. An explicit plugin runtime such as `id: "codex"` requires that harness and a compatible effective route; it stops with an error if either is unavailable or if execution fails.
-- `id: "pi"` is accepted only as a deprecated alias for `openclaw` to preserve shipped configs from v2026.5.22 and earlier. New config should use `openclaw`.
-- Runtime precedence is exact model policy first (`agents.entries.*.models["provider/model"]`, `agents.defaults.models["provider/model"]`, or `models.providers.<provider>.models[]`), then `agents.entries.*` / `agents.defaults.models["provider/*"]`, then provider-wide policy at `models.providers.<provider>.agentRuntime`.
-- Whole-agent runtime keys are legacy. `agents.defaults.agentRuntime`, `agents.entries.*.agentRuntime`, session runtime pins, and `OPENCLAW_AGENT_RUNTIME` are ignored by runtime selection. Run `openclaw doctor --fix` to remove stale values.
-- Eligible exact official HTTPS OpenAI Responses/ChatGPT routes with no authored request override may use the Codex harness implicitly. Provider/model `agentRuntime.id: "codex"` requires Codex and refuses to run without it but does not make an incompatible route compatible.
-- For Claude CLI deployments, prefer `model: "anthropic/claude-opus-5-5"` plus model-scoped `agentRuntime.id: "claude-cli"`. Legacy `claude-cli/<model>` refs still work for compatibility, but new config should use the standard provider/model IDs and put the execution backend in provider/model runtime policy.
-- This controls text agent turns and tool-free utility completions, including session digests, progress narration, and tool-call titles. Media generation, vision, PDF, music, video, and TTS still use their provider/model settings.
+`agentRuntime.id` accepts:
+
+| Value               | Behavior                                                                                                                    |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `auto`              | A registered plugin harness that supports the route runs the model. OpenClaw runs it when none matches.                     |
+| `openclaw`          | The built-in runtime. `pi` is a deprecated alias.                                                                           |
+| `codex`             | The Codex harness from the bundled Codex plugin. The run stops with an error if Codex or a compatible route is unavailable. |
+| `claude-cli`        | The Claude CLI backend from the bundled Anthropic plugin.                                                                   |
+| Other registered id | Any other plugin harness or [CLI backend](/gateway/cli-backends).                                                           |
+
+The first match wins:
+
+1. The exact model: `agents.entries.*.models["provider/model"]`, `agents.defaults.models["provider/model"]`, or `models.providers.<provider>.models[]`.
+2. The provider wildcard: `agents.entries.*.models["provider/*"]` or `agents.defaults.models["provider/*"]`.
+3. The provider: `models.providers.<provider>.agentRuntime`.
+
+- Whole-agent settings are ignored: `agents.defaults.agentRuntime`, `agents.entries.*.agentRuntime`, session runtime pins, and `OPENCLAW_AGENT_RUNTIME`. Run `openclaw doctor --fix` to remove them.
+- Official OpenAI routes with no custom request override may use Codex without an explicit setting.
+- For Claude CLI, use `anthropic/<model>` refs with `agentRuntime.id: "claude-cli"`. Older `claude-cli/<model>` refs still work.
+- The policy covers text turns and tool-free utility completions such as session digests and progress narration. Media generation, vision, PDF, and TTS use their own provider settings.
 
 **Built-in alias shorthands** (only apply when the model is in `agents.defaults.models`):
 
@@ -58,23 +70,24 @@ Runtime policy decides which harness executes a model run. It lives on providers
 | `gemini-flash`      | `google/gemini-3.8-flash`      |
 | `gemini-flash-lite` | `google/gemini-3.5-flash-lite` |
 
-Your configured aliases always win over defaults.
+Your configured aliases always win over these.
 
-Z.AI GLM-4.x models automatically enable thinking mode unless you set `--thinking off` or define `agents.defaults.models["zai/<model>"].params.thinking` yourself.
-Z.AI models enable `tool_stream` by default for tool call streaming. Set `agents.defaults.models["zai/<model>"].params.tool_stream` to `false` to disable it.
-Anthropic Claude Opus 4.8 keeps thinking off by default in OpenClaw; when adaptive thinking is explicitly enabled, Anthropic's provider-owned effort default is `high`. Claude 4.6 models default to `adaptive` when no explicit thinking level is set.
+Thinking and streaming defaults:
+
+- Z.AI GLM-4.x models enable thinking unless you set `--thinking off` or `agents.defaults.models["zai/<model>"].params.thinking`.
+- Z.AI models enable `tool_stream`. Set `agents.defaults.models["zai/<model>"].params.tool_stream: false` to disable it.
+- Claude Opus 4.8 keeps thinking off. When you enable adaptive thinking, effort defaults to `high`.
+- Claude 4.6 models default to `adaptive`.
 
 ## CLI backend selection
 
-CLI adapter mechanics are registered by plugins, not configured under agent
-defaults. Select a registered CLI backend with model-scoped `agentRuntime.id`,
-as shown above. See [CLI backends](/gateway/cli-backends) for operations and
-[building CLI backend plugins](/plugins/cli-backend-plugins) for command,
-session, image, and parser registration.
+Plugins register CLI backends. Select one with a model-scoped `agentRuntime.id`,
+as shown above. See [CLI backends](/gateway/cli-backends) to run them and
+[building CLI backend plugins](/plugins/cli-backend-plugins) to add one.
 
 ## OpenAI GPT-5 personality
 
-The bundled OpenAI plugin owns the GPT-5 friendly interaction-style setting. Matching GPT-5-family prompts receive the shared behavior contract; `personality` controls only the friendly style layer. GPT-6 prompts do not receive either layer. Ordinary native Codex threads that use OpenClaw's base follow the same model rule; Codex's built-in personality is a separate setting that OpenClaw disables for native threads.
+`personality` controls the friendly interaction style in GPT-5-family prompts. It does not affect GPT-6 models.
 
 ```json5
 {
@@ -90,7 +103,7 @@ The bundled OpenAI plugin owns the GPT-5 friendly interaction-style setting. Mat
 }
 ```
 
-- `"friendly"` (default) and `"on"` enable the friendly interaction-style layer.
-- `"off"` disables only the friendly layer; the tagged GPT-5 behavior contract remains enabled.
+- `"friendly"` (default) and `"on"` enable the friendly style.
+- `"off"` disables only the style. The rest of the GPT-5 prompt guidance stays on.
 
 See [OpenAI GPT-5 prompt contribution](/providers/openai/advanced#gpt-5-prompt-contribution) for provider and native Codex behavior.
