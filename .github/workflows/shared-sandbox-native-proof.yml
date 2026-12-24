@@ -192,6 +192,24 @@ jobs:
           node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.core.test.agents-tools.json --incremental
           node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.core.test.commands-doctor.json --incremental
           node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental
+      - name: Prove Podman store discovery before and after the reduction
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_file=src/agents/sandbox/shared-workspace-migration.ts
+          baseline=6705d6a7a9ac814da9f74d100f87b1e09f976118
+          git cat-file -e "$baseline^{commit}" || git fetch --no-tags --depth=1 origin "$baseline"
+          git restore --source="$baseline" --worktree -- "$source_file"
+          set +e
+          NO_COLOR=1 FORCE_COLOR=0 node scripts/run-vitest.mjs src/agents/sandbox/shared-workspace-migration.test.ts --maxWorkers=1 -t 'uses one podman inventory without inspecting cutover generations' > "$RUNNER_TEMP/podman-store-before.log" 2>&1
+          before_status=$?
+          set -e
+          git restore --source=HEAD --worktree -- "$source_file"
+          cat "$RUNNER_TEMP/podman-store-before.log"
+          test "$before_status" = 1
+          grep -F 'to have a length of' "$RUNNER_TEMP/podman-store-before.log"
+          grep -F 'but got 1' "$RUNNER_TEMP/podman-store-before.log"
+          node scripts/run-vitest.mjs src/agents/sandbox/shared-workspace-migration.test.ts --maxWorkers=1 -t 'uses one .* inventory without inspecting cutover generations|reuses immutable .* layouts while checking each fresh workspace admission|retains recovered Podman work if the native store changes'
       - name: Prove recovery history before and after the fix
         shell: bash
         run: |
