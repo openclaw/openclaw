@@ -40,6 +40,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { withAgentInputRecovery } from "../state/agent-database-preparation-context.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
 import { isBrowserCopilotClient } from "../utils/message-channel.js";
+import { UNDELIVERED_SEND_NOTICE_SOURCE } from "./chat-display-projection.sanitize.js";
 import { decodeQueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
 import { queuedChatInputAdmission } from "./queued-chat-input-admission.js";
@@ -50,9 +51,7 @@ import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-
 
 type Target = { agentId: string; storePath: string; sessionKey: string; sessionId: string };
 
-const UNDELIVERED_SEND_NOTICE_SOURCE = "restart-undelivered-send";
-
-/** Tells the chat that sent a queued `sessions_send` message that the restart dropped it. */
+/** Tells the agent that sent a queued `sessions_send` message that the restart dropped it. */
 export async function noticeUndeliveredSend(
   context: GatewayRequestContext,
   target: Pick<Target, "sessionKey" | "agentId">,
@@ -116,7 +115,7 @@ export async function noticeUndeliveredSend(
             : {
                 customType: "openclaw.system-note",
                 content: `OpenClaw did not deliver a message this chat sent to ${recipientKey} (runId ${send.runId}), because the Gateway restarted before it ran. Send it again if it is still needed.`,
-                display: true,
+                display: false,
                 details: {
                   source: UNDELIVERED_SEND_NOTICE_SOURCE,
                   inputId: send.inputId,

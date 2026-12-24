@@ -2663,6 +2663,7 @@ describe("idle summary held by keep-warm", () => {
     expect(heldFor(f.manager)).toBeUndefined();
     await expect(f.prepareRequest(100)).resolves.toBeUndefined();
     expect(compactionEntries(f.manager)).toHaveLength(1);
+    expect(compactionEntries(f.manager)[0]?.["__openclaw"]).not.toHaveProperty("idle");
   });
 
   it("commits a held summary on a cold return without a summary request", async () => {
@@ -2673,6 +2674,7 @@ describe("idle summary held by keep-warm", () => {
     expect(hookCalls).toEqual(["hooks:before", "post-compaction", "hooks:after"]);
     expect(f.manager.getEntries().findLast((entry) => entry.type === "compaction")).toMatchObject({
       summary: heldSummary,
+      __openclaw: { idle: true },
     });
     const retried = f.manager.buildSessionContext().messages.map((m) => JSON.stringify(m));
     expect(retried[0]).toContain(heldSummary);

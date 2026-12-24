@@ -107,6 +107,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   skillUsagePaths: SkillUsagePaths;
   skillReadResources?: Parameters<typeof createOpenClawCodingToolsInternalAsync>[1];
   skillsSnapshot: EmbeddedRunAttemptParams["skillsSnapshot"];
+  skillEnv: OpenClawCodingToolsOptions["skillEnv"];
   codeModeSkills: readonly CodeModeSkill[];
   installedSkills?: OpenClawCodingToolsOptions["installedSkills"];
   getCurrentUserMessages?: OpenClawCodingToolsOptions["getCurrentUserMessages"];
@@ -457,6 +458,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           config: attempt.config,
           elevated: attempt.bashElevated,
         },
+        skillEnv: params.skillEnv,
         sandbox: params.setup.sandbox,
         stagedMediaPaths: resolveStagedInputMediaPaths(attempt.media),
         sessionPermissionPolicy,
