@@ -155,6 +155,7 @@ export async function resolveConfiguredPluginInstallContext(params: {
     params.configuredPluginIds.has(pluginId) ||
     params.configuredChannelIds.has(pluginId) ||
     [...configuredChannelOwnerPluginIds.values()].some((ownerIds) => ownerIds.has(pluginId));
+  const deferInstallRepair = shouldDeferConfiguredPluginInstallRepair(params.env);
   const bundledPluginsById = new Map(
     currentBundledPlugins.flatMap((plugin) => {
       const external = isExternallyDistributedPlugin({
@@ -359,6 +360,7 @@ export async function resolveConfiguredPluginInstallContext(params: {
     knownIds,
     configuredChannelOwnerPluginIds,
     bundledPluginsById,
+    deferInstallRepair,
     configuredPluginIdsWithStaleDescriptors,
     operatorManagedPluginIds,
     stalePathInstallPluginIds,
@@ -372,7 +374,7 @@ export async function resolveConfiguredPluginInstallContext(params: {
     officialReplacementPluginIds,
     collectDeferredRepairs(currentRecords: Record<string, PluginInstallRecord>) {
       const pluginIds = new Set(
-        shouldDeferConfiguredPluginInstallRepair(params.env)
+        deferInstallRepair
           ? [
               ...collectUpdateDeferredPluginIds({ ...params, configuredChannelOwnerPluginIds }),
             ].filter((pluginId) => !operatorManagedPluginIds.has(pluginId))

@@ -1,5 +1,6 @@
 // Doctor plugin registry tests cover plugin registry checks and repair diagnostics.
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -587,6 +588,59 @@ describe("maybeRepairPluginRegistryState", () => {
       );
     },
   );
+
+  it("keeps a managed plugin available for rollback until post-core repair", async () => {
+    const { stateDir, bundledDir, managed, params } = createBundledNpmFixture({
+      packageLock: true,
+    });
+    const initialIndex = createCurrentIndexWithNpmRecord({
+      pluginId: "bundled-demo",
+      packageName: "@openclaw/bundled-demo",
+      packageDir: managed.packageDir,
+      version: "2026.5.2",
+    });
+    const { installRecords } = initialIndex;
+    await writePersistedInstalledPluginIndex(initialIndex, { stateDir });
+    fs.writeFileSync(path.join(managed.packageDir, "index.js"), 'module.exports = "prior";\n');
+    const env = hermeticEnv({
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_BUNDLED_PLUGINS_DIR: path.dirname(bundledDir),
+      OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+      OPENCLAW_UPDATE_IN_PROGRESS: "1",
+      OPENCLAW_UPDATE_DEFER_CONFIGURED_PLUGIN_INSTALL_REPAIR: "1",
+      OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE: "1",
+    });
+    const repair = { ...params, env, prompter: { shouldRepair: true } };
+    const lockPath = path.join(managed.npmRoot, "package-lock.json");
+    const lock = fs.readFileSync(lockPath, "utf8");
+
+    await repairMissingPluginInstallsForIds({
+      cfg: params.config,
+      pluginIds: ["bundled-demo"],
+      env,
+    });
+    expect
+      .soft((await readRequiredPersistedInstalledPluginIndex(stateDir)).installRecords)
+      .toEqual(installRecords);
+    await maybeRepairPluginRegistryState(repair);
+
+    expect.soft(fs.existsSync(path.join(managed.packageDir, "openclaw.plugin.json"))).toBe(true);
+    expect.soft(fs.readFileSync(lockPath, "utf8")).toBe(lock);
+    const prior = await readRequiredPersistedInstalledPluginIndex(stateDir);
+    expect(prior.installRecords).toEqual(installRecords);
+    const installPath = expectDefined(
+      prior.installRecords["bundled-demo"]?.installPath,
+      "old install",
+    );
+    expect(createRequire(import.meta.url)(installPath)).toBe("prior");
+
+    await maybeRepairPluginRegistryState({
+      ...repair,
+      env: { ...env, OPENCLAW_UPDATE_POST_CORE_CONVERGENCE: "1" },
+    });
+    expect(fs.existsSync(managed.packageDir)).toBe(false);
+    expect((await readRequiredPersistedInstalledPluginIndex(stateDir)).installRecords).toEqual({});
+  });
 
   it("does not remove retained managed npm packages during stale bundled repair", async () => {
     const { stateDir, managed, params } = createBundledNpmFixture();

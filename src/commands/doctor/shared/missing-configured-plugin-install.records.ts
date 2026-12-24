@@ -130,7 +130,7 @@ function recordMatchesBundledPackage(
 export function planBundledInstallRecordRepair(
   context: Pick<
     Awaited<ReturnType<typeof resolveConfiguredPluginInstallContext>>,
-    "records" | "bundledPluginsById" | "operatorManagedPluginIds"
+    "records" | "bundledPluginsById" | "operatorManagedPluginIds" | "deferInstallRepair"
   >,
 ) {
   const { records, bundledPluginsById, operatorManagedPluginIds } = context;
@@ -156,6 +156,9 @@ export function planBundledInstallRecordRepair(
         code: "source-bundled-plugin",
         message,
       });
+      continue;
+    }
+    if (context.deferInstallRepair) {
       continue;
     }
     if (nextRecords === records) {

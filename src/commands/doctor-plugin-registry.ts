@@ -60,6 +60,7 @@ import {
   migrateOfficialPluginInstallProvenance,
   preflightPluginRegistryDoctorMigration,
 } from "./doctor/shared/plugin-registry-migration.js";
+import { shouldDeferConfiguredPluginInstallRepair } from "./doctor/shared/update-phase.js";
 
 const PLUGIN_REGISTRY_CHECK_ID = "core/doctor/plugin-registry";
 
@@ -378,6 +379,12 @@ export function maybeRepairStaleManagedNpmBundledPlugins(
     installRecords?: Record<string, PluginInstallRecord>;
   },
 ) {
+  if (
+    params.prompter.shouldRepair &&
+    shouldDeferConfiguredPluginInstallRepair(params.env ?? process.env)
+  ) {
+    return null;
+  }
   const stale = listStaleManagedNpmBundledPlugins(params);
   if (stale.length === 0) {
     return null;
