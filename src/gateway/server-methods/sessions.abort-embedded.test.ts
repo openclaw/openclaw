@@ -26,6 +26,7 @@ import {
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import * as stopController from "../../sessions/session-controller.stop.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import * as runStopped from "../../sessions/session-run-stopped.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
@@ -790,6 +791,11 @@ it.each([true, false])(
     );
     setActiveEmbeddedRun(parentId, parent, parentKey, undefined, "main", operation);
     setActiveEmbeddedRun("running", child, childKey("running"));
+    using announce = vi.spyOn(runStopped, "notifySessionRunStopped");
+    const announcedAfterAbort: number[] = [];
+    registration.controller.signal.addEventListener("abort", () =>
+      queueMicrotask(() => announcedAfterAbort.push(announce.mock.calls.length)),
+    );
     try {
       if (finalizing) {
         operation.freezeAbort();
@@ -805,6 +811,8 @@ it.each([true, false])(
       });
       expect(registration.controller.signal.aborted).toBe(!finalizing);
       expect(parentAbort).toHaveBeenCalledTimes(finalizing ? 0 : 1);
+      expect(announce).toHaveBeenCalledTimes(finalizing ? 0 : 1);
+      expect(announcedAfterAbort).toEqual(finalizing ? [] : [1]);
       await fixture.settle();
       expect.soft(childAbort).toHaveBeenCalledTimes(finalizing ? 0 : 1);
       expect(dispatch).not.toHaveBeenCalled();

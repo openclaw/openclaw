@@ -100,4 +100,7 @@ it("lets the starter stop their own reserved run by runId", async () => {
   expect({ ok, result, error }).toMatchObject({ ok: true, result: { runIds: [runId] } });
   expect(error).toBeUndefined();
   expect(reserved.input.abortSignal.aborted).toBe(true);
+  expect(announced).toEqual([
+    { source: "client-run", sessions: [{ agentId: "main", sessionKey }], runIds: [runId] },
+  ]);
 });

@@ -42,6 +42,7 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../p
 import { chatRef } from "../../sessions/chat-ref.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import * as runStopped from "../../sessions/session-run-stopped.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
 import { loadSessionEntryAsync } from "../session-entry-load.test-support.js";
@@ -609,6 +610,7 @@ describe("descendant cascade ownership", () => {
         async () => {
           const context = createChatAbortContext();
           const request = { sessionKey, runId: "continued-command" };
+          using announce = vi.spyOn(runStopped, "notifySessionRunStopped");
           const foreign = await stop({
             context,
             request,
@@ -619,19 +621,31 @@ describe("descendant cascade ownership", () => {
           });
           expect(requireLastRespondCall(foreign)[0]).toBe(false);
           expect(owner.signal.aborted).toBe(false);
-          const response = await stop({
-            context,
-            request,
-            client: {
-              connId: "command-owner",
-              connect: { device: { id: "command-device" }, scopes: ["operator.write"] },
-            },
-          });
-          expect(requireLastRespondCall(response)).toMatchObject([
-            true,
-            { ok: true, aborted: true, runIds: ["continued-command"] },
+          expect(announce).not.toHaveBeenCalled();
+          const client = {
+            connId: "command-owner",
+            connect: { device: { id: "command-device" }, scopes: ["operator.write"] },
+          };
+          const responses = await Promise.all([
+            stop({ context, request, client }),
+            stop({ context, request, client }),
           ]);
+          expect(responses.map((response) => requireLastRespondCall(response)[1])).toEqual(
+            expect.arrayContaining([
+              { ok: true, aborted: true, runIds: ["continued-command"] },
+              { ok: true, aborted: false, runIds: [] },
+            ]),
+          );
           expect(owner.signal.aborted).toBe(true);
+          expect(announce.mock.calls).toEqual([
+            [
+              {
+                source: "client-run",
+                sessions: [{ agentId: "main", sessionKey }],
+                runIds: [request.runId],
+              },
+            ],
+          ]);
         },
       );
     },
