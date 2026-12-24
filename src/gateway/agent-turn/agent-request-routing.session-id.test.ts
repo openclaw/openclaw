@@ -67,10 +67,10 @@ it("checks access to a chat found by session ID before waking recovery", async (
     setRuntimeConfigSnapshot(cfg);
     try {
       const sessionKey = "agent:main:waiting";
-      await replaceSessionEntry(
-        { agentId: "main", storePath: cfg.session?.store, sessionKey },
-        { sessionId: "waiting-id", updatedAt: 1 },
-      );
+      const target = { agentId: "main", storePath: cfg.session?.store, sessionKey };
+      const ready = { sessionId: "waiting-id", updatedAt: 1 };
+      const pending = { ...ready, pendingProjectGitUrl: "https://example.com/project.git" };
+      await replaceSessionEntry(target, pending);
       const unavailable = new GatewayOperatorAccessUnavailableError();
       const recovery = createAgentDatabaseStartupObservation(
         new Map(),
@@ -79,9 +79,12 @@ it("checks access to a chat found by session ID before waking recovery", async (
       const prioritize = vi.fn();
       const settled = new Promise<void>(() => {});
       const resume = Object.assign(
-        vi.fn(() => Promise.reject(unavailable)),
+        vi.fn(async () => {
+          await replaceSessionEntry(target, ready);
+        }),
         { settled },
       );
+      resume.mockRejectedValueOnce(unavailable);
       recovery.registerInputRecovery("main", {
         sessions: new Map([[sessionKey, Promise.resolve()]]),
         completion: new Promise(() => {}),
@@ -126,6 +129,7 @@ it("checks access to a chat found by session ID before waking recovery", async (
       expect(resume).not.toHaveBeenCalled();
       await expect(routeAs(null)).rejects.toBe(unavailable);
       expect(resume).toHaveBeenCalledOnce();
+      expect(await routeAs(null)).toMatchObject({ requestedSessionKey: sessionKey });
     } finally {
       clearRuntimeConfigSnapshot();
     }

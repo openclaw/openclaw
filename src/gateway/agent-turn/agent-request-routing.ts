@@ -179,31 +179,33 @@ export async function prepareAgentRequestRouting(params: {
           signal: params.admissionSignal,
         });
       }
-      loaded = await loadGatewaySessionEntryReadOnlyInWorker({
+      const lookup = {
         cfg: params.cfg,
         key: requestedSessionKey,
         agentId,
-        projection: "list",
+        projection: "list" as const,
         excludeInternalEffects: true,
         assertActive: params.assertCurrent,
-      });
+      };
       if (owner?.hasPendingAgents) {
-        const refusal = await params.authorizeSession(loaded);
+        const target = await loadGatewaySessionEntryReadOnlyInWorker(lookup);
+        const refusal = await params.authorizeSession(target);
         if (refusal) {
           params.clearDedupe();
           params.respond(false, undefined, refusal);
           return undefined;
         }
         params.assertCurrent?.();
-        await waitForAgentInputAdmission(loaded.agentId, {
+        await waitForAgentInputAdmission(target.agentId, {
           cfg: params.cfg,
-          sessionKey: loaded.canonicalKey,
+          sessionKey: target.canonicalKey,
           signal: params.admissionSignal,
           owner,
           rejectWhileAccessUnavailable: true,
         });
         params.assertCurrent?.();
       }
+      loaded = await loadGatewaySessionEntryReadOnlyInWorker(lookup);
       const unavailable = respondUnavailableAgentSession({
         loaded,
         requestedSessionId,
