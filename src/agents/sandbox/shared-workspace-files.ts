@@ -261,6 +261,8 @@ export async function migrateSharedWorkspaceFiles(params: {
       const skipped: string[] = [];
       const blocked: string[] = [];
       const links: Array<{ relative: string; target: string; relativeTarget: string }> = [];
+      const ownership =
+        process.platform === "darwin" && process.geteuid?.() !== 0 ? "caller-observed" : "exact";
       let accessPrepared = false;
       let retainedRoot = false;
       const prepareDestination = async () => {
@@ -272,7 +274,7 @@ export async function migrateSharedWorkspaceFiles(params: {
             accessFrom: {
               path: ".",
               exclusiveAccess: true,
-              ownership: process.platform === "darwin" ? "caller-observed" : "exact",
+              ownership,
             },
           });
           accessPrepared = true;
@@ -369,7 +371,7 @@ export async function migrateSharedWorkspaceFiles(params: {
                 accessFrom: {
                   path: relative,
                   exclusiveAccess: true,
-                  ownership: process.platform === "darwin" ? "caller-observed" : "exact",
+                  ownership,
                 },
               });
             } else if (entry.kind === "file") {

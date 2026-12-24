@@ -10,6 +10,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { readLegacyMigrationReceiptFromDatabase } from "../../infra/state-migrations.receipts.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { mockProcessPlatform, withRestoredMocks } from "../../test-utils/vitest-spies.js";
 import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.test-support.js";
 import {
   migrateSharedWorkspaceFiles,
@@ -29,7 +30,7 @@ vi.mock("@openclaw/fs-safe/root", async (importOriginal) => {
     const mkdir = handle.mkdir.bind(handle);
     handle.mkdir = async (target, options) => {
       if (directoryAccess.unavailable && options?.accessFrom) {
-        directoryAccess.attempted();
+        directoryAccess.attempted(options.accessFrom);
         throw new FsSafeError("helper-unavailable", "directory access preservation unavailable");
       }
       return mkdir(target, options);
@@ -72,6 +73,21 @@ it("retains old files when directory access cannot be preserved and admits a fre
   await fs.writeFile(path.join(workspaceDir, "new.txt"), "new work");
   await expect(migrateSharedWorkspaceFiles(params)).resolves.toBeUndefined();
   expect(await fs.readFile(path.join(workspaceDir, "new.txt"), "utf8")).toBe("new work");
+});
+
+it.skipIf(!process.geteuid)("uses exact access for root-run macOS Gateways", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const rootDir = path.join(state.root, "sandboxes");
+  const workspaceDir = path.join(rootDir, "shared-a4d26868");
+  await fs.mkdir(rootDir);
+  await fs.writeFile(path.join(rootDir, "notes.txt"), "shared work");
+  const attempted = rejectDirectoryAccess();
+  const params = { rootDir, workspaceDir, config: {}, assertCurrent: owner.assertCurrent };
+  await withRestoredMocks(
+    [mockProcessPlatform("darwin"), vi.spyOn(process, "geteuid").mockReturnValue(0)],
+    () => migrateSharedWorkspaceFiles(params),
+  );
+  expect(attempted).toHaveBeenCalledWith({ path: ".", exclusiveAccess: true, ownership: "exact" });
 });
 
 it("prepares an empty shared workspace without requiring access-preservation support", async () => {
