@@ -148,13 +148,13 @@ export async function setupGatewayDesktop(params: {
     return config;
   }
   const { current, effects, save } = target;
-  const { changeComputerConsent, hasComputerConsent } =
+  const { changeComputerConsent, computerBinding, hasComputerConsent } =
     await import("../gateway/desktop/computer-consent.js");
   if (off) {
     const { setPluginEnabledInConfig } = await import("../plugins/toggle-config.js");
     const next = setPluginEnabledInConfig(current, provider, false);
     if (selection) {
-      await changeComputerConsent(params.configPath, false, effects.assertCurrent);
+      await changeComputerConsent(params.configPath, null, effects.assertCurrent);
       next.desktop = { ...current.desktop };
       delete next.desktop.computer;
       if (!next.desktop.host) {
@@ -220,7 +220,15 @@ export async function setupGatewayDesktop(params: {
   for (;;) {
     const progress = prompter.progress(`Checking desktop access on ${host}…`);
     let failure: string | undefined;
+    let binding: string | null = null;
     try {
+      effects.assertCurrent();
+      binding = await computerBinding();
+      if (!binding) {
+        throw new Error(
+          "COMPUTER_DRIVER_UNAVAILABLE: Could not verify this computer and account. Sign in locally and retry.",
+        );
+      }
       const { checkNativeGatewayDesktop } = await import("../gateway/desktop/computer-process.js");
       effects.assertCurrent();
       await checkNativeGatewayDesktop({
@@ -242,7 +250,7 @@ export async function setupGatewayDesktop(params: {
       progress.stop();
     }
     effects.assertCurrent();
-    if (!failure) {
+    if (!failure && binding) {
       const confirmed =
         enabled && selection && (await hasComputerConsent(selection, params.configPath));
       effects.assertCurrent();
@@ -250,7 +258,7 @@ export async function setupGatewayDesktop(params: {
       if (!confirmed) {
         const computer = await changeComputerConsent(
           params.configPath,
-          true,
+          binding,
           effects.assertCurrent,
         );
         saved = await save({ ...plugin.config, desktop: { ...current.desktop, computer } });

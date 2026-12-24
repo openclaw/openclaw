@@ -7,7 +7,9 @@ import { resetConfigRuntimeState } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasComputerConsent } from "../gateway/desktop/computer-consent.js";
 import * as computer from "../gateway/desktop/computer-process.js";
+import * as machine from "../infra/current-machine-identity.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { setupGatewayDesktop } from "../wizard/setup.desktop.js";
 
 const provider = "cua-computer";
@@ -16,6 +18,7 @@ afterEach(() => {
   closeOpenClawStateDatabaseForTest();
   resetConfigRuntimeState();
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 it.each([
@@ -41,6 +44,10 @@ async function fixture(
   }) => Promise<void>,
 ) {
   await withTempHome(async (home) => {
+    if (process.platform === "win32") {
+      mockProcessPlatform("linux");
+    }
+    vi.spyOn(machine, "readProcessMachineIdentity").mockReturnValue("fixture-machine");
     const state = path.join(home, ".openclaw");
     const configPath = path.join(state, "openclaw.json");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
@@ -99,6 +106,8 @@ it("keeps skip inert, retries with one consent and saves only verified access, t
     const selection = (await read()).desktop!.computer!;
     expect(await hasComputerConsent(selection)).toBe(true);
     expect(await hasComputerConsent(selection, "other-profile.json")).toBe(false);
+    vi.mocked(machine.readProcessMachineIdentity).mockReturnValueOnce("other-machine");
+    expect(await hasComputerConsent(selection)).toBe(false);
     const off = await attempt(["off"]);
     expect((await read()).desktop).toBeUndefined();
     expect(await hasComputerConsent(selection)).toBe(false);
@@ -126,6 +135,15 @@ it("keeps a manually enabled provider unchanged until an explicit successful ret
     check.mockResolvedValueOnce();
     await attempt(["test"]);
     expect(await read()).toEqual(verified);
+  });
+});
+
+it("does not start a proof or save a choice without a stable computer identity", async () => {
+  await fixture({}, async ({ attempt, read, check }) => {
+    vi.mocked(machine.readProcessMachineIdentity).mockReturnValueOnce(null);
+    await attempt(["allow", "skip"]);
+    expect(check).not.toHaveBeenCalled();
+    expect(await read()).toEqual({});
   });
 });
 

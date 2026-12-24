@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { resolveConfigPath } from "../../config/paths.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
+import { readProcessMachineIdentity } from "../../infra/current-machine-identity.js";
 import {
   loadDeviceIdentityIfPresentAsync,
   loadOrCreateDeviceIdentityAsync,
@@ -10,6 +11,32 @@ import {
   readConfigMachineStateAsync,
   writeConfigMachineStateAsync,
 } from "../../state/config-machine-state-async.js";
+
+export async function computerBinding() {
+  if (process.platform !== "win32") {
+    const machine = readProcessMachineIdentity();
+    return machine && sha256Hex(JSON.stringify([machine, process.getuid?.()]));
+  }
+  const { getWindowsPowerShellExePath } = await import("../../infra/windows-install-roots.js");
+  const { buildEncodedPowerShellArgs } = await import("../../infra/windows-powershell-spawn.js");
+  const { resolveDiagnosticProcessEnv } = await import("../../infra/process-env.js");
+  const { runExec } = await import("../../process/exec.js");
+  const command = String.raw`
+$ErrorActionPreference = 'Stop'
+$id = [guid](Get-ItemPropertyValue -Path 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name MachineGuid)
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+if ($id -ne [guid]::Empty -and $sid) {
+  $bytes = [Text.Encoding]::UTF8.GetBytes("openclaw.desktop:$id/$sid")
+  [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+}`;
+  const result = await runExec(getWindowsPowerShellExePath(), buildEncodedPowerShellArgs(command), {
+    baseEnv: resolveDiagnosticProcessEnv(process.env, "win32"),
+    timeoutMs: 10000,
+    logOutput: false,
+  }).catch(() => undefined);
+  const value = result?.stdout.trim();
+  return value && /^[a-f0-9]{64}$/u.test(value) ? value : null;
+}
 
 async function localKey(configPath: string, create: boolean) {
   const identity = create
@@ -23,19 +50,29 @@ async function localKey(configPath: string, create: boolean) {
 
 export async function hasComputerConsent(selection: string, configPath = resolveConfigPath()) {
   const key = await localKey(configPath, false);
-  return key !== null && (await readConfigMachineStateAsync<unknown>(key)) === sha256Hex(selection);
+  if (!key) {
+    return false;
+  }
+  const binding = await computerBinding();
+  return (
+    binding !== null &&
+    (await readConfigMachineStateAsync<unknown>(key)) === sha256Hex(binding + selection)
+  );
 }
 
 export async function changeComputerConsent(
   configPath: string,
-  allow: boolean,
+  binding: string | null,
   assertCurrent: () => void,
 ) {
-  const key = await localKey(configPath, allow);
-  const selection = allow ? randomUUID() : undefined;
+  const key = await localKey(configPath, binding !== null);
+  const selection = binding ? randomUUID() : undefined;
   if (key) {
     assertCurrent();
-    await writeConfigMachineStateAsync(key, selection ? sha256Hex(selection) : null);
+    await writeConfigMachineStateAsync(
+      key,
+      binding && selection ? sha256Hex(binding + selection) : null,
+    );
   }
   return selection;
 }
