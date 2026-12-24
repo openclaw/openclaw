@@ -3,6 +3,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { z } from "zod";
 import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import { findEdgeAuthIssue } from "../shared/gateway-edge-auth-headers.js";
+import { parseMcpTraceparentOrigin } from "./mcp-traceparent-origin.js";
 import { McpServerSchema } from "./zod-schema.mcp-server.js";
 import { MemorySearchSchema } from "./zod-schema.memory-search.js";
 import { NodeHostAgentRunsSchema, NodeHostWorkerRunsSchema } from "./zod-schema.node-host.js";
@@ -294,8 +295,8 @@ export const McpConfigSchema = z
           .string()
           .url()
           .refine(
-            validateHttpOrigin,
-            "Expected an HTTP(S) origin without a path, query, or credentials",
+            (value) => parseMcpTraceparentOrigin(value) !== undefined,
+            "Expected an HTTP(S) origin without a path, query, fragment, or credentials",
           ),
       )
       .optional(),

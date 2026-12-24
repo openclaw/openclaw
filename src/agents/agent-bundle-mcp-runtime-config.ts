@@ -10,7 +10,7 @@ import {
   partitionMcpServersByConnectionScope,
   redactMcpServersForFingerprint,
 } from "./mcp-connection-resolver.js";
-import { resolveMcpTraceparentOrigin } from "./mcp-http.js";
+import { resolveMcpTraceparentOrigin } from "./mcp-transport-config.js";
 import { createMcpServerToolDenyMatcher } from "./tool-policy-match.js";
 
 type LoadedMcpConfig = ReturnType<typeof loadEmbeddedAgentMcpConfig>;

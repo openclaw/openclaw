@@ -23,6 +23,7 @@ async function openProbe(
   transport: "sse" | "streamable-http",
   options?: {
     headers?: Record<string, string>;
+    command?: string;
     resolver?: "same-origin" | "other-origin";
     source?: "bundle" | "legacy";
     staleConsent?: boolean;
@@ -82,6 +83,7 @@ async function openProbe(
   const workspaceDir = dirs.make("mcp-tracing-");
   const probe = {
     url: declaredUrl,
+    command: options?.command,
     transport,
     headers: options?.headers,
     ...(options?.source ? { propagateTraceparent: true } : {}),
@@ -182,6 +184,12 @@ it.each(["streamable-http", "sse"] as const)(
     }
   },
 );
+
+it("propagates a parent for an HTTP declaration with a blank command", async () => {
+  const { seen, call } = await openProbe("streamable-http", { command: " " });
+  await runWithDiagnosticTraceContext(first, call);
+  expect(seen).toEqual(["00-11111111111111111111111111111111-5555555555555555-03"]);
+});
 
 it.each(["bundle", "legacy"] as const)(
   "does not let a %s server record grant itself consent",
