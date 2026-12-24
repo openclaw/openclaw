@@ -1,25 +1,25 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { stampConfigWriteMetadata } from "../config/io.meta.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { hashJson } from "../plugins/installed-plugin-index-hash.js";
-import type { PluginWebFetchProviderEntry } from "../plugins/web-provider-types.js";
-import { withTempDir } from "../test-utils/temp-dir.js";
-import { VERSION } from "../version.js";
-import * as fetchHistory from "./legacy-web-fetch-history.js";
+import { stampConfigWriteMetadata } from "../../../config/io.meta.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { hashJson } from "../../../plugins/installed-plugin-index-hash.js";
+import * as fetchHistory from "../../../plugins/installed-web-fetch-history.js";
+import type { PluginWebFetchProviderEntry } from "../../../plugins/web-provider-types.js";
+import { withTempDir } from "../../../test-utils/temp-dir.js";
+import { VERSION } from "../../../version.js";
 import {
-  inspectLegacyWebFetchSourceEdit,
+  webFetchRepairRefusal,
   preserveLegacyWebFetchProvider,
-} from "./legacy-web-fetch-provider.js";
+} from "./web-fetch-provider-repair.js";
 
 const resolveProviders = vi.hoisted(() => vi.fn<() => Promise<PluginWebFetchProviderEntry[]>>());
-vi.mock("../version.js", async (original) => ({
-  ...(await original<typeof import("../version.js")>()),
+vi.mock("../../../version.js", async (original) => ({
+  ...(await original<typeof import("../../../version.js")>()),
   VERSION: "2026.12.26",
 }));
-vi.mock("../plugins/web-fetch-providers.runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/web-fetch-providers.runtime.js")>()),
+vi.mock("../../../plugins/web-fetch-providers.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../plugins/web-fetch-providers.runtime.js")>()),
   resolvePluginWebFetchProvidersAsync: resolveProviders,
 }));
 
@@ -171,7 +171,14 @@ describe("legacy credential-ordered fetch provider migration", () => {
       expect(pinned.config.plugins).toBe(config.plugins);
       expect((await preserveLegacyWebFetchProvider(pinned.config, {})).config).toBe(pinned.config);
       await writeFile(file, "{}");
-      expect((await preserveLegacyWebFetchProvider(config, {})).config).toBe(config);
+      const pending = await preserveLegacyWebFetchProvider(config, {}, "2026.12.18");
+      expect(pending.config).toBe(config);
+      expect(pending.warnings?.[0]).toMatch(/credential.*restore.*doctor --fix/is);
+      await writeFile(file, JSON.stringify({ usable: "restored" }));
+      expect(
+        (await preserveLegacyWebFetchProvider(config, {}, VERSION, false, config)).config.tools?.web
+          ?.fetch?.provider,
+      ).toBe("working");
     });
   });
 
@@ -196,7 +203,7 @@ describe("legacy credential-ordered fetch provider migration", () => {
       ]);
       const result = await preserveLegacyWebFetchProvider(config, { WORKING: "fixture" });
       if (order < 60) {
-        expect(await inspectLegacyWebFetchSourceEdit(config, { WORKING: "fixture" })).toMatch(
+        expect(await webFetchRepairRefusal(config, { WORKING: "fixture" })).toMatch(
           /executable credential.*authoritative config.*external/i,
         );
         expect(result.config).toBe(config);
@@ -295,7 +302,7 @@ describe("legacy credential-ordered fetch provider migration", () => {
         expect(first.config.tools?.web?.fetch?.provider).toBe(expected);
         if (status === "unknown") {
           expect(first.config).toBe(legacy);
-          expect(await inspectLegacyWebFetchSourceEdit(legacy, keys)).toMatch(
+          expect(await webFetchRepairRefusal(legacy, keys)).toMatch(
             /reader.*cannot verify|cannot verify.*reader/i,
           );
           expect(
@@ -369,6 +376,46 @@ describe("legacy credential-ordered fetch provider migration", () => {
     } finally {
       history.mockRestore();
     }
+  });
+
+  it("does not pin a key added after an unresolved fetch registration disappears between Doctor repairs", async () => {
+    const [
+      { withOpenClawTestState },
+      { createConfigIO },
+      { planAutomaticConfigRepair, commitAutomaticConfigRepair },
+    ] = await Promise.all([
+      import("../../../test-utils/openclaw-test-state.js"),
+      import("../../../config/io.factory.js"),
+      import("./automatic-config-repair.js"),
+    ]);
+    await withOpenClawTestState({ label: "late-key-after-registration-removal" }, async (state) => {
+      await writeFile(
+        state.configPath,
+        JSON.stringify({ meta: { lastTouchedVersion: "2026.12.18" }, gateway: { mode: "local" } }),
+      );
+      const run = async (writer: string, lateKey: boolean) => {
+        const repairEnv = { ...state.env, FIRECRAWL: lateKey ? "only-after-second-repair" : "" };
+        const io = createConfigIO({ configPath: state.configPath, env: repairEnv, observe: false });
+        const source = await io.readConfigFileSnapshot({ observe: false });
+        const plan = await planAutomaticConfigRepair(source, undefined, repairEnv, {
+          startupState: { stateAppVersion: writer },
+        });
+        if (plan) {
+          await commitAutomaticConfigRepair(plan, source);
+        }
+        return (await io.readConfigFileSnapshot({ observe: false })).sourceConfig;
+      };
+      resolveProviders.mockResolvedValue([entry("firecrawl", 50), entry("reader")]);
+      const first = await run("2026.12.18", false);
+      expect(first.tools?.web?.fetch?.provider).toBeUndefined();
+      expect(first.meta?.migrations?.webFetchProvider).toBeUndefined();
+      const second = await run(VERSION, false);
+      expect(second.meta?.migrations?.webFetchProvider).toBeUndefined();
+      resolveProviders.mockResolvedValue([entry("firecrawl", 50)]);
+      const third = await run(VERSION, true);
+      expect(third.tools?.web?.fetch?.provider).toBeUndefined();
+      expect(third.meta?.migrations?.webFetchProvider).toBeUndefined();
+    });
   });
 
   it("distinguishes the trusted search-only release from a same-name third-party registration", () => {
@@ -467,7 +514,7 @@ describe("legacy credential-ordered fetch provider migration", () => {
     expect(result.warnings?.[0]).toMatch(
       /removed-plugin.*unavailable.*early.*tools.web.fetch.provider/i,
     );
-    expect(await inspectLegacyWebFetchSourceEdit(config, env)).toBe(result.warnings?.[0]);
+    expect(await webFetchRepairRefusal(config, env)).toBe(result.warnings?.[0]);
     const selected = entry("removed-plugin");
     Object.defineProperty(selected, "autoDetectOrder", {
       get() {

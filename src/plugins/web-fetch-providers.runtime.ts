@@ -1,3 +1,4 @@
+import { sortPluginEntriesForAutoDetect } from "./plugin-entry-order.js";
 import type { PluginWebFetchProviderEntry } from "./types.js";
 import { resolveBundledWebFetchProvidersFromPublicArtifacts } from "./web-provider-public-artifacts.js";
 import {
@@ -27,6 +28,29 @@ const providerResolution = {
     mapRegistryProviders({ registry, entries: registry.webFetchProviders, onlyPluginIds }),
   resolveBundledPublicArtifactProviders: resolveBundledWebFetchProvidersFromPublicArtifacts,
 } satisfies WebProviderRuntimeResolution<PluginWebFetchProviderEntry>;
+
+export async function inspectHistoricalFetchRegistrations(
+  entries: PluginWebFetchProviderEntry[],
+  env: NodeJS.ProcessEnv,
+  writer: string | null,
+) {
+  const unranked = entries.filter((entry) => !Number.isFinite(entry.autoDetectOrder));
+  const history = unranked.length
+    ? await (
+        await import("./installed-web-fetch-history.js")
+      ).readUnrankedWebFetchHistory(unranked, env, writer)
+    : undefined;
+  const unverified = unranked.filter((entry) => {
+    const fact = history?.get(entry.id);
+    return fact !== "introduced" && (fact !== "verified" || entry.autoDetectOrder != null);
+  });
+  return {
+    unverified,
+    ordered: sortPluginEntriesForAutoDetect(
+      entries.filter((entry) => history?.get(entry.id) !== "introduced"),
+    ),
+  };
+}
 
 export function resolvePluginWebFetchProviders(
   params: ResolvePluginWebProvidersParams,

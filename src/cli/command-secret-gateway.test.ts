@@ -449,7 +449,7 @@ it.for([
     const run = tool.execute("older-gateway", { url: "https://93.184.216.34/older-gateway" });
     await expect(run).rejects.toThrow(remedy);
     await expect(run).rejects.not.toThrow(
-      /private.fixture|invalid secrets.resolve params|secrets reload/i,
+      /private.fixture|invalid secrets.resolve params|secrets reload|browser tool|ask them|tell the user/i,
     );
     expect(direct).toHaveBeenCalledOnce();
     expect(callGateway).toHaveBeenCalledOnce();

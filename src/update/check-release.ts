@@ -2,9 +2,9 @@ import path from "node:path";
 import { quietPluginJsonLogger } from "../cli/plugins-json-logger.js";
 import { projectLegacyConfigForUpdateAdmission } from "../commands/doctor-automatic-heartbeat-repair.js";
 import { planLegacyConfigWithPluginContracts } from "../commands/doctor/legacy-config-repair.js";
+import { webFetchRepairRefusal } from "../commands/doctor/shared/web-fetch-provider-repair.js";
 import { createConfigIO } from "../config/io.factory.js";
 import {
-  containsConfigIncludeDirective,
   normalizeConfigIoDeps,
   parseConfigJson5,
   readConfigFileIfPresent,
@@ -13,7 +13,7 @@ import {
   resolveConfigPathForDeps,
 } from "../config/io.read-helpers.js";
 import { configRepairMountRefusal, resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
-import { resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
+import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -27,7 +27,6 @@ import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
 import { restoreBundledFiles } from "./bundled-files.js";
-import { inspectLegacyWebFetchSourceEdit } from "./legacy-web-fetch-provider.js";
 
 type ReleaseSurface = { plugin: string; surface: string; error?: string };
 export type CheckReleaseResult = {
@@ -40,6 +39,8 @@ export type CheckReleaseResult = {
 export async function checkRelease(): Promise<CheckReleaseResult> {
   const env = { ...process.env };
   const surfaces: ReleaseSurface[] = [];
+  const addSurface = (plugin: string, surface: string, error?: string) =>
+    surfaces.push(error === undefined ? { plugin, surface } : { plugin, surface, error });
   const warnings: NonNullable<CheckReleaseResult["warnings"]> = [];
   const refuse = (reason: string): CheckReleaseResult => ({
     ok: false,
@@ -131,19 +132,17 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
         metadataRows.find((row) => row.state_key === "plugins.installedIndex"),
       );
       return withArtifactPreservingStateReads(async () => {
-        const sourceEdit =
+        const edit =
           raw &&
-          (await inspectLegacyWebFetchSourceEdit(
+          (await webFetchRepairRefusal(
             config,
             env,
             stateAppVersion ?? null,
-            () =>
-              containsConfigIncludeDirective(parsed.parsed) ||
-              resolveIsConfigReadOnly(env) ||
-              Boolean(configRepairMountRefusal(configPath)),
+            parsed.parsed,
+            configPath,
           ));
-        if (sourceEdit) {
-          return refuse(sourceEdit);
+        if (edit) {
+          return refuse(edit);
         }
         const report = buildPluginRegistrySnapshotReport({
           config,
@@ -151,11 +150,7 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
           logger: quietPluginJsonLogger,
         });
         for (const plugin of report.plugins) {
-          surfaces.push({
-            plugin: plugin.id,
-            surface: "manifest",
-            ...(plugin.error ? { error: plugin.error } : {}),
-          });
+          addSurface(plugin.id, "manifest", plugin.error || undefined);
         }
         for (const diagnostic of [...report.diagnostics, ...report.registryDiagnostics]) {
           if (
@@ -165,11 +160,7 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
             warnings.push({ code: diagnostic.code, message: diagnostic.message });
           }
           if (diagnostic.level === "error") {
-            surfaces.push({
-              plugin: diagnostic.pluginId ?? "core",
-              surface: "inventory",
-              error: diagnostic.message,
-            });
+            addSurface(diagnostic.pluginId ?? "core", "inventory", diagnostic.message);
           }
         }
         const coreError = surfaces.find((surface) => surface.plugin === "core" && surface.error);

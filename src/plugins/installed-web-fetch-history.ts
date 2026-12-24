@@ -1,14 +1,13 @@
 import { getPluginInstallRecordMapEntry } from "../config/plugin-install-record-map.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
-import { compareOpenClawVersions } from "../config/version.js";
-import { hashJson } from "../plugins/installed-plugin-index-hash.js";
-import { resolveInstalledPluginIndexInstallOwner } from "../plugins/installed-plugin-index-install-owner.js";
-import type { InstalledPluginIndexRecord } from "../plugins/installed-plugin-index-types.js";
-import type { PluginRecord } from "../plugins/registry-types.js";
-import type { PluginWebFetchProviderEntry } from "../plugins/web-provider-types.js";
-import { resolveCompatibilityHostVersion, VERSION } from "../version.js";
+import { resolveCompatibilityHostVersion } from "../version.js";
+import { hashJson } from "./installed-plugin-index-hash.js";
+import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
+import { matchesInstalledPluginSourceDigests } from "./installed-plugin-index-source-snapshots.js";
+import type { InstalledPluginIndexRecord } from "./installed-plugin-index-types.js";
+import type { PluginRecord } from "./registry-types.js";
+import type { PluginWebFetchProviderEntry } from "./web-provider-types.js";
 
-export const LAST_CREDENTIAL_ORDERED_FETCH_RELEASE = "2026.12.18";
 export type UnrankedFetchHistory = "verified" | "introduced" | "unknown";
 type Owner = Pick<
   PluginRecord,
@@ -62,15 +61,16 @@ export function classifyUnrankedWebFetchHistory(
   ) {
     return "unknown";
   }
-  const installed = getPluginInstallRecordMapEntry(install.sourceSnapshotDigests, owner.id);
   return (install.source === "npm" || install.source === "clawhub") &&
     (install.integrity || install.npmIntegrity || install.clawpackSha256) &&
     (install.resolvedName ?? install.clawhubPackage) === owner.packageName &&
     (install.resolvedVersion ?? install.version) === owner.packageVersion &&
     install.installPath === owner.rootDir &&
     prior.installRecordHash === hashJson(install) &&
-    installed?.contentDigest === digest &&
-    installed.dependencyClosureDigest === dependencyClosureDigest
+    matchesInstalledPluginSourceDigests(install, owner.id, {
+      contentDigest: digest,
+      dependencyClosureDigest,
+    })
     ? "verified"
     : "unknown";
 }
@@ -78,28 +78,19 @@ export function classifyUnrankedWebFetchHistory(
 export async function readUnrankedWebFetchHistory(
   entries: readonly PluginWebFetchProviderEntry[],
   env: NodeJS.ProcessEnv,
-  writer?: string | null,
+  writer: string | null,
 ): Promise<Map<string, UnrankedFetchHistory>> {
   const [
     { readCurrentInstalledPluginIndex },
     { getPluginValueInstance },
     { readRetainedPluginSourceSnapshotDigests },
   ] = await Promise.all([
-    import("../plugins/installed-plugin-index-store.js"),
-    import("../plugins/plugin-instance-scope.js"),
-    import("../plugins/plugin-code-identity.js"),
+    import("./installed-plugin-index-store.js"),
+    import("./plugin-instance-scope.js"),
+    import("./plugin-code-identity.js"),
   ]);
-  const recordedWriter =
-    writer === undefined
-      ? await (
-          await import("../state/existing-state-writer.js")
-        ).readExistingStateWriterVersion(env)
-      : writer;
   const previous =
-    recordedWriter &&
-    recordedWriter !== VERSION &&
-    recordedWriter !== resolveCompatibilityHostVersion(env) &&
-    (compareOpenClawVersions(recordedWriter, LAST_CREDENTIAL_ORDERED_FETCH_RELEASE) ?? 1) <= 0
+    writer && writer !== resolveCompatibilityHostVersion(env)
       ? await readCurrentInstalledPluginIndex({ env, artifactPreservingReadOnly: true }).catch(
           () => null,
         )
@@ -111,7 +102,7 @@ export async function readUnrankedWebFetchHistory(
         const record =
           owner && !owner.revoked && owner.record.id === entry.pluginId ? owner.record : undefined;
         const rows =
-          previous?.hostContractVersion === recordedWriter
+          previous?.hostContractVersion === writer
             ? previous?.plugins.filter((row) => row.pluginId === entry.pluginId)
             : undefined;
         const prior = rows?.length === 1 ? rows[0] : undefined;

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { getPluginInstallRecordMapEntry } from "../config/plugin-install-record-map.js";
+import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { hashJson } from "./installed-plugin-index-hash.js";
 import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
 import type {
@@ -14,6 +15,19 @@ import {
   type PluginSourceSnapshotIndexState,
   type PluginSourceSnapshotDescriptor,
 } from "./plugin-source-snapshot.types.js";
+
+export function matchesInstalledPluginSourceDigests(
+  install: PluginInstallRecord | undefined,
+  id: string,
+  observed: Pick<PluginSourceSnapshotDescriptor, "contentDigest" | "dependencyClosureDigest">,
+) {
+  const stored = getPluginInstallRecordMapEntry(install?.sourceSnapshotDigests, id);
+  return (
+    stored !== undefined &&
+    stored.contentDigest === observed.contentDigest &&
+    stored.dependencyClosureDigest === observed.dependencyClosureDigest
+  );
+}
 
 export function reconcileRetiredPluginSourceSnapshots(
   previous: InstalledPluginIndex | null,
@@ -166,17 +180,12 @@ export function restorePluginSourceSnapshotStates(
     const descriptor = PluginSourceSnapshotDescriptorSchema.safeParse(before.sourceSnapshot);
     if (descriptor.success) {
       const install = before.installOwner ? current.installRecords[before.installOwner] : undefined;
-      const digests = getPluginInstallRecordMapEntry(
-        install?.sourceSnapshotDigests,
-        change.pluginId,
-      );
       if (
         !install ||
         hashJson(install) !== before.installRecordHash ||
         descriptor.data.installRecordHash !== before.installRecordHash ||
         descriptor.data.packageIntegrity !== (install.integrity ?? install.npmIntegrity) ||
-        descriptor.data.contentDigest !== digests?.contentDigest ||
-        descriptor.data.dependencyClosureDigest !== digests?.dependencyClosureDigest
+        !matchesInstalledPluginSourceDigests(install, change.pluginId, descriptor.data)
       ) {
         throw new Error(
           `Plugin ${change.pluginId} source snapshot restoration differs from its install record.`,
@@ -318,15 +327,7 @@ export function applyPluginSourceSnapshotChanges(
         `Source snapshot integrity differs from installed plugin ${publication.pluginId}`,
       );
     }
-    const digests = getPluginInstallRecordMapEntry(
-      install?.sourceSnapshotDigests,
-      publication.pluginId,
-    );
-    if (
-      !digests ||
-      digests.contentDigest !== descriptor.contentDigest ||
-      digests.dependencyClosureDigest !== descriptor.dependencyClosureDigest
-    ) {
+    if (!matchesInstalledPluginSourceDigests(install, publication.pluginId, descriptor)) {
       throw new Error(
         `Source snapshot content differs from installed plugin ${publication.pluginId}`,
       );

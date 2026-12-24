@@ -34,10 +34,6 @@ import {
 } from "../../../plugins/doctor-contract-registry.js";
 import { dedupeByKey } from "../../../shared/dedupe-by-key.js";
 import { withArtifactPreservingStateReads } from "../../../state/artifact-preserving-state-reads.js";
-import {
-  inspectLegacyWebFetchSourceEdit,
-  preserveLegacyWebFetchProvider,
-} from "../../../update/legacy-web-fetch-provider.js";
 import { tryProjectRetiredHeartbeatConfig } from "../../doctor-heartbeat-legacy.js";
 import {
   prepareDoctorConfigReferenceSource,
@@ -49,6 +45,10 @@ import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { findDoctorLegacyConfigIssues } from "./legacy-config-issues.js";
 import { UTILITY_MODEL_SEPARATION_LEGACY_ISSUE } from "./legacy-config-migrations.runtime.models.js";
 import { findRetiredConfigUpgradeRequirement } from "./retired-config-formats.js";
+import {
+  webFetchRepairRefusal,
+  preserveLegacyWebFetchProvider,
+} from "./web-fetch-provider-repair.js";
 
 export type AutomaticConfigRepairPlan = {
   config: OpenClawConfig;
@@ -56,6 +56,7 @@ export type AutomaticConfigRepairPlan = {
   changes: string[];
   writeConfig: OpenClawConfig;
   googleAdaptiveConfigMigrated?: boolean;
+  lastTouchedVersionOverride?: string;
   env?: NodeJS.ProcessEnv;
 };
 
@@ -118,10 +119,11 @@ async function planConfigRepair(
 ): Promise<AutomaticConfigRepairPlan | null> {
   if (!canPlanAutomaticConfigRepair(snapshot)) {
     if (pluginContracts && onAdvisory && snapshot.valid && snapshot.includedPaths?.length) {
-      const sourceEdit = await inspectLegacyWebFetchSourceEdit(
+      const sourceEdit = await webFetchRepairRefusal(
         snapshot.sourceConfig,
         env,
         stateAppVersion,
+        snapshot.authoredConfig ?? snapshot.parsed,
       );
       if (sourceEdit) {
         onAdvisory(sourceEdit);
@@ -176,11 +178,18 @@ async function planConfigRepair(
         env,
         stateAppVersion,
         verifiedFreshFetchSource,
+        snapshot.authoredConfig ?? snapshot.parsed,
       )
     : { config: googleAdaptive.config, changes: [], warnings: [] };
+  for (const message of fetch.warnings ?? []) {
+    onAdvisory?.(message);
+  }
   const migrationWarnings = [
     ...(migration.warnings ?? []).map((message) => ({ path: "", message })),
-    ...(fetch.warnings ?? []).map((message) => ({ path: "tools.web.fetch.provider", message })),
+    ...(onAdvisory ? [] : (fetch.warnings ?? [])).map((message) => ({
+      path: "tools.web.fetch.provider",
+      message,
+    })),
   ];
   const config = backupDiscovery ? tryProjectRetiredHeartbeatConfig(fetch.config) : fetch.config;
   if (!config) {
@@ -191,9 +200,6 @@ async function planConfigRepair(
     !migration.warnings?.length &&
     isDeepStrictEqual(config, snapshot.sourceConfig)
   ) {
-    for (const message of fetch.warnings ?? []) {
-      onAdvisory?.(message);
-    }
     return null;
   }
   copyConfigResolutionFactsThroughRewrite(snapshot.sourceConfig, config);
@@ -247,6 +253,9 @@ async function planConfigRepair(
   return {
     config,
     writeConfig,
+    ...(fetch.lastTouchedVersionOverride
+      ? { lastTouchedVersionOverride: fetch.lastTouchedVersionOverride }
+      : {}),
     ...(googleAdaptive.changes.length > 0 ? { googleAdaptiveConfigMigrated: true } : {}),
     ...(env ? { env } : {}),
     changes: [
@@ -275,8 +284,11 @@ export async function planAutomaticConfigRepair(
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
   env: NodeJS.ProcessEnv = process.env,
   options?: {
-    startupState?: { stateAppVersion?: string };
-    verifiedFreshFetchSource?: boolean;
+    startupState?: {
+      stateAppVersion?: string;
+      targets?: readonly unknown[];
+      legacySources?: boolean;
+    };
     onAdvisory?: (message: string) => void;
   },
 ): Promise<AutomaticConfigRepairPlan | null> {
@@ -294,7 +306,8 @@ export async function planAutomaticConfigRepair(
           env,
           preserveImplicitPrimary,
           onAdvisory: options?.onAdvisory,
-          verifiedFreshFetchSource: options?.verifiedFreshFetchSource,
+          verifiedFreshFetchSource:
+            snapshot.valid && startupState?.targets?.length === 0 && !startupState.legacySources,
           stateAppVersion: startupState ? (startupStateAppVersion ?? null) : undefined,
         },
         additionalMigration,
@@ -378,6 +391,7 @@ export async function commitAutomaticConfigRepair(
     afterWrite: { mode: "none", reason: "automatic migration" },
     writeOptions: {
       expectedConfigPath: snapshot.path,
+      lastTouchedVersionOverride: plan.lastTouchedVersionOverride,
       auditOrigin: "doctor",
       deferredPluginMigrations: getDeferredPluginMigrationConfigFacts(snapshot.sourceConfig),
       skipOutputLogs: true,

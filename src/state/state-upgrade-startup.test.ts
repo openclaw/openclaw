@@ -171,7 +171,8 @@ it.each([
   "read-only",
   "include",
   "failed-write",
-  "retry",
+  "retry-ambient",
+  "retry-file",
 ] as const)("guards the first hosted-fetch decision and refresh after %s startup", async (kind) => {
   await withOpenClawTestState(
     {
@@ -186,8 +187,17 @@ it.each([
         );
         await closeOpenClawStateDatabaseAsync();
       }
+      const file = state.path("fetch-key.json");
+      const ref = { source: "file" as const, provider: "fixture", id: "/key" };
       const raw = JSON.stringify({
-        ...(kind === "retry" ? { meta: { lastTouchedVersion: "2026.12.18" } } : {}),
+        ...(kind.startsWith("retry-") ? { meta: { lastTouchedVersion: "2026.12.18" } } : {}),
+        ...(kind === "retry-file"
+          ? {
+              plugins: { entries: { firecrawl: { config: { webFetch: { apiKey: ref } } } } },
+              secrets: { providers: { fixture: { source: "file", path: file } } },
+              session: { idleMinutes: 45 },
+            }
+          : {}),
         gateway: { mode: "local" },
         tools: { web: { fetch: kind === "include" ? { $include: "fetch.json" } : {} } },
       });
@@ -203,18 +213,28 @@ it.each([
         ] as const
       ).map(([id, order]) =>
         createWebFetchTestProvider({
-          id,
-          pluginId: id,
+          id: kind === "retry-file" && id === "low" ? "firecrawl" : id,
+          pluginId: kind === "retry-file" && id === "low" ? "firecrawl" : id,
           autoDetectOrder: order,
-          credentialPath: "",
-          getConfiguredCredentialValue: () => (kind.startsWith("keyless") ? undefined : "fixture"),
+          credentialPath:
+            kind === "retry-file" && id === "low"
+              ? "plugins.entries.firecrawl.config.webFetch.apiKey"
+              : "",
+          getConfiguredCredentialValue: () =>
+            kind === "retry-file"
+              ? id === "low"
+                ? ref
+                : undefined
+              : kind.startsWith("keyless")
+                ? undefined
+                : "fixture",
         }),
       );
       const guarded = kind !== "fresh" && kind !== "keyless";
       vi.spyOn(webFetchProviders, "resolvePluginWebFetchProvidersAsync").mockResolvedValue(
         providers,
       );
-      if (kind === "failed-write" || kind === "keyless-write-failure" || kind === "retry") {
+      if (kind === "failed-write" || kind === "keyless-write-failure" || kind === "retry-ambient") {
         vi.spyOn(configMutate, "transformConfigFile").mockRejectedValueOnce(
           Object.assign(new Error("fixture write failure"), { code: "EIO" }),
         );
@@ -239,7 +259,13 @@ it.each([
       expect(requiresGatewayOnlyWebFetch(cloneConfigWithResolutionFacts(config))).toBe(guarded);
       if (guarded) {
         expect(requiresGatewayOnlyWebFetch(early)).toBe(true);
-        expect(firstBytes).toBe(raw);
+        if (kind === "retry-file") {
+          expect(firstBoot).toBe("upgraded");
+          expect(JSON.parse(firstBytes)).toHaveProperty("session.reset.idleMinutes", 45);
+          expect(config.meta?.migrations?.webFetchProvider).toBeUndefined();
+        } else {
+          expect(firstBytes).toBe(raw);
+        }
       } else {
         expect(firstBoot).toBe("upgraded");
         expect(config.meta?.migrations?.webFetchProvider).toBe(true);
@@ -251,10 +277,13 @@ it.each([
         using db = new DatabaseSync(state.statePath("state", "openclaw.sqlite"));
         writeCurrentStateSchemaMetadata(db, Date.now());
       }
+      if (kind === "retry-file") {
+        fs.writeFileSync(file, JSON.stringify({ key: "restored" }), { mode: 0o600 });
+      }
       await start();
       const restarted = await read();
-      if (kind === "retry") {
-        expect(restarted.tools?.web?.fetch?.provider).toBe("low");
+      if (kind === "retry-file") {
+        expect(restarted.tools?.web?.fetch?.provider).toBe("firecrawl");
         expect(restarted.meta?.migrations?.webFetchProvider).toBe(true);
         expect(requiresGatewayOnlyWebFetch(restarted)).toBe(false);
         return;

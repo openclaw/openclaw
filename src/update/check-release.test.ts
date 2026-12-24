@@ -153,40 +153,84 @@ it.each(["read-only", "include"])(
   },
 );
 
-it("refuses an unproved equal writer build without silently choosing its currently keyed fetch provider", async () => {
-  const { openOpenClawStateDatabase } = await import("../state/openclaw-state-db.js");
-  const { closeOpenClawStateDatabaseAsync } = await import("../state/openclaw-state-db-cache.js");
-  const db = openOpenClawStateDatabase({ env: process.env }).db;
-  db.prepare("UPDATE schema_meta SET app_version=? WHERE meta_key='primary'").run("2026.12.17");
-  await closeOpenClawStateDatabaseAsync();
-  const raw = JSON.stringify({ gateway: { mode: "local" } });
-  await fs.writeFile(configPath, raw);
+it.each([undefined, "missing-reader"])(
+  "refuses an unproved equal writer build with saved provider %s",
+  async (saved) => {
+    const { openOpenClawStateDatabase } = await import("../state/openclaw-state-db.js");
+    const { closeOpenClawStateDatabaseAsync } = await import("../state/openclaw-state-db-cache.js");
+    const db = openOpenClawStateDatabase({ env: process.env }).db;
+    db.prepare("UPDATE schema_meta SET app_version=? WHERE meta_key='primary'").run("2026.12.17");
+    await closeOpenClawStateDatabaseAsync();
+    const raw = JSON.stringify({
+      gateway: { mode: "local" },
+      ...(saved ? { tools: { web: { fetch: { provider: saved } } } } : {}),
+    });
+    await fs.writeFile(configPath, raw);
+    const providers = vi
+      .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
+      .mockResolvedValue([
+        createWebFetchTestProvider({
+          id: "reader",
+          pluginId: "reader",
+          autoDetectOrder: 50,
+          credentialPath: "",
+          getConfiguredCredentialValue: () => "fixture",
+        }),
+      ]);
+    onTestFinished(() => providers.mockRestore());
+    expect(await checkRelease()).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(
+        /same version.*config set tools.web.fetch.provider reader.*config unset tools.web.fetch.provider/is,
+      ),
+    });
+    expect(await fs.readFile(configPath, "utf8")).toBe(raw);
+    if (saved) {
+      expect((await checkRelease()).reason).toContain(saved);
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({ tools: { web: { fetch: { provider: "reader" } } } }),
+      );
+      expect(await checkRelease()).toMatchObject({ ok: true });
+    }
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({
+        gateway: { mode: "local" },
+        meta: { migrations: { webFetchProvider: true } },
+      }),
+    );
+    expect(await checkRelease()).toMatchObject({ ok: true });
+  },
+);
+
+it("holds preflight for an unreadable authored file credential and admits it once restored", async () => {
+  const keyfile = path.join(root, "reader-secret.json");
+  const ref = { source: "file", provider: "fixture", id: "/key" };
+  const raw = JSON.stringify({
+    meta: { lastTouchedVersion: "2026.12.18" },
+    plugins: { entries: { firecrawl: { config: { webFetch: { apiKey: ref } } } } },
+    secrets: { providers: { fixture: { source: "file", path: keyfile } } },
+  });
   const providers = vi
     .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
     .mockResolvedValue([
       createWebFetchTestProvider({
-        id: "reader",
-        pluginId: "reader",
+        id: "firecrawl",
+        pluginId: "firecrawl",
         autoDetectOrder: 50,
-        credentialPath: "",
-        getConfiguredCredentialValue: () => "fixture",
+        credentialPath: "plugins.entries.firecrawl.config.webFetch.apiKey",
+        getConfiguredCredentialValue: () => ref,
       }),
     ]);
   onTestFinished(() => providers.mockRestore());
+  await fs.writeFile(configPath, raw);
   expect(await checkRelease()).toMatchObject({
     ok: false,
-    reason: expect.stringMatching(
-      /same version.*config set tools.web.fetch.provider reader.*config unset tools.web.fetch.provider/is,
-    ),
+    reason: expect.stringMatching(/firecrawl.*credential.*restore.*doctor --fix/is),
   });
   expect(await fs.readFile(configPath, "utf8")).toBe(raw);
-  await fs.writeFile(
-    configPath,
-    JSON.stringify({
-      gateway: { mode: "local" },
-      meta: { migrations: { webFetchProvider: true } },
-    }),
-  );
+  await fs.writeFile(keyfile, JSON.stringify({ key: "synthetic" }), { mode: 0o600 });
   expect(await checkRelease()).toMatchObject({ ok: true });
 });
 

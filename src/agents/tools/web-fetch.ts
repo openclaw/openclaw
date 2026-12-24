@@ -262,23 +262,7 @@ function webFetchFailure(error: unknown): { hint: string; limited?: true } {
     : { hint: `: HTTP ${status}` };
 }
 
-type FetchRecovery = "direct" | "setup" | "credential" | "gateway" | "access" | "limit";
-
-async function prepareFetchFallbackConfig(
-  resolveConfig: (providerId: string) => Promise<OpenClawConfig>,
-  providerId: string,
-): Promise<{ config: OpenClawConfig } | { recovery: "gateway" | "access" | "credential" }> {
-  try {
-    return { config: await resolveConfig(providerId) };
-  } catch (error) {
-    if (error instanceof GatewayAccessSecretResolutionError) {
-      return { recovery: "access" };
-    }
-    return {
-      recovery: error instanceof UnsupportedGatewaySecretResolutionError ? "gateway" : "credential",
-    };
-  }
-}
+type FetchRecovery = "direct" | "setup" | "credential" | "limit";
 
 function unreadablePageNextStep(
   config: OpenClawConfig | undefined,
@@ -288,18 +272,6 @@ function unreadablePageNextStep(
     "If the browser tool is available this turn, use it to open the page first. If it is unavailable or cannot read the page, tell the user the page could not be read";
   if (recovery === "limit") {
     return action + "; ask them to retry later or check the selected fetch provider's quota.";
-  }
-  if (recovery === "gateway") {
-    return (
-      action +
-      "; ask them to update the Gateway or rerun the command where the selected provider's credential can be resolved locally."
-    );
-  }
-  if (recovery === "access") {
-    return (
-      action +
-      "; ask them to check Gateway access and the configured credential source, then retry."
-    );
   }
   if (recovery === "credential") {
     return (
@@ -771,18 +743,23 @@ export function createWebFetchTool(options?: {
               return null;
             }
             if (explicitProvider && resolveFallbackConfig) {
-              const prepared = await prepareFetchFallbackConfig(
-                resolveFallbackConfig,
-                explicitProvider,
+              const prepared = await resolveFallbackConfig(explicitProvider).catch(
+                (error: unknown) => {
+                  throwIfFetchAborted(signal);
+                  const action =
+                    error instanceof GatewayAccessSecretResolutionError
+                      ? "Check Gateway access and the configured credential source, then retry."
+                      : error instanceof UnsupportedGatewaySecretResolutionError
+                        ? "Update the Gateway or rerun this command where the credential can be resolved locally."
+                        : "Repair the selected provider's credential and run openclaw secrets reload.";
+                  throw new Error(
+                    `Fetch provider ${explicitProvider} credential could not be resolved. ${action}`,
+                  );
+                },
               );
               throwIfFetchAborted(signal);
-              if ("recovery" in prepared) {
-                recovery = prepared.recovery;
-                unavailableFallbackHint = ` Fetch provider ${explicitProvider} credential could not be resolved${recovery === "gateway" ? ": the Gateway does not support the required secret resolution" : ""}.`;
-                throw new Error(`${unavailableFallbackHint.trim()} ${nextStep()}`);
-              }
               providerFallback = resolveWebFetchDefinition({
-                config: prepared.config,
+                config: prepared,
                 runtimeWebFetch,
               });
             }
@@ -1160,8 +1137,6 @@ export function createWebFetchTool(options?: {
           recovery === "direct" ||
           recovery === "setup" ||
           recovery === "credential" ||
-          recovery === "gateway" ||
-          recovery === "access" ||
           recovery === "limit"
         ) {
           result.nextStep = unreadablePageNextStep(config, recovery);

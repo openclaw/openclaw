@@ -23,7 +23,6 @@ import { prepareProviderModelPolicySurfaces } from "../../plugins/provider-model
 import { isPluginInstallRecordUpdateSource } from "../../plugins/update-source.js";
 import { repairMergedGatewayOwnerProfile } from "../../state/user-profiles-owner-migration.js";
 import { migrateLegacyTailscaleProfileIdentities } from "../../state/user-profiles-tailscale-migration.js";
-import { preserveLegacyWebFetchProvider } from "../../update/legacy-web-fetch-provider.js";
 import {
   collectOpenAICodexAuthProfileStoreIdMap,
   maybeRepairLegacyAuthProfileStores,
@@ -71,9 +70,11 @@ import { repairStaleOAuthProfileShadows } from "./shared/stale-oauth-profile-sha
 import { maybeRepairStalePluginConfig } from "./shared/stale-plugin-config.js";
 import { maybeRepairStaleSubagentAllowlists } from "./shared/stale-subagent-allowlist.js";
 import { isUpdatePackageSwapInProgress } from "./shared/update-phase.js";
+import { preserveLegacyWebFetchProvider } from "./shared/web-fetch-provider-repair.js";
 
 export async function runDoctorRepairSequence(params: {
   state: DoctorConfigMutationState;
+  authoredConfig?: unknown;
   doctorFixCommand: string;
   requestText?: (message: string) => Promise<string | undefined>;
   modelReplacements?: readonly import("./shared/model-replacement.js").DoctorModelReplacement[];
@@ -86,6 +87,7 @@ export async function runDoctorRepairSequence(params: {
   reportFindings?: (findings: readonly HealthFinding[], warnings?: readonly string[]) => void;
 }): Promise<{
   state: DoctorConfigMutationState;
+  lastTouchedVersionOverride?: string;
   changeNotes: string[];
   configChangeNotes: string[];
   warningNotes: string[];
@@ -329,8 +331,11 @@ export async function runDoctorRepairSequence(params: {
   if (!packageSwapInProgress && !hasUnscopedInstallRepairWarnings) {
     applyMutation(repairStalePluginConfig(state.candidate));
   }
+  const fetchRepair = await runWithCurrentPluginMetadata(() =>
+    preserveLegacyWebFetchProvider(state.candidate, env, undefined, false, params.authoredConfig),
+  );
+  applyMutation(fetchRepair);
   await applyRepairStages([
-    (candidate) => preserveLegacyWebFetchProvider(candidate, env),
     maybeRepairInvalidPluginConfig,
     maybeRepairAllowlistPolicyAllowFrom,
     maybeRepairOpenPolicyAllowFrom,
@@ -443,6 +448,7 @@ export async function runDoctorRepairSequence(params: {
 
   return {
     state,
+    lastTouchedVersionOverride: fetchRepair.lastTouchedVersionOverride,
     changeNotes,
     configChangeNotes,
     warningNotes: [...warningNotes, ...advisoryNotes],

@@ -141,6 +141,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   let modelRetirementBlockers = ["model-retirement"];
   let channelWorkObserved = false;
   const configAdvisories: string[] = [];
+  let lastTouchedVersionOverride: string | undefined;
   let retiredModelRefConfig: Pick<OpenClawConfig, "agents" | "models"> | undefined;
   const doctorFixCommand = formatCliCommand("openclaw doctor --fix");
   const changesPanelSink = createDoctorChangesPanelSink(shouldRepair);
@@ -492,6 +493,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       () =>
         runDoctorRepairSequence({
           state,
+          authoredConfig: snapshot.authoredConfig ?? snapshot.parsed,
           installedPluginIdRecovery: installedPluginRecovery.recovery,
           doctorFixCommand,
           requestText: interactive ? prompter?.requestRepairText : undefined,
@@ -517,6 +519,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       params.options.json !== true,
     );
     state = repairSequence.state;
+    lastTouchedVersionOverride = repairSequence.lastTouchedVersionOverride;
     configRepairWarnings.push(...repairSequence.repairWarningNotes);
     configAdvisories.push(...repairSequence.advisoryNotes);
     if (referenceSource) {
@@ -665,6 +668,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   const configResult = {
     [Symbol.asyncDispose]: () => resources.disposeAsync(),
     ...finalized,
+    ...(lastTouchedVersionOverride ? { lastTouchedVersionOverride } : {}),
     cfg,
     heartbeatMigrationSource: preRetiredConfigState.candidate,
     confirmedConfigSource:
