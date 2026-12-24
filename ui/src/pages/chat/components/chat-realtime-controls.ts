@@ -3,6 +3,7 @@ import { createParkedProjection } from "../../../lib/reactive/parked-projection.
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
 import { createTranscriptMemo, transcriptArraysEqual } from "./chat-transcript-memo.ts";
@@ -32,22 +33,35 @@ export function projectRealtimeTalkConversation(
     );
   const captions = createParkedProjection(() => {
     const replaced = new Set<string>();
+    const speech = new Map<string, RealtimeTalkConversationEntry>();
+    let moved: { from: string | null | undefined; to: string | undefined } | undefined;
     const turns = (props.readRealtimeTalkConversation?.() ?? []).map((entry) => {
       const id = entry.transcriptId;
       const replacement = id && savedIds().has(id) ? id : undefined;
       if (replacement) {
         replaced.add(replacement);
       }
+      const reply = entry.findConsultReply?.(props.messages, liveAnswerRunId?.());
+      if (reply && !replacement) {
+        // An interruption recorded against the same history must follow this answer too.
+        moved = { from: entry.afterMessageId, to: reply.id };
+        if (reply.id && !reply.hasSpeech) {
+          speech.set(reply.id, entry);
+        }
+      } else if (entry.afterMessageId !== moved?.from) {
+        moved = undefined;
+      }
       return {
-        entry,
-        replacement: replacement ?? entry.findConsultReply?.(props.messages, liveAnswerRunId?.()),
+        entry: moved ? { ...entry, afterMessageId: moved.to } : entry,
+        replacement: replacement ?? reply?.id,
       };
     });
-    return { turns, replaced };
+    return { turns, replaced, speech };
   }, presented);
   const hasEntries = createMemo(() => captions().turns.some((turn) => !turn.replacement));
   return {
     hasEntries,
+    liveSpeech: (id: string | null) => (id ? captions().speech.get(id) : undefined),
     presented,
     replacedCaptionIds: createMemo(() => captions().replaced, {
       equals: (left, right) => left.size === right.size && [...left].every((id) => right.has(id)),

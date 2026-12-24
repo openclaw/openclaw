@@ -376,7 +376,6 @@ function RunFrame(props: FrameProps) {
         };
         const groupOptions = (group: MessageGroupData) => ({
           ...options().renderGroupOptions(group),
-          frameActionOwner: state().actionOwner,
           firstBubbleKey: firstBubbleKey(),
         });
         const streamPart = () => {

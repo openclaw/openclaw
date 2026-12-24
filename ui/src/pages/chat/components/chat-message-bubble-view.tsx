@@ -75,6 +75,7 @@ import { ReplyLineView } from "./chat-reply-attribution.tsx";
 import { ChatRowDisplayContext } from "./chat-row-display-context.ts";
 import { registerChatSearchTextBlock } from "./chat-search-highlight.ts";
 import type { SidebarContent } from "./chat-sidebar-content-types.ts";
+import { ChatSpokenResponse, Caption } from "./chat-spoken-response.tsx";
 import { TranscriptMessageElementsContext } from "./chat-transcript-message-elements.ts";
 import { WorkspaceConflictTranscriptMessage } from "./chat-workspace-conflict.tsx";
 import { SubmittedAppContext } from "./submitted-app-context.tsx";
@@ -93,26 +94,7 @@ const PluginInlineView = lazy(() => import("../../../plugins/control-ui-inline-v
   export: "PluginInlineView",
 });
 
-export function SpokenResponse(props: { message: unknown; open?: boolean }) {
-  return (
-    <Show when={readAssistantSpokenResponse(props.message)}>
-      {(text) => (
-        <ChatBubbleActivity
-          label={t("chat.messages.spokenResponse")}
-          icon={<Icon name="audioLines" />}
-          open={props.open}
-        >
-          <span class="chat-text" ref={elementRef(registerChatSearchTextBlock)}>
-            {text()}
-          </span>
-        </ChatBubbleActivity>
-      )}
-    </Show>
-  );
-}
-
 export function GroupedMessage(props: {
-  spokenInFooter?: boolean;
   preparation: ChatMessageRenderPreparation;
   messageKey: string;
   options: GroupedMessageOptions;
@@ -124,6 +106,9 @@ export function GroupedMessage(props: {
     prepareGroupedMessage(props.preparation, props.messageKey, props.options, props.onOpenSidebar),
   );
   const messageElements = useContext(TranscriptMessageElementsContext);
+  const liveSpeech = () =>
+    props.options.liveSpeech?.(persistedMessageEntryId(props.preparation.message));
+  const savedSpeech = () => readAssistantSpokenResponse(props.preparation.message);
   const initialMessageKey = untrack(() => props.messageKey);
   createEffect(
     () => [props.options.mediaOwner, props.messageKey, state().nextPairingQrExpiresAt] as const,
@@ -236,12 +221,6 @@ export function GroupedMessage(props: {
                         />
                       </Match>
                     </Switch>
-                    <Show when={!props.spokenInFooter}>
-                      <SpokenResponse
-                        message={props.preparation.message}
-                        open={props.options.searchResult}
-                      />
-                    </Show>
                     <Show
                       when={
                         state().sourceRole === "assistant" &&
@@ -257,6 +236,20 @@ export function GroupedMessage(props: {
                     </Show>
                     {props.reactions}
                   </div>
+                  <Show when={savedSpeech() || liveSpeech()}>
+                    <ChatSpokenResponse>
+                      <Show
+                        when={liveSpeech()}
+                        fallback={
+                          <span class="chat-text" ref={elementRef(registerChatSearchTextBlock)}>
+                            {savedSpeech()}
+                          </span>
+                        }
+                      >
+                        {(entry) => <Caption entry={entry()} />}
+                      </Show>
+                    </ChatSpokenResponse>
+                  </Show>
                   <Show when={props.options.pendingDelivery}>
                     <span class="chat-pending-description sr-only">
                       {t("chat.queue.states.waitingToSend")}

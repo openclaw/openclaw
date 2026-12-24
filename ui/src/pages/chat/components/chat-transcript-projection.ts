@@ -430,6 +430,7 @@ export function projectChatTranscript(
     const continuation = continuations.get(item.key);
     return {
       ...sharedMessageRenderOptions,
+      liveSpeech: realtimeConversation.liveSpeech,
       activeInputRunId,
       pendingSteer: pendingSteerForMessage,
       onSteerNow: actions.onSteerNow,
@@ -526,6 +527,7 @@ export function projectChatTranscript(
     props.showToolCalls,
     props.inlineCommands,
     props.chatBubbleMode,
+    props.readRealtimeTalkConversation,
     Boolean(props.runActive),
     [...transcriptChain.interruptedRunIds].join(" "),
     activityRunId,

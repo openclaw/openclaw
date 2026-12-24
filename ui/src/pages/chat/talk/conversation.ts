@@ -2,6 +2,7 @@ import { readAssistantStreamSegmentIdentity } from "@openclaw/gateway-client/bro
 import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { readSessionTranscriptRunId } from "../../../../../src/sessions/transcript-events.js";
+import { readAssistantSpokenResponse } from "../../../../../src/shared/assistant-display-content.ts";
 import { extractTextCached } from "../../../lib/chat/message-extract.ts";
 import { resolveMessageRole } from "../../../lib/chat/message-normalizer.ts";
 import { isVisibleChatHistoryMessage } from "../../../lib/chat/message-visibility.ts";
@@ -18,12 +19,17 @@ import type {
   RealtimeTalkTranscriptOrder,
 } from "./shared.ts";
 
-const savedConsultReplies = createTranscriptMemo<Map<string, string>>();
+type SavedReply = { runId: string; hasSpeech: boolean };
+const savedConsultReplies = createTranscriptMemo<Map<string, SavedReply>>();
 
 // Keep consult matching in the lazy Talk runtime, off the chat startup path.
-function findConsultReply(messages: readonly unknown[], delivery: RealtimeTalkConsultDelivery) {
+function findConsultReply(
+  messages: readonly unknown[],
+  delivery: RealtimeTalkConsultDelivery,
+  liveAnswerRunId?: string,
+) {
   const replies = savedConsultReplies(messages, [], () => {
-    const byId = new Map<string, string>();
+    const byId = new Map<string, SavedReply>();
     for (const message of messages) {
       const runId = readSessionTranscriptRunId(message);
       if (
@@ -35,12 +41,17 @@ function findConsultReply(messages: readonly unknown[], delivery: RealtimeTalkCo
       }
       const id = persistedMessageEntryId(message);
       if (id && isVisibleChatHistoryMessage(message) && extractTextCached(message)?.trim()) {
-        byId.set(id, runId);
+        byId.set(id, { runId, hasSpeech: Boolean(readAssistantSpokenResponse(message)) });
       }
     }
     return byId;
   });
-  return replies.get(delivery.messageId) === delivery.runId ? delivery.messageId : undefined;
+  const saved = replies.get(delivery.messageId);
+  if (saved?.runId === delivery.runId) {
+    return { id: delivery.messageId, hasSpeech: saved.hasSpeech };
+  }
+  // The active text stream is at the tail and has no persisted row yet.
+  return liveAnswerRunId === delivery.runId ? { id: undefined, hasSpeech: false } : undefined;
 }
 
 type RealtimeTalkTranscriptUpdate = RealtimeTalkTranscript & {
@@ -91,13 +102,10 @@ export function updateRealtimeTalkConversation(
     ...entries[entryIndex]!,
     ...(update.transcriptId ? { transcriptId: update.transcriptId } : {}),
     // A verified readback can reach the browser before the matching saved row.
-    // Keep the caption available if that run loses its visible text.
     ...(delivery
       ? {
           findConsultReply: (messages, liveAnswerRunId) =>
-            liveAnswerRunId === delivery.runId
-              ? delivery.messageId
-              : findConsultReply(messages, delivery),
+            findConsultReply(messages, delivery, liveAnswerRunId),
         }
       : {}),
   };
