@@ -380,6 +380,7 @@ async function loadPluginIcon(
   ) => {
     if (
       fallback &&
+      !pending.has(fallback) &&
       (await raceWithTimeout(
         primary.then(() => false),
         1_000,
@@ -431,10 +432,15 @@ async function loadPluginIcon(
                 packageArtwork(source, value, lookup.verifiedVersion, !lookup.verifiedVersion),
               )
               .catch(() => []);
-          const icon = await loadArtwork(
-            [release?.iconUrl, artwork.packageIcon, artwork.publisherIcon],
-            true,
-            fallback,
+          // A fast lookup can still return a slow image. Share the same package
+          // read across both phases without requesting fallback media early.
+          const icon = await withFallback(
+            loadArtwork(
+              [release?.iconUrl, artwork.packageIcon, artwork.publisherIcon],
+              true,
+              fallback,
+            ),
+            lookup ? source : undefined,
           );
           if (icon) {
             return icon;

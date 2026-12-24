@@ -781,6 +781,55 @@ it("reserves time for distinct package and publisher art after a slow exact look
   ]);
 }, 12_000);
 
+it("overlaps publisher metadata with a stalled image after a fast exact lookup", async () => {
+  const releaseUrl = "https://cdn.example.test/recovered.png";
+  const integrity = "a".repeat(64);
+  mocks.resolveIconSource.mockResolvedValue([
+    {
+      ...source,
+      legacyRelease: {
+        baseUrl: source.baseUrl,
+        packageName,
+        version: "1.0.0",
+        integrity,
+        pinned: true,
+      },
+    },
+  ]);
+  const image = Promise.withResolvers<typeof imageResult>();
+  const started = Promise.withResolvers<void>();
+  mocks.readRemoteMediaBuffer.mockImplementationOnce(() => image.promise);
+  mocks.fetchMetadata.mockImplementation(async (input) => {
+    if ((input instanceof Request ? input.url : String(input)) !== metadataUrl) {
+      return Response.json({
+        package: { name: packageName, family: "bundle-plugin" },
+        version: { version: "1.0.0", sha256hash: integrity, icon: releaseUrl },
+      });
+    }
+    started.resolve();
+    return Response.json({
+      package: { name: packageName, latestVersion: "2.0.0", icon: packageUrl },
+      owner: { image: publisherUrl },
+    });
+  });
+  const response = request();
+  try {
+    await started.promise;
+    expect(mocks.readRemoteMediaBuffer.mock.calls[0]?.[0].requestInit.signal.aborted).toBe(false);
+    expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual([
+      releaseUrl,
+    ]);
+  } finally {
+    image.reject(new Error("release icon unavailable"));
+  }
+  expect((await response).status).toBe(200);
+  expectPublicVersionAndPublisher();
+  expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual([
+    releaseUrl,
+    publisherUrl,
+  ]);
+});
+
 it("starts publisher metadata before a slow pin settles without fetching unverified artwork", async () => {
   const pin = Promise.withResolvers<Response>();
   const started = Promise.withResolvers<void>();
