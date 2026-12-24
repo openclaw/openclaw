@@ -54,10 +54,9 @@ export async function captureLocalReadFile(
   filePath: string,
   params: ReadFilePageParams,
   signal?: AbortSignal,
-  identity = filePath,
 ): Promise<ReadFilePage> {
   const ordinary = await runVolumeIo(
-    identity,
+    filePath,
     async () =>
       (await requiresIsolatedRead(filePath))
         ? undefined

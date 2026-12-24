@@ -494,21 +494,15 @@ function createReadToolDefinitionInternal(
             let sha256: string | undefined;
             try {
               const inputPathResolution = resolveReadToolInputPath(ops, path, cwd, signal);
-              const identities = new Map<string, string>();
               const runFileIo = <T>(filePath: string, task: () => Promise<T>) =>
-                runVolumeIo(identities.get(filePath) ?? filePath, task, signal);
+                runVolumeIo(filePath, task, signal);
               const queueKeysResolution = inputPathResolution.then(
                 async (absoluteInputPath) =>
                   await Promise.all(
-                    getReadQueuePaths(absoluteInputPath).map(async (candidate) => {
-                      const key = await resolveFileMutationQueueKey(
-                        candidate,
-                        ops.resolveQueueKey,
-                        signal,
-                      );
-                      identities.set(candidate, key);
-                      return key;
-                    }),
+                    getReadQueuePaths(absoluteInputPath).map(
+                      async (candidate) =>
+                        await resolveFileMutationQueueKey(candidate, ops.resolveQueueKey, signal),
+                    ),
                   ),
               );
               const snapshot = await withFileMutationQueueKeysResolution(
@@ -557,7 +551,6 @@ function createReadToolDefinitionInternal(
                             verifySource: capture !== undefined,
                           },
                           signal,
-                          identities.get(resolved.absolutePath),
                         )
                       : {
                           buffer: await ops.readFile(resolved.absolutePath, signal),

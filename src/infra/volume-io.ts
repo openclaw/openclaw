@@ -14,7 +14,7 @@ const volumeIo = resolveGlobalSingleton(Symbol.for("openclaw.volumeIo"), () => {
   const threads = Number(process.env.UV_THREADPOOL_SIZE) || DEFAULT_IO_THREADS;
   const mounts: { point: string; device: string }[] = [];
   return {
-    perVolume: Math.max(1, Math.floor(threads / 2)),
+    perVolume: Math.max(1, Math.min(4, Math.floor(threads / 2))),
     total: Math.max(1, threads - 1),
     running: new Set<Slot>(),
     waiting: new Set<Slot>(),
