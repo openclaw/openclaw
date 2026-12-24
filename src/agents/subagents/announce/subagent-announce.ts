@@ -82,6 +82,7 @@ import {
   resolveContinuationRuntimeConfig,
 } from "./subagent-announce.runtime.js";
 import type { SubagentAnnounceFlowParams } from "./subagent-announce.types.js";
+import { resolveRequesterStorageKey } from "./subagent-requester-store-key.js";
 
 const loadSubagentRegistryRuntime = createLazyPromise(
   () => import("../registry/subagent-registry.js"),
@@ -347,6 +348,11 @@ async function runSubagentAnnounceFlowBound(
     });
 
     const cfg = getRuntimeConfig();
+    const requesterStorageKey = resolveRequesterStorageKey(
+      cfg,
+      targetRequesterSessionKey,
+      targetRequesterAgentId,
+    );
     const continuationCustodyApplicable =
       cfg.agents?.defaults?.continuation?.enabled === true ||
       Boolean(params.hasPendingContinuationElection) ||
@@ -393,7 +399,7 @@ async function runSubagentAnnounceFlowBound(
         ...(params.childUsageAbsentAtTerminal ? { childUsageAbsentAtTerminal: true } : {}),
         childRunEndedAt: params.endedAt,
         followUpActive,
-        targetRequesterSessionKey,
+        targetRequesterSessionKey: requesterStorageKey,
         targetRequesterAgentId,
         targetRequesterOrigin,
         task: params.task ?? "",
@@ -408,7 +414,7 @@ async function runSubagentAnnounceFlowBound(
         loadEntry: createOwnerBoundContinuationEntryLoader({
           childSessionKey: params.childSessionKey,
           childAgentId: params.childAgentId,
-          requesterSessionKey: targetRequesterSessionKey,
+          requesterSessionKey: requesterStorageKey,
           requesterAgentId: targetRequesterAgentId,
           loadOwned: loadSessionEntryByKey,
           loadFallback: readSessionEntryByKey,
@@ -732,7 +738,7 @@ async function runSubagentAnnounceFlowBound(
           childSessionKey: params.childSessionKey,
           childAgentId: continuation.ownerAgentId,
           childRunId: params.childRunId,
-          targetRequesterSessionKey,
+          targetRequesterSessionKey: requesterStorageKey,
           targetRequesterAgentId,
           silentAnnounce: params.silentAnnounce,
           wakeOnReturn: params.wakeOnReturn,

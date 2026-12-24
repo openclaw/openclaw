@@ -19,14 +19,16 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
   isIncognitoSessionKey,
   normalizeAgentId,
-  normalizeMainKey,
   parseAgentSessionKey,
 } from "../../../routing/session-key.js";
 import type { SessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
 import { resolveActiveSessionRunId } from "../../../sessions/session-controller.queries.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
 import { withSubagentSessionSource } from "../spawn/subagent-session-source.js";
-import { resolveRequesterStoreKey } from "./subagent-requester-store-key.js";
+import {
+  resolveRequesterStorageKey,
+  resolveRequesterStoreKey,
+} from "./subagent-requester-store-key.js";
 
 type RequesterSessionEntryResult = {
   cfg: ReturnType<typeof getRuntimeConfig>;
@@ -88,9 +90,7 @@ function resolveRequesterSessionEntryScope(
     return { cfg, canonicalKey: rawStorageKey, storageKey: rawStorageKey };
   }
   const canonicalKey = resolveRequesterStoreKey(cfg, requesterSessionKey, explicitAgentId);
-  const configuredMainKey = normalizeMainKey(cfg.session?.mainKey);
-  const storageKey =
-    rawStorageKey === "main" || rawStorageKey === configuredMainKey ? canonicalKey : rawStorageKey;
+  const storageKey = resolveRequesterStorageKey(cfg, requesterSessionKey, explicitAgentId);
   const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
   return { cfg, canonicalKey, agentId, storePath, storageKey };
 }

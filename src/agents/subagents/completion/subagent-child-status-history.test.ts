@@ -1,15 +1,20 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { bindReplyAdmissionRelease } from "../../../auto-reply/reply/reply-turn-admission-lifecycle.js";
-import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../../config/runtime-snapshot.js";
 import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import { loadSessionEntryForAdmission } from "../../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import * as sessionEntryRead from "../../../config/sessions/session-entry-read-runtime.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { Message } from "../../../llm/types.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
+import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { clearPromptCacheObservations } from "../../embedded-agent-runner/prompt-cache-observability.js";
 import { beginOpenAIObservation } from "../../embedded-agent-runner/prompt-cache-observability.test-support.js";
@@ -20,6 +25,7 @@ import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpe
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { createSubagentRegistryRestorer } from "../registry/subagent-registry-restore.js";
+import { observeRootWork } from "../registry/subagent-registry.browser-cleanup.test-support.js";
 import {
   restoreSavedChildStatuses,
   settleSubagentCompletionInHistory,
@@ -186,6 +192,72 @@ it("saves an expired announce without exposing the task or implying an AI servic
     const [saved] = await customRows(scope, "subagent-completion");
     expect(saved?.content).toContain(child.task);
   }));
+
+const mainSessionCases: Array<{ sessionKey: string; session: OpenClawConfig["session"] }> = [
+  { sessionKey: "agent:main:main", session: undefined },
+  { sessionKey: "agent:main:work", session: { mainKey: "work" } },
+  { sessionKey: "global", session: { scope: "global" } },
+];
+
+async function seedMainSpawn(
+  state: { statePath(name: string): string },
+  { sessionKey, session }: (typeof mainSessionCases)[number],
+) {
+  const config: OpenClawConfig = {
+    session,
+    agents: { defaults: { continuation: { enabled: true } } },
+  };
+  setRuntimeConfigSnapshot(config);
+  onTestFinished(clearRuntimeConfigSnapshot);
+  const scope = {
+    ...(await seedRequester(state)),
+    sessionKey,
+    storePath: resolveOpenClawAgentSqlitePath({ agentId: "main" }),
+  };
+  await sessionAccessor.upsertSessionEntryCore(scope, {
+    sessionId: scope.sessionId,
+    lifecycleRevision: "parent-revision",
+    continuationChainId: "parent-chain",
+    updatedAt: 1,
+  });
+  await SessionManager.openAsync(scope);
+  const child = completedChild({ ...scope, sessionKey: "main" });
+  child.delivery = { status: "pending" };
+  child.completionRequesterSessionId = scope.sessionId;
+  child.completionRequesterLifecycleRevision = "parent-revision";
+  child.completionRequesterContinuationChainId = "parent-chain";
+  seedSubagentCompletionOwner({ subagent: child });
+  return { config, scope, child };
+}
+
+it.each(mainSessionCases)(
+  "saves a result in $sessionKey when its spawn recorded the main session's short name",
+  (testCase) =>
+    withOpenClawTestState({ label: "child-status-main-name" }, async (state) => {
+      const { scope, child } = await seedMainSpawn(state, testCase);
+      expect(await settleSubagentCompletionInHistory({ subagent: child })).toBe(true);
+      await expectIdleParentNotice(scope);
+      expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("delivered");
+    }),
+);
+
+it.each(mainSessionCases)(
+  "saves a given-up return in $sessionKey when its spawn recorded the main session's short name",
+  (testCase) =>
+    withOpenClawTestState({ label: "child-status-main-give-up" }, async (state) => {
+      const { config, scope, child } = await seedMainSpawn(state, testCase);
+      using driver = requesterWakeDriver([]);
+      driver.controller.options.getRuntimeConfig = () => config;
+      const settleRootWork = observeRootWork();
+      await driver.controller.finalizeResumedAnnounceGiveUp({
+        entry: child,
+        continuationElectionResolved: true,
+      });
+      await settleRootWork();
+      await expectIdleParentNotice(scope);
+      expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("delivered");
+    }),
+);
 
 it.each(["delete", "private completion", "private input", "incognito"] as const)(
   "saves a %s result without exposing its session link",

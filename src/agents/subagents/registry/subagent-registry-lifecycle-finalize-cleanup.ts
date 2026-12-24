@@ -18,6 +18,7 @@ import {
   type SubagentAnnounceFlowOutcome,
 } from "../announce/subagent-announce-obligation.js";
 import { readSubagentRunAnnounceResult } from "../announce/subagent-announce-output.js";
+import { resolveRequesterStorageKey } from "../announce/subagent-requester-store-key.js";
 import { settleSubagentCompletionInHistory } from "../completion/subagent-completion-admission.store.js";
 import {
   ensureCompletionState,
@@ -448,7 +449,11 @@ export const finalizeResumedAnnounceGiveUp = async (
     try {
       const requesterAgentId = resolveSubagentRequesterAgentId(params.getRuntimeConfig(), entry);
       const liveRequesterEntry = await loadSessionEntryByKey(
-        entry.requesterSessionKey,
+        resolveRequesterStorageKey(
+          params.getRuntimeConfig(),
+          entry.requesterSessionKey,
+          requesterAgentId,
+        ),
         requesterAgentId,
       );
       liveRequesterMatchesOrigin = matchesContinuationRequesterIncarnation(liveRequesterEntry, {

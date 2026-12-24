@@ -119,6 +119,7 @@ import {
   retainContinuationTimerRef,
   registerContinuationTimerHandle,
 } from "../auto-reply/continuation/state.js";
+import * as continuationTargeting from "../auto-reply/continuation/targeting.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -249,6 +250,40 @@ describe("announce-path bracket delegate exactly-once dispatch", () => {
     clearRuntimeConfigSnapshot();
     await testState.cleanup();
   });
+
+  it.each(["main", "agent:main:main"])(
+    "returns a silent delegate to the main session when its spawn recorded %s",
+    async (recordedKey) => {
+      const requesterIdentity = {
+        sessionId: "session-main",
+        lifecycleRevision: "revision-main",
+        continuationChainId: "chain-main",
+      };
+      await writeSessionStore({
+        "agent:main:main": { ...requesterIdentity, updatedAt: Date.now() },
+      });
+      const enqueueReturn = vi.spyOn(continuationTargeting, "enqueueContinuationReturnDeliveries");
+      const onRequesterIdentityUnproven = vi.fn();
+      try {
+        const outcome = await runSubagentAnnounceWithAuthoritativeTranscript(
+          runSubagentAnnounceFlowRaw,
+          {
+            ...buildParityParams(""),
+            requesterSessionKey: recordedKey,
+            onRequesterIdentityUnproven,
+          },
+          { requesterIdentity },
+        );
+
+        expect(outcome).toBe("delivered");
+        expect(onRequesterIdentityUnproven).not.toHaveBeenCalled();
+        expect(enqueueReturn).toHaveBeenCalledOnce();
+        expect(enqueueReturn.mock.calls[0]![0].targetSessionKeys).toEqual(["agent:main:main"]);
+      } finally {
+        enqueueReturn.mockRestore();
+      }
+    },
+  );
 
   // -- 1. Normal delegate (no modifiers) --
 

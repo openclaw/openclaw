@@ -57,6 +57,7 @@ import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import { createRequesterTranscriptWriter } from "../../test-helpers/requester-transcript-writer.test-support.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { createStructuredOutputTool } from "../../tools/structured-output-tool.js";
+import * as deliveryRuntime from "../announce/subagent-announce-delivery.runtime.js";
 import { readSubagentRunAnnounceResultUsing } from "../announce/subagent-announce-result.js";
 import {
   captureRequesterContinuationCaller,
@@ -3538,6 +3539,48 @@ describe("subagent registry lifecycle hardening", () => {
         expect(saved.execution.outcome).toEqual(outcome);
       }
       expect(beforeWrite).toHaveBeenCalled();
+    },
+  );
+
+  it.each(["main", "agent:main:main"])(
+    "settles a given-up return in history when its spawn recorded the requester as %s",
+    async (requesterSessionKey) => {
+      const requester = {
+        sessionId: "requester-session",
+        lifecycleRevision: "requester-revision",
+        continuationChainId: "requester-chain",
+        updatedAt: 1,
+      };
+      using entryRead = vi
+        .spyOn(deliveryRuntime, "loadSessionEntryByKey")
+        .mockImplementation(async (key) => (key === "agent:main:main" ? requester : undefined));
+      const entry = createRunEntry({
+        requesterSessionKey,
+        requesterAgentId: "main",
+        completionRequesterSessionId: requester.sessionId,
+        completionRequesterLifecycleRevision: requester.lifecycleRevision,
+        completionRequesterContinuationChainId: requester.continuationChainId,
+        endedAt: 4_000,
+        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+        expectsCompletionMessage: true,
+        delivery: { status: "pending" },
+        outcome: { status: "ok" },
+        retainAttachmentsOnKeep: true,
+      });
+      const controller = createLifecycleController({
+        entry,
+        getRuntimeConfig: () => ({ agents: { defaults: { continuation: { enabled: true } } } }),
+      });
+      const settle = completionDeliveryMocks.settleSubagentCompletionInHistory;
+      settle.mockClear();
+
+      const join = observeRootWork();
+      await controller.finalizeResumedAnnounceGiveUp({ entry });
+      await join();
+
+      expect(entryRead).toHaveBeenCalledWith("agent:main:main", "main");
+      expect(settle).toHaveBeenCalledOnce();
+      expect(readLifecycleRun(entry).delivery?.status).not.toBe("not_required");
     },
   );
 

@@ -50,6 +50,17 @@ type AnnounceParams = Partial<
 const childKey = "agent:main:subagent:test";
 const requesterKey = "agent:main:main";
 const workerKey = "agent:main:subagent:worker";
+// With continuation on, a result goes back only to the requester its spawn recorded.
+const requesterSession = {
+  sessionId: "requester-session",
+  lifecycleRevision: "requester-revision",
+  continuationChainId: "requester-chain",
+};
+const requesterBinding = {
+  completionRequesterSessionId: requesterSession.sessionId,
+  completionRequesterLifecycleRevision: requesterSession.lifecycleRevision,
+  completionRequesterContinuationChainId: requesterSession.continuationChainId,
+};
 const minimalUsage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 // A private store root, as the format suite uses: the shared /tmp store holds other runs' databases.
 const tempDirs = createTempDirTracker();
@@ -197,6 +208,18 @@ const deliveryDeps = {
   },
 } satisfies Parameters<typeof deliveryTesting.setDepsForTest>[0];
 
+function finalAnswerEvent(runId: string, text: string) {
+  return {
+    type: "message",
+    message: {
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text }],
+      __openclaw: { runId },
+    },
+  };
+}
+
 function getAgentCall(): AgentCallRequest {
   const call = agentSpy.mock.calls[0]?.[0];
   if (!call) {
@@ -303,8 +326,12 @@ describe("subagent announce continuation trigger", () => {
   it("marks a parent-review completion as a subagent return", async () => {
     setConfigOverride(withContinuationEnabled(configOverride));
     const findings = "raw subagent reply with findings";
-    sessionStore = { [childKey]: { sessionId: "child-session-123" } };
+    sessionStore = {
+      [childKey]: { sessionId: "child-session-123" },
+      [requesterKey]: requesterSession,
+    };
     const child = publishAnnounceRunFixture({
+      ...requesterBinding,
       runId: "run-123",
       childSessionKey: childKey,
       requesterSessionKey: requesterKey,
@@ -319,17 +346,7 @@ describe("subagent announce continuation trigger", () => {
         resultText: findings,
       },
     });
-    transcriptEvents = [
-      {
-        type: "message",
-        message: {
-          role: "assistant",
-          stopReason: "stop",
-          content: [{ type: "text", text: findings }],
-          __openclaw: { runId: "run-123" },
-        },
-      },
-    ];
+    transcriptEvents = [finalAnswerEvent("run-123", findings)];
     await announceWithDefaults({
       childRunId: "run-123",
       roundOneReply: undefined,
@@ -352,8 +369,25 @@ describe("subagent announce continuation trigger", () => {
   });
 
   it("marks the internal fallback for a missing route as a subagent return", async () => {
-    sessionStore = { [requesterKey]: { sessionId: "requester-session" } };
+    const answer = defaultOutcomeAnnounce.roundOneReply;
+    sessionStore = {
+      [requesterKey]: requesterSession,
+      [workerKey]: { sessionId: "worker-session" },
+    };
     setConfigOverride(withContinuationEnabled(configOverride));
+    publishAnnounceRunFixture({
+      ...requesterBinding,
+      runId: "run-completion",
+      childSessionKey: workerKey,
+      requesterSessionKey: requesterKey,
+      requesterDisplayKey: "main",
+      task: "do thing",
+      cleanup: "keep",
+      createdAt: 10,
+      execution: { endedAt: 20, outcome: { status: "ok" } },
+      completion: { required: true, terminalReply: prepareTerminal(answer), resultText: answer },
+    });
+    transcriptEvents = [finalAnswerEvent("run-completion", answer)];
     agentSpy.mockImplementationOnce(async ({ params }) => {
       if (params?.deliver === true && typeof params.channel !== "string") {
         throw new Error("Channel is required when deliver=true");
@@ -364,7 +398,7 @@ describe("subagent announce continuation trigger", () => {
       await announceWithDefaults({
         childRunId: "run-completion",
         expectsCompletionMessage: true,
-        terminalReply: prepareTerminal(defaultOutcomeAnnounce.roundOneReply),
+        terminalReply: prepareTerminal(answer),
         requesterOrigin: undefined,
         childSessionKey: workerKey,
         requesterSessionKey: "main",

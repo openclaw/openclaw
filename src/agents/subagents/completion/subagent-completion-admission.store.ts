@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import {
   appendSessionTranscriptReport,
   readLatestSessionTranscriptReport,
@@ -29,8 +30,10 @@ import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { buildAnnounceIdempotencyKey } from "../../announce-idempotency.js";
+import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
 import { readSubagentRunAnnounceResult } from "../announce/subagent-announce-output.js";
+import { resolveRequesterStorageKey } from "../announce/subagent-requester-store-key.js";
 import { retireSubagentCompletionControllerInput } from "../registry/subagent-controller-inputs.js";
 import {
   ensureDeliveryState,
@@ -216,13 +219,8 @@ function canSettleChildStatus(expected: SubagentRunRecord): boolean {
 }
 
 // Use the same turn ownership as isSessionRunActive. Appends still require a fresh store read.
-function hasRunningRequester(child: SubagentRunRecord): boolean {
-  const {
-    completionRequesterSessionId,
-    requesterAgentId,
-    requesterSessionKey,
-    requesterStorePath,
-  } = child;
+function hasRunningRequester(child: SubagentRunRecord, requesterSessionKey: string): boolean {
+  const { completionRequesterSessionId, requesterAgentId, requesterStorePath } = child;
   if (
     !completionRequesterSessionId ||
     !requesterStorePath ||
@@ -259,13 +257,20 @@ async function appendChildStatusToRequester(
   if (!first) {
     return undefined;
   }
-  if (hasRunningRequester(first)) {
+  const cfg = getRuntimeConfigSnapshot() ?? {};
+  const requesterAgentId = resolveSubagentRequesterAgentId(cfg, first);
+  const requesterSessionKey = resolveRequesterStorageKey(
+    cfg,
+    first.requesterSessionKey,
+    requesterAgentId,
+  );
+  if (hasRunningRequester(first, requesterSessionKey)) {
     assertCurrent();
     return "requesterBusy";
   }
   const requester = {
-    agentId: first.requesterAgentId,
-    sessionKey: first.requesterSessionKey,
+    agentId: requesterAgentId,
+    sessionKey: requesterSessionKey,
     storePath: first.requesterStorePath,
   };
   // Older rows may omit their store path. Select once before reading so the
