@@ -14,6 +14,7 @@ import {
   FailoverError,
 } from "../failover/error.js";
 import { AGENT_LANE_SUBAGENT } from "../lanes.js";
+import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import type { OperationalRunInstanceRef } from "../operational-run-instance.js";
 import { resolveModelCallUrgency } from "../run-trigger.js";
 import { runCliCleanup } from "./cleanup.js";
@@ -196,37 +197,49 @@ export async function prepareCliLiveSessionStart(
     return;
   }
   const retiring = retiringSessions.get(key);
-  const restart = forceNewSession && (live || retiring || context.preparedBackend.closeLiveSession);
   const foreground = isForegroundStart(context);
-  if (restart || retiring || waiters.length > 0 || !tryReserveSlot(signal, foreground)) {
-    const entry = { key, signal, foreground, ready: createDeferredCore() };
-    try {
-      await waitForAdmission(
-        context,
-        signal,
-        () => {
-          const cleanup = restart
+  if (!live && !retiring) {
+    if (forceNewSession && context.preparedBackend.closeLiveSession) {
+      await restartCliLiveSession(context, signal);
+    }
+    if (waiters.length > 0) {
+      admitWaitingStarts();
+    }
+    if (tryReserveSlot(signal, foreground)) {
+      return ensureCliLiveSessionMemory(context, signal, onWait);
+    }
+  }
+  const entry = { key, signal, foreground, ready: createDeferredCore() };
+  try {
+    await waitForAdmission(
+      context,
+      signal,
+      () => {
+        const cleanup =
+          forceNewSession && (live || retiring)
             ? restartCliLiveSession(context, signal)
             : retiring
               ? settleRetirement(key, retiring)
               : undefined;
-          waiters.push(entry);
-          admitWaitingStarts();
-          return cleanup ? Promise.all([entry.ready.promise, cleanup]) : entry.ready.promise;
-        },
-        onWait,
-      );
-    } catch (error) {
-      starting.delete(signal);
-      throw error;
-    } finally {
-      const index = waiters.indexOf(entry);
-      if (index !== -1) {
-        waiters.splice(index, 1);
-      }
-      if (!starting.has(signal)) {
+        waiters.push(entry);
         admitWaitingStarts();
-      }
+        return cleanup ? Promise.all([entry.ready.promise, cleanup]) : entry.ready.promise;
+      },
+      onWait,
+    );
+  } catch (error) {
+    starting.delete(signal);
+    if (!signal.aborted && isRecordedModelFallbackStop(error)) {
+      slotDeadlines.delete(context.params.admittedRunContext.operationalRunInstance);
+    }
+    throw error;
+  } finally {
+    const index = waiters.indexOf(entry);
+    if (index !== -1) {
+      waiters.splice(index, 1);
+    }
+    if (!starting.has(signal)) {
+      admitWaitingStarts();
     }
   }
   await ensureCliLiveSessionMemory(context, signal, onWait);

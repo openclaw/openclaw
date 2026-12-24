@@ -404,6 +404,28 @@ describe("generic plugin-owned live session registry", () => {
     },
   );
 
+  it("does not charge a completed cleanup callback as a capacity wait on fresh retries", async () => {
+    const prior = await registeredOwner();
+    await closeCliLiveSession(prior.context, "restart");
+    prior.context.params.trigger = "event";
+    const onWait = vi.fn();
+    vi.useFakeTimers();
+    try {
+      for (const delay of [0, 11_000]) {
+        await vi.advanceTimersByTimeAsync(delay);
+        const signal = new AbortController().signal;
+        try {
+          await prepareCliLiveSessionStart(prior.context, signal, onWait, true);
+        } finally {
+          finishCliLiveSessionTurn(signal);
+        }
+      }
+      expect(onWait).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("requires fresh exit confirmation for a replacement after process ownership is lost", async () => {
     const cleanup = vi.fn(async () => {});
     const original = await registeredOwner({ cleanup });
