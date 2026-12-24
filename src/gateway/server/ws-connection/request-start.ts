@@ -17,6 +17,7 @@ import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
   isEnqueuedRpcSource,
+  isRpcSourceExecuting,
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { SESSION_PATCH_ADDRESS_KEYS } from "../../server-methods/session-unread-ack.js";
@@ -149,7 +150,10 @@ async function grantStarts(): Promise<void> {
       (current.preparation ||
         turnStarts >= MAX_STARTS_PER_TURN ||
         performance.now() - turnStartedAt >= START_WORK_BUDGET_MS);
-    const reselect = yieldTurn && current.browserStart?.dependsOnExact;
+    const reselect =
+      yieldTurn &&
+      (current.browserStart?.dependsOnExact ||
+        (current.interrupt && current.browserStart?.waiting));
     if (!reselect) {
       pending.splice(index, 1);
       current.budget.count--;
@@ -247,6 +251,7 @@ type BrowserRequestStart = {
   policy: ReturnType<typeof classifyRequestStart>;
   scoped?: boolean;
   effect?: BrowserReceipt["effect"];
+  onQueued?: () => void;
   waiting?: () => boolean;
   dependsOnExact?: boolean;
   release?: () => void;
@@ -259,6 +264,8 @@ type BrowserReceipt = {
   config?: OpenClawConfig;
   keys?: string[];
   scopedStop?: boolean;
+  executingExact?: boolean;
+  waitsOnlyForObservers?: (parked: Set<BrowserReceipt>) => boolean;
   refreshExact?: () => boolean;
   effect?: ReturnType<typeof browserSessionQueueEffect>;
   independentRead?: boolean;
@@ -355,6 +362,7 @@ function browserQueueReceipt(
     const receipt: BrowserReceipt = { config: cfg, scopedStop: requestedKey !== undefined };
     receipt.refreshExact = () => {
       receipt.keys = undefined;
+      receipt.executingExact = false;
       let enqueued = false;
       try {
         const source = getRpcSourceForGateway(exactRun, resolveGatewayContext);
@@ -366,6 +374,8 @@ function browserQueueReceipt(
           const identity = getRpcSourceIdentity(source);
           const runKey = canonicalQueueKey(cfg, identity.sessionKey, identity.agentId);
           if (runKey) {
+            receipt.executingExact =
+              (!rawKey || requestedKey === runKey) && isRpcSourceExecuting(source);
             receipt.keys =
               sessionAbort && requestedKey && requestedKey !== runKey
                 ? [requestedKey, runKey]
@@ -488,27 +498,59 @@ export function createBrowserStopOrder() {
         notifyQueueChanged?.();
       }
     };
+    const waiting = (parked?: Set<BrowserReceipt>) =>
+      dependencies.some((earlier) => {
+        if (!before.has(earlier) || (startOnly && earlier.started) || parked?.has(earlier)) {
+          return false;
+        }
+        if (!dependsOnExact) {
+          return true;
+        }
+        earlier.refreshExact?.();
+        return overlaps(earlier);
+      });
+    let queued = false;
+    if (scopedWrite || (effect === "messages" && receipt.keys)) {
+      receipt.waitsOnlyForObservers = (parked) =>
+        queued && (policy.preparation || waiting()) && !waiting(parked);
+    }
     return {
       policy,
       scoped: !stop && receipt.keys !== undefined,
       effect,
       dependsOnExact,
+      onQueued: receipt.waitsOnlyForObservers
+        ? () => {
+            queued = true;
+          }
+        : undefined,
       waiting: dependencies.length
         ? () => {
             receipt.refreshExact?.();
-            for (const earlier of dependencies) {
-              if (!before.has(earlier) || (startOnly && earlier.started)) {
-                continue;
+            if (
+              preparations < MAX_CONCURRENT_PREPARATIONS ||
+              !stop ||
+              !policy.interrupt ||
+              removesQueuedInput ||
+              receipt.keys?.length !== 1 ||
+              (receipt.refreshExact ? !receipt.executingExact : params?.runId !== undefined)
+            ) {
+              return waiting();
+            }
+            const parked = new Set<BrowserReceipt>();
+            for (const earlier of pendingStarts) {
+              if (earlier === receipt) {
+                break;
               }
-              if (!dependsOnExact) {
-                return true;
-              }
-              earlier.refreshExact?.();
-              if (overlaps(earlier)) {
-                return true;
+              if (
+                earlier.config === receipt.config &&
+                earlier.keys?.[0] === receipt.keys[0] &&
+                earlier.waitsOnlyForObservers?.(parked)
+              ) {
+                parked.add(earlier);
               }
             }
-            return false;
+            return waiting(parked);
           }
         : undefined,
       onStart: () => {
@@ -564,6 +606,7 @@ export function scheduleGatewayRequestStart(
               !(interrupt && (work.preparation || work.independentRead))),
         ) + 1
       : pending.length;
+    browserStart?.onQueued?.();
     pending.splice(insertion, 0, {
       grant,
       reject,

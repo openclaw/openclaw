@@ -860,7 +860,26 @@ async function saturatePreparations(requests: Promise<void>[]) {
   }
 }
 
-it("orders writes after their chat's message subscription starts, not after it settles", async () => {
+it.each([
+  ["chat.abort", { sessionKey: "main", agentId: "main", runId: "running" }, true],
+  ["sessions.abort", { key, runId: "running" }, true],
+  ["sessions.abort", { runId: "running" }, true],
+  ["sessions.abort", { key, userInitiated: true }, true],
+  ["sessions.abort", { key: "main", agentId: "main", userInitiated: true }, true],
+  ["chat.abort", { sessionKey: key, runId: "queued" }, false],
+  ["sessions.abort", { runId: "queued" }, false],
+  ["sessions.abort", { key, runId: "unknown" }, false],
+  ["sessions.abort", { key: "beta", userInitiated: true }, false],
+  ["sessions.abort", clear, false],
+  ["chat.abort", withdraw, false],
+] as const)("orders observed writes and %s %j by what can start", async (method, params, live) => {
+  const running = createRpcSourceForTest({}, { runId: "running", sessionKey: key });
+  registerRpcSource("running", running);
+  await claimRpcSourceForTest(running);
+  registerRpcSource(
+    "queued",
+    createRpcSourceForTest({}, { runId: "queued", sessionKey: key, phase: "waiting" }),
+  );
   const dispatch = browser("viewer", {
     buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
   });
@@ -892,19 +911,27 @@ it("orders writes after their chat's message subscription starts, not after it s
       dispatch("watch-beta", "sessions.messages.subscribe", { key: beta, subscriptionId: "panel" }),
       dispatch("send-beta", "chat.send", { ...send, sessionKey: beta }),
       dispatch("stop-beta", "sessions.abort", { key: beta }),
+      dispatch("stop", method, params),
     );
     await dispatch("marker", "health");
-    expect([...starts]).toEqual(["watch-beta", "send-beta", "stop-beta", "marker"]);
+    expect([...starts]).toEqual([
+      "watch-beta",
+      "send-beta",
+      "stop-beta",
+      ...(live ? ["stop"] : []),
+      "marker",
+    ]);
     held.release();
     await replay.entered;
     await dispatch("replay-marker", "health");
-    expect(starts.slice(4)).toEqual([
+    expect(starts.slice(starts.indexOf("marker") + 1)).toEqual([
       "subscribe",
       "send",
       "replace",
       "leave",
       "patch",
       "view",
+      ...(live ? [] : ["stop"]),
       "replay-marker",
     ]);
   } finally {
@@ -912,6 +939,59 @@ it("orders writes after their chat's message subscription starts, not after it s
     replay.release();
     await Promise.all(requests);
   }
+});
+
+it("keeps Stop behind a clear until it applies even when writes wait for an observer", async () => {
+  const dispatch = browser("viewer", {
+    buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
+  });
+  const prepare = createEnteredGate();
+  vi.spyOn(expectedProfile, "createExpectedProfileBinding").mockImplementationOnce(async () => {
+    await prepare.wait();
+    return undefined;
+  });
+  const held = createEnteredGate();
+  const apply = createEnteredGate();
+  const starts: string[] = [];
+  handle.mockImplementation(async ({ req, respond, onSessionQueueClearApplied }) => {
+    if (req.id.startsWith("hold-")) {
+      respond(true);
+      await held.hold();
+      return;
+    }
+    starts.push(req.id);
+    if (req.id === "remove") {
+      await apply.wait();
+      onSessionQueueClearApplied?.();
+    }
+  });
+  const requests: Promise<void>[] = [];
+  try {
+    await saturatePreparations(requests);
+    const remove = dispatch("remove", "sessions.abort", clear);
+    requests.push(remove);
+    await apply.entered;
+    requests.push(
+      dispatch("watch", "sessions.messages.subscribe", { key, includeApprovals: true }, "selected"),
+      dispatch("send", "chat.send", send),
+      dispatch("stop", "sessions.abort", { key, userInitiated: true }),
+    );
+    await prepare.entered;
+    await dispatch("before-watch", "health");
+    prepare.release();
+    await dispatch("before-apply", "health");
+    expect(starts).toEqual(["remove", "before-watch", "before-apply"]);
+    apply.release();
+    await remove;
+    await dispatch("after-apply", "health");
+    expect(starts.slice(3)).toEqual(["stop", "after-apply"]);
+  } finally {
+    prepare.release();
+    apply.release();
+    held.release();
+    await Promise.all(requests);
+  }
+  expect(starts.slice(-2)).toEqual(["watch", "send"]);
 });
 
 it("starts scoped writes and Stop past a parked roster but not an overlapping mutation", async () => {
