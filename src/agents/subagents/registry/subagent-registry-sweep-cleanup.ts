@@ -568,11 +568,11 @@ function hasSettledCleanupObligations(entry: SubagentRunRecord): boolean {
     authority.status !== "mismatch" &&
     typeof entry.execution.endedAt === "number" &&
     (entry.retireAfterSettle !== true || isSubagentRetirementSettled(entry)) &&
+    (subagentRuns.isCompletionAuthorityRetired(entry) ||
+      (!entry.killIntent && !entry.killReconciliation && !entry.requesterSettleWake)) &&
     (!entry.requesterSettleWake?.requesterYieldBatch ||
       (authority.requesterAgentId !== undefined &&
         !listAgentIds(getRuntimeConfig()).includes(authority.requesterAgentId))) &&
-    (subagentRuns.isCompletionAuthorityRetired(entry) ||
-      (!entry.killIntent && !entry.killReconciliation && !entry.requesterSettleWake)) &&
     !isDeliverySuspended(entry)
   );
 }
