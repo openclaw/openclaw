@@ -60,6 +60,7 @@ export class AgentsApiMessageProjection {
   private timestamp = Date.now();
   private presentationEnabled = true;
   private transcriptOrderingGapReported = false;
+  private unreadHistoryReported = false;
   private readonly recordedGatewayCallIds = new Set<string>();
 
   constructor(
@@ -193,8 +194,17 @@ export class AgentsApiMessageProjection {
     this.recordedGatewayCallIds.add(`${turnId}:${callId}`);
   }
 
-  reportTranscriptOrderingGap(): void {
+  reportTranscriptOrderingGap(historyUnread = false): void {
     this.assertCurrent();
+    if (historyUnread && !this.unreadHistoryReported) {
+      this.unreadHistoryReported = true;
+      const toolCallOrdinal = this.params.allocateToolOutcomeOrdinal?.();
+      this.params.onToolOutcome?.({
+        toolName: "agentsapi_history",
+        ...(toolCallOrdinal !== undefined ? { toolCallOrdinal } : {}),
+        resultContentSource: "network",
+      });
+    }
     if (this.transcriptOrderingGapReported) {
       return;
     }
