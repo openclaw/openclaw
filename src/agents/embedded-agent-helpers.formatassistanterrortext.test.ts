@@ -403,11 +403,20 @@ describe("formatAssistantErrorText", () => {
 
   it("sends a privacy-settings refusal to the settings page instead of another model", () => {
     const msg = makeAssistantError(
-      "404 No endpoints found matching your data policy (Free model training). Configure: https://openrouter.ai/settings/privacy",
+      "404 No endpoints found matching your data policy (Free model training). Configure: https://openrouter.ai/settings/privacy?account=private",
     );
     expectBothCopies(
       msg,
       "Your privacy settings with this provider block this model. Change them at https://openrouter.ai/settings/privacy and try again, or choose another model.",
+    );
+  });
+
+  it("keeps the free daily limit in the detail line that the chat card shows", () => {
+    const msg = makeAssistantError(
+      "429 Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day: https://openrouter.ai/settings/credits?account=private",
+    );
+    expect(formatUserFacingAssistantErrorText(msg).split("\n\nError details: ")[1]).toBe(
+      "You have used today's free requests. Try again after the daily limit resets, add credits at https://openrouter.ai/settings/credits, or connect another provider.",
     );
   });
 

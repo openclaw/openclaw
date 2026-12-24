@@ -668,8 +668,8 @@ it("keeps only OpenRouter's public settings pages in provider details", () => {
 
 it.each([
   [
-    "429 Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day",
-    "You have used today's free requests. Try again after the daily limit resets, add credits, or connect another provider.",
+    "429 Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day: https://openrouter.ai/settings/credits?account=private",
+    "You have used today's free requests. Try again after the daily limit resets, add credits at https://openrouter.ai/settings/credits, or connect another provider.",
   ],
   [
     "404 No endpoints found matching your data policy (Free model training). Configure: https://openrouter.ai/settings/privacy?account=private",

@@ -276,7 +276,16 @@ describe("guided provider catalog", () => {
     function start(selectValues: string[]) {
       const prompter = createWizardPrompter({}, { selectValues });
       const activate = vi.fn<Parameters<typeof runManualStage>[0]["activate"]>();
-      const refreshSavedCandidates = vi.fn(async () => []);
+      const refreshSavedCandidates = vi.fn(async () => [
+        {
+          kind: "saved-auth:fixture%3Afree" as const,
+          modelRef: "fixture/free",
+          label: "Saved fixture sign-in",
+          detail: "fixture/free",
+          recommended: false,
+          credentials: true,
+        },
+      ]);
       const run = () =>
         runManualStage({
           detection: {
@@ -312,7 +321,7 @@ describe("guided provider catalog", () => {
           activate,
         });
       const questions = () => vi.mocked(prompter.select).mock.calls.map(([call]) => call.message);
-      return { prompter, activate, refreshSavedCandidates, run, questions };
+      return { prompter, activate, run, questions };
     }
     const question = "Do you already pay for an AI subscription?";
     const connected = {
@@ -322,18 +331,22 @@ describe("guided provider catalog", () => {
       modelRef: "fixture/model:free",
     };
 
-    it("starts free, and asks again after a failed reply", async () => {
+    it.each([
+      ["rate_limit", { kind: "saved-auth:fixture%3Afree", modelRef: "fixture/free" }],
+      ["auth", { kind: "provider-auth", authChoice: "fixture-free" }],
+    ] as const)("starts free, and tries again after a failed reply (%s)", async (status, retry) => {
       const h = start(["free", "free"]);
       h.activate
-        .mockResolvedValueOnce({ ok: false, status: "rate_limit", error: "Daily limit reached." })
+        .mockResolvedValueOnce({ ok: false, status, error: "Daily limit reached." })
         .mockResolvedValueOnce(connected);
       await expect(h.run()).resolves.toContain("Connected");
       expect(h.questions()).toEqual([question, question]);
       expect(vi.mocked(h.prompter.select).mock.calls[1]?.[0].initialValue).toBe("free");
-      expect(h.activate).toHaveBeenCalledWith(
+      expect(h.activate).toHaveBeenNthCalledWith(
+        1,
         expect.objectContaining({ kind: "provider-auth", authChoice: "fixture-free" }),
       );
-      expect(h.refreshSavedCandidates).not.toHaveBeenCalled();
+      expect(h.activate).toHaveBeenNthCalledWith(2, expect.objectContaining(retry));
       const notes = vi.mocked(h.prompter.note).mock.calls.map(([message]) => message);
       expect(notes[0]).toContain("daily limit");
       expect(notes[0]).toContain("training");

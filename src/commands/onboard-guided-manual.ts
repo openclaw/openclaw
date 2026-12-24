@@ -90,6 +90,7 @@ export async function runManualStage(params: {
   const freeOption = detection.authOptions.find((option) => option.free);
   const freeProvider = freeOption?.groupLabel ?? freeOption?.label ?? "";
   let freeStartFailed = false;
+  let savedFreeSignIn: SetupInferenceCandidate | undefined;
   let askHowToStart = freeOption !== undefined && detection.candidates.length === 0;
   while (true) {
     const candidates = Array.from(candidatesByKind.values());
@@ -136,10 +137,12 @@ export async function runManualStage(params: {
       if (start === "free") {
         startingFree = true;
         choice = freeOption.id;
-        await params.prompter.note(
-          t("wizard.guided.freeStartDetails", { provider: freeProvider }),
-          t("wizard.guided.freeStartTitle"),
-        );
+        if (!savedFreeSignIn) {
+          await params.prompter.note(
+            t("wizard.guided.freeStartDetails", { provider: freeProvider }),
+            t("wizard.guided.freeStartTitle"),
+          );
+        }
       } else {
         const localChoices = new Set(detection.prepareOptions?.map((option) => option.id));
         if (start !== "api-key") {
@@ -175,7 +178,7 @@ export async function runManualStage(params: {
     if (choice === "skip") {
       return null;
     }
-    let candidate: SetupInferenceCandidate | undefined;
+    let candidate = startingFree ? savedFreeSignIn : undefined;
     if (choice.startsWith("candidate:")) {
       const kind = choice.slice("candidate:".length);
       candidate = candidates.find((item) => item.kind === kind);
@@ -247,9 +250,15 @@ export async function runManualStage(params: {
         t("wizard.guided.repliedIn", { seconds: (result.latencyMs / 1000).toFixed(1) }),
       ];
     }
-    if (candidate?.kind.startsWith("saved-auth:")) {
+    if (startingFree) {
+      // Another try checks the saved account again. Only a refused account needs a new sign-in.
+      savedFreeSignIn =
+        result.status === "auth"
+          ? undefined
+          : (await params.refreshSavedCandidates?.())?.findLast((entry) => entry.credentials);
+    } else if (candidate?.kind.startsWith("saved-auth:")) {
       savedRetryKinds.add(candidate.kind);
-    } else if (!candidate && !startingFree && params.refreshSavedCandidates) {
+    } else if (!candidate && params.refreshSavedCandidates) {
       const saved = await params.refreshSavedCandidates();
       for (const entry of saved) {
         candidatesByKind.set(entry.kind, entry);
@@ -266,7 +275,7 @@ export async function runManualStage(params: {
       await import("../agents/embedded-agent-helpers/error-text.js");
     await params.prompter.note(
       t("wizard.guided.testFailure", {
-        label: candidate?.label ?? (startingFree ? freeOption?.label : undefined) ?? choice,
+        label: (startingFree ? freeOption?.label : candidate?.label) ?? choice,
         reason: t(SETUP_FAILURE_REASON_KEYS[result.status]),
         detail: canChangeSavedModel
           ? result.error.replace(

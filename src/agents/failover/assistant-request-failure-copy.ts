@@ -373,8 +373,12 @@ function readTimeoutWatchdogDetail(raw: string): string | undefined {
     : undefined;
 }
 
+/** Public pages a provider sends people to. A query string can identify the account, so it goes. */
+const PUBLIC_SETTINGS_ADDRESS =
+  /( claude\.ai\/settings\/usage |https:\/\/openrouter\.ai\/settings\/(?:credits|privacy)\b)(?:\?\S*)?/u;
+
 function addressSuffix(raw: string): string {
-  const address = /\bhttps:\/\/[^\s"'<>\\)]+/i.exec(raw)?.[0].replace(/[.,;]+$/, "");
+  const address = PUBLIC_SETTINGS_ADDRESS.exec(raw)?.[1]?.trim();
   return address ? ` at ${address}` : "";
 }
 
@@ -387,7 +391,7 @@ export function formatDataPolicyErrorCopy(raw: string): string | undefined {
 }
 
 /** OpenRouter names its free daily quota by an internal key. */
-export function formatFreeDailyLimitCopy(raw: string): string | undefined {
+function formatFreeDailyLimitCopy(raw: string): string | undefined {
   if (!/\bfree-models-per-day\b/i.test(raw)) {
     return undefined;
   }
@@ -433,10 +437,6 @@ export function appendProviderErrorDetail(
     message && (formatDataPolicyErrorCopy(message) ?? formatFreeDailyLimitCopy(message));
   return appendSanitizedErrorDetail(copy, plain || message, shared);
 }
-
-/** Public pages a provider sends people to. A query string can identify the account, so it goes. */
-const PUBLIC_SETTINGS_ADDRESS =
-  /( claude\.ai\/settings\/usage |https:\/\/openrouter\.ai\/settings\/(?:credits|privacy)\b)(?:\?\S*)?/u;
 
 function appendSanitizedErrorDetail(
   copy: string,

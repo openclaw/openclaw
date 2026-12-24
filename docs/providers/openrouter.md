@@ -41,7 +41,7 @@ This selects `openrouter/free`, which sends each request to a free model that is
 
 - **Daily limit:** 50 requests a day, or 1,000 after you buy at least 10 credits. One chat message can use several requests. See [OpenRouter limits](https://openrouter.ai/docs/api_reference/limits).
 - **Privacy:** some free models can train on your messages. Do not send private information. You control this in [OpenRouter privacy settings](https://openrouter.ai/settings/privacy); if you turn off training, fewer free models are available.
-- **Paid models:** OpenClaw never switches a free start to a paid model. To use one, connect another provider or run `openclaw models set`.
+- **Paid models:** setup never replaces the free model with a paid one. Fallback models you already configured still apply and can cost money. To use a paid model, connect another provider or run `openclaw models set`.
 
 ## Config example
 

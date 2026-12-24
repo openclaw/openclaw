@@ -26,7 +26,8 @@ export function verifiedStarterModel(
         model.manualSelectionAllowed !== false &&
         model.recommended === true,
     );
-  const name = verifiedName ?? known?.name;
+  // Without a name yet, a free start still keeps its model: the picker would suggest a paid one.
+  const name = verifiedName ?? known?.name ?? (free ? id : undefined);
   return recommended
     ? { provider: recommended.provider, id: recommended.id, name: recommended.name }
     : name

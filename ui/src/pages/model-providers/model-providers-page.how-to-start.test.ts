@@ -157,7 +157,10 @@ it("asks again after a saved free sign-in fails its first reply, and retries dir
   }
 });
 
-it("offers a chat with the free model it verified, not the provider's recommended one", async () => {
+it.each([
+  ["named", "Example Free"],
+  ["not named yet", undefined],
+])("offers a chat with the free model it verified (%s)", async (_case, modelName) => {
   const { context, request, answer } = startHarness();
   const originalRequest = request.getMockImplementation()!;
   // Some providers list model IDs that already start with the provider's own name.
@@ -186,7 +189,7 @@ it("offers a chat with the free model it verified, not the provider's recommende
     answer.resolve({
       done: true,
       status: "done",
-      modelActivation: { modelRef: "example/free", modelName: "Example Free" },
+      modelActivation: { modelRef: "example/free", ...(modelName ? { modelName } : {}) },
     });
     // The picker appears once the model list has loaded.
     await waitForSolid(() =>
