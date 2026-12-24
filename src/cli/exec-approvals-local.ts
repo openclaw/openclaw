@@ -13,7 +13,7 @@ import {
   type ExecApprovalsFile,
   type ExecApprovalsSnapshot,
 } from "../infra/exec-approvals.js";
-import { EXEC_HOST_RESPONSE_GRACE_MS } from "../infra/exec-host-timeout.js";
+import { NATIVE_EXEC_OWNER_WAIT_MS } from "../infra/exec-host-timeout.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
 
@@ -23,13 +23,8 @@ type OfflineOwnerWait = NonNullable<
   Parameters<typeof runWithLocalStateOwner>[0]["offlineOwnerWait"]
 >;
 
-const NATIVE_EXEC_HELPERS_PER_COMMAND = 2;
-const NATIVE_EXEC_HELPER_RUN_AND_REPLY_MS = 6_000;
-
 export const NATIVE_EXEC_OWNER_WAIT: OfflineOwnerWait = {
-  timeoutMs:
-    (EXEC_HOST_RESPONSE_GRACE_MS - NATIVE_EXEC_HELPER_RUN_AND_REPLY_MS) /
-    NATIVE_EXEC_HELPERS_PER_COMMAND,
+  timeoutMs: NATIVE_EXEC_OWNER_WAIT_MS,
   pollIntervalMs: 50,
 };
 

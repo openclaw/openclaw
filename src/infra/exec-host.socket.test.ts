@@ -146,6 +146,7 @@ describe.runIf(process.platform !== "win32")("exec host real UDS boundary", () =
     [30_000, 45_000],
     [1_000, 20_000],
     [5_000, 11_000],
+    [5_000, 31_000],
   ])(
     "receives a late reply within command budget %s plus approval and grace",
     async (timeoutMs, elapsed) => {
