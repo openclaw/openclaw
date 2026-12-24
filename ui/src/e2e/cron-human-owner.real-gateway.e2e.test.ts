@@ -607,6 +607,9 @@ suite.define(() => {
     expect(await admin.locator(".cron-account-save").textContent()).toContain(
       "You’ll own this automation.",
     );
+    expect(await admin.locator(".cron-account-save").textContent()).toContain(
+      "Use Run now for an immediate run.",
+    );
     await saveUsingOwnAccount.click();
     await expect
       .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: created.id })).ownerProfileId)
@@ -623,10 +626,64 @@ suite.define(() => {
       },
     });
     expect(handoffRequests).toHaveLength(requestsBefore);
+    await expect
+      .poll(() => admin.locator('[data-test-id="cron-run-now"]').textContent())
+      .toContain("Run now");
     expect(
       await rpc(admin, "cron.run", { id: created.id, mode: "force", waitTimeoutMs: 30_000 }),
     ).toMatchObject({ run: { status: "ok" } });
     expect(handoffRequests.slice(requestsBefore)).toEqual(["Administrator"]);
+  });
+
+  it("explains and recovers a paused host command assigned to a member", async () => {
+    const adminContext = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const admin = await adminContext.newPage();
+    await admin.goto(new URL("automations", urls[0]).toString());
+    await waitForControlUiGatewayReady(admin);
+    const job = await rpc<CronJob>(admin, "cron.add", {
+      name: "Paused host command",
+      agentId: "main",
+      enabled: false,
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      payload: { kind: "command", argv: ["fixture-command"] },
+      delivery: { mode: "none" },
+    });
+    await rpc(admin, "cron.update", { id: job.id, patch: { ownerProfileId: profiles[1] } });
+    const memberContext = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const member = await memberContext.newPage();
+    await member.goto(new URL(`automations?job=${job.id}`, urls[1]).toString());
+    await waitForControlUiGatewayReady(member);
+    const notice = member.locator('[data-test-id="cron-owner-authorization-pending"]');
+    await notice.waitFor();
+    expect(await notice.textContent()).toContain(
+      "The owner needs administrator access to authorize future runs.",
+    );
+    expect(await member.locator('[data-test-id="cron-authorize-owner-execution"]').count()).toBe(0);
+    expect(await member.locator('[data-test-id="cron-toggle-enabled"] input').isDisabled()).toBe(
+      true,
+    );
+    await member.locator('[data-test-id="cron-edit"]').click();
+    const picker = member.locator("openclaw-select-picker:has(#cron-owner-profile-id)");
+    if (!(await picker.isVisible())) {
+      await member.locator('[data-test-id="cron-advanced"]').click();
+    }
+    await selectPickerValue(picker, profiles[0]!);
+    await member.locator('[data-test-id="cron-submit"]').click();
+    await expect
+      .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: job.id })).ownerProfileId)
+      .toBe(profiles[0]);
+    await admin.goto(new URL(`automations?job=${job.id}`, urls[0]).toString());
+    await waitForControlUiGatewayReady(admin);
+    const authorize = admin.locator('[data-test-id="cron-authorize-owner-execution"]');
+    await authorize.click();
+    await expect
+      .poll(async () => {
+        const saved = await rpc<CronJob>(admin, "cron.get", { id: job.id });
+        return { enabled: saved.enabled, pending: saved.pendingOwnerAuthorization };
+      })
+      .toEqual({ enabled: false, pending: undefined });
   });
 
   it("saves and transfers an owned automation, then denies the former owner", async () => {

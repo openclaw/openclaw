@@ -650,6 +650,54 @@ describe("runCodexAppServerSideQuestion", () => {
     }
   });
 
+  it("keeps Computer Use consent for its native plugin on a side question", async () => {
+    const { client, turnStarted } = pendingSide();
+    const requestApproval = vi.fn(async () => ({ id: "plugin:side-computer-use" }));
+    const waitForApproval = vi.fn(async () => ({
+      decision: "allow-once" as const,
+      terminalReason: undefined,
+    }));
+    const run = runSide(
+      { hostCapabilities: { ...TEST_HOST_CAPABILITIES, requestApproval, waitForApproval } },
+      {
+        pluginConfig: {
+          appServer: { mode: "yolo" },
+          codexPlugins: { enabled: true, plugins: {} },
+          computerUse: { enabled: true, marketplaceName: "openai-bundled" },
+        },
+      },
+    );
+    await waitForTurn(turnStarted.promise, run);
+    try {
+      emitItem(client, "started", {
+        type: "mcpToolCall",
+        id: "side-desktop",
+        server: "computer-use",
+        tool: "show",
+        arguments: {},
+        status: "inProgress",
+        pluginId: "computer-use@openai-bundled",
+      });
+      await expect(
+        client.handleRequest({
+          id: "side-desktop-approval",
+          method: "mcpServer/elicitation/request",
+          params: {
+            ...codexTestTurnIds("side-thread"),
+            serverName: "computer-use",
+            mode: "form",
+            message: "Allow desktop access?",
+          },
+        }),
+      ).resolves.toMatchObject({ action: "accept" });
+      expect(requestApproval).toHaveBeenCalledOnce();
+      expect(waitForApproval).toHaveBeenCalledOnce();
+    } finally {
+      completeSide(client);
+      await expect(run).resolves.toEqual({ text: "Side answer." });
+    }
+  });
+
   it("routes a remote-exec side question through the injected sandbox environment", async () => {
     const client = createPendingClient();
     scriptRequests(client, {

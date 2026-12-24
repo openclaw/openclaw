@@ -1341,8 +1341,13 @@ it("lets the owner pause a host command while only administrators can enable or 
     payload: { kind: "command", argv: ["fixture"] },
   });
   const paused = { ...job, id: "paused", enabled: false };
-  const request = cronRpc({ "cron.list": () => cronListResponse([job, paused]) });
-  const { gateway, page } = await mountOwner(request, "alex", 2);
+  const pending = {
+    ...paused,
+    id: "pending",
+    pendingOwnerAuthorization: { canAuthorize: false },
+  };
+  const request = cronRpc({ "cron.list": () => cronListResponse([job, paused, pending]) });
+  const { gateway, page } = await mountOwner(request, "alex", 3);
   const controls = async (selected: CronJob) => {
     page.selectJob(selected);
     await page.settle();
@@ -1353,6 +1358,11 @@ it("lets the owner pause a host command while only administrators can enable or 
     };
   };
   expect(await controls(job)).toEqual({ disabled: false, run: false });
+  expect(await controls(pending)).toEqual({ disabled: true, run: false });
+  expect(page.textContent).toContain(
+    "The owner needs administrator access to authorize future runs",
+  );
+  expect(page.querySelector('[data-test-id="cron-authorize-owner-execution"]')).toBeNull();
   expect(await controls(paused)).toEqual({ disabled: true, run: false });
   page.querySelector<HTMLButtonElement>('[data-test-id="cron-edit"]')!.click();
   await page.settle();

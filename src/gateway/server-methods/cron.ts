@@ -478,13 +478,6 @@ export const cronHandlers: GatewayRequestHandlers = {
         assertCronOwnerAccountReplacementSupported(jobToUpdate);
         replaceCronOwnerAccountAuthority(nextJob);
       }
-      if (
-        !useOwnAccount &&
-        jobToUpdate.ownerProfileId !== nextJob.ownerProfileId &&
-        !canRetainCronRecipientSource(jobToUpdate, nextJob.ownerProfileId, nextJob)
-      ) {
-        clearCronOwnerAccountPins(nextJob);
-      }
       await assertHumanCronTargetAccess(
         client,
         human,
@@ -543,6 +536,13 @@ export const cronHandlers: GatewayRequestHandlers = {
           defaultAgentId: context.cron.getDefaultAgentId(),
           cronConfig: cfg.cron,
         });
+      }
+      if (
+        !useOwnAccount &&
+        jobToUpdate.ownerProfileId !== nextJob.ownerProfileId &&
+        !canRetainCronRecipientSource(jobToUpdate, nextJob.ownerProfileId, nextJob)
+      ) {
+        clearCronOwnerAccountPins(nextJob);
       }
       clearCronInferenceBinding(
         jobToUpdate,

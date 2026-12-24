@@ -41,6 +41,7 @@ import {
   readCodexPluginConfig,
   readCodexRequirementsToml,
   resolveCodexAppServerHomeScope,
+  resolveCodexComputerUseConfig,
   resolveCodexPluginsPolicy,
   resolveOpenClawExecPolicyForCodexAppServer,
   resolveCodexModelBackedReviewerPolicyContext,
@@ -191,6 +192,7 @@ export async function runCodexAppServerSideQuestion(
     );
   }
   const pluginConfig = readCodexPluginConfig(options.pluginConfig);
+  const computerUseConfig = resolveCodexComputerUseConfig({ pluginConfig });
   const { sessionAgentId } = resolveSessionAgentIdsStrict({
     sessionKey: params.sessionKey,
     config: params.cfg,
@@ -543,6 +545,7 @@ export async function runCodexAppServerSideQuestion(
       const approvalPolicy =
         Object.keys(pluginAppPolicyContext?.apps ?? {}).length > 0 ||
         pluginAppPolicyContext?.nativeMcp !== undefined ||
+        (!denyToolCalls && computerUseConfig.enabled) ||
         hasCodexMcpToolApprovalOverrides(
           params.cfg?.mcp?.servers,
           Object.keys(projectedMcpServers),
@@ -587,6 +590,13 @@ export async function runCodexAppServerSideQuestion(
             getActiveMcpToolCall: (serverName, scope) =>
               nativeToolLifecycleProjector?.getActiveMcpToolCall(serverName, scope),
             pluginAppPolicyContext,
+            ...(!denyToolCalls && computerUseConfig.enabled
+              ? {
+                  computerUseMcpServerName: computerUseConfig.mcpServerName,
+                  computerUsePluginName: computerUseConfig.pluginName,
+                  computerUseMarketplaceName: computerUseConfig.marketplaceName,
+                }
+              : {}),
             signal,
           });
           return approvalResult.kind === "handled"
