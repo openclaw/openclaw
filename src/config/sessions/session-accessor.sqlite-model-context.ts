@@ -55,6 +55,7 @@ import type {
 import {
   readModelContextNavigationPages,
   readModelContextNavigationRevision,
+  refreshMetadataOnlyGenerations,
   type ModelContextNavigationRow,
 } from "./session-model-context-pages.js";
 import {
@@ -474,6 +475,7 @@ export function readSessionTranscriptContextSeed(
 function withTranscriptNavigationSnapshot<T>(
   db: OpenClawAgentDatabase["db"],
   sessionId: string | undefined,
+  reusesNavigation: boolean,
   read: (navigationWriteRevision: ReturnType<typeof readModelContextNavigationRevision>) => T,
 ): T {
   // A nested read may already be pinned to rows older than the live cache receipts.
@@ -481,6 +483,9 @@ function withTranscriptNavigationSnapshot<T>(
     sessionId !== undefined && !db.isTransaction
       ? readModelContextNavigationRevision(db, sessionId)
       : undefined;
+  if (reusesNavigation && revision !== undefined && revision !== "version-only") {
+    refreshMetadataOnlyGenerations(db);
+  }
   return runSqliteReadSnapshotSync(db, () => read(revision), {
     operationLabel: "session context snapshot read",
   });
@@ -504,6 +509,7 @@ function withTranscriptContextSnapshot<T>(
         limits !== undefined || (compactedReader && !isPostgresSqlConnection(database.db))
           ? resolved.sessionId
           : undefined,
+        limits?.maxEvents !== undefined,
         (navigationWriteRevision) => {
           const db = getSessionKysely(database.db);
           const nativeJsonValid = jsonValid(database.db, sql`coalesce(event_json, '{}')`);

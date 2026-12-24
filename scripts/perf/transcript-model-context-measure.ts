@@ -37,6 +37,7 @@ const { values } = parseArgs({
     warmups: { type: "string", default: "32" },
     "vfs-probe": { type: "string" },
     "outbox-writes": { type: "boolean", default: false },
+    "prompt-notes": { type: "boolean", default: false },
   },
 });
 assert(values.output, "--output is required and must be a new directory");
@@ -121,6 +122,12 @@ const scopes = Array.from({ length: sessions }, (_, index) => ({
 const outbox = values["outbox-writes"]
   ? await import("../../src/agents/harness/context-engine-turn-outbox.kernel.worker.js")
   : undefined;
+const promptNotes = values["prompt-notes"]
+  ? await import("../../src/config/sessions/session-accessor.sqlite-transcript-rewrite.js")
+  : undefined;
+const { resolveSqliteTranscriptScope, toDatabaseOptions } =
+  await import("../../src/config/sessions/session-accessor.sqlite-scope.js");
+const notedEventJson = new Map<string, string>();
 
 function writeOutbox(scope: (typeof scopes)[number]) {
   assert(outbox);
@@ -150,6 +157,40 @@ function writeOutbox(scope: (typeof scopes)[number]) {
     options,
   );
   assert.equal(removed, true);
+}
+
+const promptNoteSeq = (turns + prefixTurns - 1) * 4 + 1 + (prefixTurns > 0 ? 1 : 0);
+function writePromptNote(scope: (typeof scopes)[number]) {
+  assert(promptNotes);
+  const seq = promptNoteSeq;
+  const beforeJson =
+    notedEventJson.get(scope.sessionId) ?? JSON.stringify(events(scope.sessionId)[seq]);
+  const before: unknown = JSON.parse(beforeJson);
+  assert(
+    typeof before === "object" &&
+      before !== null &&
+      "message" in before &&
+      typeof before.message === "object" &&
+      before.message !== null,
+    "The prompt-note row must be a user message event",
+  );
+  const current = beforeJson.includes('"native-turn:a"') ? "a" : "b";
+  const event = {
+    ...before,
+    message: {
+      ...before.message,
+      __openclaw: { mirrorIdentity: `native-turn:${current === "a" ? "b" : "a"}` },
+    },
+  };
+  const resolved = resolveSqliteTranscriptScope(scope);
+  runOpenClawAgentWriteTransaction(
+    (database) =>
+      promptNotes.rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, [
+        { seq, expectedEventJson: beforeJson, event },
+      ]),
+    toDatabaseOptions(resolved),
+  );
+  notedEventJson.set(scope.sessionId, JSON.stringify(event));
 }
 
 const timestamp = "2026-10-25T00:00:00.000Z";
@@ -247,7 +288,7 @@ const observeStatement = (event: unknown) => {
   if (measuring) {
     statementCount += 1;
     if (
-      outbox &&
+      (outbox || promptNotes) &&
       event &&
       typeof event === "object" &&
       "sql" in event &&
@@ -297,6 +338,9 @@ try {
         probe.loadExtension(path.resolve(values["vfs-probe"]), "sqlite3_bufprobe_init");
         probe.prepare("SELECT buf696_target(?, 1)").get(storePath);
       }
+      if (promptNotes) {
+        writePromptNote(scopes[0]!);
+      }
       const firstStart = performance.now();
       let latest = read(scopes[0]!);
       const firstReadMs = performance.now() - firstStart;
@@ -305,6 +349,9 @@ try {
         const scope = scopes[index % sessions]!;
         if (outbox) {
           writeOutbox(scope);
+        }
+        if (promptNotes) {
+          writePromptNote(scope);
         }
         read(scope);
       }
@@ -324,6 +371,9 @@ try {
         const scope = scopes[index % sessions]!;
         if (outbox) {
           writeOutbox(scope);
+        }
+        if (promptNotes) {
+          writePromptNote(scope);
         }
         if (probe) {
           withOpenClawAgentDatabaseReadOnly(
@@ -355,6 +405,9 @@ try {
       await setImmediate();
       await setImmediate();
       observer.disconnect();
+      if (promptNotes && !notedEventJson.get(scopes[0]!.sessionId)?.includes('"native-turn:a"')) {
+        writePromptNote(scopes[0]!);
+      }
       assert.equal(JSON.stringify(read(scopes[0]!)), golden);
       const allocatedBytes = sampled ? sumSampledHeapBytes(sampled.profile.head) : undefined;
       const result = {
@@ -373,6 +426,7 @@ try {
         eventCount,
         statementCount,
         outboxWrites: outbox ? { turns: iterations, navigationQueries } : undefined,
+        promptNotes: promptNotes ? { notes: iterations, navigationQueries } : undefined,
         eventsPerRead: latest.length,
         firstSessionEventBytes: Buffer.byteLength(golden),
         firstSessionEventSha256: hash("sha256", golden),

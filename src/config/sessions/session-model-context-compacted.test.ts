@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { once } from "node:events";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
@@ -35,6 +38,7 @@ import {
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
 import { rewriteSqliteTranscriptEventRowsInTransaction } from "./session-accessor.sqlite-transcript-rewrite.js";
+import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import type {
   CompactedContextWorkerInput,
   CompactedContextWorkerResult,
@@ -1237,3 +1241,198 @@ it("keeps the inference source when a delivery mirror displaces the reply from t
     expect.soft(appended!.json).toBe(cold!.json);
     expect(repeated!.json).toBe(cold!.json);
   }));
+
+it("keeps a worker's navigation across prompt notes written on another thread", () =>
+  withOpenClawTestState({ label: "cross-thread-notes" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "cross-thread-notes",
+      sessionKey: "agent:main:cross-thread-notes",
+      storePath: state.statePath("cross-thread-notes.sqlite"),
+    };
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const events = Array.from({ length: 1100 }, (_, index) => ({
+      type: "message",
+      id: `q-${index}`,
+      parentId: index ? `q-${index - 1}` : null,
+      message: { role: "user", content: `Question ${index}`, timestamp: index },
+    }));
+    await replaceTranscriptEvents(scope, [{ ...header, id: scope.sessionId }, ...events]);
+    let last: object = events.at(-1)!;
+    const resolved = resolveSqliteTranscriptScope(scope);
+    const note = (mirrorIdentity: string) => {
+      const base = events.at(-1)!;
+      const next = { ...base, message: { ...base.message, __openclaw: { mirrorIdentity } } };
+      runOpenClawAgentWriteTransaction(
+        (database) =>
+          rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, [
+            { seq: 1100, expectedEventJson: JSON.stringify(last), event: next },
+          ]),
+        toDatabaseOptions(resolved),
+      );
+      last = next;
+    };
+    const limits = { maxEvents: 2, maxBytes: 8192 };
+    const [cold, warm, noted, unavailable, cancelled] = await readWorker(
+      {
+        scope,
+        requests: [
+          { limits },
+          { limits },
+          { limits },
+          { limits, linkExchange: "unavailable" },
+          { limits, linkExchange: "cancelled" },
+        ],
+      },
+      async (index) => {
+        if (index === 1) {
+          note("native-turn:first");
+          note("native-turn:second");
+        }
+        if (index === 2) {
+          note("native-turn:third");
+        }
+        if (index === 3) {
+          note("native-turn:fourth");
+        }
+      },
+    );
+    expect(cold!.navigationRows).toBeGreaterThanOrEqual(1101);
+    expect(warm!.navigationRows).toBe(0);
+    expect(noted!.navigationRows).toBeLessThanOrEqual(512);
+    expect(JSON.parse(noted!.json).events.at(-1)).toMatchObject({
+      id: "q-1099",
+      message: { __openclaw: { mirrorIdentity: "native-turn:second" } },
+    });
+    expect(unavailable!.error).toBeUndefined();
+    expect(unavailable!.navigationRows).toBeGreaterThanOrEqual(1101);
+    expect(JSON.parse(unavailable!.json).events.at(-1)).toMatchObject({
+      message: { __openclaw: { mirrorIdentity: "native-turn:third" } },
+    });
+    expect(cancelled!.error).toContain("cancelled by its caller");
+    expect(cancelled!.navigationRows).toBe(0);
+  }));
+
+it.each([
+  [
+    "a prompt note",
+    { __openclaw: { mirrorIdentity: "native-turn:prompt" } },
+    ["a", "b"],
+    false,
+    false,
+  ],
+  ["a structural rewrite", { parentId: null }, ["b"], false, false],
+  [
+    "a prompt note from another process",
+    { __openclaw: { mirrorIdentity: "native-turn:prompt" } },
+    ["a", "b"],
+    true,
+    false,
+  ],
+  ["a structural rewrite from another process", { parentId: null }, ["b"], true, false],
+  [
+    "a structural rewrite from another process between prompt notes",
+    { parentId: null },
+    ["b"],
+    true,
+    true,
+  ],
+] as const)(
+  "reads committed context after a writer that shares no admissions commits %s",
+  (label, change, expected, separateProcess, betweenNotes) =>
+    withOpenClawTestState({ label: "foreign-writer" }, async (state) => {
+      const scope = {
+        agentId: "main",
+        sessionId: "foreign",
+        sessionKey: "agent:main:foreign",
+        storePath: state.statePath("foreign.sqlite"),
+      };
+      await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+      const message = (id: string, parentId: string | null, at: number) => ({
+        type: "message",
+        id,
+        parentId,
+        message: { role: "user", content: id, timestamp: at },
+      });
+      const seeded = message("b", "a", 2);
+      await replaceTranscriptEvents(scope, [
+        { ...header, id: scope.sessionId },
+        message("a", null, 1),
+        seeded,
+      ]);
+      const note = (current: typeof seeded, mirrorIdentity: string) => {
+        const next = {
+          ...current,
+          message: { ...current.message, __openclaw: { mirrorIdentity } },
+        };
+        const resolved = resolveSqliteTranscriptScope(scope);
+        runOpenClawAgentWriteTransaction(
+          (database) =>
+            rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, [
+              { seq: 2, expectedEventJson: JSON.stringify(current), event: next },
+            ]),
+          toDatabaseOptions(resolved),
+        );
+        return next;
+      };
+      let scanned = 0;
+      const original = pages.readModelContextNavigationPages;
+      using _ = vi.spyOn(pages, "readModelContextNavigationPages").mockImplementation((params) =>
+        original({
+          ...params,
+          *readRows(after, through) {
+            for (const row of params.readRows(after, through)) {
+              scanned += 1;
+              yield row;
+            }
+          },
+        }),
+      );
+      const read = () => {
+        scanned = 0;
+        return readSessionTranscriptModelContext(scope, undefined, {
+          maxEvents: 10,
+          maxBytes: 8192,
+        })
+          .events.slice(1)
+          .map((event) =>
+            typeof event === "object" && event !== null && "id" in event ? event.id : undefined,
+          );
+      };
+      expect(read()).toEqual(["a", "b"]);
+      expect(read()).toEqual(["a", "b"]);
+      expect(scanned).toBe(0);
+      const b = betweenNotes ? note(seeded, "native-turn:first") : seeded;
+      const changed =
+        "parentId" in change ? { ...b, ...change } : { ...b, message: { ...b.message, ...change } };
+      const register = `import { register } from ${JSON.stringify(import.meta.resolve("tsx/esm/api"))}; register();`;
+      const input = { scope, seq: 2, expectedEventJson: JSON.stringify(b), event: changed };
+      const script = new URL(
+        "./session-model-context-foreign-writer.test-support.ts",
+        import.meta.url,
+      );
+      const execArgv = ["--import", `data:text/javascript,${encodeURIComponent(register)}`];
+      if (separateProcess) {
+        const { stdout } = await promisify(execFile)(
+          process.execPath,
+          [...execArgv, fileURLToPath(script), JSON.stringify(input)],
+          { env: process.env },
+        );
+        expect(stdout).toContain("written");
+      } else {
+        const worker = new Worker(script, { workerData: input, execArgv });
+        try {
+          const [written] = await once(worker, "message");
+          expect(written).toBe("written");
+          await once(worker, "exit");
+        } finally {
+          await worker.terminate();
+        }
+      }
+      if (betweenNotes) {
+        note(changed, "native-turn:second");
+      }
+      expect(read(), label).toEqual(expected);
+      expect(scanned, label).toBeGreaterThan(0);
+    }),
+);

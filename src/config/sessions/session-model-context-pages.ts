@@ -11,13 +11,18 @@ import {
   sqlPublicationAnchor,
   type EngineConnection,
 } from "../../infra/sql-connection.js";
+import { assertSqliteDatabaseAdmissionWaitActive } from "../../infra/sqlite-database-admission-wait.js";
 import {
   canShareSqliteDatabaseAdmissions,
+  getSqliteDatabaseAdmission,
+  publishSqliteDatabaseAdmission,
   readSqliteDatabaseScopedWriteToken,
   readSqliteDatabaseWriteRevision,
   sqliteSessionIdWriteScope,
+  type SqliteDatabaseAdmissionKey,
 } from "../../infra/sqlite-database-admission.js";
 import { hasUncommittedSqliteWrites } from "../../infra/sqlite-schema-facts.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-error.js";
 import { normalizeSessionContextEntryBoundaries } from "./session-entry-navigation.js";
 import { createModelContextPairing } from "./session-model-context-pairing.js";
 import {
@@ -227,6 +232,69 @@ function appendRows(snapshot: NavigationSnapshot, rows: ModelContextNavigationRo
   return true;
 }
 
+const MAX_METADATA_ONLY_GENERATIONS = 128;
+const metadataOnlyGenerations: SqliteDatabaseAdmissionKey<Map<string, string>> = {
+  name: "transcript.metadata-only-generations",
+  schemaDependent: true,
+  mapCapacity: MAX_METADATA_ONLY_GENERATIONS,
+  read(value) {
+    // SAFETY: Only publishMetadataOnlyGenerationChange writes this map of generation strings.
+    return value instanceof Map ? (value as Map<string, string>) : undefined;
+  },
+};
+const generationLink = (sessionId: string, generation: string) => `${sessionId}\0${generation}`;
+
+export function publishMetadataOnlyGenerationChange(
+  database: EngineConnection,
+  sessionId: string,
+  generations: { previous: string; next: string },
+): void {
+  if (isPostgresSqlConnection(database)) {
+    return;
+  }
+  publishSqliteDatabaseAdmission(
+    database,
+    metadataOnlyGenerations,
+    new Map([[generationLink(sessionId, generations.previous), generations.next]]),
+  );
+}
+
+export function refreshMetadataOnlyGenerations(database: EngineConnection): void {
+  if (isPostgresSqlConnection(database) || sqlPublicationAnchor(database).isTransaction) {
+    return;
+  }
+  try {
+    getSqliteDatabaseAdmission(database, metadataOnlyGenerations);
+  } catch (error) {
+    if (!(error instanceof SqliteWorkerError && error.code === "unavailable")) {
+      throw error;
+    }
+    assertSqliteDatabaseAdmissionWaitActive();
+  }
+}
+
+function reachesGenerationThroughMetadataOnlyRewrites(
+  database: EngineConnection,
+  sessionId: string,
+  from: string,
+  to: string,
+): boolean {
+  const links = isPostgresSqlConnection(database)
+    ? undefined
+    : getSqliteDatabaseAdmission(database, metadataOnlyGenerations);
+  if (!links) {
+    return false;
+  }
+  let current: string | undefined = from;
+  for (let steps = 0; current !== undefined && steps < MAX_METADATA_ONLY_GENERATIONS; steps += 1) {
+    current = links.get(generationLink(sessionId, current));
+    if (current === to) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function readModelContextNavigationRevision(
   database: EngineConnection,
   sessionId: string,
@@ -303,7 +371,15 @@ export function readModelContextNavigationPages(params: {
     sameSessionTranscriptContextVersion(snapshot.version, version);
   if (
     snapshot?.sessionId !== sessionId ||
-    snapshot.version.generation !== version.generation ||
+    (snapshot.version.generation !== version.generation &&
+      (snapshot.version.generation === null ||
+        version.generation === null ||
+        !reachesGenerationThroughMetadataOnlyRewrites(
+          database,
+          sessionId,
+          snapshot.version.generation,
+          version.generation,
+        ))) ||
     (maxEvents !== undefined && snapshot.maxEvents < maxEvents) ||
     snapshot.anchorId !== anchorId ||
     (navigationWriteRevision === "version-only" && (snapshot.through !== through || !unchanged)) ||

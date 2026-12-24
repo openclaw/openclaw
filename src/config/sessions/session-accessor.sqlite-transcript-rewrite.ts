@@ -20,7 +20,10 @@ import {
 import { rewriteSessionActorContextStats } from "./session-actor-context-metadata.js";
 import { retainSessionActorDeferredRewrite } from "./session-actor-transaction.js";
 import { withSessionActorTranscriptRewrite } from "./session-actor-transcript-publication.worker.js";
-import { modelContextPageWriteScope } from "./session-model-context-pages.js";
+import {
+  modelContextPageWriteScope,
+  publishMetadataOnlyGenerationChange,
+} from "./session-model-context-pages.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import {
   markSessionTranscriptIndexDirtyInTransaction,
@@ -29,6 +32,7 @@ import {
 } from "./session-transcript-index.js";
 import { reconcileRewrittenTranscriptIndex } from "./session-transcript-reconcile.js";
 import {
+  transcriptRewriteOnlyChangesUserMetadata,
   transcriptRewritePreservesAdmission,
   transcriptRewritePreservesProjection,
 } from "./session-transcript-rewrite-effects.js";
@@ -180,6 +184,16 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
           { previous: previousGeneration, next: generation },
           rewrites,
         );
+        if (
+          rewrites.every((row) =>
+            transcriptRewriteOnlyChangesUserMetadata(row.expectedEventJson, row.eventJson),
+          )
+        ) {
+          publishMetadataOnlyGenerationChange(database.db, resolved.sessionId, {
+            previous: previousGeneration,
+            next: generation,
+          });
+        }
       }
       if (
         priorWorkspace &&

@@ -2,7 +2,9 @@ import { once } from "node:events";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { parentPort, workerData, type MessagePort } from "node:worker_threads";
 import { withSqliteDatabaseAdmissionExchange } from "../../infra/sqlite-database-admission-context.js";
+import { withSqliteDatabaseAdmissionWait } from "../../infra/sqlite-database-admission-wait.js";
 import { exchangeSqliteDatabaseAdmissions } from "../../infra/sqlite-worker-database-admission-relay.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-error.js";
 import type { SessionTranscriptReadScope } from "./session-accessor.sqlite-contract.js";
 import type {
   SessionContextSeedRequest,
@@ -20,10 +22,12 @@ export type CompactedContextWorkerInput = {
     seed?: SessionContextSeedRequest;
     through?: TranscriptEntryAnchor;
     admission?: TranscriptTurnAdmission;
+    linkExchange?: "unavailable" | "cancelled";
   }>;
 };
 export type CompactedContextWorkerResult = Array<{
   json: string;
+  error?: string;
   navigationRows: number;
   dependencyChecks: number;
   temporaryActiveGroupSorts: number;
@@ -38,6 +42,8 @@ let temporaryActiveGroupSorts = 0;
 let admittedKeyQueries = 0;
 let unboundedAdmittedKeyQueries = 0;
 let rows = 0;
+let failingExchange: "unavailable" | "cancelled" | undefined;
+let callerCancelled = false;
 const input = workerData as CompactedContextWorkerInput & {
   admissionPort: MessagePort;
   navigationPause?: SharedArrayBuffer;
@@ -116,24 +122,46 @@ async function readRequests() {
     admittedKeyQueries = 0;
     unboundedAdmittedKeyQueries = 0;
     rows = 0;
+    failingExchange = request.linkExchange;
+    callerCancelled = false;
     const scope = request.scope ?? input.scope;
-    const context = runWithSessionTranscriptReadFence(request.admission, () => {
-      if (request.mode === "messages") {
-        return readSessionTranscriptContextMessages(scope, (messages, header, version) => ({
-          messages: [...messages],
-          header,
-          version,
-        }));
-      }
-      if (request.mode === "seed") {
-        return readSessionTranscriptContextSeed(scope, request.seed!);
-      }
-      return readSessionTranscriptModelContext(scope, request.through, request.limits);
-    });
+    const read = () =>
+      runWithSessionTranscriptReadFence(request.admission, () => {
+        if (request.mode === "messages") {
+          return readSessionTranscriptContextMessages(scope, (messages, header, version) => ({
+            messages: [...messages],
+            header,
+            version,
+          }));
+        }
+        if (request.mode === "seed") {
+          return readSessionTranscriptContextSeed(scope, request.seed!);
+        }
+        return readSessionTranscriptModelContext(scope, request.through, request.limits);
+      });
+    let json = "";
+    let error: string | undefined;
+    try {
+      json = JSON.stringify(
+        withSqliteDatabaseAdmissionWait(
+          {
+            assertActive() {
+              if (callerCancelled) {
+                throw new Error("caller cancelled");
+              }
+            },
+          },
+          read,
+        ),
+      );
+    } catch (caught) {
+      error = caught instanceof Error ? caught.message : String(caught);
+    }
     const continued = once(parentPort!, "message");
     parentPort!.postMessage(
       {
-        json: JSON.stringify(context),
+        json,
+        error,
         navigationRows,
         dependencyChecks,
         temporaryActiveGroupSorts,
@@ -151,11 +179,21 @@ try {
   if (input.standalone) {
     await readRequests();
   } else {
-    await withSqliteDatabaseAdmissionExchange(
-      (records, location, create, observed) =>
-        exchangeSqliteDatabaseAdmissions(input.admissionPort, records, location, create, observed),
-      readRequests,
-    );
+    await withSqliteDatabaseAdmissionExchange((records, location, create, observed) => {
+      const failing = failingExchange;
+      if (failing) {
+        failingExchange = undefined;
+        callerCancelled = failing === "cancelled";
+        throw new SqliteWorkerError("SQLite admission facts exchange failed", "unavailable");
+      }
+      return exchangeSqliteDatabaseAdmissions(
+        input.admissionPort,
+        records,
+        location,
+        create,
+        observed,
+      );
+    }, readRequests);
   }
 } finally {
   await closeOpenClawAgentDatabasesAsync();
