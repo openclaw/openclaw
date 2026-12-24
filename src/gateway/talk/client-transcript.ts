@@ -1,8 +1,6 @@
-import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import { projectAssistantTranscriptText } from "../../config/sessions/transcript-assistant-delivery-read.js";
+import { findSavedAssistantTranscriptReply } from "../../config/sessions/transcript-assistant-delivery-read.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import { appendClientVoiceTranscript } from "../../talk/client-voice-session.js";
 import { isDashboardSessionTitleCandidate } from "../dashboard-session-title.js";
 import { scheduleChatDashboardSessionTitle } from "../server-methods/chat-send-background.js";
@@ -22,16 +20,7 @@ export async function findTalkConsultReply(
     maxMessages: 32,
     maxBytes: 256 * 1024,
   });
-  for (const message of messages.toReversed()) {
-    if (readSessionTranscriptRunId(message) !== runId) {
-      continue;
-    }
-    const reply = projectAssistantTranscriptText(message, readSessionMessageIdentity(message)?.id);
-    if (reply?.id) {
-      return { id: reply.id, text: reply.text };
-    }
-  }
-  return undefined;
+  return findSavedAssistantTranscriptReply(messages, runId);
 }
 
 export async function appendTalkClientTranscript(
