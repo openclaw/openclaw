@@ -318,6 +318,7 @@ describe("usesCodexDirectToolEndpoint", () => {
   });
   it.each([
     { config: { model_catalog_json: "/managed/models.json" } },
+    { config: { openai_base_url: "" } },
     { config: { features: { respect_system_proxy: true } } },
     { config: {}, env: { CODEX_CA_CERTIFICATE: "/managed/ca.pem" } },
   ])("keeps tools direct for catalog overrides (%j)", async ({ config: override, env }) => {

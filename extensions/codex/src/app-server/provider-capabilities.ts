@@ -224,6 +224,7 @@ export async function usesCodexDirectToolEndpoint(params: {
       start &&
       (config.model_catalog_json != null ||
         config.code_mode != null ||
+        config.openai_base_url === "" ||
         (config.openai_base_url == null &&
           features?.api_key_model_discovery !== false &&
           (features?.respect_system_proxy === true ||
