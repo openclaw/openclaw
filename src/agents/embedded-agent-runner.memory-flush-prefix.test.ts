@@ -33,6 +33,7 @@ it.each([
   "overflow",
   "different-model",
   "hosted-search",
+  "scheduled-hosted-search",
   "rate-limited",
 ] as const)(
   "selects the cache-eligible prefix without widening the %s flush",
@@ -46,7 +47,7 @@ it.each([
       await bindSessionMcpRuntimeTestScheduler();
       const model = "flush-wire-model";
       const provider = "openai";
-      const api = arm === "hosted-search" ? "openai-responses" : "openai-completions";
+      const api = arm.endsWith("hosted-search") ? "openai-responses" : "openai-completions";
       const pluginId = "flush-proof";
       const relativePath = "memory/note.md";
       const destination = state.path("receipt");
@@ -100,7 +101,7 @@ it.each([
       if (codeMode) {
         config.tools!.codeMode = true;
       }
-      if (arm === "hosted-search") {
+      if (arm.endsWith("hosted-search")) {
         config.tools!.allow = undefined;
       }
       if (arm !== "overflow") {
@@ -292,9 +293,14 @@ it.each([
           return;
         }
         assert.isDefined(flush, "expected a first memory-flush provider request");
-        if (arm === "hosted-search") {
-          expect(source!.tools.some((tool) => tool.type === "web_search")).toBe(true);
-          expect(flush.tools).toEqual(source!.tools);
+        if (arm.endsWith("hosted-search")) {
+          const search = source!.tools.filter((tool) => tool.type === "web_search");
+          expect(search).toHaveLength(1);
+          expect(flush.tools).toEqual(
+            arm === "hosted-search"
+              ? source!.tools
+              : source!.tools.filter((tool) => !search.includes(tool)),
+          );
           return;
         }
         expect(source!.messages.some((m) => m.role === "tool")).toBe(true);

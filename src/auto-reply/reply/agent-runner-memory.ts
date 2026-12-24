@@ -398,6 +398,9 @@ export async function runMemoryFlushIfNeeded(
           onContextEngineTurnCandidate: runOptions.onContextEngineTurnCandidate,
         });
         visibleErrorPayloads = resolveVisibleMemoryFlushErrorPayloads(result.payloads);
+        if (!memoryFlushTools && result.meta?.hadPotentialSideEffects) {
+          persistenceToolCallSucceeded = true;
+        }
         bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
           result.meta?.systemPromptReport,
         );

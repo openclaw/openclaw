@@ -447,17 +447,19 @@ describe("runMemoryFlushIfNeeded", () => {
   );
 
   it.each([
-    { reusePrompt: true, outcome: "completed" },
-    { reusePrompt: false, outcome: "failed" },
+    { reusePrompt: true, wroteNote: false, outcome: "completed" },
+    { reusePrompt: true, wroteNote: true, outcome: "failed" },
+    { reusePrompt: false, wroteNote: false, outcome: "failed" },
   ])(
-    "retries an overflowing flush only when it reused the session prompt ($reusePrompt)",
-    async ({ reusePrompt, outcome }) => {
+    "retries an overflowing flush only when it reused the session prompt and wrote nothing (reused $reusePrompt, wrote $wroteNote)",
+    async ({ reusePrompt, wroteNote, outcome }) => {
       const storePath = path.join(rootDir, "sessions.json");
       const sessionEntry = createFlushSessionEntry();
       await writeTestSessionStore(storePath, "main", sessionEntry);
-      runEmbeddedAgentMock.mockRejectedValueOnce(
-        new Error("This model's maximum context length is 32768 tokens."),
-      );
+      runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "This model's maximum context length is 32768 tokens.", isError: true }],
+        meta: { durationMs: 1, ...(wroteNote ? { hadPotentialSideEffects: true } : {}) },
+      });
       const result = await runDefaultMemoryFlush(sessionEntry, {
         storePath,
         recoveryContextTokenBudget: 32_768,
@@ -466,7 +468,7 @@ describe("runMemoryFlushIfNeeded", () => {
       expect(result.outcome).toBe(outcome);
       expect(
         runEmbeddedAgentMock.mock.calls.map(([params]) => params.freshMemoryFlushPrompt),
-      ).toEqual(reusePrompt ? [undefined, true] : [true]);
+      ).toEqual(reusePrompt ? (wroteNote ? [undefined] : [undefined, true]) : [true]);
     },
   );
 
