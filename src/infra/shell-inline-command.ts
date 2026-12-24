@@ -117,6 +117,7 @@ const BASH_LONG_OPTIONS = new Set([
 export function createShellOptionScanner(argv: readonly string[], posix = true) {
   const shell = normalizeExecutableToken(argv[0] ?? "");
   let shOptionLetters = false;
+  let magicEqualSubst = false;
   let prefixEnd = 1;
   if (shell === "bash" || shell === "sh") {
     while (prefixEnd < argv.length) {
@@ -156,10 +157,12 @@ export function createShellOptionScanner(argv: readonly string[], posix = true) 
         enabledOption = enabled ? option : undefined;
         if (option === "shoptionletters") {
           shOptionLetters = enabled;
+        } else if (option === "magicequalsubst") {
+          magicEqualSubst = enabled;
         }
       }
     }
-    return { token, terminator, enabledOption };
+    return { token, terminator, enabledOption, magicEqualSubst };
   };
 }
 
@@ -284,6 +287,7 @@ function scanInlineCommand(
   positionalIndex?: number;
   unsafeStartup?: boolean;
   changesQuoting?: boolean;
+  magicEqualSubst?: boolean;
   postCommandOptions?: boolean;
   keywordMode?: boolean;
 } {
@@ -333,10 +337,8 @@ function scanInlineCommand(
   const scan = createShellOptionScanner(argv, options.allowCombinedC === true);
   const scanAfterC = options.allowCombinedC && POSIX_SHELLS_WITH_PLUS_COMMAND.has(shell);
   for (let i = 1; i < argv.length;) {
-    const { token, terminator, enabledOption } = scan(
-      i,
-      options.allowCombinedC ? argv[i] : argv[i]?.trim(),
-    );
+    let option = scan(i, options.allowCombinedC ? argv[i] : argv[i]?.trim());
+    const { token, terminator, enabledOption } = option;
     if (options.allowCombinedC && (!token || (token === "+" && !scanAfterC))) {
       break;
     }
@@ -359,6 +361,7 @@ function scanInlineCommand(
           valueTokenIndex: i,
           keywordMode,
           changesQuoting,
+          magicEqualSubst: option.magicEqualSubst,
           startup,
           unsafeStartup,
         };
@@ -372,6 +375,7 @@ function scanInlineCommand(
             break;
           }
           noteOption(next.token, commandIndex, next.enabledOption);
+          option = next;
           commandIndex += advancePosixInlineOptionScan(next.token, shell);
           if (next.terminator) {
             break;
@@ -395,6 +399,7 @@ function scanInlineCommand(
         startup,
         unsafeStartup,
         changesQuoting,
+        magicEqualSubst: option.magicEqualSubst,
         postCommandOptions: commandIndex !== firstValue,
         keywordMode,
       };

@@ -22,6 +22,7 @@ import {
   advancePosixInlineOptionScan,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
+  resolvePosixInlineCommand,
   resolvePosixShellOptions,
 } from "../shell-inline-command.js";
 import {
@@ -142,6 +143,7 @@ type FunctionAction =
 
 type WalkState = {
   allowLiteralControlArguments: boolean;
+  magicEqualSubst?: boolean;
   parse: BashCommandParser;
   shell?: string;
   wrapperPayloadDepth: number;
@@ -1300,8 +1302,10 @@ function visitNode(
         step.assignmentContext = state.assignmentContext;
       }
       if (/[=#^]/u.test(step.text)) {
-        step.zshEquals =
-          !state.shellArgv[0] || normalizeExecutableToken(state.shellArgv[0]) === "zsh";
+        step.zshEquals = !state.shellArgv[0] || state.shell === "zsh";
+        if (state.magicEqualSubst) {
+          step.magicEqualSubst = true;
+        }
       }
       if (state.parentCommandId) {
         step.parentCommandId = state.parentCommandId;
@@ -1769,6 +1773,8 @@ function walk(
     );
   }
   output.remainingNodes -= root.descendantCount;
+  rootState.magicEqualSubst =
+    rootState.shell === "zsh" && resolvePosixInlineCommand(rootState.shellArgv).magicEqualSubst;
 
   const initialRiskCount = output.risks.length;
   const pending: (WalkFrame | { deferred: FunctionAction[]; target: FunctionAction[] })[] = [

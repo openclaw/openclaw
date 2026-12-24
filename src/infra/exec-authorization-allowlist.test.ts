@@ -626,6 +626,34 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     }
   });
 
+  it("respects Zsh assignment-style expansion only for unquoted arguments with the option enabled", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    simulateInstalledShell(makeExecutable(cwd, "zsh"));
+    const pattern = makeExecutable(cwd, "tool");
+    for (const [flags, word, allowed, literal = word] of [
+      [["-coMAGIC_EQUAL_SUBST"], "dest=~/out", false],
+      [["-o", "magic_equal_subst", "-c"], "dest=~/out", false],
+      [["--magic-equal-subst", "-c"], "dest=~/out", false],
+      [["-c", "-o", "MAGIC_EQUAL_SUBST"], "dest=~/out", false],
+      [["-coMAGIC_EQUAL_SUBST"], "dest=bin:~/out", false],
+      [["-coMAGIC_EQUAL_SUBST"], "dest==ls", false],
+      [["-coMAGIC_EQUAL_SUBST"], "'dest=~/out'", true, "dest=~/out"],
+      [["-coMAGIC_EQUAL_SUBST"], "dest=\\~/out", true, "dest=~/out"],
+      [["-c"], "dest=~/out", true],
+      [["+o", "MAGIC_EQUAL_SUBST", "-c"], "dest=~/out", true],
+      [["-o", "MAGIC_EQUAL_SUBST", "+o", "MAGIC_EQUAL_SUBST", "-c"], "dest=~/out", true],
+    ] as const) {
+      const command = "tool " + word;
+      const result = await evaluate(command, {
+        cwd,
+        env: makePathEnv(cwd),
+        shellArgv: ["zsh", "-f", ...flags, command],
+        allowlist: [{ pattern, argPattern: "^" + literal + "$" }],
+      });
+      expect(result.allowlistSatisfied, [...flags, command].join(" ")).toBe(allowed);
+    }
+  });
+
   it("matches a positional literal without trusting an outer substitution", async () => {
     const cwd = makeExecApprovalsTempDir();
     const pattern = makeExecutable(cwd, "tool");

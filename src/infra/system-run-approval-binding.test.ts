@@ -1396,6 +1396,8 @@ describe("mutable file operand binding", () => {
         ["--test"],
         ["--test", "--test-name-pattern=smoke"],
         ["--test", "--test-name-pattern", "smoke"],
+        ["--test", "--test-skip-pattern=slow"],
+        ["--test", "--test-skip-pattern", "slow"],
         ["--test-reporter=spec", "--test"],
         ["--test", "--test-reporter", "dot"],
         ["--test", "--test-reporter=tap", "--"],
@@ -1410,6 +1412,8 @@ describe("mutable file operand binding", () => {
       for (const tail of [
         [],
         ["--test-name-pattern", "smoke", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--test-skip-pattern", "slow", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--test-skip-pattern=slow", "./one.test.mjs", "./other.mjs"],
         ["--test-reporter=./other.mjs", "./one.test.mjs"],
         ["./one.test.mjs", "other.mjs"],
         ["*.mjs"],

@@ -246,7 +246,7 @@ export async function commandSegmentFromStep(
   const resolvedHome = (position: number) =>
     (homeScript && position === index) || (homeExecutable && position === 0);
   let expansion = step.expansionIndices?.find((position) => !resolvedHome(position)) ?? -1;
-  if (assignment && step.zshEquals) {
+  if (step.zshEquals && (assignment || step.magicEqualSubst)) {
     const uncertain = step.argv.findIndex((_, position) => {
       const word = sourceAt(position);
       return (

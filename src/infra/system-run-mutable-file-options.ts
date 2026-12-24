@@ -133,6 +133,7 @@ const NODE_VALUE_OPTIONS = new Set([
   "--trace-event-categories",
   "--trace-event-file-pattern",
   "--test-name-pattern",
+  "--test-skip-pattern",
 ]);
 const NODE_SCRIPT_FLAGS = new Set([
   "--cpu-prof",

@@ -39,6 +39,7 @@ it("uses POSIX literal words when installed Git Bash delegates an inline grant",
     shell,
     tool,
     script,
+    path.join(root, "env.exe"),
     path.join(runtime, "bash.exe"),
     path.join(cmd, "git.exe"),
   ]) {
@@ -57,6 +58,9 @@ it("uses POSIX literal words when installed Git Bash delegates an inline grant",
     fs.writeFileSync(path.join(root, "~", "tool.exe"), "", { mode: 0o755 });
     const absolute = `"${tool.replaceAll("\\", "/")}"`;
     for (const [word, expected, literal, selector = absolute] of [
+      ["blue", false, "blue", `./en\\v.exe ${absolute}`],
+      ["blue", false, "blue", `./env.exe ./env.exe ${absolute}`],
+      ["blue", true, "blue"],
       ["blue", false, "blue", "\\~/tool.exe"],
       ["blue", false, "blue", "'~/tool.exe'"],
       ["*.txt", false, "*.txt"],

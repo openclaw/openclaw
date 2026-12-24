@@ -839,7 +839,11 @@ async function evaluateShellWrapperInlineCommand(params: {
         env: params.context.env,
         platform: params.context.platform,
       });
-  if (!analysis.ok || analysis.segments.length === 0) {
+  if (
+    !analysis.ok ||
+    analysis.segments.length === 0 ||
+    (argv && analysis.segments[0]?.resolution?.wrapperChain?.length)
+  ) {
     return null;
   }
 
