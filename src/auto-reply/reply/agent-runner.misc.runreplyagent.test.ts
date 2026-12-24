@@ -760,9 +760,9 @@ describe("runReplyAgent messaging tool dedupe", () => {
       media: ["https://example.com/a.jpg"],
       text: "Album",
       partial: true,
-      outcome: "missing",
+      outcome: "reply",
     },
-    { name: "partly sent text", text: "Long answer.", partial: true, outcome: "missing" },
+    { name: "partly sent text", text: "Long answer.", partial: true, outcome: "reply" },
     { name: "the answer to an earlier message", text: "Done.", steer: true, outcome: "missing" },
     {
       name: "an earlier answer without a delivery state",
@@ -820,7 +820,10 @@ describe("runReplyAgent messaging tool dedupe", () => {
       if (outcome === "deduped") {
         expect(result).toBeUndefined();
       } else if (outcome === "reply") {
-        expect(result).toMatchObject({ mediaUrls: media });
+        expect(result).toMatchObject({
+          ...(text ? { text } : {}),
+          ...(media ? { mediaUrls: media } : {}),
+        });
       } else {
         expect(result).toMatchObject({ isError: true, text: expect.any(String) });
       }
