@@ -33,6 +33,7 @@ it.each([
   "overflow",
   "different-model",
   "hosted-search",
+  "hosted-search-off",
   "scheduled-hosted-search",
   "rate-limited",
 ] as const)(
@@ -47,7 +48,7 @@ it.each([
       await bindSessionMcpRuntimeTestScheduler();
       const model = "flush-wire-model";
       const provider = "openai";
-      const api = arm.endsWith("hosted-search") ? "openai-responses" : "openai-completions";
+      const api = arm.includes("hosted-search") ? "openai-responses" : "openai-completions";
       const pluginId = "flush-proof";
       const relativePath = "memory/note.md";
       const destination = state.path("receipt");
@@ -101,7 +102,7 @@ it.each([
       if (codeMode) {
         config.tools!.codeMode = true;
       }
-      if (arm.endsWith("hosted-search")) {
+      if (arm.includes("hosted-search")) {
         config.tools!.allow = undefined;
       }
       if (arm !== "overflow") {
@@ -209,6 +210,7 @@ it.each([
           arm === "overflow"
             ? "wire-session-user"
             : undefined,
+        toolOverrides: arm === "hosted-search-off" ? { webSearch: false } : undefined,
         thinkLevel: "off" as const,
         senderIsOwner: true,
         timeoutMs: 90000,
@@ -265,7 +267,7 @@ it.each([
         } else {
           const result = await runMemoryFlushIfNeeded({
             cfg: config,
-            ...(arm === "overflow" || arm === "threshold" || arm === "hosted-search"
+            ...(arm === "overflow" || arm === "threshold" || arm.startsWith("hosted-search")
               ? { recoveryContextTokenBudget: 64_000, reusePrompt: arm !== "overflow" }
               : {}),
             defaultModel: provider + "/" + model,
@@ -293,13 +295,13 @@ it.each([
           return;
         }
         assert.isDefined(flush, "expected a first memory-flush provider request");
-        if (arm.endsWith("hosted-search")) {
+        if (arm.includes("hosted-search")) {
           const search = source!.tools.filter((tool) => tool.type === "web_search");
-          expect(search).toHaveLength(1);
+          expect(search).toHaveLength(arm === "hosted-search-off" ? 0 : 1);
           expect(flush.tools).toEqual(
-            arm === "hosted-search"
-              ? source!.tools
-              : source!.tools.filter((tool) => !search.includes(tool)),
+            arm === "scheduled-hosted-search"
+              ? source!.tools.filter((tool) => !search.includes(tool))
+              : source!.tools,
           );
           return;
         }

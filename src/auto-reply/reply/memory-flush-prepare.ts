@@ -78,6 +78,9 @@ export async function prepareMemoryFlushAttempt(params: {
   if (freshPrompt) {
     maintenanceRun.sessionUserProfileId = undefined;
   }
+  if (followupRun.run.toolOverrides?.webSearch === false) {
+    maintenanceRun.toolOverrides = { webSearch: false };
+  }
   const context = buildEmbeddedRunContext({
     run: maintenanceRun,
     sessionCtx: {},
