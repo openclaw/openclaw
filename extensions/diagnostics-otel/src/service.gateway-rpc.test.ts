@@ -19,6 +19,7 @@ import {
   runWithDiagnosticTraceContext,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { expect, expectTypeOf, onTestFinished, test } from "vitest";
+import type { createDiagnosticsEventHandler } from "./service-events.js";
 import {
   collectTestMetrics,
   installTestMeter,
@@ -965,7 +966,10 @@ async function startPostgresRpc() {
     expectTypeOf<
       NonNullable<Parameters<typeof emitTrustedDiagnosticEventWithPrivateData>[1]>
     >().toEqualTypeOf<DiagnosticEventPrivateData>();
-    expectTypeOf<Parameters<Parameters<typeof diagnostics.onEvent>[0]>[2]>().toHaveProperty(
+    expectTypeOf<
+      Parameters<Parameters<typeof diagnostics.onEvent>[0]>[2]
+    >().toEqualTypeOf<DiagnosticEventPrivateData>();
+    expectTypeOf<Parameters<ReturnType<typeof createDiagnosticsEventHandler>>[2]>().toHaveProperty(
       "postgres",
     );
     const register = diagnostics.registerTracePropagationBridge!;

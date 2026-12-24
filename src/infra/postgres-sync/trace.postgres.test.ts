@@ -43,7 +43,7 @@ it.skipIf(!connection)(
       { include: ["worker.request"] },
     );
     const stop = registerDiagnosticExporterListener(
-      markTrustedOtelDiagnosticListener((event, _metadata, data) => {
+      markTrustedOtelDiagnosticListener((event, _metadata, data: DiagnosticExporterPrivateData) => {
         if (event.type === "worker.request" && event.phase === "completed" && event.trace) {
           events.push(data.postgres);
         }

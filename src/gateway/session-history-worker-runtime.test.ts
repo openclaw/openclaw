@@ -26,6 +26,7 @@ import {
   registerDiagnosticExporterListener,
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
+  type DiagnosticExporterPrivateData,
 } from "../infra/diagnostic-events.js";
 import { markTrustedOtelDiagnosticListener } from "../infra/diagnostic-otel-listener-provenance.js";
 import {
@@ -781,14 +782,16 @@ it("gives joined readers their own waits and marks a read the worker never answe
     resolveTraceContext: (trace) => trace,
   });
   const stop = registerDiagnosticExporterListener(
-    markTrustedOtelDiagnosticListener((event: DiagnosticEventPayload, _metadata, data) => {
-      if (event.type === "diagnostic.phase.completed") {
-        if (data.postgres) {
-          batches.push(data.postgres);
+    markTrustedOtelDiagnosticListener(
+      (event: DiagnosticEventPayload, _metadata, data: DiagnosticExporterPrivateData) => {
+        if (event.type === "diagnostic.phase.completed") {
+          if (data.postgres) {
+            batches.push(data.postgres);
+          }
+          phases.push([event.name, event.details?.outcome, event.durationMs ?? -1]);
         }
-        phases.push([event.name, event.details?.outcome, event.durationMs ?? -1]);
-      }
-    }),
+      },
+    ),
     { include: ["diagnostic.phase.completed"] },
   );
   const read = () =>

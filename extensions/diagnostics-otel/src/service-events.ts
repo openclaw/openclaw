@@ -1,17 +1,26 @@
 import type {
   DiagnosticEventMetadata,
   DiagnosticEventPayload,
+  DiagnosticEventPrivateData,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
-import type { OpenClawPluginServiceContext } from "openclaw/plugin-sdk/plugin-entry";
 import { formatError } from "./service-exporter.js";
 import type { OtelLogger } from "./service-types.js";
 
-type ExporterListener = Parameters<
-  NonNullable<OpenClawPluginServiceContext["internalDiagnostics"]>["onEvent"]
->[0];
-export type OtelDiagnosticEventPrivateData = Parameters<ExporterListener>[2] &
+export type OtelDiagnosticEventPrivateData = DiagnosticEventPrivateData &
   Readonly<{
     hostPluginId?: string;
+    postgres?: {
+      traceparent: string;
+      failed?: true;
+      dropped: number;
+      statements: ReadonlyArray<{
+        operation: string;
+        store: string;
+        startedAt: number;
+        durationMs: number;
+        outcome: "ok" | "error";
+      }>;
+    };
   }>;
 
 type DiagnosticEvent<K extends DiagnosticEventPayload["type"]> = {

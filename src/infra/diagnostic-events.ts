@@ -787,10 +787,10 @@ type DiagnosticEventListener = (
   metadata: DiagnosticEventMetadata,
 ) => void;
 
-type TrustedDiagnosticEventListener<Data = DiagnosticEventPrivateData> = (
+type TrustedDiagnosticEventListener = (
   evt: PublicDiagnosticEventPayload,
   metadata: DiagnosticEventMetadata,
-  privateData: Data,
+  privateData: DiagnosticEventPrivateData,
 ) => void;
 
 type TrustedDiagnosticEventListenerOptions = Readonly<{
@@ -838,10 +838,7 @@ type DiagnosticEventsGlobalState = {
     DiagnosticEventListener,
     InternalDiagnosticEventInterest<DiagnosticEventPayload["type"]> | undefined
   >;
-  trustedListeners: Map<
-    TrustedDiagnosticEventListener<DiagnosticExporterPrivateData>,
-    TrustedDiagnosticEventInterest | undefined
-  >;
+  trustedListeners: Map<TrustedDiagnosticEventListener, TrustedDiagnosticEventInterest | undefined>;
   toolExecutionListeners: Set<TrustedToolExecutionEventListener>;
   toolExecutionSeq: number;
   dispatchDepth: number;
@@ -1463,7 +1460,7 @@ export function onTrustedInternalDiagnosticEvent(
 }
 
 export function registerDiagnosticExporterListener(
-  listener: TrustedDiagnosticEventListener<DiagnosticExporterPrivateData>,
+  listener: TrustedDiagnosticEventListener,
   filter?: InternalDiagnosticEventInterest<PublicDiagnosticEventPayload["type"]>,
   options?: TrustedDiagnosticEventListenerOptions,
 ): () => void {

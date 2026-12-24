@@ -329,16 +329,18 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
     const reads: unknown[] = [];
     const batches: NonNullable<DiagnosticExporterPrivateData["postgres"]>[] = [];
     const stop = registerDiagnosticExporterListener(
-      markTrustedOtelDiagnosticListener((event, _metadata, privateData) => {
-        if (
-          event.type === "diagnostic.phase.completed" &&
-          event.name === "session.history.read" &&
-          privateData.postgres
-        ) {
-          reads.push(event.details?.read);
-          batches.push(privateData.postgres);
-        }
-      }),
+      markTrustedOtelDiagnosticListener(
+        (event, _metadata, privateData: DiagnosticExporterPrivateData) => {
+          if (
+            event.type === "diagnostic.phase.completed" &&
+            event.name === "session.history.read" &&
+            privateData.postgres
+          ) {
+            reads.push(event.details?.read);
+            batches.push(privateData.postgres);
+          }
+        },
+      ),
       { include: ["diagnostic.phase.completed"] },
     );
     const unregister = registerDiagnosticTracePropagationBridge({

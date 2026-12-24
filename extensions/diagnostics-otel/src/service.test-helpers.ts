@@ -16,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { onTestFinished, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
+import type { OtelDiagnosticEventPrivateData } from "./service-events.js";
 import type { ExporterHealthUpdate } from "./service-exporter-health.js";
 import { createDiagnosticsOtelService } from "./service.js";
 
@@ -191,7 +192,8 @@ export async function startOtelServiceWithHostUsage(
         Parameters<typeof emitTrustedDiagnosticEventWithPrivateData>[0],
         { type: "worker.request" | "diagnostic.phase.completed" }
       >,
-      data: Required<Pick<Parameters<typeof listener>[2], "postgres">>,
+      data: OtelDiagnosticEventPrivateData &
+        Required<Pick<OtelDiagnosticEventPrivateData, "postgres">>,
     ) {
       listener({ ...event, seq: 1, ts: Date.now() }, { trusted: true }, data);
     },

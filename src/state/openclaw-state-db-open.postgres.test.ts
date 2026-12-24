@@ -77,7 +77,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state opening", () => {
     const batches: NonNullable<DiagnosticExporterPrivateData["postgres"]>[] = [];
     const exported = createDiagnosticTraceContext();
     const stop = registerDiagnosticExporterListener(
-      markTrustedOtelDiagnosticListener((_event, _meta, data) => {
+      markTrustedOtelDiagnosticListener((_event, _meta, data: DiagnosticExporterPrivateData) => {
         if (data.postgres) {
           batches.push(data.postgres);
         }
