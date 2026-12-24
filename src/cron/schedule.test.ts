@@ -10,6 +10,14 @@ function expectOccurrences(schedule: CronSchedule, now: string, next?: string, p
 }
 
 describe("cron schedule", () => {
+  it.each([
+    ["0 9 1 * ?", "2027-01-01T09:00Z", "2026-12-01T09:00Z"],
+    ["30 0 9 ? * MON", "2026-12-28T09:00:30Z", "2026-12-21T09:00:30Z"],
+    ["0 9 27 * MON", "2026-12-27T09:00Z", "2026-12-21T09:00Z"],
+  ] as const)("respects day-of-month and weekday constraints in %s", (expr, next, previous) => {
+    expectOccurrences({ kind: "cron", expr, tz: "UTC" }, "2026-12-24T12:00Z", next, previous);
+  });
+
   describe("daylight-saving transitions", () => {
     it.each([
       [

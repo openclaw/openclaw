@@ -21,7 +21,7 @@ function resolveCachedCron(expr: string, timezone: string): Cron {
     return cached;
   }
   pruneMapToMaxSize(cronEvalCache, CRON_EVAL_CACHE_MAX - 1);
-  const next = new Cron(expr, { timezone, catch: false });
+  const next = new Cron(expr.replaceAll("?", "*"), { timezone, catch: false });
   cronEvalCache.set(key, next);
   return next;
 }
