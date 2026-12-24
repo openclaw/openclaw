@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import { expect, it, type Mock } from "vitest";
+import type { commitBackgroundResultToSession } from "../../sessions/background-session-result.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { dispatchCronDelivery } from "./delivery-dispatch.js";
 import { makeBaseParams, makeResolvedDelivery } from "./delivery-dispatch.test-fixtures.js";
@@ -10,7 +11,7 @@ export function registerPersistentSessionDeliveryTests({
   expectDeliveryCall,
   outboundSend,
 }: {
-  commitBackgroundResultToSessionMock: unknown;
+  commitBackgroundResultToSessionMock: Mock<typeof commitBackgroundResultToSession>;
   deliverOutboundPayloads: unknown;
   appendAssistantMessageToSessionTranscript: unknown;
   expectDeliveryCall: (callIndex: number, expected: Record<string, unknown>) => void;
@@ -42,6 +43,39 @@ export function registerPersistentSessionDeliveryTests({
         }),
       );
       expect(deliverOutboundPayloads).toHaveBeenCalledTimes(deliveryRequested ? 1 : 0);
+    },
+  );
+
+  it.each([
+    {
+      deliveryRequested: true,
+      recorded: {
+        type: "text",
+        text: "Attachment sent to the channel. Preview unavailable in chat history.",
+      },
+    },
+    { deliveryRequested: false, recorded: { type: "attachment_error" } },
+  ])(
+    "reports a missing attachment preview as a failure only without notification=$deliveryRequested",
+    async ({ deliveryRequested, recorded }) => {
+      const params = makeBaseParams({
+        deliveryRequested,
+        sessionTarget: "session:agent:main:cron:test-job",
+        synthesizedText: "Weekly chart",
+      });
+      params.deliveryPayloads = [{ text: "Weekly chart", mediaUrl: "charts/removed.png" }];
+      params.resolvedDelivery = makeResolvedDelivery({
+        sessionRoute: {
+          ...makeResolvedDelivery().sessionRoute!,
+          sessionKey: params.agentSessionKey,
+        },
+      });
+      await dispatchCronDelivery(params);
+      const commit = commitBackgroundResultToSessionMock.mock.lastCall?.[0];
+      expect(await commit?.prepareDisplayContent?.()).toMatchObject([
+        { type: "text", text: "Weekly chart" },
+        recorded,
+      ]);
     },
   );
 

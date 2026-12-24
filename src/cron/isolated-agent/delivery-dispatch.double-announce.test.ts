@@ -25,9 +25,11 @@ const {
   retireSessionMcpRuntimeMock,
 } = vi.hoisted(() => ({
   appendAssistantMessageToSessionTranscriptMock: vi.fn(),
-  commitBackgroundResultToSessionMock: vi.fn().mockResolvedValue({
-    ok: true,
-  }),
+  commitBackgroundResultToSessionMock: vi
+    .fn<
+      typeof import("../../sessions/background-session-result.js").commitBackgroundResultToSession
+    >()
+    .mockResolvedValue({ ok: true }),
   hasUnsettledCronDescendantsMock: vi.fn(),
   listDescendantRunsForRequesterMock: vi.fn().mockResolvedValue([]),
   deliverOutboundPayloadsMock: vi.fn(),

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   getReplyPayloadMetadata,
@@ -344,6 +345,31 @@ export function hasAssistantDisplayMediaContent(
   content: readonly AssistantDisplayContentBlock[] | undefined,
 ): boolean {
   return Boolean(content?.some((block) => block?.type !== "text"));
+}
+
+export function replaceSentMediaFailures(
+  content: readonly AssistantDisplayContentBlock[],
+  payloads: readonly ReplyPayload[],
+): AssistantDisplayContentBlock[] {
+  const rejectedBeforeSend = payloads.flatMap((payload) =>
+    (getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? []).map(
+      buildManagedMediaFailureBlock,
+    ),
+  );
+  const shown = content.filter(
+    (block) =>
+      block.type !== "attachment_error" ||
+      rejectedBeforeSend.some((failure) => isDeepStrictEqual(failure, block)),
+  );
+  return shown.length === content.length
+    ? shown
+    : [
+        ...shown,
+        {
+          type: "text",
+          text: "Attachment sent to the channel. Preview unavailable in chat history.",
+        },
+      ];
 }
 
 export function hasVisibleAssistantFinalMessage(

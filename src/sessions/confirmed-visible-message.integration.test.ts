@@ -7,6 +7,11 @@ import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { annotateCrossSessionMessages } from "../agents/replay-provenance.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
+import {
+  addReplyPayloadMediaFailures,
+  appendReplyMediaFailures,
+  type ReplyMediaFailure,
+} from "../auto-reply/reply-payload.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import { buildChannelInboundEventContext } from "../channels/inbound-event/context.js";
 import { createRenderedMessageBatchPlan } from "../channels/message/rendered-batch.js";
@@ -41,6 +46,7 @@ import { deliverOutboundPayloads } from "../infra/outbound/deliver.js";
 import { commitRecoveredVisibleMessages } from "../infra/outbound/delivery-queue-transcript.js";
 import type { OutboundSessionRoute } from "../infra/outbound/outbound-session.js";
 import { createUnmodifiedPreparedOutboundBatch } from "../infra/outbound/prepared-batch.js";
+import { MEDIA_MAX_BYTES } from "../media/store.js";
 import {
   sendDurableMessageBatch,
   withDurableMessageSendContext,
@@ -216,6 +222,56 @@ describe("confirmed visible message ownership", () => {
       expect(JSON.stringify(messages)).not.toContain(state.workspaceDir);
     });
   });
+
+  it.each([
+    ["without a failure card", []],
+    [
+      "beside the card of a file rejected before the send",
+      [{ code: "file-not-found", kind: "document", label: "missing.pdf" }],
+    ],
+  ] satisfies [string, ReplyMediaFailure[]][])(
+    "records a confirmed attachment too large to preview %s",
+    async (_name, rejected) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+        const { params, storePath } = setup();
+        const recording = path.join(state.workspaceDir, "recording.gif");
+        await fs.mkdir(state.workspaceDir, { recursive: true });
+        await fs.writeFile(recording, "GIF89a");
+        await fs.truncate(recording, MEDIA_MAX_BYTES + 1);
+        expect(
+          await commitConfirmedVisibleMessage({
+            ...params,
+            config: { ...params.config, agents: { defaults: { workspace: state.workspaceDir } } },
+            payload: addReplyPayloadMediaFailures(
+              {
+                text: appendReplyMediaFailures("Screen recording", rejected),
+                mediaUrl: recording,
+              },
+              rejected,
+            ),
+          }),
+        ).toMatchObject({ ok: true });
+        const entry = loadSessionEntryReadOnly({ sessionKey: route.sessionKey, storePath });
+        const message = (
+          await loadTranscriptEvents({
+            sessionKey: route.sessionKey,
+            sessionId: entry!.sessionId,
+            storePath,
+          })
+        )
+          .map(readTranscriptEventMessage)
+          .find(Boolean);
+        expect(readAssistantDisplayContent(message)).toEqual([
+          { type: "text", text: "Screen recording" },
+          ...rejected.map((attachment) => ({ type: "attachment_error", attachment })),
+          {
+            type: "text",
+            text: "Attachment sent to the channel. Preview unavailable in chat history.",
+          },
+        ]);
+      });
+    },
+  );
 
   it("keeps legacy SDK mirrors source-compatible without granting another transcript target", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {

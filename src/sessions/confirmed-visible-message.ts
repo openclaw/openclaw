@@ -143,6 +143,7 @@ export async function commitConfirmedVisibleMessage(
       provenance:
         params.provenance ??
         (producerKey ? { kind: "session", sessionKey: producerKey } : undefined),
+      sentToChannel: true,
       config: params.config,
       signal: params.signal,
       assertCurrent: params.assertCurrent,
