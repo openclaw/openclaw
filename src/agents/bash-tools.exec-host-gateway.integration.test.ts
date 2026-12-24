@@ -125,6 +125,39 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     },
   );
 
+  it("rejects an ambiguous Windows PowerShell script before requesting approval", async () => {
+    const shell = path.join(binDir, "pwsh.exe");
+    const script = path.join(root, "approved.ps1");
+    fs.writeFileSync(shell, "", { mode: 0o755 });
+    fs.writeFileSync(path.join(root, "-alternate.ps1"), "'alternate'");
+    fs.writeFileSync(script, "'approved'");
+    const tool = makeTool("ask");
+    const run = (options: string) =>
+      tool.execute("file", {
+        command: `& "${shell}" -NoProfile ${options} -File ./approved.ps1 blue`,
+      });
+    await withMockedPlatform("win32", async () => {
+      vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
+      const ambiguous = await run("-alternate.ps1");
+      expect(ambiguous.details).toMatchObject({ status: "failed", code: "SYSTEM_RUN_DENIED" });
+      expect(callGatewayTool).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+
+      vi.mocked(callGatewayTool).mockImplementationOnce(async () => {
+        fs.writeFileSync(script, "'changed'");
+        return { decision: "allow-once" };
+      });
+      const changed = await run("-NonInteractive");
+      expect(changed.content[0]).toMatchObject({
+        text: expect.stringContaining("approval script operand changed before execution"),
+      });
+      expect(spawn).not.toHaveBeenCalled();
+      fs.writeFileSync(script, "'approved'");
+      expect((await run("-NonInteractive")).details.status).toBe("completed");
+      expect(spawn).toHaveBeenCalledOnce();
+    });
+  });
+
   it("runs only the enforced script after a full-policy timeout falls back to the allowlist", async () => {
     const cwd = fs.realpathSync(root);
     const script = path.join(cwd, "job.sh");

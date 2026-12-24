@@ -573,6 +573,15 @@ async function resolveMutableFileOperand(
     cwd,
     optionsWithValue: PYTHON_EXECUTABLE.test(executable) ? PYTHON_VALUE_OPTIONS : undefined,
   });
+  if (script && POWERSHELL_WRAPPERS.has(executable)) {
+    const file = resolvePowerShellFileInvocation(unwrapped.argv);
+    const matchesInvocation = file
+      ? file.argvIndex === script.argvIndex
+      : extractShellWrapperInlineCommand(unwrapped.argv) !== null;
+    if (!matchesInvocation) {
+      return null;
+    }
+  }
   return script && { ...script, argvIndex: unwrapped.baseIndex + script.argvIndex };
 }
 
