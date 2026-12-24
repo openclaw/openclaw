@@ -78,6 +78,8 @@ import {
   USAGE_COST_UNPRICED_FINGERPRINT,
   type UsageCostRollupEntry,
 } from "./session-cost-usage-rollup-codec.js";
+import type { UsageCostTail } from "./session-cost-usage-rollup-scan.js";
+import { createSessionUsageRollupData } from "./session-cost-usage-rollup.js";
 import { sessionUsageRollupFromRows } from "./session-cost-usage-rows.js";
 import { projectUsageCostQuartersInWorker } from "./session-cost-usage-worker-overview.js";
 import {
@@ -1026,6 +1028,7 @@ export async function executeUsageCostWorker(
       };
     };
     let previous: UsageCostRollupEntry | undefined;
+    let tail: UsageCostTail | undefined;
     let priorPartitions: UsageCostPartition[] = [];
     let priorQuarterDates: ReadonlySet<string> = new Set();
     if (sqliteCheckpoints !== undefined) {
@@ -1041,6 +1044,30 @@ export async function executeUsageCostWorker(
         canUseUsageCostRollupForPartial({ checkpoint: sqliteFacts.checkpoint, file })
       ) {
         previous = await loadSqliteRollupEntry(filePath);
+      } else if (
+        sqliteFacts?.checkpoint.kind === "sqlite" &&
+        sqliteFacts.includesTimedUsage &&
+        sqliteFacts.lastUserTimestamp !== undefined &&
+        !rebuild &&
+        (sqliteCheckpoint?.appliedSeq ?? -1) >= (file.maxSeq ?? 0) &&
+        canUseUsageCostRollupForPartial({ checkpoint: sqliteFacts.checkpoint, file })
+      ) {
+        const rollup = createSessionUsageRollupData();
+        rollup.lastUserTimestamp = sqliteFacts.lastUserTimestamp ?? undefined;
+        previous = {
+          version: USAGE_COST_ROLLUP_VERSION,
+          pricingFingerprint: sqliteFacts.pricingFingerprint,
+          scannedAt: sqliteFacts.scannedAt,
+          parsedRecords: 0,
+          countedRecords: 0,
+          checkpoint: {
+            ...sqliteFacts.checkpoint,
+            generation: sqliteCheckpoint?.checkpointGeneration ?? undefined,
+            rewriteUpdatedAtMs: file.rewriteUpdatedAtMs,
+          },
+          rollup,
+        };
+        tail = { costs: [] };
       }
     } else if (
       !rebuild &&
@@ -1081,13 +1108,16 @@ export async function executeUsageCostWorker(
       checkProgress,
     };
     const scan = (from: UsageCostRollupEntry | undefined) =>
-      scanUsageCostRollupInWorker({ ...scanInput, previous: from });
+      scanUsageCostRollupInWorker({ ...scanInput, previous: from, tail });
     let entry: UsageCostRollupEntry;
     try {
       entry =
         previous && !envelope?.projection && isFreshRollup(previous.checkpoint)
           ? { ...previous, version: USAGE_COST_ROLLUP_VERSION }
           : await scan(previous);
+      if (tail?.reordered) {
+        entry = await scan(undefined);
+      }
       const extended = [...(rowLatencyCounts ?? [])].flatMap(([key, count]) =>
         entry.rollup === previous?.rollup && entry.rollup.buckets[key]?.latency.count !== count
           ? [Number(key)]
@@ -1177,6 +1207,7 @@ export async function executeUsageCostWorker(
       // A replacement can change the inode while a sibling still shares the same rollup key.
       entry.checkpoint.archivePrefix = resolveSessionArchiveReadPathPrefix(sourcePath, ".");
     }
+    const tailCosts = entry.rollup === previous?.rollup ? tail?.costs : undefined;
     const { valueJson, blob, partitions, untimestampedRows } = partitionUsageCostRollup(
       entry,
       checkProgress,
@@ -1227,12 +1258,15 @@ export async function executeUsageCostWorker(
         pricingFingerprint: entry.pricingFingerprint,
         facts: encodeUsageCostRollupFacts(entry, entry.scannedAt),
         untimestamped: untimestampedRows,
+        ...(tailCosts ? { tailCosts } : {}),
       },
     });
-    pendingRollups.push({
-      row: { key: file.filePath, valueJson, updatedAt: entry.scannedAt },
-      body,
-    });
+    if (!tailCosts) {
+      pendingRollups.push({
+        row: { key: file.filePath, valueJson, updatedAt: entry.scannedAt },
+        body,
+      });
+    }
     pendingTransfers.push(
       value.buffer,
       ...changedPartitions.flatMap((partition) =>

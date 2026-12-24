@@ -45,6 +45,7 @@ import {
   type UsageCostFreshnessCheckpoint,
   type UsageCostRollupFacts,
 } from "./session-cost-usage-rollup-codec.js";
+import type { SessionUsageRollupContribution } from "./session-cost-usage-rollup.js";
 import {
   MESSAGE_COLUMNS,
   TOTAL_COLUMNS,
@@ -52,7 +53,11 @@ import {
   type SessionUsageRows,
   type UsageTotalsColumns,
 } from "./session-cost-usage-rows.js";
-import { repairTranscriptUsageTailInTransaction } from "./session-cost-usage-write-through.js";
+import {
+  priceCountedUsageInTransaction,
+  repairTranscriptUsageTailInTransaction,
+  UNPRICED_ROWS_FINGERPRINT,
+} from "./session-cost-usage-write-through.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 
 type CacheDatabase = Pick<DB, "cache_entries">;
@@ -143,6 +148,7 @@ export type SessionUsageRowsWrite = {
   replace: boolean;
   untimestamped: SessionUsageRows;
   recount?: true;
+  tailCosts?: SessionUsageRollupContribution[];
 };
 
 export function writeSessionUsageRowsInDatabase(
@@ -183,18 +189,25 @@ export function writeSessionUsageRowsInDatabase(
         .select(["applied_seq", "checkpoint_generation", "pricing_fingerprint", "rollup_facts"])
         .where("rollup_key", "=", write.rollupId),
     ).rows[0];
+    const unpricedTail =
+      stored?.pricing_fingerprint === UNPRICED_ROWS_FINGERPRINT &&
+      stored.applied_seq === factColumns.applied_seq
+        ? write.tailCosts
+        : undefined;
     const ownedAppliedSeq =
       !write.recount &&
       stored?.applied_seq != null &&
       factColumns.applied_seq !== null &&
       stored.applied_seq >= factColumns.applied_seq &&
       stored.checkpoint_generation === factColumns.checkpoint_generation &&
-      stored.pricing_fingerprint === write.pricingFingerprint &&
+      (unpricedTail || stored.pricing_fingerprint === write.pricingFingerprint) &&
       USAGE_COST_ROLLUP_FACTS_PREFIXES.some((prefix) => stored.rollup_facts?.startsWith(prefix))
         ? stored.applied_seq
         : undefined;
     if (ownedAppliedSeq !== undefined) {
       factColumns.applied_seq = ownedAppliedSeq;
+    } else if (write.tailCosts) {
+      continue;
     }
     const sourceId = executeSqliteQuerySync(
       db,
@@ -225,6 +238,7 @@ export function writeSessionUsageRowsInDatabase(
     ).rows[0]!.source_id;
     sourceIds.push(sourceId);
     if (ownedAppliedSeq !== undefined) {
+      priceCountedUsageInTransaction(db, sourceId, unpricedTail ?? []);
       repairTranscriptUsageTailInTransaction(db, sourceId);
       continue;
     }
