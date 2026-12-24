@@ -1010,4 +1010,353 @@ suite.define(() => {
       }
     },
   );
+
+  it(
+    "retires a version-19 snapshot through a Gateway history reload, restores a compatible snapshot, and excludes the usage card from writes",
+    { timeout: 240_000 },
+    async () => {
+      const sessionKey = "agent:main:usage-upgrade-proof";
+      await getClient().request("sessions.create", {
+        key: sessionKey,
+        agentId: "main",
+        label: "Upgrade proof",
+      });
+      const startedAt = Date.now();
+      const elapsed = () => Date.now() - startedAt;
+      const log: string[] = [];
+      const trace: Array<Record<string, unknown>> = [];
+      const note = (line: string) => {
+        log.push(`[+${elapsed()}ms] ${line}`);
+        console.log(`[ws-proof] ${line}`);
+      };
+      const ROW_ONE = "upgrade-row-one";
+      const ROW_TWO = "upgrade-row-two";
+      const ROW_THREE = "upgrade-row-three";
+      try {
+        await waitForControlUiAssetsReady(suite.server.baseUrl);
+        await suite.withPage(
+          { locale: "en-US", timezoneId: "UTC", viewport, serviceWorkers: "block" },
+          async ({ page }) => {
+            await pairFixture(page, instance);
+            await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+            await waitForControlUiGatewayReady(page);
+            const controls = chatControls(page);
+            const paneText = async () => (await controls.pane.textContent()) ?? "";
+
+            const findSnapshotKey = (): Promise<string | null> =>
+              page.evaluate(async (keySuffix: string) => {
+                const database = await new Promise<IDBDatabase>((resolve, reject) => {
+                  const request = indexedDB.open("openclaw-chat-snapshots");
+                  request.onsuccess = () => resolve(request.result);
+                  request.addEventListener("error", () =>
+                    reject(request.error ?? new Error("IndexedDB request failed")),
+                  );
+                });
+                try {
+                  const transaction = database.transaction("snapshots", "readonly");
+                  const keys = await new Promise<IDBValidKey[]>((resolve, reject) => {
+                    const request = transaction.objectStore("snapshots").getAllKeys();
+                    request.onsuccess = () => resolve(request.result);
+                    request.addEventListener("error", () =>
+                      reject(request.error ?? new Error("IndexedDB request failed")),
+                    );
+                  });
+                  const match = keys.find((key) => String(key).endsWith(keySuffix));
+                  return match === undefined ? null : String(match);
+                } finally {
+                  database.close();
+                }
+              }, sessionKey);
+
+            const readSnapshotRecord = async (): Promise<Record<string, unknown> | null> => {
+              const key = await findSnapshotKey();
+              if (key === null) {
+                return null;
+              }
+              return page.evaluate(async (recordKey: string) => {
+                const database = await new Promise<IDBDatabase>((resolve, reject) => {
+                  const request = indexedDB.open("openclaw-chat-snapshots");
+                  request.onsuccess = () => resolve(request.result);
+                  request.addEventListener("error", () =>
+                    reject(request.error ?? new Error("IndexedDB request failed")),
+                  );
+                });
+                try {
+                  const transaction = database.transaction("snapshots", "readonly");
+                  const record = await new Promise<Record<string, unknown> | undefined>(
+                    (resolve, reject) => {
+                      const request = transaction.objectStore("snapshots").get(recordKey);
+                      request.onsuccess = () => resolve(request.result);
+                      request.addEventListener("error", () =>
+                        reject(request.error ?? new Error("IndexedDB request failed")),
+                      );
+                    },
+                  );
+                  return record ?? null;
+                } finally {
+                  database.close();
+                }
+              }, key);
+            };
+
+            const snapshotMessages = (record: Record<string, unknown>): unknown[] => {
+              const snapshot = record.snapshot;
+              if (snapshot === null || typeof snapshot !== "object" || !("messages" in snapshot)) {
+                return [];
+              }
+              const messages = snapshot.messages;
+              return Array.isArray(messages) ? messages : [];
+            };
+
+            const hasLocalPresentationCard = (messages: unknown[]): boolean =>
+              messages.some((message) => {
+                if (message === null || typeof message !== "object" || !("__openclaw" in message)) {
+                  return false;
+                }
+                const openclaw = message["__openclaw"];
+                return (
+                  openclaw !== null &&
+                  typeof openclaw === "object" &&
+                  "localPresentation" in openclaw &&
+                  openclaw.localPresentation === true
+                );
+              });
+
+            await controls.composer.fill(ROW_ONE);
+            await controls.send.click();
+            await expect
+              .poll(async () => (await paneText()).includes(ROW_ONE), {
+                timeout: 30_000,
+                interval: 250,
+              })
+              .toBe(true);
+            await controls.composer.fill(ROW_TWO);
+            await controls.send.click();
+            await expect
+              .poll(async () => (await paneText()).includes(ROW_TWO), {
+                timeout: 30_000,
+                interval: 250,
+              })
+              .toBe(true);
+            await expect
+              .poll(
+                async () => {
+                  const record = await readSnapshotRecord();
+                  return (
+                    record !== null &&
+                    record.projectionVersion === 20 &&
+                    snapshotMessages(record).length >= 2
+                  );
+                },
+                {
+                  timeout: 30_000,
+                  interval: 500,
+                },
+              )
+              .toBe(true);
+            const compatibleRecord = (await readSnapshotRecord()) as Record<string, unknown>;
+            note(
+              `app wrote a compatible version-20 snapshot (${snapshotMessages(compatibleRecord).length} rows)`,
+            );
+            trace.push({
+              atMs: elapsed(),
+              phase: "compatible-snapshot-written",
+              projectionVersion: compatibleRecord.projectionVersion,
+              rowCount: snapshotMessages(compatibleRecord).length,
+            });
+
+            const recordKey = await findSnapshotKey();
+            if (recordKey === null) {
+              throw new Error("snapshot record key missing before version-19 downgrade");
+            }
+            await page.evaluate(async (targetKey: string) => {
+              const database = await new Promise<IDBDatabase>((resolve, reject) => {
+                const request = indexedDB.open("openclaw-chat-snapshots");
+                request.onsuccess = () => resolve(request.result);
+                request.addEventListener("error", () =>
+                  reject(request.error ?? new Error("IndexedDB request failed")),
+                );
+              });
+              try {
+                const transaction = database.transaction("snapshots", "readwrite");
+                const store = transaction.objectStore("snapshots");
+                const record = await new Promise<Record<string, unknown>>((resolve, reject) => {
+                  const request = store.get(targetKey);
+                  request.onsuccess = () => resolve(request.result);
+                  request.addEventListener("error", () =>
+                    reject(request.error ?? new Error("IndexedDB request failed")),
+                  );
+                });
+                const snapshot = record.snapshot;
+                if (
+                  snapshot === null ||
+                  typeof snapshot !== "object" ||
+                  !("messages" in snapshot) ||
+                  !Array.isArray(snapshot.messages)
+                ) {
+                  throw new Error("snapshot messages missing during downgrade");
+                }
+                const reversed: unknown[] = [];
+                for (const message of snapshot.messages) {
+                  reversed.unshift(message);
+                }
+                record.projectionVersion = 19;
+                (snapshot as Record<string, unknown>).messages = reversed;
+                await new Promise<void>((resolve, reject) => {
+                  const request = store.put(record);
+                  request.onsuccess = () => resolve();
+                  request.addEventListener("error", () =>
+                    reject(request.error ?? new Error("IndexedDB request failed")),
+                  );
+                });
+                await new Promise<void>((resolve) => {
+                  transaction.oncomplete = () => resolve();
+                });
+              } finally {
+                database.close();
+              }
+            }, recordKey);
+            note("downgraded the record to version 19 with reversed rows; reloading");
+            trace.push({ atMs: elapsed(), phase: "version-19-record-seeded" });
+
+            await page.reload();
+            await waitForControlUiGatewayReady(page);
+
+            await expect
+              .poll(
+                async () => {
+                  const text = await paneText();
+                  return text.includes(ROW_ONE) && text.includes(ROW_TWO);
+                },
+                {
+                  timeout: 20_000,
+                  interval: 250,
+                },
+              )
+              .toBe(true);
+            const afterReloadText = await paneText();
+            const oneIndex = afterReloadText.indexOf(ROW_ONE);
+            const twoIndex = afterReloadText.indexOf(ROW_TWO);
+            expect(twoIndex).toBeGreaterThan(oneIndex);
+            const postEvictionRecord = await readSnapshotRecord();
+            const postEvictionVersion =
+              postEvictionRecord === null ? null : postEvictionRecord.projectionVersion;
+            expect(postEvictionVersion === null || postEvictionVersion === 20).toBe(true);
+            note(
+              `version-19 record retired (post-reload version=${postEvictionVersion ?? "absent"}); rows restored in order from Gateway history`,
+            );
+            trace.push({
+              atMs: elapsed(),
+              phase: "version-19-retired-history-reload",
+              rowsInOrder: true,
+              postReloadRecordVersion: postEvictionVersion,
+            });
+
+            await expect
+              .poll(
+                async () => {
+                  const record = await readSnapshotRecord();
+                  return record !== null && record.projectionVersion === 20;
+                },
+                {
+                  timeout: 30_000,
+                  interval: 500,
+                },
+              )
+              .toBe(true);
+            const restoredRecord = (await readSnapshotRecord()) as Record<string, unknown>;
+            const savedAtBefore = restoredRecord.savedAt;
+            await page.reload();
+            await waitForControlUiGatewayReady(page);
+            await expect
+              .poll(
+                async () => {
+                  const text = await paneText();
+                  return text.includes(ROW_ONE) && text.includes(ROW_TWO);
+                },
+                {
+                  timeout: 20_000,
+                  interval: 250,
+                },
+              )
+              .toBe(true);
+            const restoredText = await paneText();
+            expect(restoredText.indexOf(ROW_TWO)).toBeGreaterThan(restoredText.indexOf(ROW_ONE));
+            const restoredRecordAfter = await readSnapshotRecord();
+            expect(restoredRecordAfter).not.toBeNull();
+            expect((restoredRecordAfter as Record<string, unknown>).projectionVersion).toBe(20);
+            note("compatible version-20 snapshot survived reload and restored rows in order");
+            trace.push({
+              atMs: elapsed(),
+              phase: "compatible-snapshot-restored",
+              recordSurvived: true,
+              projectionVersion: 20,
+              savedAtAdvanced:
+                (restoredRecordAfter as Record<string, unknown>).savedAt !== savedAtBefore,
+              rowsInOrder: true,
+            });
+
+            await controls.composer.fill("/usage cost");
+            await controls.composer.press("Control+Enter");
+            await expect
+              .poll(async () => (await paneText()).includes("Usage cost"), {
+                timeout: 30_000,
+                interval: 250,
+              })
+              .toBe(true);
+            note("usage cost card is live in the pane");
+
+            await controls.composer.fill(ROW_THREE);
+            await controls.send.click();
+            await expect
+              .poll(async () => (await paneText()).includes(ROW_THREE), {
+                timeout: 30_000,
+                interval: 250,
+              })
+              .toBe(true);
+            await expect
+              .poll(
+                async () => {
+                  const record = await readSnapshotRecord();
+                  return record !== null && JSON.stringify(record).includes(ROW_THREE);
+                },
+                {
+                  timeout: 30_000,
+                  interval: 500,
+                },
+              )
+              .toBe(true);
+            const finalRecord = (await readSnapshotRecord()) as Record<string, unknown>;
+            const finalMessages = snapshotMessages(finalRecord);
+            const cardExcluded = !hasLocalPresentationCard(finalMessages);
+            expect(finalRecord.projectionVersion).toBe(20);
+            expect(cardExcluded).toBe(true);
+            const paneStillHasCard = (await paneText()).includes("Usage cost");
+            expect(paneStillHasCard).toBe(true);
+            note(
+              `card excluded from the persisted write (${finalMessages.length} rows); card still live in pane`,
+            );
+            trace.push({
+              atMs: elapsed(),
+              phase: "card-excluded-from-write",
+              projectionVersion: finalRecord.projectionVersion,
+              cardExcludedFromSnapshot: cardExcluded,
+              cardLiveInPane: paneStillHasCard,
+              persistedRowCount: finalMessages.length,
+            });
+          },
+        );
+      } finally {
+        const dir = createControlUiE2eArtifactDir("usage-cost-proof");
+        await writeFile(
+          path.join(dir, "trace-scenario-upgrade-compat.json"),
+          JSON.stringify(
+            { redaction: "synthetic only; no payloads/credentials", log, events: trace },
+            null,
+            2,
+          ),
+        );
+      }
+    },
+  );
 });
