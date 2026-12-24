@@ -481,6 +481,34 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
       expect(mocks.repairHints).toHaveBeenCalledWith({ config, channelIds: missingIds });
     });
 
+    it.each([
+      { name: "whose status failed", channelAccounts: {}, plugins: {} },
+      {
+        name: "provided by another plugin",
+        channelAccounts: { discord: [] },
+        plugins: { deny: ["discord"] },
+      },
+    ])(
+      "gives no install or policy advice for a Gateway channel $name",
+      async ({ channelAccounts, plugins }) => {
+        respondWith({ channelOrder: ["discord"], channelAccounts });
+        request.mockResolvedValueOnce({
+          path: configPath,
+          ...applied,
+          runtimeConfig: { plugins },
+        });
+        mocks.repairHints.mockImplementation(({ channelIds }) =>
+          channelIds.includes("discord") ? [discordRepairHint] : [],
+        );
+        const { runtime, logs } = createCapturingTestRuntime();
+        await channelsStatusCommand({}, runtime);
+        const output = logs.join("\n");
+        expect(output).toContain("Discord: Configured, but the Gateway reported no account.");
+        expect(output).not.toContain("plugins.deny");
+        expect(output).not.toContain(installCommand);
+      },
+    );
+
     it("keeps empty status when the Gateway has no configured channels", async () => {
       respondWith({ channelAccounts: {} });
       vi.mocked(configFile.readConfigFileSnapshot, { partial: true }).mockResolvedValueOnce({

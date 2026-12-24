@@ -119,6 +119,13 @@ export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
       accounts,
     ]),
   );
+  // channelOrder also names channels whose status failed and has no channelAccounts entry.
+  const gatewayChannelIds = new Set(
+    [
+      ...(Array.isArray(payload.channelOrder) ? payload.channelOrder : []),
+      ...reportedAccounts.keys(),
+    ].map((id) => String(id).toLowerCase()),
+  );
   const channelIds = listExplicitConfiguredChannelIdsForConfig(config).filter((id) => {
     const accounts = reportedAccounts.get(id.toLowerCase());
     return accounts === undefined || (Array.isArray(accounts) && accounts.length === 0);
@@ -160,10 +167,18 @@ export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
   const missing = new Set(
     resolveMissingOfficialExternalChannelPluginRepairHints({
       config,
-      channelIds: channelIds.filter((id) => !reportedAccounts.has(id.toLowerCase())),
+      channelIds: channelIds.filter((id) => !gatewayChannelIds.has(id.toLowerCase())),
     }).map((hint) => hint.pluginId),
   );
   return candidates.map((hint) => {
+    const noAccount = {
+      label: hint.label,
+      repairHint: "Configured, but the Gateway reported no account.",
+    };
+    // The Gateway already has a plugin for this channel, so install and policy advice do not apply.
+    if (gatewayChannelIds.has((hint.channelId ?? "").toLowerCase())) {
+      return noAccount;
+    }
     // Installing a plugin also adds it to plugins.allow, so an allowlist does not block the advice.
     const block = resolveManifestOwnerBasePolicyBlock({
       plugin: { id: hint.pluginId },
@@ -171,9 +186,7 @@ export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
       allowRestrictiveAllowlistBypass: true,
     });
     if (!block) {
-      return missing.has(hint.pluginId)
-        ? hint
-        : { label: hint.label, repairHint: "Configured, but the Gateway reported no account." };
+      return missing.has(hint.pluginId) ? hint : noAccount;
     }
     const setting =
       block === "plugins-disabled"
