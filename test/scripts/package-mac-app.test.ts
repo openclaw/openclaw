@@ -133,24 +133,8 @@ ${block}`,
     expect(read(contents, "Info.plist")).toBe(plist);
   });
 
-  it("isolates the Gateway desktop host and rejects unsafe packaging overrides", () => {
-    const BUNDLE_ID = "ai.openclaw.gateway-desktop";
-    const result = resolveVariant({ BUNDLE_ID });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout.trim().split("\n")).toEqual([
-      path.join(process.cwd(), "dist/OpenClawGatewayDesktop.app"),
-      BUNDLE_ID,
-    ]);
-    for (const override of [
-      { ALLOW_ADHOC_SIGNING: "1" },
-      { SIGN_IDENTITY: "-" },
-      { DISABLE_LIBRARY_VALIDATION: "1" },
-      { SKIP_TEAM_ID_CHECK: "1" },
-      { OPENCLAW_MAC_SIGNING_VARIANT: "elevation-host" },
-      { OPENCLAW_PACKAGE_APP_ROOT: path.join(process.cwd(), "dist/OpenClaw.app") },
-    ]) {
-      expect(resolveVariant({ BUNDLE_ID, ...override }).status).toBe(1);
-    }
+  it("does not package the Gateway helper as a standalone app", () => {
+    expect(resolveVariant({ BUNDLE_ID: "ai.openclaw.gateway-desktop" }).status).toBe(1);
   });
 
   it.each([false, true])(

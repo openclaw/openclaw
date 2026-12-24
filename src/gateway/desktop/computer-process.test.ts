@@ -8,6 +8,7 @@ import type {
   SpawnInput,
 } from "../../process/supervisor/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { startComputerHostProcess } from "./computer-process.js";
 import { ComputerHostFinalizationError, type ComputerHostInput } from "./computer-protocol.js";
 import {
@@ -16,6 +17,7 @@ import {
   runExit,
   whileHeld,
 } from "./computer.test-support.js";
+import * as mac from "./mac-gateway-desktop.js";
 import * as nativeLaunch from "./native-computer-launch.js";
 
 const computerUse = computerCapabilities({
@@ -170,6 +172,49 @@ async function expectJoinedFailure(
 }
 
 describe("Gateway computer process", () => {
+  it.each([true, false])("joins Mac release before settling setup (clean=%s)", async (clean) => {
+    const gate = createDeferredCore();
+    const entered = createDeferredCore();
+    const platform = mockProcessPlatform("darwin");
+    try {
+      using acquire = vi
+        .spyOn(mac, "acquireMacGatewayDesktop")
+        .mockImplementation(async ({ signal }) => ({
+          env: { DISPLAY: ":fixture" },
+          isCurrent: () => !signal.aborted,
+          release: async () => {
+            entered.resolve();
+            expect(signal.aborted).toBe(true);
+            await gate.promise;
+            if (!clean) {
+              throw new mac.MacGatewayDesktopError("cleanup");
+            }
+          },
+        }));
+      const f = createChildFixture({
+        check: "verified",
+        finalizationError: clean ? undefined : /clean desktop shutdown/,
+      });
+      await f.child.ready;
+      expect(acquire).toHaveBeenCalledOnce();
+      const closing = f.child.close();
+      const observed = observe(closing);
+      await f.stopReceived.promise;
+      f.exit();
+      f.extinction.resolve();
+      await whileHeld(gate, async () => {
+        await entered.promise;
+        expect(observed.settled).not.toHaveBeenCalled();
+      });
+      if (clean) {
+        await closing;
+      } else {
+        await expect(closing).rejects.toBeInstanceOf(ComputerHostFinalizationError);
+      }
+    } finally {
+      platform.mockRestore();
+    }
+  });
   it.runIf(process.platform === "linux")(
     "joins native launch cleanup even when spawn fails",
     async () => {

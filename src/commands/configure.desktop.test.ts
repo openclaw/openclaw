@@ -7,6 +7,7 @@ import { resetConfigRuntimeState } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasComputerConsent } from "../gateway/desktop/computer-consent.js";
 import * as computer from "../gateway/desktop/computer-process.js";
+import { MacGatewayDesktopError } from "../gateway/desktop/mac-gateway-desktop.js";
 import * as machine from "../infra/current-machine-identity.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
@@ -111,9 +112,9 @@ it("keeps skip inert, retries with one consent and saves only verified access, t
     vi.mocked(machine.readProcessMachineIdentity).mockReturnValueOnce("other-machine");
     expect(await hasComputerConsent(selection)).toBe(false);
     const off = await attempt(["off"]);
-    expect((await read()).desktop).toBeUndefined();
+    expect((await read()).desktop).toEqual({ computer: "off" });
     expect(await hasComputerConsent(selection)).toBe(false);
-    expect((await read()).plugins?.entries?.[provider]?.enabled).toBe(false);
+    expect((await read()).plugins).toEqual(active.plugins);
     expect(check).toHaveBeenCalledTimes(2);
     expect(off.note).toHaveBeenCalledWith(
       expect.stringContaining("OS permissions are unchanged"),
@@ -137,6 +138,13 @@ it("keeps a manually enabled provider unchanged until an explicit successful ret
     check.mockResolvedValueOnce();
     await attempt(["test"]);
     expect(await read()).toEqual(verified);
+    const work = new AsyncWorkScope();
+    check.mockImplementationOnce(async () => {
+      work.beginClose(new Error("cancelled retest"));
+    });
+    await expect(work.run(() => attempt(["test"]))).rejects.toThrow("cancelled retest");
+    expect(await read()).toEqual(verified);
+    expect(await hasComputerConsent(verified.desktop!.computer!)).toBe(true);
   });
 });
 
@@ -176,6 +184,22 @@ it.each(["checking", "saving"])(
     });
   },
 );
+
+it.each([
+  ["install", "Update OpenClaw on the Gateway Mac"],
+  ["accessibility", "Privacy & Security → Accessibility"],
+  ["cleanup", "clean desktop shutdown"],
+] as const)("preserves safe Mac %s guidance", async (reason, guidance) => {
+  await fixture({}, async ({ check, attempt, read }) => {
+    check.mockRejectedValueOnce(new MacGatewayDesktopError(reason));
+    const prompts = await attempt(["allow", "skip"]);
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringContaining(guidance),
+      expect.any(String),
+    );
+    expect(await read()).toEqual({});
+  });
+});
 
 it("explains missing Linux test prerequisites without saving access", async () => {
   await fixture({}, async ({ attempt, read, check }) => {

@@ -2,6 +2,7 @@ import { hostname } from "node:os";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveGatewayComputerTarget } from "../gateway/desktop/computer-target.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { WizardPrompter } from "./prompts.js";
 import { readSetupConfigAuthority, writeWizardConfigFile } from "./setup.shared.js";
@@ -32,11 +33,6 @@ const checkGuidance = new Map([
   ["cancelled", "The test was interrupted. Check the desktop session and retry."],
 ]);
 
-function usesManagedDesktop(config: OpenClawConfig) {
-  const desktop = config.desktop?.host;
-  return desktop?.enabled && desktop.managed && desktop.port === undefined;
-}
-
 async function readDesktopTarget(
   configPath: string,
   enabled: boolean | undefined,
@@ -51,7 +47,7 @@ async function readDesktopTarget(
     current.gateway?.mode === "remote" ||
     current.plugins?.entries?.[provider]?.enabled !== enabled ||
     current.desktop?.computer !== selection ||
-    (usesManagedDesktop(current) && !selection)
+    (resolveGatewayComputerTarget(current) === "managed" && !selection)
   ) {
     return undefined;
   }
@@ -110,7 +106,7 @@ export async function setupGatewayDesktop(params: {
   if (!manage && (enabled !== undefined || selection)) {
     return config;
   }
-  if (usesManagedDesktop(config) && !selection) {
+  if (resolveGatewayComputerTarget(config) === "managed" && (!selection || selection === "off")) {
     if (manage) {
       await prompter.note(
         "This Gateway uses a managed desktop. It has not been switched to your signed-in desktop.",
@@ -127,12 +123,13 @@ export async function setupGatewayDesktop(params: {
     ].join("\n"),
     title,
   );
+  const managing = enabled && selection !== "off";
   const choice = await prompter.select({
-    message: enabled
-      ? "Desktop control is enabled. What would you like to do?"
+    message: managing
+      ? "How should this Gateway use the signed-in desktop?"
       : "Allow OpenClaw to see and control this computer?",
     initialValue: "skip",
-    options: enabled
+    options: managing
       ? [
           { value: "skip", label: "Keep current settings" },
           { value: "test", label: `Allow and test the signed-in desktop on ${host}` },
@@ -141,11 +138,14 @@ export async function setupGatewayDesktop(params: {
       : [
           { value: "skip", label: "Skip for now" },
           { value: "allow", label: `Allow and test on ${host}` },
-          ...(selection ? [{ value: "off", label: "Turn off Gateway desktop control" }] : []),
+          ...(selection && selection !== "off"
+            ? [{ value: "off", label: "Turn off Gateway desktop control" }]
+            : []),
         ],
   });
-  const off = (enabled === true || selection !== undefined) && choice === "off";
-  if (!off && choice !== (enabled ? "test" : "allow")) {
+  const off =
+    selection !== "off" && (enabled === true || selection !== undefined) && choice === "off";
+  if (!off && choice !== (managing ? "test" : "allow")) {
     return config;
   }
   const target = await readDesktopTarget(params.configPath, enabled, selection, scope);
@@ -157,24 +157,20 @@ export async function setupGatewayDesktop(params: {
   const { changeComputerConsent, computerBinding, hasComputerConsent } =
     await import("../gateway/desktop/computer-consent.js");
   if (off) {
-    const { setPluginEnabledInConfig } = await import("../plugins/toggle-config.js");
-    const next = setPluginEnabledInConfig(current, provider, false);
     if (selection) {
       await changeComputerConsent(params.configPath, null, effects.assertCurrent);
-      next.desktop = { ...current.desktop };
-      delete next.desktop.computer;
-      if (!next.desktop.host) {
-        delete next.desktop;
-      }
     }
-    const saved = await save(next);
+    const saved = await save({ ...current, desktop: { ...current.desktop, computer: "off" } });
     await prompter.note(
-      "Desktop control is disabled in Gateway settings. OS permissions are unchanged.",
+      "Desktop control is disabled in Gateway settings. Cloud and paired computers are unchanged. OS permissions are unchanged.",
       title,
     );
     return saved;
   }
-  if (usesManagedDesktop(current) || process.env.OPENCLAW_CUA_DRIVER_ENDPOINT) {
+  if (
+    resolveGatewayComputerTarget(current) === "managed" ||
+    process.env.OPENCLAW_CUA_DRIVER_ENDPOINT
+  ) {
     await prompter.note(
       "A managed desktop or manual driver endpoint is selected. Remove that override before testing the signed-in desktop.",
       title,
@@ -258,7 +254,7 @@ export async function setupGatewayDesktop(params: {
     effects.assertCurrent();
     if (!failure && binding) {
       const confirmed =
-        enabled && selection && (await hasComputerConsent(selection, params.configPath));
+        managing && selection && (await hasComputerConsent(selection, params.configPath));
       effects.assertCurrent();
       let saved = current;
       if (!confirmed) {

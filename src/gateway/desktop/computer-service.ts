@@ -22,6 +22,7 @@ import {
   ComputerHostFinalizationError,
   type ComputerHostExecutionClose,
 } from "./computer-protocol.js";
+import { resolveGatewayComputerTarget } from "./computer-target.js";
 import type { HostDesktopService } from "./host-source.js";
 import type { DesktopComputerLease } from "./managed-linux.js";
 
@@ -43,7 +44,7 @@ export type GatewayComputerService = ReturnType<typeof createGatewayComputerServ
 
 type HostRuntime = {
   provider: PluginNodeHostCommandRegistration;
-  desktopTarget: "native" | "managed" | `interactive:${string}`;
+  desktopTarget: ReturnType<typeof resolveGatewayComputerTarget>;
   prepared: Promise<ComputerUseCapabilityDescriptor>;
   computerUse?: ComputerUseCapabilityDescriptor;
   process?: ComputerHostProcess;
@@ -99,13 +100,7 @@ export function createGatewayComputerService(options: {
       );
     });
   };
-  const configuredDesktopTarget = (): HostRuntime["desktopTarget"] => {
-    const desktop = options.getConfig().desktop;
-    if (desktop?.host?.enabled && desktop.host.managed && desktop.host.port === undefined) {
-      return "managed";
-    }
-    return desktop?.computer ? `interactive:${desktop.computer}` : "native";
-  };
+  const configuredDesktopTarget = () => resolveGatewayComputerTarget(options.getConfig());
   const assertInteractive = (
     provider: PluginNodeHostCommandRegistration,
     target: HostRuntime["desktopTarget"],
@@ -231,7 +226,7 @@ export function createGatewayComputerService(options: {
       await retire(current);
       return await prepare();
     }
-    if (!provider) {
+    if (!provider || configuredDesktopTarget() === "off") {
       return undefined;
     }
     const prepared = createDeferredCore<ComputerUseCapabilityDescriptor>();
@@ -366,7 +361,16 @@ export function createGatewayComputerService(options: {
         result.error = error instanceof Error ? error.message : String(error);
       }
       const provider = configuredProvider();
-      result.configured = provider !== undefined;
+      if (configuredDesktopTarget() === "off") {
+        return {
+          configured: true,
+          available: false,
+          error:
+            "Gateway desktop control is off. Run openclaw configure --section desktop on the Gateway computer to enable it.",
+        };
+      }
+      result.configured =
+        provider !== undefined || configuredDesktopTarget().startsWith("interactive:");
       try {
         if (provider) {
           const config = options.getConfig();

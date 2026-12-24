@@ -19,7 +19,7 @@ import {
   type ComputerHostExecutionClose,
   type ComputerHostInput,
 } from "./computer-protocol.js";
-import type { DesktopComputerLease } from "./managed-linux.js";
+import type { MacGatewayDesktopLease } from "./mac-gateway-desktop.js";
 
 const STARTUP_TIMEOUT_MS = 60_000;
 const SHUTDOWN_TIMEOUT_MS = 30_000;
@@ -66,7 +66,7 @@ export function startComputerHostProcess(params: {
   let active = true;
   let buffer = "";
   let failure: Error | undefined;
-  let desktop: DesktopComputerLease | undefined;
+  let desktop: MacGatewayDesktopLease | undefined;
   let cleanupLaunch: (() => Promise<void>) | undefined;
   const lifetime = new AbortController();
   const signal = params.check
@@ -117,10 +117,14 @@ export function startComputerHostProcess(params: {
           try {
             send({ type: "stop", ...(execution ? { execution } : {}) });
           } catch {
+            failure ??= new Error("DESKTOP_CHECK_FAILED:cleanup");
             run.cancel("manual-cancel");
           }
         }
-        const timer = setTimeout(() => run?.cancel("manual-cancel"), SHUTDOWN_TIMEOUT_MS).unref();
+        const timer = setTimeout(() => {
+          failure ??= new Error("DESKTOP_CHECK_FAILED:cleanup");
+          run?.cancel("manual-cancel");
+        }, SHUTDOWN_TIMEOUT_MS).unref();
         try {
           exit = await run.wait();
         } catch (error) {
@@ -133,8 +137,13 @@ export function startComputerHostProcess(params: {
         await cleanupScope();
       } finally {
         lifetime.abort();
-        desktop?.release();
-        await cleanupLaunch?.();
+        try {
+          await desktop?.release();
+        } catch (error) {
+          failure = error instanceof Error ? error : new Error("DESKTOP_CHECK_FAILED:cleanup");
+        } finally {
+          await cleanupLaunch?.();
+        }
       }
       if (waitFailure) {
         throw waitFailure;
@@ -198,8 +207,15 @@ export function startComputerHostProcess(params: {
   };
 
   const startupTimer = setTimeout(
-    () => fail(new Error("Gateway computer provider startup timed out")),
-    params.check ? 480_000 : STARTUP_TIMEOUT_MS,
+    () =>
+      fail(
+        new Error(
+          params.check
+            ? "DESKTOP_CHECK_FAILED:timeout"
+            : "Gateway computer provider startup timed out",
+        ),
+      ),
+    params.check ? (process.platform === "darwin" ? 480_000 : 120_000) : STARTUP_TIMEOUT_MS,
   ).unref();
   void ready.promise.then(
     () => clearTimeout(startupTimer),

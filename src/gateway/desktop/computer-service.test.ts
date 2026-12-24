@@ -364,7 +364,9 @@ describe("Gateway computer service", () => {
     entry.enabled = true;
     using check = vi.spyOn(consent, "hasComputerConsent").mockResolvedValue(false);
     expect((await f.service.status()).available).toBe(true);
-    expect(startHost).toHaveBeenCalledWith(expect.objectContaining({ native: false }));
+    expect(startHost).toHaveBeenCalledWith(
+      expect.objectContaining({ native: false, env: process.env }),
+    );
     expect(check).not.toHaveBeenCalled();
     f.config.desktop = { computer: logicalId };
     await f.service.reconcileRuntimePolicy();
@@ -382,9 +384,18 @@ describe("Gateway computer service", () => {
     await f.service.reconcileRuntimePolicy();
     expect(f.children[1]?.close).toHaveBeenCalledOnce();
     expect((await f.service.status()).available).toBe(true);
-    entry.enabled = false;
+    f.config.desktop.computer = "off";
     await f.service.reconcileRuntimePolicy();
     expect(f.children[2]?.close).toHaveBeenCalledOnce();
+    expect(await f.service.status()).toMatchObject({
+      configured: true,
+      available: false,
+      error: expect.stringContaining("off"),
+    });
+    expect(entry.enabled).toBe(true);
+    expect(startHost).toHaveBeenCalledTimes(3);
+    f.config.desktop = undefined;
+    entry.enabled = false;
     expect((await f.service.status()).configured).toBe(false);
   });
 
