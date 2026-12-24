@@ -786,21 +786,22 @@ it("does not retry a pending credential write when its cleanup also failed", asy
 
 it.each([
   ['export SAMPLE_API_KEY="synthetic #1"; # pragma: allowlist secret', "synthetic #1"],
+  ['\u200bexport\tSAMPLE_API_KEY="synthetic-\r\n1"\t# note\r\nexport OTHER=2\r\n', "synthetic-1"],
   ["export SAMPLE_API_KEY=synthetic#1 # it's mine", "synthetic#1"],
   ["export SAMPLE_API_KEY=synthetic#it's", "export SAMPLE_API_KEY=synthetic#it's"],
   ["export SAMPLE_API_KEY='synthetic\\';# note", "synthetic\\"],
   ["export SAMPLE_API_KEY=`synthetic #1` # note", "synthetic #1"],
   ["export SAMPLE_API_KEY=synthetic\\$key # note", "synthetic\\$key"],
-  ["export SAMPLE_API_KEY=synthetic\\ # inside", "synthetic\\ # inside"],
+  ["export SAMPLE_API_KEY=synthetic\\ #1 # note", "synthetic\\ #1"],
   ['export SAMPLE_API_KEY="synthetic\\" # inside"', 'synthetic\\" # inside'],
-  ["tenant=synthetic # literal;", "tenant=synthetic # literal;"],
+  ["tenant=synthetic # export A=1;", "tenant=synthetic # export A=1;"],
   ["export synthetic-literal;", "export synthetic-literal;"],
 ])("saves pasted %j as %j", async (pasted, key) => {
   await save(pasted);
   expect(savedProfile()).toEqual(keyCredential(key));
 });
 
-it.each(["export SAMPLE_API_KEY=", "export SAMPLE_API_KEY= #paste-key-here"])(
+it.each(["export SAMPLE_API_KEY=", "export SAMPLE_API_KEY= OTHER=synthetic-key"])(
   "keeps the saved key when pasted %j has none",
   async (pasted) => {
     await save("synthetic-saved");

@@ -20,6 +20,7 @@ async function withStdin<T>(stdin: Readable, run: () => Promise<T>): Promise<T> 
 it.each([
   { name: "empty", input: "" },
   { name: "whitespace-only", input: " \n\t " },
+  { name: "unassigned", input: "export SAMPLE_API_KEY= # note" },
 ])("explains how to retry $name API-key input", async ({ input }) => {
   await withStdin(Readable.from([input]), async () => {
     await expect(
@@ -58,6 +59,14 @@ it("normalizes valid BOM/CRLF input with UTF-8 split across chunks", async () =>
       ).resolves.toEqual({ provider: "sample", apiKey: "synthetic-é", agentId: "proof" });
     },
   );
+});
+
+it("reads the key from an export line before control characters are removed", async () => {
+  await withStdin(Readable.from(['export SAMPLE_API_KEY="synthetic-key"\t# note\n']), async () => {
+    await expect(
+      readGatewayApiKeyParams({ provider: "sample" }, new AbortController().signal),
+    ).resolves.toEqual({ provider: "sample", apiKey: "synthetic-key" });
+  });
 });
 
 it("still aborts an unfinished piped credential read", async () => {

@@ -33,20 +33,16 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { applyAuthProfileConfig } from "../../plugins/provider-auth-helpers.js";
-import { normalizeApiKeyInput } from "../../plugins/provider-auth-input.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { AuthProfileCredentialPublicationPendingError } from "../../state/user-model-account-authority.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
-import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 import {
   normalizeManualAuthProvider,
+  normalizePastedApiKey,
   validateOpenAICodexApiKeyInput,
 } from "./auth-manual-input.js";
 import { allowProviderModelsInConfig } from "./auth-model-policy.js";
 import { loadValidConfigSnapshotOrThrow, updateConfig } from "./shared.js";
-
-const EXPORT_LINE =
-  /^(export\s+[A-Za-z_]\w*\s*=(?:(["`])(?:\\.|(?!\2)[^\\])*\2|'[^']*'|\\.|[^\s;"'`\\]|[\s;]+(?![\s;#]|$))*)(?:[\s;]+#.*|[\s;]*)$/;
 
 export async function saveModelProviderApiKey(params: {
   config?: OpenClawConfig;
@@ -63,9 +59,7 @@ export async function saveModelProviderApiKey(params: {
   modelAccess?: string;
 }> {
   const provider = normalizeManualAuthProvider(params.provider);
-  const pasted = normalizeSecretInput(params.apiKey);
-  const exportLine = EXPORT_LINE.exec(pasted)?.[1];
-  const key = exportLine ? normalizeApiKeyInput(`${exportLine};`) : pasted;
+  const key = normalizePastedApiKey(params.apiKey);
   registerSecretValueForRedaction(key);
   const validationError = !key
     ? "API key is required"
