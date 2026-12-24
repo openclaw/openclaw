@@ -3915,15 +3915,37 @@ class ChatController internal constructor(
     pendingRunTimeoutJobs[runId] =
       scope.launch {
         delay(pendingRunTimeoutMs)
+        val history = hiddenRunHistory(runId)
         synchronized(gatewayScopeApplyLock) {
           if (synchronized(pendingRuns) { runId in pendingRuns }) return@launch
           if (!pendingRunProjectionsByRunId.containsKey(runId)) return@launch
+          if (history?.inFlightRun?.runId == runId || history?.pendingInputIds?.contains(runId) == true) {
+            armPendingRunProjectionDeadline(runId)
+            return@launch
+          }
           // Retire ownership without cancelling this job before its durable parking completes.
           pendingRunTimeoutJobs.remove(runId)
           clearPendingRun(runId)
         }
-        parkUnconfirmedDurableSend(runId)
+        if (history?.consumedInputIds?.contains(runId) == true) {
+          // Orphan recovery records branch continuity before it retires the delivered row.
+          kickFlushForRoutedBacklog()
+        } else {
+          parkUnconfirmedDurableSend(runId)
+        }
       }
+  }
+
+  private suspend fun hiddenRunHistory(runId: String): ChatHistory? {
+    if (restoreRunStateOnReconnect) return null
+    val owner = pendingRunProjectionsByRunId[runId]?.owner ?: return null
+    return runCatchingCancellable {
+      val historyJson =
+        requestInputHistory(sessionRequestParams(owner.sessionKey, owner.agentId), setOf(runId)) { params ->
+          requestGatewayBound(owner.gatewayStableId, "chat.history", params)
+        }
+      parseHistory(historyJson, sessionKey = owner.sessionKey, previousMessages = emptyList())
+    }.getOrNull()
   }
 
   private fun restorePendingRunProjectionsForCurrentOwner() {
