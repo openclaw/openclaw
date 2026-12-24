@@ -158,6 +158,31 @@ it("retires requester-private text after the history renderer adopts it", async 
   expect(renderChat(h.chatLog)).toContain("[redacted]");
   expect(renderChat(h.chatLog)).not.toContain("synthetic-private-code");
 });
+it("drops a stale live message when an automatic reset rotates the lifecycle revision", async () => {
+  const stale = {
+    role: "assistant",
+    content: "Let me check the Christmas list to see what's still open for stocking stuffers.",
+    __openclaw: { id: "stale-msg", runId: "stale-run" },
+  };
+  const h = selectHistoryHarness(
+    [
+      userMessage("Remind me of the brownie recipe", "fresh-user", 1),
+      assistantMessage("Preheat the oven to 180C.", "fresh-reply", 2),
+    ],
+    { lifecycleRevision: "rev-2" },
+    { currentSessionId: "session-main", sessionInfo: { lifecycleRevision: "rev-1" } },
+  );
+  reduceTuiSessionProjection(h.state, {
+    type: "messagePersisted",
+    message: stale,
+    envelope: { runId: "stale-run" },
+    scope: readTuiSessionProjectionScope(h.state),
+  });
+  await h.loadHistory();
+  const rendered = renderChat(h.chatLog);
+  expect(rendered).toContain("Preheat the oven");
+  expect(rendered).not.toContain("Christmas list");
+});
 const switchSession = (name: "A" | "B") => ({
   key: `agent:main:${name}`,
   sessionId: `session-${name.toLowerCase()}`,

@@ -50,6 +50,7 @@ export function sessionInfoUiEquals(left: SessionInfo, right: SessionInfo): bool
     left.responseUsage === right.responseUsage &&
     left.effectiveResponseUsage === right.effectiveResponseUsage &&
     left.displayName === right.displayName &&
+    left.lifecycleRevision === right.lifecycleRevision &&
     (left.goal === right.goal ||
       JSON.stringify(left.goal ?? null) === JSON.stringify(right.goal ?? null))
   );

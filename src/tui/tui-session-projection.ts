@@ -55,12 +55,18 @@ export function isIdentityOnlyTuiSessionInvalidation(event: SessionChangedEvent)
 }
 
 export function readTuiSessionProjectionScope(
-  state: Pick<TuiStateAccess, "currentSessionKey" | "currentAgentId" | "currentSessionId">,
+  state: Pick<
+    TuiStateAccess,
+    "currentSessionKey" | "currentAgentId" | "currentSessionId" | "sessionInfo"
+  >,
 ): SessionProjectionScope {
   return {
     sessionKey: state.currentSessionKey,
     agentId: state.currentAgentId,
     ...(state.currentSessionId ? { sessionId: state.currentSessionId } : {}),
+    ...(state.sessionInfo?.lifecycleRevision
+      ? { lifecycleRevision: state.sessionInfo.lifecycleRevision }
+      : {}),
   };
 }
 
@@ -72,11 +78,13 @@ export function getTuiSessionProjection(state: TuiStateAccess): SessionProjectio
     agentSessionKeysMatchByRequestKey(current.scope.sessionKey, scope.sessionKey) &&
     current.scope.agentId === scope.agentId &&
     (current.scope.sessionId === scope.sessionId ||
-      (current.scope.sessionId === undefined && scope.sessionId !== undefined))
+      (current.scope.sessionId === undefined && scope.sessionId !== undefined)) &&
+    current.scope.lifecycleRevision === scope.lifecycleRevision
   ) {
     if (
       current.scope.sessionKey === scope.sessionKey &&
-      current.scope.sessionId === scope.sessionId
+      current.scope.sessionId === scope.sessionId &&
+      current.scope.lifecycleRevision === scope.lifecycleRevision
     ) {
       return current;
     }

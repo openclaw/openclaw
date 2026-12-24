@@ -137,6 +137,7 @@ export type SessionInfo = {
   effectiveResponseUsage?: ResponseUsageMode;
   updatedAt?: number | null;
   displayName?: string;
+  lifecycleRevision?: string;
 };
 
 export type TuiSessionRow = Omit<SessionInfo, "effectiveResponseUsage"> & {

@@ -246,8 +246,12 @@ export function createSessionActions(context: SessionActionContext) {
 
     const entryUpdatedAt = entry?.updatedAt ?? null;
     const currentUpdatedAt = state.sessionInfo.updatedAt ?? null;
+    const lifecycleChanged =
+      entry?.lifecycleRevision !== undefined &&
+      entry.lifecycleRevision !== state.sessionInfo.lifecycleRevision;
     if (
       !params.force &&
+      !lifecycleChanged &&
       entryUpdatedAt !== null &&
       currentUpdatedAt !== null &&
       entryUpdatedAt < currentUpdatedAt &&
@@ -271,6 +275,7 @@ export function createSessionActions(context: SessionActionContext) {
       "outputTokens",
       "displayName",
       "updatedAt",
+      "lifecycleRevision",
     ]);
     if (entry?.thinkingLevels !== undefined || defaults?.thinkingLevels !== undefined) {
       next.thinkingLevels = entry?.thinkingLevels ?? defaults?.thinkingLevels;
