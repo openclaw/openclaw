@@ -24,20 +24,17 @@ json_output=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --model)
-      model="${2:-}"
-      shift 2
-      ;;
-    --out)
-      out="${2:-}"
-      shift 2
-      ;;
-    --language)
-      language="${2:-}"
-      shift 2
-      ;;
-    --prompt)
-      prompt="${2:-}"
+    --model|--out|--language|--prompt)
+      if (( $# < 2 )) || [[ "$2" =~ ^--(model|out|language|prompt|json)$ ]]; then
+        printf 'Pass a value for %s.\n' "$1" >&2
+        usage
+      fi
+      case "$1" in
+        --model) model="$2" ;;
+        --out) out="$2" ;;
+        --language) language="$2" ;;
+        --prompt) prompt="$2" ;;
+      esac
       shift 2
       ;;
     --json)
