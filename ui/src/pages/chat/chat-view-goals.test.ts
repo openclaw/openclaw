@@ -85,7 +85,7 @@ describe("active goal hold labels", () => {
     goalWaitingChildren: 3,
     yieldWaitReasons: ["background-command", "message"] as const,
   };
-  type Props = Parameters<typeof renderChat>[0];
+  type Props = NonNullable<Parameters<typeof renderChat>[0]>;
   const cases: [Partial<GatewaySessionRow>, Props, string][] = [
     [{}, {}, "Waiting for 3 subagents"],
     [{ goalWaitingChildren: 1 }, {}, "Waiting for 1 subagent"],
