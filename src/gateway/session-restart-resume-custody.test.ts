@@ -17,6 +17,7 @@ import { settleRestartInterruptedSubagentRun } from "../agents/subagents/registr
 import { observeRootWork } from "../agents/subagents/registry/subagent-registry.browser-cleanup.test-support.js";
 import { retireSubagentObligations } from "../agents/subagents/registry/subagent-registry.js";
 import { writeSubagentRunValuesInDatabase } from "../agents/subagents/registry/subagent-registry.store.kernel.js";
+import { buildRequesterSettleWakeIdentity } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
 import * as runGeneration from "../agents/subagents/registry/subagent-run-generation.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -879,15 +880,13 @@ it("matches saved child results without rescanning every batch for each result",
         ...overrides,
       });
     let memberReads = 0;
-    const waiting = Array.from({ length: batches }, (_, index) => {
-      const runId = `waiting-${index}`;
-      const batchRunIds = [runId, ...settled];
-      return child(runId, {
+    const waitingRun = (runId: string, rearmGeneration: number, batchRunIds: string[]) =>
+      child(runId, {
         delivery: { status: "pending" },
         requesterSettleWake: {
           status: "pending",
           attemptCount: 0,
-          rearmGeneration: index + 1,
+          rearmGeneration,
           batchRunIds: new Proxy(batchRunIds, {
             get(ids, property, receiver) {
               if (typeof property === "string" && /^\d+$/u.test(property)) {
@@ -898,15 +897,20 @@ it("matches saved child results without rescanning every batch for each result",
           }),
         },
       });
-    });
+    const siblingIds = Array.from({ length: 40 }, (_, index) => `sibling-${index}`);
+    const siblings = siblingIds.map((runId) => waitingRun(runId, 100, siblingIds));
+    const waiting = Array.from({ length: batches }, (_, index) =>
+      waitingRun(`waiting-${index}`, index + 1, [`waiting-${index}`, ...settled]),
+    );
     const runs = [
       ...settled.map((runId) => child(runId, { delivery: { status: "delivered" } })),
       ...waiting,
+      ...siblings,
     ];
     for (const run of runs) {
       subagentRuns.set(run.runId, run);
     }
-    for (const run of waiting) {
+    for (const run of [...waiting, ...siblings]) {
       subagentRuns.retireCompletionAuthority(run);
     }
     try {
@@ -918,11 +922,20 @@ it("matches saved child results without rescanning every batch for each result",
         entries: [{ sessionKey, entry }],
       });
       expect(restart.log.warn).not.toHaveBeenCalled();
-      const input = (index: number, source = `waiting-${index}`): SessionPendingInputRow => {
-        const runId = `announce:requester-settle:main:${sessionKey}:waiting-${index}:yield-${index + 1}`;
+      const input = (
+        members: string,
+        generation: number,
+        source: string,
+      ): SessionPendingInputRow => {
+        const runId = buildRequesterSettleWakeIdentity({
+          requesterSessionKey: sessionKey,
+          requesterAgentId: "main",
+          batchRunIds: members.split(","),
+          rearmGeneration: generation,
+        }).runId;
         return {
-          seq: index,
-          input_id: `input-${index}`,
+          seq: generation,
+          input_id: `input-${generation}`,
           session_key: sessionKey,
           session_id: entry.sessionId,
           idempotency_key: `${runId}:user`,
@@ -945,24 +958,34 @@ it("matches saved child results without rescanning every batch for each result",
           origin_source_json: null,
         };
       };
-      const owned = (index: number, source?: string) =>
-        custody.ownsInput(input(index, source), "main");
+      const owned = (index: number, source = `waiting-${index}`) =>
+        custody.ownsInput(input(`waiting-${index}`, index + 1, source), "main");
       memberReads = 0;
-      expect(owned(0)).toBe(true);
-      const firstReads = memberReads;
+      expect(waiting.map((_, index) => owned(index))).toEqual(waiting.map(() => true));
+      expect(memberReads).toBeLessThanOrEqual(batches * (settled.length + 2));
       memberReads = 0;
-      expect(waiting.slice(1).map((_, index) => owned(index + 1))).toEqual(
-        waiting.slice(1).map(() => true),
-      );
-      expect(memberReads).toBeLessThanOrEqual(firstReads);
+      const shared = input(siblingIds.join(","), 100, siblingIds[0]!);
+      expect(custody.ownsInput(shared, "main")).toBe(true);
+      expect(memberReads).toBeLessThanOrEqual(siblingIds.length + 1);
+      subagentRuns.retireCompletionAuthority(siblings[0]!);
+      expect(custody.ownsInput(shared, "main")).toBe(true);
       expect(owned(1, "waiting-2")).toBe(false);
 
-      const [, retired, removed] = waiting;
+      const [, retired, removed, rearmed] = waiting;
       subagentRuns.retireCompletionAuthority(retired!);
       expect(owned(1)).toBe(false);
       subagentRuns.delete(removed!.runId);
       expect(owned(2)).toBe(false);
       expect(owned(3)).toBe(true);
+      subagentRuns.set(
+        rearmed!.runId,
+        runGeneration.copySubagentRunRuntimeOwner(rearmed!, {
+          ...rearmed!,
+          requesterSettleWake: { ...rearmed!.requesterSettleWake!, rearmGeneration: 50 },
+        }),
+      );
+      expect(owned(3)).toBe(false);
+      expect(custody.ownsInput(input("waiting-3", 50, "waiting-3"), "main")).toBe(true);
     } finally {
       for (const run of runs) {
         subagentRuns.delete(run.runId);

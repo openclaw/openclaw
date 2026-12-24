@@ -179,7 +179,7 @@ export async function prepareRestartCompletionCustody(
         sessionKey: string;
         agentId: string;
         runsById: ReadonlyMap<string, SubagentRunRecord>;
-        byRunId: ReadonlyMap<string, readonly SubagentRunRecord[]>;
+        findByRunId: (runId: string) => Iterable<SubagentRunRecord>;
       }
     | undefined;
   const readRecoveredWakes = (sessionKey: string, agentId: string) => {
@@ -198,23 +198,33 @@ export async function prepareRestartCompletionCustody(
       requesterAgentId: agentId,
       runsById,
     });
+    const candidates = runs.filter(
+      (entry) =>
+        entry.requesterSettleWake?.batchRunIds?.length &&
+        recoveredByRuntimeKey.has(getSubagentRunRuntimeKey(entry)),
+    );
     const byRunId = new Map<string, SubagentRunRecord[]>();
-    for (const entry of runs) {
-      if (
-        !entry.requesterSettleWake?.batchRunIds?.length ||
-        !recoveredByRuntimeKey.has(getSubagentRunRuntimeKey(entry))
-      ) {
-        continue;
+    let resolved = 0;
+    const findByRunId = function* (runId: string) {
+      yield* byRunId.get(runId) ?? [];
+      while (resolved < candidates.length) {
+        const entry = candidates[resolved++]!;
+        const entryRunId = resolveRunId(entry);
+        if (entryRunId === undefined) {
+          continue;
+        }
+        const wakes = byRunId.get(entryRunId);
+        if (wakes) {
+          wakes.push(entry);
+        } else {
+          byRunId.set(entryRunId, [entry]);
+        }
+        if (entryRunId === runId) {
+          yield entry;
+        }
       }
-      const runId = resolveRunId(entry);
-      const wakes = runId && byRunId.get(runId);
-      if (wakes) {
-        wakes.push(entry);
-      } else if (runId) {
-        byRunId.set(runId, [entry]);
-      }
-    }
-    recoveredWakes = { revision, sessionKey, agentId, runsById, byRunId };
+    };
+    recoveredWakes = { revision, sessionKey, agentId, runsById, findByRunId };
     return recoveredWakes;
   };
   return {
@@ -255,8 +265,8 @@ export async function prepareRestartCompletionCustody(
           }
         }
       }
-      const { runsById, byRunId } = readRecoveredWakes(row.session_key, agentId);
-      for (const entry of byRunId.get(row.run_id) ?? []) {
+      const { runsById, findByRunId } = readRecoveredWakes(row.session_key, agentId);
+      for (const entry of findByRunId(row.run_id)) {
         const wake = entry.requesterSettleWake;
         if (
           !wake?.batchRunIds?.length ||
