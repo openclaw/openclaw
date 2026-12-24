@@ -3,6 +3,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import * as processExec from "../process/exec.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
@@ -70,8 +71,23 @@ it.each([
     run: async () =>
       (await checkUpdateStatus({ root: null, includeRegistry: true })).registry?.latestVersion,
   },
-])("allows slow registry metadata for $name", async ({ run }) => {
+])("allows slow registry metadata for $name", async ({ name, run }) => {
   vi.useFakeTimers();
+  if (name === "update status") {
+    const viewCalls: string[][] = [];
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
+      viewCalls.push(argv);
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 299_000);
+      });
+      return { stdout: JSON.stringify({ version: "2026.8.33" }), stderr: "", code: 0 } as never;
+    });
+    const result = run();
+    await vi.advanceTimersByTimeAsync(598_000);
+    await expect(result).resolves.toBe("2026.8.33");
+    expect(viewCalls.some((argv) => argv.includes("view"))).toBe(true);
+    return;
+  }
   vi.stubGlobal(
     "fetch",
     vi.fn<typeof fetch>(async (_input, init) => {
@@ -332,6 +348,22 @@ it("does not query the selector after the channel request was aborted", async ()
   expect(mockHttp.requests()).toHaveLength(0);
 });
 
+it("reads registry status through npm so the configured registry applies", async () => {
+  const fetchSpy = vi.spyOn(globalThis, "fetch");
+  const viewCalls: string[][] = [];
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
+    viewCalls.push(argv);
+    return { stdout: JSON.stringify({ version: "2026.12.21" }), stderr: "", code: 0 } as never;
+  });
+
+  const status = await registryStatus({});
+
+  expect(status.registry).toEqual({ latestVersion: "2026.12.21" });
+  expect(viewCalls).toHaveLength(1);
+  expect(viewCalls[0]).toContain("openclaw@latest");
+  expect(fetchSpy).not.toHaveBeenCalled();
+});
+
 it("does not query the exact package after cancellation during selector lookup", async () => {
   const controller = new AbortController();
   const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
@@ -464,14 +496,19 @@ it.each(["beta", "latest"])(
   "uses the available beta-channel target when %s fails",
   async (failedTag) => {
     const selectedTag = failedTag === "beta" ? "latest" : "beta";
-    for (const tag of ["beta", "latest"]) {
-      registryReply(
-        tag,
-        tag === failedTag
-          ? { status: 503, body: "unavailable" }
-          : { json: { version: "2026.6.6" } },
-      );
-    }
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) =>
+      argv.includes(`openclaw@${failedTag}`)
+        ? ({
+            stdout: "",
+            stderr: "npm error code E503\nnpm error 503 Service Unavailable",
+            code: 1,
+          } as never)
+        : ({
+            stdout: JSON.stringify({ version: "2026.6.6" }),
+            stderr: "",
+            code: 0,
+          } as never),
+    );
 
     const status = await registryStatus({ resolveRegistryChannel: () => "beta" });
 

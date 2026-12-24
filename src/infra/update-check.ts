@@ -17,7 +17,10 @@ import {
   selectNpmChannelVersion,
   type UpdateChannel,
 } from "./update-channels.js";
-import { fetchNpmPackageTargetStatus } from "./update-check-package-target.js";
+import {
+  createNpmMetadataCommandRunner,
+  fetchNpmPackageTargetStatus,
+} from "./update-check-package-target.js";
 import {
   readGitUpdateFetchTarget,
   resolveGitUpdateTrackingRef,
@@ -626,6 +629,7 @@ export async function checkUpdateStatus(params: {
       channel: channel ?? "stable",
       timeoutMs,
       signal: params.signal,
+      runCommand: createNpmMetadataCommandRunner(),
     });
     return {
       latestVersion: result.version,

@@ -322,10 +322,20 @@ it("uses the Dev default only for opted-in detached checkouts", async ({ base })
 it("checks the registry while Git freshness is still pending", async ({ base }) => {
   const localRoot = await cloneRepo(base);
   await runGit(localRoot, "tag", "v2000.1.1");
-  const { started, release } = holdGit((argv) => argv[0] === "git" && argv.includes("fetch"));
-  const registryFetch = vi
-    .spyOn(globalThis, "fetch")
-    .mockResolvedValue(Response.json({ version: "2000.1.2" }));
+  const started = createDeferred();
+  const release = createDeferred();
+  const registryCommands: string[][] = [];
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+    if (argv.includes("view")) {
+      registryCommands.push(argv);
+      return { stdout: JSON.stringify({ version: "2000.1.2" }), stderr: "", code: 0 } as never;
+    }
+    if (argv[0] === "git" && argv.includes("fetch")) {
+      started.resolve();
+      await release.promise;
+    }
+    return runCommandWithTimeout(argv, options);
+  });
   const resolveRegistryChannel = vi.fn(() => "stable" as const);
   const pending = checkUpdateStatus({
     root: localRoot,
@@ -342,7 +352,7 @@ it("checks the registry while Git freshness is still pending", async ({ base }) 
         git: expect.objectContaining({ branch: "main", tag: "v2000.1.1" }),
       }),
     );
-    expect(registryFetch).toHaveBeenCalledOnce();
+    expect(registryCommands).toHaveLength(1);
   } finally {
     release.resolve();
     await pending;

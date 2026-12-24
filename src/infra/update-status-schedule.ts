@@ -10,6 +10,7 @@ import {
   type UpdateChannel,
 } from "./update-channels.js";
 import { currentUpdateCheckLifecycle } from "./update-check-lifecycle.js";
+import { createNpmMetadataCommandRunner } from "./update-check-package-target.js";
 import { resolveNpmChannelTag } from "./update-check.js";
 import {
   resolveGitScheduleStatus,
@@ -76,7 +77,11 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
       if (channel !== "dev") {
         const { root, status, installReceipt } = await lifecycle.initialize();
         if ((channel === "stable" || channel === "beta") && status.installKind === "package") {
-          const { version, tag, error } = await resolveNpmChannelTag({ channel, signal });
+          const { version, tag, error } = await resolveNpmChannelTag({
+            channel,
+            signal,
+            runCommand: createNpmMetadataCommandRunner(),
+          });
           signal.throwIfAborted();
           if (
             !lifecycle.isCurrent() ||

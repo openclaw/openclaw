@@ -1,6 +1,7 @@
 import path from "node:path";
 import { asNullableRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as toOptionalTrimmedString } from "@openclaw/normalization-core/string-coerce";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import {
@@ -8,8 +9,10 @@ import {
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
 import { buildTimeoutAbortSignal } from "../utils/fetch-timeout.js";
+import { resolveExecutablePath } from "./executable-path.js";
 import { cancelUnreadResponseBody } from "./http-body.js";
 import { tryReadJson } from "./json-files.js";
+import { resolveNpmCommand } from "./npm-command.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 
 type NpmPackageTargetStatus = {
@@ -53,6 +56,23 @@ export type NpmMetadataCommandRunner = (
   stderr: string;
   code: number | null;
 }>;
+
+/**
+ * Read release metadata through npm so the effective registry, scope and credential
+ * configuration applies, the same transport `npm pack` and managed target selection use.
+ * Hosts without an npm executable keep the direct public-registry fallback.
+ */
+export function createNpmMetadataCommandRunner(
+  params: { npm?: string } = {},
+): NpmMetadataCommandRunner | undefined {
+  const npm = params.npm ? [params.npm] : resolveNpmCommand([]);
+  if (!params.npm && !process.versions.bun && !resolveExecutablePath("npm")) {
+    return undefined;
+  }
+  const baseEnv = withNodeRuntimePath(process.env, params.npm ?? process.execPath);
+  return (argv, options) =>
+    runCommandWithTimeout([...npm, ...argv.slice(1)], { ...options, baseEnv });
+}
 
 function parseNpmPackageTargetMetadata(
   raw: string,
