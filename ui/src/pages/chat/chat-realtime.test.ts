@@ -238,6 +238,19 @@ it.each([false, true])(
   },
 );
 
+it("keeps close-time transcript IDs only while retaining the conversation", async () => {
+  await start();
+  const { callbacks } = inspectSession();
+  callbacks.onTranscript?.({ role: "assistant", text: "Answer", final: true, itemId: "answer" });
+  stopSpy.mockImplementationOnce(async () => {
+    callbacks.onTranscriptOrder?.([{ itemId: "answer", order: 1, transcriptId: "voice:call:1" }]);
+  });
+  stopChatRealtimeTalk(state, { preserveConversation: true });
+  callbacks.onTranscriptOrder?.([{ itemId: "answer", order: 2, transcriptId: "stale" }]);
+  expect(read().realtimeTalkSession).toBeNull();
+  expect(entries().map(({ transcriptId }) => transcriptId)).toEqual(["voice:call:1"]);
+});
+
 it.each([false, true])("launches with persisted devices (blocked storage: %s)", async (blocked) => {
   if (blocked) {
     vi.spyOn(localStorage, "setItem").mockImplementation(() => {
