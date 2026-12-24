@@ -35,14 +35,15 @@ function isForcedConsult(session: RelaySession, callId: string): boolean {
 }
 
 export function streamSteeredRelayReplies(session: RelaySession): void {
-  session.steeredRunId = undefined;
+  session.steeredRun = undefined;
   const target = resolveOwnedActiveTalkRunTarget({
     clientConnId: session.connId,
     sessionTarget: session.sessionTarget,
     scope: { kind: "voice-session", voiceSessionId: session.id },
   });
+  const activeRun = target && session.activeAgentRuns.get(target.runId);
   const slot = [...session.activeAgentToolCalls].find(
-    ([, { run, isCurrent }]) => run.runId === target?.runId && isCurrent(),
+    ([, { run, isCurrent }]) => run === activeRun && isCurrent(),
   );
   if (!target?.signal || !slot) {
     return;
@@ -54,7 +55,7 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
   ) {
     return;
   }
-  session.steeredRunId = target.runId;
+  session.steeredRun = registration.run;
   session.outputOwnership.orderSpeech();
   if (streamedRegistrations.has(registration)) {
     return;
@@ -142,11 +143,12 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
 export function settleSteeredRelayConsult(runId: string): void {
   const binding = resolveClientVoiceRunBinding(runId);
   const session = binding && relaySessions.get(binding.voiceSessionId);
-  if (!session?.steeredRunId || session.steeredRunId === runId) {
+  const activeRun = session?.activeAgentRuns.get(runId);
+  if (!session?.steeredRun || !activeRun || session.steeredRun === activeRun) {
     return;
   }
   const callId = [...session.activeAgentToolCalls].find(
-    ([, { run, isCurrent }]) => run.runId === runId && isCurrent("completion"),
+    ([, { run, isCurrent }]) => run === activeRun && isCurrent("completion"),
   )?.[0];
   if (callId) {
     void submitRelayResult(

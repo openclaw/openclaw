@@ -360,7 +360,7 @@ export type RelaySession = {
   pendingWorkingToolResults: Map<string, Promise<void>>;
   forcedTerminalProviderResults: Map<string, ForcedTerminalProviderResult>;
   toolResultEpoch: number;
-  steeredRunId?: string;
+  steeredRun?: RelayAgentRun;
   voiceConfig?: OpenClawConfig;
   voiceSessionSource?: ClientVoiceSessionSource;
   voiceSessionCreated: boolean;
