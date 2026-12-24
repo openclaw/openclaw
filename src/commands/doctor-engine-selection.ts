@@ -9,7 +9,6 @@ import { withConfigWriteLock } from "../config/write-lock.js";
 import { showDoctorIntro, showDoctorOutro } from "../flows/doctor-health-startup.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { defaultRuntime, writeRuntimeJson } from "../runtime.js";
-import { assertNoPendingHistoricalUpgradePlanHold } from "../state/state-upgrade-replay.js";
 import { prepareDoctorConfigRecovery } from "./doctor-config-preflight-legacy-config.js";
 import { formatDoctorLintFailure } from "./doctor-lint-output.js";
 import { sanitizeDoctorNote } from "./doctor/emit-notes.js";
@@ -27,7 +26,6 @@ export async function prepareDoctorEngineSelection(params: {
   snapshot: ConfigFileSnapshot;
   readSnapshot: () => Promise<ConfigFileSnapshot>;
 }): Promise<ConfigFileSnapshot> {
-  assertNoPendingHistoricalUpgradePlanHold(process.env);
   if (!requestsConfigRecovery(params.argv)) {
     return params.snapshot;
   }

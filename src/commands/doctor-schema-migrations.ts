@@ -1,4 +1,3 @@
-import { resolveStateDir } from "../config/paths.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
@@ -23,7 +22,6 @@ import {
   prepareOpenClawStateDatabaseSchema,
 } from "../state/openclaw-state-db.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
-import { inspectPendingHistoricalUpgradePlanHold } from "../state/state-upgrade-replay.js";
 import { completeDoctorMigrationBackups } from "./doctor-migration-backup-artifacts.js";
 import { backupDoctorMigrationDatabases } from "./doctor-migration-backup.js";
 
@@ -76,10 +74,6 @@ async function prepareUpdateAgentAdditiveSchemas(
 export async function prepareDoctorDatabaseMigrations(
   params: Omit<Parameters<typeof backupDoctorMigrationDatabases>[0], "versionMigrationsOnly">,
 ) {
-  const historicalHold = inspectPendingHistoricalUpgradePlanHold(resolveStateDir(params.env));
-  if (historicalHold) {
-    throw new Error(historicalHold);
-  }
   const result = await backupDoctorMigrationDatabases({ ...params, versionMigrationsOnly: true });
   const migrations = result.versionMigrations;
   if (!migrations?.length) {

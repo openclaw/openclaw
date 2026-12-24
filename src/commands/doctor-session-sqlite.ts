@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { listAgentIds } from "../agents/agent-roster.js";
-import { resolveStateDir } from "../config/paths.js";
 import {
   resolveTrajectoryPath,
   resolveTrajectoryPointerPath,
@@ -54,7 +53,6 @@ import {
   readSqliteEntryCount,
   resolveTargetSqlitePath,
 } from "../infra/session-sqlite-migration-readers.js";
-import { inspectPendingHistoricalUpgradePlanHold } from "../state/state-upgrade-replay.js";
 import { prepareActiveSqliteTranscriptSettlement } from "./doctor-session-sqlite-active.js";
 import {
   archiveImportedLegacySessionStores,
@@ -147,10 +145,6 @@ export async function runDoctorSessionSqlite(
     });
   assertCurrent?.();
   const env = options.env ?? process.env;
-  const historicalHold = inspectPendingHistoricalUpgradePlanHold(resolveStateDir(env));
-  if (historicalHold) {
-    throw new Error(historicalHold);
-  }
   const cfg = resolveDoctorSessionSqliteConfig(options);
   const configuredAgentIds = new Set(listAgentIds(cfg));
   const pendingPlugins = readDeferredPluginMigrations({ env });

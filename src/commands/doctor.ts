@@ -1,7 +1,5 @@
 import { exitCliAfterOutput } from "../cli/one-shot-exit.js";
-import { resolveStateDir } from "../config/paths.js";
 import { defaultRuntime, type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
-import { inspectPendingHistoricalUpgradePlanHold } from "../state/state-upgrade-replay.js";
 import type { DoctorDatabasePreflight } from "./doctor-database-preflight.js";
 import type { DoctorOptions } from "./doctor-prompter.js";
 import type { DoctorSessionSqliteOptions } from "./doctor-session-sqlite-types.js";
@@ -46,10 +44,6 @@ export async function doctorCommand(
   options?: DoctorOptions,
   databasePreflight?: DoctorDatabasePreflight,
 ): Promise<void> {
-  const historicalHold = inspectPendingHistoricalUpgradePlanHold(resolveStateDir(process.env));
-  if (historicalHold) {
-    throw new Error(historicalHold);
-  }
   const { preparePostgresPoolForUpdate } = await import("../infra/postgres-sync/pool.js");
   await preparePostgresPoolForUpdate("openclaw doctor --fix");
   const outputRuntime = runtime ?? defaultRuntime;
