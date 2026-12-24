@@ -74,6 +74,12 @@ export function CreationComposer(props: {
             getMentions: () => composer.mentions,
             mentionsUnsupported: composer.incognito,
             ...(mentionDirectory ? { mentionDirectory } : {}),
+            ...(composer.prepareDictationSession
+              ? {
+                  gatewayClient: context.gateway.snapshot.client ?? null,
+                  prepareDictationSession: composer.prepareDictationSession,
+                }
+              : {}),
             incognito: composer.incognito,
             modelCatalog: [],
             modelSwitching: false,

@@ -28,6 +28,7 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 export type SplitPaneRestore = {
   attachments: ChatAttachment[];
   mentions?: readonly HumanMention[];
+  dictate?: boolean;
 };
 export type PendingSplitPane = {
   visible: () => boolean;

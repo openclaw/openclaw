@@ -72,6 +72,7 @@ export class CreationComposer {
   setupStatus?: { message: string; check?: { label: string; read: () => void } };
   recovery: { error: string; label: string; pending: boolean; retry: () => void } | undefined;
   acceptsCommands = false;
+  prepareDictationSession: (() => Promise<string | undefined>) | undefined;
   mentionDirectory: (() => HumanMentionDirectory | undefined) | undefined;
   flushInput: (() => void) | undefined;
   focusInput: (() => void) | undefined;

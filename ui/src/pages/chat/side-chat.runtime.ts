@@ -143,10 +143,30 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
       : () => {};
   };
   let sent: SideChatInput | undefined;
+  let carried: (SplitPaneRestore & { draft: string }) | undefined;
+  let dictationFailed: ((error: Error) => void) | undefined;
   let pane: PendingSplitPane | undefined;
   const composer = new CreationComposer(context, host.agentId, false, () => queueMicrotask(send));
   composer.assistantName = host.state.assistantName;
   composer.acceptsCommands = true;
+  composer.prepareDictationSession = () => {
+    if (!drafting || options.busy()) {
+      return Promise.reject(new Error(t("newSession.createFailed")));
+    }
+    composer.flushInput?.();
+    carried = {
+      draft: composer.message,
+      attachments: cloneChatAttachmentsForIndependentOwner(composer.attachmentDraft.attachments),
+      ...(composer.mentions.length ? { mentions: composer.mentions } : {}),
+      dictate: true,
+    };
+    setDrafting(false);
+    handle.update({ creation, displayName, canDisplay, message: null });
+    options.create(pending, "", undefined);
+    return new Promise<string | undefined>((_resolve, reject) => {
+      dictationFailed = reject;
+    });
+  };
   composer.mentionDirectory = () =>
     resolveNewSessionMentionDirectory({ context, agentId: host.agentId, draftOwnerKey: key });
   const draft: PendingChatCreateDraft = {
@@ -178,15 +198,17 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
   const pending: PendingSideChat = {
     key,
     handoff: (rejected) =>
-      sent && rejected
-        ? {
-            draft: sent.text,
-            restore: {
-              attachments: cloneChatAttachmentsForIndependentOwner(sent.attachments),
-              ...(sent.mentions?.length ? { mentions: sent.mentions } : {}),
-            },
-          }
-        : undefined,
+      carried
+        ? { draft: carried.draft, restore: carried }
+        : sent && rejected
+          ? {
+              draft: sent.text,
+              restore: {
+                attachments: cloneChatAttachmentsForIndependentOwner(sent.attachments),
+                ...(sent.mentions?.length ? { mentions: sent.mentions } : {}),
+              },
+            }
+          : undefined,
     open: (draftText, restore) => {
       creation.admitted = true;
       pane?.open(draftText, pendingPaneHasFocus(key), restore);
@@ -195,6 +217,18 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
     },
     fail: (error) => {
       const input = sent;
+      if (carried) {
+        releaseChatAttachmentPayloads(carried.attachments);
+        carried = undefined;
+        dictationFailed?.(new Error(error ?? t("newSession.createFailed")));
+        dictationFailed = undefined;
+        if (error !== undefined && pane?.isOpen() && canDisplay()) {
+          setDrafting(true);
+          handle.update(draftEntry());
+          showToast({ severity: "error", message: error });
+          return true;
+        }
+      }
       if (error === undefined || !input || !pane?.isOpen() || !canDisplay()) {
         handle.clear();
         release();
