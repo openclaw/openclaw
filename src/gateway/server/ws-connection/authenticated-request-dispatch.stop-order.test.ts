@@ -1353,19 +1353,10 @@ it.each([
   },
 );
 
-it.each([
-  "idle",
-  "owner declined",
-  "detached",
-  "unrelated exact",
-  "ended",
-  "embedded exact",
-] as const)(
+it.each(["idle", "owner declined", "detached", "unrelated exact", "ended"] as const)(
   "bounds a started intervention to its original turn and decision (%s)",
   async (scenario) => {
-    await registerObservedRun(
-      scenario === "idle" ? "idle" : scenario === "embedded exact" ? "embedded" : "running",
-    );
+    await registerObservedRun(scenario === "idle" ? "idle" : "running");
     const dispatch = browser("viewer", {
       buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
     });
@@ -1386,12 +1377,7 @@ it.each([
     });
     const input = dispatch("input", "session.suggestions.resolve", resolveSuggestion("send"));
     await handler.entered;
-    const exact =
-      scenario === "unrelated exact"
-        ? "another-run"
-        : scenario === "embedded exact"
-          ? "embedded"
-          : undefined;
+    const exact = scenario === "unrelated exact" ? "another-run" : undefined;
     await dispatch("ordinary", "chat.send", send);
     const stop = dispatch("stop", "sessions.abort", { key, runId: exact });
     try {
@@ -1415,6 +1401,90 @@ it.each([
       }
       await stop;
       expect(starts).toContain("stop");
+    } finally {
+      decide?.();
+      handler.release();
+      await Promise.all([input, stop]);
+    }
+  },
+);
+
+it.each([
+  ["chat.abort", { sessionKey: key }, "current", true],
+  ["sessions.abort", { key }, "current", true],
+  ["sessions.abort", {}, "current", true],
+  ["chat.abort", { sessionKey: key }, "replaced", false],
+  ["sessions.abort", { key }, "detached", false],
+  ["chat.abort", { sessionKey: key }, "aborted", false],
+  ["sessions.abort", { key: "agent:main:other" }, "current", false],
+  ["chat.abort", { sessionKey: key, sessionId: "other" }, "current", false],
+  ["chat.abort", { sessionKey: key, agentId: "research" }, "current", false],
+  ["sessions.abort", { agentId: "research" }, "current", false],
+  ["chat.abort", { sessionKey: key, discardPendingInput: true }, "current", false],
+  ["sessions.abort", { key }, "other gateway", false],
+  ["sessions.abort", { key }, "queued source", false],
+] as const)(
+  "bounds exact native Stop %s %j (%s) to the suggestion decision",
+  async (method, params, state, waits) => {
+    const { clearTestEmbeddedRun, createEmbeddedRunHandle, registerTestEmbeddedRun } =
+      await import("../../../agents/embedded-agent-runner/runs.test-support.js");
+    const gateway = () => undefined;
+    await registerObservedRun("running", gateway);
+    const operation = getRpcSource("running")!.input.claim!.operation!;
+    const attach = (runId: string, owner = operation) => {
+      const native = createEmbeddedRunHandle({ runId });
+      native.isAborted = () => state === "aborted";
+      registerTestEmbeddedRun(owner.sessionId, native, owner.key, undefined, owner.agentId, owner);
+      const detach = () => clearTestEmbeddedRun(owner.sessionId, native);
+      onTestFinished(detach);
+      return detach;
+    };
+    const detach = attach("native");
+    const dispatch = browser("viewer", {
+      buildRequestContext: () => ({
+        getRuntimeConfig: () => twoAgentConfig,
+        resolveGatewayContext: gateway,
+      }),
+    });
+    const handler = createEnteredGate();
+    let decide: (() => void) | undefined;
+    const starts: string[] = [];
+    handle.mockImplementation(async ({ req, takeSessionInterventionDecision }) => {
+      starts.push(req.id);
+      if (req.id === "input") {
+        decide = takeSessionInterventionDecision?.();
+        await handler.hold();
+      }
+    });
+    const input = dispatch("input", "session.suggestions.resolve", resolveSuggestion("send"));
+    await handler.entered;
+    let stop: Promise<void> | undefined;
+    try {
+      expect(decide).toBeTypeOf("function");
+      if (state === "replaced") {
+        attach("replacement");
+      } else if (state === "detached") {
+        detach();
+      } else if (state === "other gateway") {
+        const foreign = createRpcSourceForTest({}, { runId: "foreign", sessionKey: beta });
+        bindGatewayContextResolver(foreign.input, () => undefined);
+        registerRpcSource("foreign", foreign);
+        await claimRpcSourceForTest(foreign);
+        attach("native", foreign.input.claim!.operation!);
+      } else if (state === "queued source") {
+        const queued = createRpcSourceForTest(
+          {},
+          { runId: "native", sessionKey: key, phase: "waiting" },
+        );
+        bindGatewayContextResolver(queued.input, gateway);
+        registerRpcSource("native", queued);
+      }
+      stop = dispatch("stop", method, { ...params, runId: "native" });
+      await dispatch("marker", "health");
+      expect(starts).toEqual(["input", ...(waits ? [] : ["stop"]), "marker"]);
+      decide?.();
+      await stop;
+      expect(starts.at(-1)).toBe(waits ? "stop" : "marker");
     } finally {
       decide?.();
       handler.release();

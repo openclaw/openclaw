@@ -6,6 +6,11 @@ import type {
   RequestFrame,
   SessionsPatchParams,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import {
+  ACTIVE_EMBEDDED_RUNS_BY_RUN_ID,
+  getControllerEmbeddedAttachment,
+} from "../../../agents/embedded-agent-runner/run-state.js";
+import { isEmbeddedRunHandleInProgress } from "../../../agents/embedded-agent-runner/runs.probes.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../../../config/sessions/session-sqlite-target-paths.js";
 import { isPerAgentSessionStoreConfig } from "../../../config/sessions/session-store-config.js";
@@ -16,7 +21,7 @@ import { onGatewayWorkMetricsChanged } from "../../../infra/gateway-work-metrics
 import { runWithMainThreadTask } from "../../../infra/main-thread-stall.js";
 import { getSqliteDatabaseAdmissionSourceForPath } from "../../../infra/sqlite-database-admission.js";
 import { runOutsideGatewayRootWorkAdmission } from "../../../process/gateway-work-admission.js";
-import { parseAgentSessionKey } from "../../../routing/session-key.js";
+import { normalizeAgentId, parseAgentSessionKey } from "../../../routing/session-key.js";
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
@@ -25,13 +30,15 @@ import {
 } from "../../../sessions/session-controller.rpc-sources.js";
 import {
   findSessionControllerEntry,
-  getOperationBackendRunIds,
   hasReplyOperationExecutionStarted,
 } from "../../../sessions/session-controller.state.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { SESSION_PATCH_ADDRESS_KEYS } from "../../server-methods/session-unread-ack.js";
-import { resolveScopedAbortKey } from "../../server-methods/sessions-abort-target.js";
+import {
+  resolveScopedAbortKey,
+  resolveSessionKeyAgentId,
+} from "../../server-methods/sessions-abort-target.js";
 import type { GatewayContextResolver } from "../../server-methods/types.js";
 import {
   browserSessionQueueEffect,
@@ -287,6 +294,10 @@ type BrowserReceipt = {
   scopedStop?: boolean;
   executingExact?: boolean;
   interventionTurn?: ReturnType<typeof liveSessionTurn>;
+  matchesEmbeddedTurn?: (
+    turn: NonNullable<ReturnType<typeof liveSessionTurn>>,
+    target: BrowserQueueTarget,
+  ) => boolean;
   labelStore?: string | null;
   waitsOnlyForObservers?: (parked: Set<BrowserReceipt>) => boolean;
   refreshExact?: () => boolean;
@@ -465,6 +476,39 @@ function browserQueueReceipt(
       return scoped ? { config: cfg, targets: [requestedTarget] } : {};
     }
     const receipt: BrowserReceipt = { config: cfg, scopedStop: scoped };
+    receipt.matchesEmbeddedTurn = (turn, target) => {
+      const attachment = getControllerEmbeddedAttachment(turn);
+      if (
+        !attachment?.sessionKey ||
+        attachment.handle.runId !== exactRun ||
+        ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(exactRun) !== attachment ||
+        !isEmbeddedRunHandleInProgress(attachment.handle) ||
+        (params?.sessionId !== undefined && params.sessionId !== attachment.sessionId) ||
+        !captureGatewayScopeMatcher(resolveGatewayContext)(turn)
+      ) {
+        return false;
+      }
+      const nativeAgentId =
+        (!sessionAbort && attachment.agentId) ||
+        resolveSessionKeyAgentId(attachment.sessionKey, cfg);
+      if (!nativeAgentId || normalizeAgentId(nativeAgentId) !== target.agentId) {
+        return false;
+      }
+      const selected =
+        requestedTarget ??
+        (sessionAbort &&
+          browserQueueTarget(
+            cfg,
+            rawKey ?? attachment.sessionKey,
+            agentId ?? target.agentId,
+            resolveGatewayContext,
+          ));
+      return Boolean(
+        selected &&
+        sameBrowserTarget(selected, target) &&
+        (!rawKey || attachment.sessionKey === selected.key || attachment.sessionKey === rawKey),
+      );
+    };
     receipt.refreshExact = () => {
       receipt.targets = undefined;
       receipt.executingExact = false;
@@ -658,20 +702,19 @@ export function createBrowserStopOrder() {
           return false;
         }
         const turn = earlier.interventionTurn;
-        if (
-          turn &&
-          (!stop ||
-            turn.result ||
-            turn.abortSignal.aborted ||
-            (typeof params?.runId === "string" &&
-              !(
-                request.method === "sessions.abort" &&
-                getOperationBackendRunIds(turn)?.has(params.runId)
-              ) &&
-              getRpcSourceForGateway(params.runId, resolveGatewayContext)?.input.claim
-                ?.operation !== turn))
-        ) {
+        if (turn && (!stop || turn.result || turn.abortSignal.aborted)) {
           return false;
+        }
+        if (turn && typeof params?.runId === "string") {
+          const source = getRpcSourceForGateway(params.runId, resolveGatewayContext);
+          const target = earlier.targets?.[0];
+          if (
+            source
+              ? source.input.claim?.operation !== turn
+              : !target || !receipt.matchesEmbeddedTurn?.(turn, target)
+          ) {
+            return false;
+          }
         }
         if (dependsOnExact) {
           earlier.refreshExact?.();
