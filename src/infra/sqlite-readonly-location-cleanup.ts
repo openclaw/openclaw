@@ -624,7 +624,7 @@ export function publishPreparedCopy(
 export function adoptPreparedLocation(
   location: string,
   ownedRoot?: string,
-  requireCleanup = false,
+  requireCleanup: boolean | "defer-retired-directory" = false,
   onCleanupFailure?: (report: CleanupFailureReport) => void,
 ): PreparedSqliteReadOnlyLocation & RetainedPreparedSqliteReadOnlyLocation {
   const tempDir = ownedRoot ?? path.dirname(location);
@@ -647,9 +647,16 @@ export function adoptPreparedLocation(
       active = false;
       snapshotDirectories.delete(tempDir);
     } else if (requireCleanup) {
+      const cause = snapshotDirectories.get(tempDir)?.cleanupFailure;
+      if (
+        requireCleanup === "defer-retired-directory" &&
+        deferSqliteSnapshotCleanupAfterRead(cause, tempDir)
+      ) {
+        return true;
+      }
       throw new SqliteSnapshotCleanupError(
         `SQLite read-only worker snapshot cleanup failed: ${tempDir}`,
-        { cause: snapshotDirectories.get(tempDir)?.cleanupFailure },
+        { cause },
       );
     }
     return removed;

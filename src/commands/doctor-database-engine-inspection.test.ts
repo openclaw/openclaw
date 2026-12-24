@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { hasLocalAuthProfileStoreSourceAsync } from "../agents/auth-profiles/source-check.js";
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { cleanupSnapshotOperations } from "../infra/sqlite-readonly-location-cleanup.js";
 import * as sqliteWorker from "../infra/sqlite-readonly-worker.js";
 import { withSqliteSnapshotReuse } from "../infra/sqlite-snapshot-reuse.js";
 import {
@@ -194,6 +195,40 @@ describe("Doctor physical engine inspection", () => {
         },
       ),
   );
+
+  it("keeps the engine report when only the retired image directory is busy", () =>
+    withOpenClawTestState(
+      { label: "doctor-engine-busy", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
+      async ({ env, stateDir }) => {
+        const source = openOpenClawAgentDatabase({ agentId: "main", env }).path;
+        await closeOpenClawAgentDatabasesAsync();
+        const aged = new Date(Date.now() - 60_000);
+        fs.utimesSync(source, aged, aged);
+        using allocate = vi.spyOn(staging, "createSqliteSnapshotStagingDirectorySync");
+        const remove = fs.promises.rm;
+        try {
+          using _ = vi.spyOn(fs.promises, "rm").mockImplementation(async (target, options) => {
+            if (target === allocate.mock.results[0]?.value) {
+              throw Object.assign(new Error("busy directory"), { code: "EBUSY", syscall: "rmdir" });
+            }
+            return remove(target, options);
+          });
+          const report = await withSqliteSnapshotReuse(() =>
+            withArtifactPreservingStateReads(
+              () => inspectDoctorDatabaseEngines({ config: {}, env, stateDir }),
+              { agentDatabases: true },
+            ),
+          );
+          expect(report.observed.agent).toEqual(["sqlite"]);
+          const directory = allocate.mock.results[0]!.value;
+          expect(fs.existsSync(directory)).toBe(true);
+          expect(fs.existsSync(path.join(directory, "database.sqlite"))).toBe(false);
+        } finally {
+          await cleanupSnapshotOperations();
+        }
+        expect(fs.existsSync(allocate.mock.results[0]!.value)).toBe(false);
+      },
+    ));
 
   it("removes an installed plugin's Doctor contract capture when inspection ends", () =>
     withOpenClawTestState(
