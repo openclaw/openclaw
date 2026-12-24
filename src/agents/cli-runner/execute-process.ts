@@ -268,6 +268,7 @@ export async function executeCliProcess(params: {
         providerId: context.backendResolved.id,
         captureWebSearch: Boolean(webSearch),
         omitPreToolText: runParams.omitPreToolText,
+        turnTaint: context.turnTaint,
         parseJsonlEvent: context.backendResolved.parseJsonlEvent,
         onJsonlLine: compactionValidator?.observeLine.bind(compactionValidator),
         parseJsonlLifecycleEvent: context.backendResolved.parseJsonlLifecycleEvent,
@@ -338,6 +339,7 @@ export async function executeCliProcess(params: {
           if (!params.toolTracking.shouldSuppressAssistantOutput()) {
             params.options?.onNativeReply?.({
               ...reply,
+              tainted: context.turnTaint?.observed,
               text: applyPluginTextReplacements(
                 reply.text,
                 context.backendResolved.textTransforms?.output,
