@@ -603,7 +603,7 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
       scheduleValue.append(change);
     }
     if (adaptiveLearning(job)) {
-      facts.push(["Keep caught up", conversationProgress(job, runs)]);
+      facts.push(["Keep caught up", conversationProgress(job, runs, snapshot.lastRun)]);
     }
     facts.push([adaptiveLearning(job) ? "Recovery check" : "Schedule", scheduleValue]);
     if (EDITABLE_SETTINGS.has(scribe.id) && status !== "missing") {

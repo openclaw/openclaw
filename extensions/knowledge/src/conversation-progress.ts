@@ -1,31 +1,16 @@
-import { KEEP_CAUGHT_UP } from "./scribes-catalog.js";
-import type { ScribeJob, ScribeRun } from "./scribes-state.js";
-
-export const supportsLearning = (job: ScribeJob) =>
-  job.declarationKey === "knowledge:scribe:conversations" &&
-  job.schedule.kind === "cron" &&
-  !job.trigger &&
-  !job.pacing;
-
+import { isLearningPrompt } from "./scribes-catalog.js";
+import { supportsLearning, type ScribeJob, type ScribeRun } from "./scribes-state.js";
 export function adaptiveLearning(job: ScribeJob) {
-  const message = job.payload?.message ?? "";
-  return (
-    supportsLearning(job) &&
-    message.includes(`\n- ${KEEP_CAUGHT_UP}\n`) &&
-    /\n- Conversations: (?:active only|active and archived), from any time\.\n/.test(message)
-  );
+  return supportsLearning(job) && isLearningPrompt(job.payload?.message ?? "");
+}
+export function learningEstimate() {
+  return `Keep caught up runs in the background until the backlog clears, then responds to new messages. Each run uses your model. For example, at $0.04 per chat, 100 chats would cost about $4 and 40 new chats about $1.60 a day. Long chats and later messages can cost more. There is no daily cap. Pause at any time.`;
 }
 
-export function learningEstimate(count?: number) {
-  const scale = count === undefined ? "100 chats" : `up to ${count.toLocaleString()} chats`;
-  return `Keep caught up runs in the background until the backlog clears, then responds to new messages. Each run uses your model. For example, at $0.04 per chat, ${scale} would cost about $${Math.ceil((count ?? 100) * 0.04)} and 40 new chats about $1.60 a day. Long chats and later messages can cost more. There is no daily cap. Pause at any time.`;
-}
-
-export function conversationProgress(job: ScribeJob, runs: ScribeRun[]) {
+export function conversationProgress(job: ScribeJob, runs: ScribeRun[], latest?: ScribeRun) {
   if (!job.enabled) {
     return job.state.lastError || "Paused by owner";
   }
-  const latest = runs[0];
   const report = latest?.report?.summary ?? latest?.summary ?? "";
   if (job.state.lastError) {
     return `Retry pending: ${job.state.lastError}`;
@@ -46,11 +31,12 @@ export function conversationProgress(job: ScribeJob, runs: ScribeRun[]) {
     tokens = 0,
     measured = 0;
   for (const r of runs) {
-    const stats = (r.report?.summary ?? r.summary ?? "").match(/(\d+) learned,/);
+    const summary = r.report?.summary ?? r.summary ?? "";
+    const stats = summary.match(/(\d+) learned,/);
     if (!stats || !r.durationMs) {
       continue;
     }
-    const n = Number(stats[1]);
+    const n = Number(stats[1]) + Number(summary.match(/, (\d+) refreshed/)?.[1] ?? 0);
     learned += n;
     ms += r.durationMs;
     if (r.usage?.total_tokens) {

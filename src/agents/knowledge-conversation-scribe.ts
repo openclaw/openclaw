@@ -34,6 +34,7 @@ export class ConversationScribeWork {
   private readonly windows = new Map<string, ConversationWindow>();
   private published = 0;
   private learned = 0;
+  private refreshed = 0;
   private planned = false;
   private remaining?: number;
   private snapshot?: {
@@ -366,6 +367,11 @@ export class ConversationScribeWork {
         this.published++;
         if (!data.alreadyPublished) {
           this.learned++;
+        } else if (
+          this.adaptive &&
+          asOptionalRecord(data.checkpointReceipt)?.state === "published"
+        ) {
+          this.refreshed++;
         }
       }
     }
@@ -575,7 +581,8 @@ export class ConversationScribeWork {
         ? ""
         : `, ${this.remaining + unfinished + this.deferred.size + released} remaining`;
     const scope = this.visibility ? ` (visibility: ${this.visibility})` : "";
-    return `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${scope}`;
+    const refresh = this.refreshed ? `, ${this.refreshed} refreshed` : "";
+    return `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${refresh}${scope}`;
   };
 
   checkReply(finalText: string) {

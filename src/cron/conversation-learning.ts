@@ -39,7 +39,11 @@ export function paceConversationLearning(
   const unknown = counts?.[4] === "remaining unknown";
   const pending = Number(counts?.[4]);
   const retry = Boolean(counts && (Number(counts[3]) > 0 || unknown || pending > 0));
-  const failed = result.status === "error" || !counts || (retry && Number(counts[1]) === 0);
+  const refreshed = report?.match(/, (\d+) refreshed/);
+  const failed =
+    result.status === "error" ||
+    !counts ||
+    (retry && Number(counts[1]) === 0 && !Number(refreshed?.[1]));
   const limited =
     job.state.lastErrorReason === "rate_limit" || result.rateLimitResetAt !== undefined;
   if (failed || limited) {

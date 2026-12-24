@@ -942,8 +942,8 @@ export function buildGatewayCronService(params: {
       return;
     }
     registerSessionAutomationSource(automationSource);
-    if (cronEnabled && !hostExecutionDisabled) {
-      stopLearning = watchConversationLearning(cron, params.scheduler);
+    if (cronEnabled) {
+      stopLearning = watchConversationLearning(cron, params.scheduler, defaultAgentId);
     }
     params.broadcast(
       "sessions.changed",

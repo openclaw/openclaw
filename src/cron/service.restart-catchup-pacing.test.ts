@@ -93,6 +93,28 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       cron.stop();
     }
   });
+  it("retires an adaptive retry when only the saved prompt changes", async () => {
+    const { storePath } = await makeStorePath();
+    const cron = restartService(storePath, {
+      runIsolatedAgentJob: async () => ({
+        status: "ok",
+        summary: "Scribe status: failed — incomplete",
+      }),
+    });
+    try {
+      await cron.start();
+      const job = await cron.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 30000);
+      await cron.update(job.id, {
+        payload: { kind: "agentTurn", message: "Read the last 30 days" },
+      });
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 24 * 60 * MINUTE);
+    } finally {
+      cron.stop();
+    }
+  });
   it("continues a backlog, goes idle at zero and pauses on a provider limit", () => {
     const job = cronTestJob({ ...learning, id: "learn", enabled: true });
     const complete = (waiting: number) =>

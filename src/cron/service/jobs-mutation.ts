@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isCronJobActive } from "../active-jobs.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { keepsLearning } from "../conversation-learning.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { reconcileCronSourceIdentity } from "../source-schedule.js";
 import {
@@ -97,7 +98,8 @@ export function finalizeUpdatedJob(params: {
   }
 
   const schedulingInputsChanged =
-    params.schedulingInputsRequested && !cronSchedulingInputsEqual(job, nextJob);
+    (params.schedulingInputsRequested && !cronSchedulingInputsEqual(job, nextJob)) ||
+    (keepsLearning(job) && !keepsLearning(nextJob));
 
   const retryEdited =
     job.state.restartRetryConsumed &&

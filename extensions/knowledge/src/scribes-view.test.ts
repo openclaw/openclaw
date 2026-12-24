@@ -1819,6 +1819,8 @@ it("keeps an all-time schedule fixed until its owner chooses automatic catch-up"
   const setup = scribeSetup("conversations", "ongoing", { scope: "all", since: "all" }, "UTC");
   const adaptive = ongoingPrompt(setup);
   const fixed = runPrompt(setup);
+  const missing = await settingsFixture(conversations, fixed, { sessionKey: "deleted" }).render();
+  expect(missing.textContent).not.toMatch(/Keep caught up|Replace with new/);
   const paced = await settingsFixture(conversations, fixed, { pacing: {} }).render();
   expect(paced.textContent).not.toMatch(/Keep caught up|Replace with new/);
   const rolling = await settingsFixture(

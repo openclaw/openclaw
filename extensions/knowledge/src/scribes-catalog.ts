@@ -505,6 +505,12 @@ const numbered = (steps: string[]) =>
 export const KEEP_CAUGHT_UP =
   "Keep caught up: continue while work remains and wake on new chat activity.";
 
+export function isLearningPrompt(message: string) {
+  return (
+    message.includes(`\n- ${KEEP_CAUGHT_UP}\n`) &&
+    /\n- Conversations: (?:active only|active and archived), from any time\.\n/.test(message)
+  );
+}
 export const ongoingPrompt = (setup: ScribeSetup) => runPrompt(setup, undefined, true, true);
 
 export function runPrompt(

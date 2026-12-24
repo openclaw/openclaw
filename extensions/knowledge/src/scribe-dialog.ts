@@ -11,6 +11,7 @@ import {
   GRANOLA_SCHEDULE,
   REVIEW_NIGHTLY_SCHEDULE,
   REVIEW_WEEKLY_SCHEDULE,
+  isLearningPrompt,
   ongoingPrompt,
   scribeLabel,
   scribeSetup,
@@ -570,16 +571,9 @@ export function openStartDialog(input: StartDialogInput) {
         ? "knowledge.scribeDialog.starting"
         : `knowledge.scribes.catalog.${scribe.id}.submit`,
     );
-    const selected = options();
     effectSlot.replaceChildren(effectText(input, mode()));
-    if (mode() === "ongoing" && "scope" in selected && selected.since === "all") {
-      const { activeConversations, archivedConversations } = input.detection;
-      const count =
-        activeConversations === undefined ||
-        (selected.scope === "all" && archivedConversations === undefined)
-          ? undefined
-          : activeConversations + (selected.scope === "all" ? (archivedConversations ?? 0) : 0);
-      effectSlot.append(el("p", learningEstimate(count), "knowledge-muted"));
+    if (mode() === "ongoing" && scribe.id === "conversations" && isLearningPrompt(prompt.value())) {
+      effectSlot.append(el("p", learningEstimate(), "knowledge-muted"));
     }
     permission.textContent = !input.canWrite
       ? t("knowledge.scribes.needsWrite")

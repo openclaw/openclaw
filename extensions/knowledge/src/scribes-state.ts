@@ -1,7 +1,6 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isCronRunSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { supportsLearning } from "./conversation-progress.js";
 import type { Page } from "./page-context.js";
 import {
   checkRunMessage,
@@ -43,6 +42,12 @@ type ScribeSession = {
   model?: string;
   status?: string;
 };
+
+export const supportsLearning = (job: ScribeJob) =>
+  job.declarationKey === "knowledge:scribe:conversations" &&
+  job.schedule.kind === "cron" &&
+  !job.trigger &&
+  !job.pacing;
 
 export type ScribeJob = {
   id: string;
@@ -700,7 +705,7 @@ export async function loadScribes(
           scribe.id,
           job.payload.message,
           job.schedule,
-          supportsLearning(job),
+          snapshot.status !== "missing" && supportsLearning(job),
         );
       }
       return snapshot;

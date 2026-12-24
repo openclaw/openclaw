@@ -1,3 +1,4 @@
+import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { keepsLearning } from "../cron/conversation-learning.js";
 import type { CronService } from "../cron/service.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
@@ -7,7 +8,11 @@ import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { isCronSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 
-export function watchConversationLearning(cron: CronService, scheduler: GatewayScheduler) {
+export function watchConversationLearning(
+  cron: CronService,
+  scheduler: GatewayScheduler,
+  defaultAgentId?: string,
+) {
   const scope = scheduler.scope();
   const wake = (id: string, delayMs = 15_000) => {
     if (scope.signal.aborted) {
@@ -23,17 +28,18 @@ export function watchConversationLearning(cron: CronService, scheduler: GatewayS
           !job?.enabled ||
           !keepsLearning(job) ||
           job.state.autoDisabled ||
-          job.state.consecutiveErrors ||
-          job.state.pacedNextRunAtMs ||
           job.state.admissionDeferred
         ) {
           return;
         }
-        if (
-          job.state.runningAtMs !== undefined ||
-          job.state.queuedAtMs !== undefined ||
-          getCommandLaneSnapshot().queuedCount
-        ) {
+        if (job.state.runningAtMs !== undefined || job.state.queuedAtMs !== undefined) {
+          wake(id);
+          return;
+        }
+        if (job.state.consecutiveErrors || job.state.pacedNextRunAtMs) {
+          return;
+        }
+        if (getCommandLaneSnapshot().queuedCount) {
           wake(id);
           return;
         }
@@ -70,7 +76,12 @@ export function watchConversationLearning(cron: CronService, scheduler: GatewayS
       return;
     }
     for (const job of cron.getLoadedJobs() ?? []) {
-      if (job.enabled && job.agentId === agent && job.sessionKey !== key && keepsLearning(job)) {
+      if (
+        job.enabled &&
+        keepsLearning(job) &&
+        job.sessionKey !== key &&
+        tryResolveCronJobEffectiveAgentId(job, defaultAgentId) === agent
+      ) {
         wake(job.id);
       }
     }

@@ -296,18 +296,26 @@ export class StorageConversations extends StorageIngestion {
         const scribe = "conversation-attempts";
         const stamps = new Map(input.sources.map((row) => [row.sessionKey, row.updatedAt]));
         const key = (k: string) => digest(canonical([k, stamps.get(k)]));
+        const limit = input.batchLimit;
         this.store.withDatabase((db) => {
-          const attempts = new Map<string, string>();
-          let after: string | undefined;
-          do {
-            const page = scribeCheckpoint(db, owner, { operation: "read", scribe, after });
-            for (const row of page.entries ?? []) {
-              attempts.set(row.key, row.updatedAt);
+          const rank = new Map<string, string>();
+          let fresh = 0;
+          for (let start = 0; start < ordered.length && fresh < limit; start += limit) {
+            const candidates = ordered.slice(start, start + limit);
+            const keys = candidates.map(key);
+            const attempts = scribeCheckpoint(db, owner, { operation: "read", scribe, keys });
+            const times = new Map(attempts.entries?.map((row) => [row.key, row.updatedAt]));
+            fresh += candidates.length - times.size;
+            for (const [i, candidate] of candidates.entries()) {
+              rank.set(candidate, times.get(keys[i]!) ?? "");
             }
-            after = page.next;
-          } while (after);
-          const rank = new Map(ordered.map((k) => [k, attempts.get(key(k)) ?? ""]));
-          ordered.sort((a, b) => rank.get(a)!.localeCompare(rank.get(b)!));
+          }
+          const prefix = ordered
+            .slice(0, rank.size)
+            .toSorted((a, b) => rank.get(a)!.localeCompare(rank.get(b)!));
+          prefix.forEach((candidate, i) => {
+            ordered[i] = candidate;
+          });
           const expiresAt = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
           scribeCheckpoint(db, owner, {
             operation: "record",
