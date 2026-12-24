@@ -166,14 +166,19 @@ it("auto-enables a bundled web fetch provider as the only selection", () => {
   expect(autoEnable(config).config.plugins?.entries?.firecrawl?.enabled).toBe(true);
 });
 
-it("ignores a disabled web fetch provider when a model triggers auto-enable", () => {
+it("preserves a disabled web fetch provider in the allowlist when another model triggers auto-enable", () => {
+  const config = { tools: { web: { fetch: { enabled: false, provider: "firecrawl" } } } };
+  expect(autoEnable(config).config.plugins?.entries?.firecrawl).toBeUndefined();
+
   const result = restricted({
-    tools: { web: { fetch: { enabled: false, provider: "firecrawl" } } },
+    ...config,
     agents: { defaults: { model: "codex/gpt-5.4" } },
   });
 
-  expectEnabled(result, "codex");
-  expect(result.config.plugins?.entries?.firecrawl).toBeUndefined();
+  expect(result.config.plugins).toMatchObject({
+    allow: ["telegram", "codex", "firecrawl"],
+    entries: { codex: { enabled: true }, firecrawl: { enabled: true } },
+  });
 });
 
 it.each([

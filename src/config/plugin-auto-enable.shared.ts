@@ -227,12 +227,10 @@ function hasPluginAllowlistWithMaterialEntries(cfg: OpenClawConfig): boolean {
   return entries !== undefined && Object.values(entries).some(hasMaterialPluginEntryConfig);
 }
 
-function resolveConfiguredWebProvider(
+function hasEnabledWebProvider(
   section: { enabled?: boolean; provider?: unknown } | undefined,
-): string | undefined {
-  return section?.enabled === false
-    ? undefined
-    : normalizeOptionalLowercaseString(section?.provider);
+): boolean {
+  return section?.enabled !== false && Boolean(normalizeOptionalLowercaseString(section?.provider));
 }
 
 function hasConfiguredPluginProviders(cfg: OpenClawConfig): boolean {
@@ -246,8 +244,8 @@ function hasConfiguredPluginProviders(cfg: OpenClawConfig): boolean {
     Boolean(resolveConfiguredTalkRealtimeProviderId(cfg)) ||
     collectConfiguredWorkerProviderIds(cfg).length > 0 ||
     collectConfiguredStorageProviderIds(cfg).length > 0 ||
-    Boolean(resolveConfiguredWebProvider(cfg.tools?.web?.search)) ||
-    Boolean(resolveConfiguredWebProvider(cfg.tools?.web?.fetch))
+    hasEnabledWebProvider(cfg.tools?.web?.search) ||
+    hasEnabledWebProvider(cfg.tools?.web?.fetch)
   );
 }
 
@@ -404,18 +402,23 @@ export function resolveConfiguredPluginAutoEnableCandidates(
     }
   }
 
-  const web = params.config.tools?.web;
-  for (const [contract, kind, section] of [
-    ["webSearchProviders", "web-search-provider-selected", web?.search],
-    ["webFetchProviders", "web-fetch-provider-selected", web?.fetch],
+  const webSearchConfig = params.config.tools?.web?.search;
+  for (const [contract, kind, provider] of [
+    [
+      "webSearchProviders",
+      "web-search-provider-selected",
+      webSearchConfig?.enabled !== false ? webSearchConfig?.provider : undefined,
+    ],
+    ["webFetchProviders", "web-fetch-provider-selected", params.config.tools?.web?.fetch?.provider],
   ] as const) {
-    const providerId = resolveConfiguredWebProvider(section);
-    if (!providerId) {
-      continue;
-    }
+    const providerId = typeof provider === "string" ? provider : undefined;
     const pluginId = resolvePluginIdForConfiguredWebProvider(providerId, params.registry, contract);
     if (pluginId) {
-      changes.push({ pluginId, kind, providerId });
+      changes.push({
+        pluginId,
+        kind,
+        providerId: normalizeOptionalLowercaseString(providerId) ?? "",
+      });
     }
   }
 
