@@ -91,13 +91,14 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       ),
   }),
   prepare: async ({ cfg, accountId, credentialValues, prompter }) => {
-    const { configured } = inspectTelegramAccount({ cfg, accountId });
+    const { configured, config } = inspectTelegramAccount({ cfg, accountId });
+    const newAccount = !configured && !Object.keys(config.groups ?? {}).length;
     if (!configured) {
       await showTelegramLink(prompter, TELEGRAM_BOTFATHER_URL);
     }
     return {
       cfg: ensureTelegramDefaultGroupMentionGate(cfg, accountId),
-      credentialValues: { ...credentialValues, ...(configured ? {} : { newAccount: "true" }) },
+      credentialValues: { ...credentialValues, ...(newAccount ? { newAccount: "true" } : {}) },
     };
   },
   credentials: [
@@ -193,7 +194,6 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       credentialValues.newAccount &&
       !account.allowFrom?.length &&
       !Object.keys(account.direct ?? {}).length &&
-      Object.keys(account.groups ?? {}).every((id) => id === "*") &&
       (account.dmPolicy ?? "pairing") === "pairing" &&
       !(await readChannelAllowFromStore(channel, process.env, accountId)).length &&
       !(await usedByAnotherAccount())

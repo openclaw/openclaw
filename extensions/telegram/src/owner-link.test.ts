@@ -226,6 +226,7 @@ describe("connecting your own Telegram account during setup", () => {
     { name: "an account that was already set up", previousToken: "old-token" },
     { name: "an account with its own direct chat rules", direct: { "43": {} } },
     { name: "an account with its own group rules", groups: { "-1001": {} } },
+    { name: "an account with a rule for every group", groups: { "*": { requireMention: false } } },
   ])("does not offer exclusive access on $name", async ({ previousToken, direct, groups }) => {
     const { offsets, questions } = await runSetup({
       messages: () => [],
