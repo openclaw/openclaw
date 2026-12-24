@@ -1,9 +1,8 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   createQueueSettings,
   createQueueTestRun,
@@ -14,10 +13,17 @@ import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { enqueueCommandInLane, getQueueSize } from "../../process/command-queue.js";
 import {
+  beginSessionEffect,
+  runSessionMutation,
+} from "../../sessions/session-controller.lifecycle.js";
+import {
+  beginSessionControllerSourceInjection,
   retireSessionControllerInput,
   releaseSessionControllerClaim,
+  trackSessionControllerSourceWork,
 } from "../../sessions/session-controller.mailbox.js";
 import { getRpcSource, registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
+import { gatewayRequest } from "../request-frame.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import {
@@ -35,6 +41,7 @@ const sessionId = "original-stop-session";
 const ownedFollowups: ReturnType<typeof createQueueTestRun>[] = [];
 const readQueue = () =>
   getExistingFollowupQueue(key, ownedFollowups[0]?.controllerInput?.mailbox.owner.target);
+const aborted = (run: ReturnType<typeof createActiveRun>) => run.input.abortSignal.aborted;
 afterEach(async () => {
   const inputs = ownedFollowups.splice(0).flatMap((run) => run.controllerInput ?? []);
   for (const input of inputs) {
@@ -43,7 +50,10 @@ afterEach(async () => {
   await Promise.allSettled(inputs.map((input) => input.settlement.promise));
 });
 
-async function setup() {
+async function setup(
+  params: { clearQueued?: true } = { clearQueued: true },
+  activeState: "running" | "preparing" = "running",
+) {
   const client = roleClient("view", "queued-stop-owner");
   client.connId = "queued-stop-connection";
   client.connect.scopes = ["operator.sessions.write"];
@@ -62,13 +72,21 @@ async function setup() {
     },
   );
   const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
-  const active = createActiveRun(key, {
-    runId: "active",
-    agentId: "main",
-    sessionId,
-    owner: { connId: client.connId },
-  });
-  // This fixture has no native producer: its synthetic turn returns on cancellation.
+  const source = (runId: string, queued = false) => {
+    const run = createActiveRun(key, {
+      runId,
+      queued,
+      agentId: "main",
+      sessionId,
+      owner: { connId: client.connId },
+    });
+    registerRpcSource(runId, run);
+    return run;
+  };
+  const active = source("active", activeState === "preparing");
+  if (activeState === "preparing") {
+    active.adapter.kind = "agent";
+  }
   active.input.abortSignal.addEventListener(
     "abort",
     () => {
@@ -80,25 +98,12 @@ async function setup() {
     },
     { once: true },
   );
-  const queued = createActiveRun(key, {
-    runId: "queued",
-    queued: true,
-    agentId: "main",
-    sessionId,
-    owner: { connId: client.connId },
-  });
-  registerRpcSource("active", active);
-  registerRpcSource("queued", queued);
+  const queued = source("queued", true);
   const authority = revocableAuthority("original queue authority revoked");
   const respond = vi.fn();
   const stop = () =>
     handleGatewayRequest({
-      req: {
-        type: "req",
-        id: "ui-stop",
-        method: "sessions.abort",
-        params: { key, clearQueued: true },
-      },
+      req: gatewayRequest("ui-stop", "sessions.abort", { key, ...params }),
       client,
       context,
       respond,
@@ -143,7 +148,7 @@ function followup(
   return { run, settled };
 }
 
-it("UI-style narrow Stop clears owned lane entries through their signals and preserves foreign work", async () => {
+it("Stop all (clearQueued) clears owned lane entries through their signals and preserves foreign work", async () => {
   const fixture = await setup();
   const foreign = createActiveRun(key, {
     runId: "foreign",
@@ -157,13 +162,9 @@ it("UI-style narrow Stop clears owned lane entries through their signals and pre
   const foreignFollowup = followup("foreign", "previous-incarnation");
   const queue = readQueue();
   const lane = "test:sessions-abort-queue-authority";
-  const entered = createDeferred();
-  const release = createDeferred();
-  const blocker = enqueueCommandInLane(lane, async () => {
-    entered.resolve();
-    await release.promise;
-  });
-  await entered.promise;
+  const enteredGate = createEnteredGate();
+  const blocker = enqueueCommandInLane(lane, enteredGate.wait);
+  await enteredGate.entered;
   const activeTask = vi.fn(async () => "active");
   const queuedTask = vi.fn(async () => "queued");
   const foreignTask = vi.fn(async () => "foreign");
@@ -182,9 +183,7 @@ it("UI-style narrow Stop clears owned lane entries through their signals and pre
       { ok: true, abortedRunId: "queued", status: "aborted" },
       undefined,
     ]);
-    expect(fixture.active.input.abortSignal.aborted).toBe(true);
-    expect(fixture.queued.input.abortSignal.aborted).toBe(true);
-    expect(foreign.input.abortSignal.aborted).toBe(false);
+    expect([fixture.active, fixture.queued, foreign].map(aborted)).toEqual([true, true, false]);
     expect(getRpcSource("foreign")).toBe(foreign);
     expect(ownFollowup.settled).toHaveBeenCalledOnce();
     expect(foreignFollowup.settled).not.toHaveBeenCalled();
@@ -194,7 +193,7 @@ it("UI-style narrow Stop clears owned lane entries through their signals and pre
     expect(getQueueSize(lane)).toBe(3);
     expect(activeTask).not.toHaveBeenCalled();
     expect(queuedTask).not.toHaveBeenCalled();
-    release.resolve();
+    enteredGate.release();
     await blocker;
     expect((await settled).map((result) => result.status)).toEqual([
       "rejected",
@@ -205,8 +204,121 @@ it("UI-style narrow Stop clears owned lane entries through their signals and pre
     expect(foreignTask).toHaveBeenCalledOnce();
     expect(maintenanceTask).toHaveBeenCalledOnce();
   } finally {
-    release.resolve();
+    enteredGate.release();
     await Promise.allSettled([blocker, ...queuedTasks]);
+  }
+});
+
+it.each([
+  { activeState: "running", queuedAgent: false },
+  { activeState: "preparing", queuedAgent: false },
+  { activeState: "running", queuedAgent: true },
+  { activeState: "preparing", queuedAgent: true },
+] as const)(
+  "Stop without clearQueued ends $activeState work and keeps queued input (agent RPC: $queuedAgent)",
+  async ({ activeState, queuedAgent }) => {
+    const fixture = await setup({}, activeState);
+    if (queuedAgent) {
+      fixture.queued.adapter.kind = "agent";
+    }
+    const admission =
+      activeState === "preparing"
+        ? await beginSessionEffect({
+            target: expectDefined(fixture.active.input.target, "preparing target"),
+            sourceInput: fixture.active.input,
+            producer: "agent-rpc",
+          })
+        : undefined;
+    const ownFollowup = followup("owned");
+    const gate = activeState === "preparing" ? createEnteredGate() : undefined;
+    const preparation = gate?.wait();
+    if (gate && preparation) {
+      trackSessionControllerSourceWork(fixture.active.input, preparation);
+      fixture.active.input.abortSignal.addEventListener("abort", () => gate.release(), {
+        once: true,
+      });
+      await gate.entered;
+    }
+    try {
+      await fixture.stop();
+      expect(fixture.respond.mock.calls[0]?.slice(0, 2)).toEqual([
+        true,
+        { ok: true, abortedRunId: "active", status: "aborted" },
+      ]);
+      expect([fixture.active, fixture.queued].map(aborted)).toEqual([true, false]);
+      expect(getRpcSource("queued")).toBe(fixture.queued);
+      expect(ownFollowup.settled).not.toHaveBeenCalled();
+      expect(readQueue()?.items).toEqual([ownFollowup.run]);
+    } finally {
+      gate?.release();
+      admission?.release();
+      await preparation;
+      await admission?.released;
+    }
+  },
+);
+
+it("Stop without clearQueued preserves an agent request waiting for compaction", async () => {
+  const fixture = await setup({}, "preparing");
+  const target = expectDefined(fixture.active.input.target, "compacting target");
+  const gate = createEnteredGate();
+  const mutation = runSessionMutation({
+    target,
+    kind: "compaction",
+    policy: "preempt",
+    preempt: { activeRun: "abort-if-abortable", waitingInputs: "keep", cause: "compact" },
+    run: gate.wait,
+  });
+  await gate.entered;
+  const run = vi.fn(async () => {});
+  const preparation = beginSessionEffect({
+    target,
+    sourceInput: fixture.active.input,
+    producer: "agent-rpc",
+    signal: fixture.active.input.abortSignal,
+  }).then(async (admission) => {
+    try {
+      await admission.run(run);
+    } finally {
+      admission.release();
+    }
+  });
+  const settled = Promise.allSettled([preparation]);
+  try {
+    await fixture.stop();
+    expect(fixture.respond.mock.calls[0]?.slice(0, 2)).toEqual([
+      true,
+      { ok: true, abortedRunId: null, status: "no-active-run" },
+    ]);
+    expect([fixture.active, fixture.queued].map(aborted)).toEqual([false, false]);
+    expect(getRpcSource("active")).toBe(fixture.active);
+    expect(run).not.toHaveBeenCalled();
+    gate.release();
+    await mutation;
+    expect(await settled).toEqual([{ status: "fulfilled", value: undefined }]);
+    expect(run).toHaveBeenCalledOnce();
+  } finally {
+    gate.release();
+    await Promise.allSettled([mutation, preparation]);
+  }
+});
+
+it.each([false, true])("Stop during a pending steer honors clearQueued=%s", async (clearQueued) => {
+  const fixture = await setup(clearQueued ? { clearQueued } : {});
+  const injection = beginSessionControllerSourceInjection(fixture.queued.input);
+  try {
+    expect(await injection.admit()).toBe(true);
+    fixture.active.input.abortSignal.addEventListener("abort", () => injection.finish(false), {
+      once: true,
+    });
+    await fixture.stop();
+    expect(aborted(fixture.active)).toBe(true);
+    expect(aborted(fixture.queued)).toBe(clearQueued);
+    if (!clearQueued) {
+      expect(getRpcSource("queued")).toBe(fixture.queued);
+    }
+  } finally {
+    injection.finish(false);
   }
 });
 
@@ -214,7 +326,6 @@ it.each([true, false])(
   "broad research Stop preserves main's work sharing a bare session key (persisted=%s)",
   async (persisted) => {
     const sharedKey = "shared";
-    const canonicalKey = "agent:research:shared";
     const researchSessionId = "research-shared";
     const cfg = {
       ...getRuntimeConfig(),
@@ -227,7 +338,7 @@ it.each([true, false])(
     setRuntimeConfigSnapshot(cfg);
     if (persisted) {
       await upsertSessionEntryCore(
-        { agentId: "research", sessionKey: canonicalKey },
+        { agentId: "research", sessionKey: "agent:research:shared" },
         { sessionId: researchSessionId, updatedAt: 1 },
       );
     }
@@ -240,42 +351,30 @@ it.each([true, false])(
       sharedKey,
       "research-next",
     );
-    try {
-      const respond = vi.fn();
-      await handleGatewayRequest({
-        req: {
-          type: "req",
-          id: "research-shared-stop",
-          method: "sessions.abort",
-          params: { key: sharedKey, clearQueued: true },
-        },
-        client: sharingPolicyClient({ scopes: ["operator.admin"] }),
-        context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
-        respond,
-        isWebchatConnect: () => false,
-        extraHandlers: sessionAbortHandlers,
-      });
-      expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls[0])).toBe(true);
-      expect.soft(foreign.run.queueAbortSignal?.aborted, "main follow-up must survive").toBe(false);
-      expect.soft(foreign.settled).not.toHaveBeenCalled();
-      expect(owned.settled).toHaveBeenCalledOnce();
-      expect(otherIncarnation.settled).toHaveBeenCalledOnce();
-      expect
-        .soft(
-          getExistingFollowupQueue(sharedKey, foreign.run.controllerInput?.mailbox.owner.target)
-            ?.items,
-          "main follow-up must remain queued",
-        )
-        .toEqual([foreign.run]);
-    } finally {
-      for (const run of [foreign.run, owned.run, otherIncarnation.run]) {
-        const input = run.controllerInput;
-        if (input) {
-          retireSessionControllerInput(input);
-          await input.settlement.promise.catch(() => {});
-        }
-      }
-    }
+    const respond = vi.fn();
+    await handleGatewayRequest({
+      req: gatewayRequest("research-shared-stop", "sessions.abort", {
+        key: sharedKey,
+        clearQueued: true,
+      }),
+      client: sharingPolicyClient({ scopes: ["operator.admin"] }),
+      context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+      respond,
+      isWebchatConnect: () => false,
+      extraHandlers: sessionAbortHandlers,
+    });
+    expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls[0])).toBe(true);
+    expect.soft(foreign.run.queueAbortSignal?.aborted, "main follow-up must survive").toBe(false);
+    expect.soft(foreign.settled).not.toHaveBeenCalled();
+    expect(owned.settled).toHaveBeenCalledOnce();
+    expect(otherIncarnation.settled).toHaveBeenCalledOnce();
+    expect
+      .soft(
+        getExistingFollowupQueue(sharedKey, foreign.run.controllerInput?.mailbox.owner.target)
+          ?.items,
+        "main follow-up must remain queued",
+      )
+      .toEqual([foreign.run]);
   },
 );
 
@@ -301,8 +400,7 @@ it.each(["session", "source"] as const)(
     } else {
       await fixture.stop();
     }
-    expect(fixture.queued.input.abortSignal.aborted).toBe(true);
-    expect(fixture.active.input.abortSignal.aborted).toBe(change !== "source");
+    expect([fixture.queued, fixture.active].map(aborted)).toEqual([true, change !== "source"]);
     expect(original.settled).not.toHaveBeenCalled();
     expect(readQueue()?.items).toEqual([original.run]);
     expect(queue.abortController.signal.aborted).toBe(false);
@@ -324,8 +422,7 @@ it("stops detached pending source cancellation after authority revocation", asyn
     throw new Error("cleanup callback failed");
   });
   await expectAuthorityRevocation(fixture);
-  expect(fixture.queued.input.abortSignal.aborted).toBe(true);
-  expect(fixture.active.input.abortSignal.aborted).toBe(false);
+  expect([fixture.queued, fixture.active].map(aborted)).toEqual([true, false]);
   expect(first.settled).toHaveBeenCalledOnce();
   expect(second.settled).not.toHaveBeenCalled();
   await expect(first.run.controllerInput!.settlement.promise).rejects.toThrow(

@@ -1,16 +1,19 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, Errored, lazy, Loading, Show } from "solid-js";
-import { ensureCustomElementDefined } from "../../app/lazy-custom-element.ts";
 import { isNativeWebChromeHost } from "../../app/native-web-chrome.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
-import { McpAppCatalog } from "../../components/mcp-app-catalog.tsx";
 import type { McpAppOpenDetail } from "../../components/mcp-app-launch.ts";
+import { McpAppView } from "../../components/mcp-app-view-lazy.ts";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerMcpAppEnglish } from "../../i18n/locales/en-mcp-app.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { createMcpAppCatalog } from "../../lib/mcp-app-catalog.ts";
-import { mcpAppRouteFromSearch, resolveMcpAppRouteServer } from "../../lib/mcp-app-route.ts";
+import {
+  matchesMcpAppRoute,
+  mcpAppRouteFromSearch,
+  resolveMcpAppRouteServer,
+} from "../../lib/mcp-app-route.ts";
 import { projectAgentSelection, projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -19,12 +22,14 @@ import { Apps } from "./view.tsx";
 
 registerEnglishCatalog(registerMcpAppEnglish);
 
-const DiscoveryStatus = lazy(() => import("../../components/mcp-app-discovery-status.tsx"));
+const AppsConversation = lazy(() => {
+  void McpAppView.preload().catch(() => undefined);
+  return import("./apps-conversation.tsx");
+});
 
-type AppsPageProps = { appSearch?: string };
-type AppLaunch = { key: string; detail?: McpAppOpenDetail };
+type AppLaunch = { key: string; detail?: McpAppOpenDetail; missingApp?: boolean };
 
-export function AppsPage(props: AppsPageProps) {
+export function AppsPage(props: { appSearch?: string }) {
   const context = useApplication();
   const gateway = projectGateway(context.gateway);
   const selection = projectAgentSelection(context.agentSelection);
@@ -38,22 +43,13 @@ export function AppsPage(props: AppsPageProps) {
     }),
     () => true,
   );
-  const conversationReady = createMemo(async () => {
-    if (appRoute()) {
-      await ensureCustomElementDefined(
-        "openclaw-chat-pane",
-        () => import("../chat/route-entry.ts"),
-      );
-    }
-    return null;
-  });
   const launch = createMemo((previous: AppLaunch | undefined): AppLaunch => {
     const state = gateway.read();
-    const agentId = selection.read().state.selectedId ?? undefined;
+    const target = catalog.target();
     const key = JSON.stringify([
       appSearch(),
-      state.snapshot.sessionKey,
-      agentId,
+      target.sessionKey,
+      target.agentId,
       state.connectionRevision,
     ]);
     const route = appRoute();
@@ -71,14 +67,23 @@ export function AppsPage(props: AppsPageProps) {
     const search = new URLSearchParams(appSearch());
     const settings = search.get("settings") === "1";
     const server = resolveMcpAppRouteServer(discovered.servers, route, settings);
+    if (!server) {
+      return {
+        key,
+        missingApp:
+          Boolean(target.sessionKey) &&
+          catalog.available() &&
+          !discovered.servers.some((candidate) => matchesMcpAppRoute(candidate, route)),
+      };
+    }
     const entrypoint =
-      server?.entrypoints.find(
+      server.entrypoints.find(
         (entry) =>
           entry.toolName === route.toolName &&
           (entry.entrypoint.type === "global" ||
             (settings && entry.entrypoint.type === "settings")),
       ) ??
-      (settings && server?.settings?.readTool === route.toolName
+      (settings && server.settings?.readTool === route.toolName
         ? {
             toolName: server.settings.readTool,
             title: server.label,
@@ -88,25 +93,19 @@ export function AppsPage(props: AppsPageProps) {
         : undefined);
     return {
       key,
-      detail:
-        server && entrypoint
-          ? {
-              sessionKey: state.snapshot.sessionKey,
-              agentId,
-              owner: state.snapshot.client,
-              serverName: server.serverName,
-              entrypoint,
-              deepLink: route.deepLink,
-              settings,
-              quickAction: search.get("quickAction") === "1",
-            }
-          : undefined,
+      detail: entrypoint
+        ? {
+            ...target,
+            owner: state.snapshot.client,
+            serverName: server.serverName,
+            entrypoint,
+            deepLink: route.deepLink,
+            settings,
+            quickAction: search.get("quickAction") === "1",
+          }
+        : undefined,
     };
   });
-  const paneKey = () =>
-    launch().detail
-      ? JSON.stringify([launch().detail?.sessionKey, gateway.read().connectionRevision])
-      : "";
   const canPairDevice = () =>
     gateway.read().snapshot.phase === "connected" &&
     hasOperatorAdminAccess(gateway.read().snapshot.hello?.auth ?? null);
@@ -118,26 +117,24 @@ export function AppsPage(props: AppsPageProps) {
         )
       : null;
   return (
-    <openclaw-apps-page>
-      <HubPageHeader active="apps" wide docsUrl="https://docs.openclaw.ai/platforms" />
+    <openclaw-apps-page class={{ "mcp-app-workspace": Boolean(appRoute()) }}>
       <Show
         when={appRoute()}
         fallback={
-          <SettingsWorkspace>
-            <McpAppCatalog surface="global" />
-            <Apps
-              onNavigate={(route) => context.navigate(route)}
-              macGatewayLaunchUrl={macGatewayLaunchUrl()}
-              onPairDevice={
-                canPairDevice() ? () => void context.overlays.openDevicePairSetup() : undefined
-              }
-            />
-          </SettingsWorkspace>
+          <>
+            <HubPageHeader active="apps" docsUrl="https://docs.openclaw.ai/platforms" />
+            <SettingsWorkspace>
+              <Apps
+                onNavigate={(route) => context.navigate(route)}
+                macGatewayLaunchUrl={macGatewayLaunchUrl()}
+                onPairDevice={
+                  canPairDevice() ? () => void context.overlays.openDevicePairSetup() : undefined
+                }
+              />
+            </SettingsWorkspace>
+          </>
         }
       >
-        <button class="btn" onClick={() => context.navigate("apps")}>
-          {t("mcpApp.close")}
-        </button>
         <Errored
           fallback={(error, reset) => (
             <>
@@ -149,29 +146,12 @@ export function AppsPage(props: AppsPageProps) {
           )}
         >
           <Loading on={appRoute()} fallback={<p role="status">{t("mcpApp.loading")}</p>}>
-            {conversationReady()}
-            <Show
-              when={paneKey()}
-              keyed
-              fallback={
-                <Loading fallback={<p role="status">{t("mcpApp.loading")}</p>}>
-                  <DiscoveryStatus
-                    request={catalog.request()}
-                    emptyMessage={t("mcpApp.invalidLink")}
-                    emptyRole="alert"
-                  />
-                </Loading>
-              }
-            >
-              <openclaw-chat-pane
-                class="mcp-app-conversation"
-                prop:sessionKey={launch().detail!.sessionKey}
-                prop:agentId={launch().detail!.agentId}
-                prop:paneId="plugin-app"
-                prop:presentationId={`plugin-app:${launch().detail!.sessionKey}`}
-                prop:mcpAppLaunch={launch().detail}
-              />
-            </Show>
+            <AppsConversation
+              launch={launch().detail}
+              missingApp={launch().missingApp}
+              connectionRevision={gateway.read().connectionRevision}
+              request={catalog.request()}
+            />
           </Loading>
         </Errored>
       </Show>

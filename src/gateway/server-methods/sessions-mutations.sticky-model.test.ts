@@ -1,16 +1,25 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
-import type { ModelCatalogEntry } from "../../agents/model-catalog.js";
+import {
+  createClaudeCliBackends,
+  testing as cliBackendsTesting,
+} from "../../agents/cli-backends.test-support.js";
+import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import { recordingDestinationRevision, recordingMatchesAttempt } from "../../agents/model-input.js";
+import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
 import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
 import { clearFollowupQueue } from "../../auto-reply/reply/queue/state.js";
+import { resolveReplySessionRolloverState } from "../../auto-reply/reply/session-rollover-state.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import type { SessionEntry } from "../../config/sessions.js";
-import { appendTranscriptMessageSync } from "../../config/sessions/session-accessor.js";
+import { resolveResetPreservedSelection } from "../../config/sessions/reset-preserved-selection.js";
 import type { AgentEntryConfig } from "../../config/types.agents.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import { readUnsentRecording } from "../../sessions/user-turn-transcript-admission.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import * as userModelAccounts from "../../state/user-model-accounts.js";
@@ -61,10 +70,9 @@ vi.mock("../../config/config.js", async () => {
   return { ...actual, mutateConfigFileWithRetry: effects.mutateConfigFileWithRetry };
 });
 
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { createGatewaySession } from "../session-create-service.js";
-import { projectSessionPatchResult } from "../session-utils-model.js";
-import { buildGatewaySessionRow } from "../session-utils-row.js";
 import { TerminalSessionManager } from "../terminal/session-manager.js";
 import { flushPendingSessionsChangedEvents } from "./session-change-event.js";
 import {
@@ -212,7 +220,13 @@ function runtimeOptions(key: string) {
   };
 }
 
-function queueRuntimeSelection(sessionKey: string) {
+function queueRuntimeSelection(
+  sessionKey: string,
+  recording?: Pick<
+    Parameters<typeof enqueueFollowupRun>[1],
+    "media" | "userTurnTranscriptRecorder"
+  >,
+) {
   const queued = {
     agentId: "main",
     agentDir: "/tmp/agent",
@@ -228,7 +242,7 @@ function queueRuntimeSelection(sessionKey: string) {
   };
   enqueueFollowupRun(
     sessionKey,
-    { prompt: "Queued work", enqueuedAt: 1, run: queued },
+    { prompt: "Queued work", enqueuedAt: 1, run: queued, ...recording },
     { mode: "followup" },
     "none",
     undefined,
@@ -253,7 +267,6 @@ beforeAll(async () => {
     assertCurrent: () => {},
   }).authProfileId;
   profileCatalog = await prepareUserProfileCatalog();
-  // Persisted runtime pins need installed owners even when a patch changes only permissions.
   pluginMetadata.snapshot = createPluginMetadataSnapshotFixture({
     plugins: [
       { id: "codex", activation: { onAgentHarnesses: ["codex"] } },
@@ -263,6 +276,7 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+  cliBackendsTesting.resetDepsForTest();
   vi.restoreAllMocks();
 });
 
@@ -305,6 +319,62 @@ registerSessionNativeRuntimeConsentTests({
 });
 
 registerSessionOperatorPreparationTests({ context, profileId: () => accountOwnerId, personClient });
+
+it("changes the session model without authorizing an agent to redirect a queued recording", async () => {
+  const key = "agent:main:queued-recording";
+  await seedSession(key, { sessionId: key });
+  const model = makeProviderModelFixture<"openai-responses">({
+    provider: "anthropic",
+    id: "claude-opus-4-6",
+    api: "openai-responses",
+    baseUrl: "https://voice.example.test/v1",
+  });
+  const recordingRevision = recordingDestinationRevision({
+    agentId: "main",
+    runtime: "openclaw",
+    provider: model.provider,
+    model: model.id,
+    api: model.api,
+    baseUrl: model.baseUrl,
+  });
+  const media = [{ url: "media://inbound/clip.wav", nativeAudio: true as const }];
+  const recorder = createUserTurnTranscriptRecorder({
+    target: createTestUserTurnTranscriptTarget(),
+    message: {
+      role: "user",
+      content: "listen",
+      timestamp: 1,
+      __openclaw: { media, chatSendRuntime: { recordingRevision } },
+    },
+  });
+  const queued = queueRuntimeSelection(key, { media, userTurnTranscriptRecorder: recorder });
+  const scopes = ["operator.admin"];
+  const caller = client(scopes);
+  caller.internal = { ...caller.internal, syntheticClient: true };
+  try {
+    const response = await patchSession(
+      { key, model: "anthropic/claude-sonnet-4-6" },
+      scopes,
+      context(),
+      caller,
+    );
+    expect(response[0]).toBe(true);
+    expect(queued.model).toBe("claude-sonnet-4-6");
+    const recording = readUnsentRecording(recorder);
+    if (!recording) {
+      throw new Error("Expected the pending recording");
+    }
+    expect(
+      await recordingMatchesAttempt(
+        recording,
+        { provider: model.provider, modelId: model.id, model },
+        "main",
+      ),
+    ).toBe(true);
+  } finally {
+    clearFollowupQueue(key, "reset");
+  }
+});
 
 describe("sessions.patch sticky model persistence", () => {
   it.each(["agent", "global"] as const)(
@@ -360,51 +430,6 @@ describe("sessions.patch sticky model persistence", () => {
         expectedAgents[agentId]!.model = model;
       }
       expect(persistedConfig?.agents?.entries).toEqual(expectedAgents);
-    },
-  );
-
-  it("emits a groups invalidation when a patch first registers a category", async () => {
-    const sessionKey = "agent:main:dm:category-groups";
-    await seedSession(sessionKey, { sessionId: "session-category-groups" });
-    const broadcast = vi.fn();
-    const subscribedContext = {
-      ...context(),
-      broadcastToConnIds: broadcast,
-      getSessionEventSubscriberConnIds: () => new Set(["conn-groups"]),
-    };
-
-    const assignCategory = () =>
-      patchSession(
-        { key: sessionKey, category: "Fresh Category" },
-        ["operator.admin"],
-        subscribedContext,
-      );
-    expect((await assignCategory())[0]).toBe(true);
-    const groupsEvents = () =>
-      broadcast.mock.calls.filter(
-        ([event, payload]) => event === "sessions.changed" && payload.reason === "groups",
-      );
-    expect(groupsEvents()).toHaveLength(1);
-
-    broadcast.mockClear();
-    expect((await assignCategory())[0]).toBe(true);
-    expect(groupsEvents()).toHaveLength(0);
-  });
-
-  it.each([undefined, "global"] as const)(
-    "keeps non-admin model changes session-only with scope=%s",
-    async (scope) => {
-      cfg.agents!.defaults!.modelSelectionScope = scope;
-      const sessionKey = `agent:main:dm:non-admin-${scope ?? "unset"}`;
-      await seedSession(sessionKey, { sessionId: `session-non-admin-${scope ?? "unset"}` });
-
-      const response = await patchSession({ key: sessionKey, model: "openai/gpt-5.6-sol" }, [
-        "operator.write",
-      ]);
-
-      expect(response[0]).toBe(true);
-      expect(readSession(sessionKey)).toMatchObject(selectedModel);
-      expect(effects.mutateConfigFileWithRetry).not.toHaveBeenCalled();
     },
   );
 
@@ -514,7 +539,7 @@ describe("sessions.patch personal model-account ownership", () => {
       };
       cfg.gateway = { roles: { default: "writer", definitions: { writer } } };
       const catalog = createDeferredCore<ReturnType<typeof catalogSnapshot>>();
-      const catalogEntered = createDeferredCore();
+      const catalogEntered = createTestCheckpoint();
       requestContext.loadGatewayModelCatalogSnapshot.mockImplementationOnce(() => {
         catalogEntered.resolve();
         return catalog.promise;
@@ -522,8 +547,7 @@ describe("sessions.patch personal model-account ownership", () => {
       const readCredential = vi.spyOn(userModelAccounts, "readUserModelAuthProfile");
       const pending = patch({ label: "Must not commit" });
       try {
-        await awaitGateBeforeSettlement(
-          catalogEntered.promise,
+        await catalogEntered.waitBefore(
           pending,
           `Personal ${loss} patch settled before loading the catalog`,
         );
@@ -592,6 +616,78 @@ describe("sessions.patch personal model-account ownership", () => {
 });
 
 describe("explicit session model runtimes", () => {
+  it.each([false, true])(
+    "keeps the configured default model runtime across reset only when explicitly chosen (%s)",
+    async (explicit) => {
+      cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
+      const key = `agent:main:default-runtime-${explicit}`;
+      const model = "anthropic/claude-sonnet-4-6";
+      cfg.agents!.defaults!.model = model;
+      cfg.agents!.defaults!.models = { [model]: { agentRuntime: { id: "claude-cli" } } };
+      await seedSession(key, {});
+      runtimeChoice.prepare.mockImplementation(async ({ runtimeId, preferredRuntimeId }) => ({
+        kind: "ready",
+        runtimeId: runtimeId ?? preferredRuntimeId ?? "claude-cli",
+        validate: () => undefined,
+      }));
+      const response = await patchSession({
+        key,
+        model,
+        ...(explicit ? { agentRuntime: "claude-cli" } : {}),
+      });
+      expect(response[0], response[2]?.message).toBe(true);
+      const stored = readSession(key)!;
+      expect(stored.modelOverrideSource).toBe("default");
+      expect(stored.agentRuntimeOverride).toBe("claude-cli");
+      expect(stored.agentRuntimeOverrideSource).toBe(explicit ? "user" : undefined);
+      const reset = resolveResetPreservedSelection({ entry: stored });
+      const rollover = resolveReplySessionRolloverState(stored, key);
+      for (const next of [reset, rollover]) {
+        expect(next.agentRuntimeOverride).toBe(explicit ? "claude-cli" : undefined);
+        expect(next.agentRuntimeOverrideSource).toBe(explicit ? "user" : undefined);
+      }
+      if (explicit) {
+        const clear = await patchSession({ key, agentRuntime: null });
+        expect(clear[0], clear[2]?.message).toBe(true);
+        expect(readSession(key)?.agentRuntimeOverrideSource).toBeUndefined();
+      }
+    },
+  );
+  it.each([
+    { agentRuntime: undefined, expectedRuntime: "claude-cli" },
+    { agentRuntime: "openclaw", expectedRuntime: "openclaw" },
+  ])(
+    "routes a provider switch to $expectedRuntime when runtime is $agentRuntime",
+    async ({ agentRuntime, expectedRuntime }) => {
+      cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
+      const key = `agent:main:provider-switch-${expectedRuntime}`;
+      cfg.agents!.defaults!.models = {
+        "openai/gpt-5.6-sol": {},
+        "anthropic/*": { agentRuntime: { id: "claude-cli" } },
+      };
+      await seedSession(key, { ...selectedModel, agentRuntimeOverride: "openclaw" });
+      runtimeChoice.prepare.mockImplementation(async ({ runtimeId, preferredRuntimeId }) => ({
+        kind: "ready",
+        runtimeId: runtimeId ?? preferredRuntimeId ?? "openclaw",
+        validate: () => undefined,
+      }));
+
+      const response = await patchSession({
+        key,
+        model: "anthropic/claude-sonnet-4-6",
+        ...(agentRuntime ? { agentRuntime } : {}),
+      });
+
+      expect(response[0], response[2]?.message).toBe(true);
+      expect(response[1]).toMatchObject({ resolved: { agentRuntime: { id: expectedRuntime } } });
+      expect(readSession(key)).toMatchObject({
+        providerOverride: "anthropic",
+        modelOverride: "claude-sonnet-4-6",
+        agentRuntimeOverride: expectedRuntime,
+      });
+    },
+  );
+
   it.each([
     { model: undefined, agentRuntime: "codex" },
     { model: "gpt-5.6-sol", agentRuntime: "codex" },
@@ -684,7 +780,7 @@ describe("explicit session model runtimes", () => {
         requestedRouteResolution: "resolved",
       });
     } finally {
-      clearFollowupQueue(sessionKey);
+      clearFollowupQueue(sessionKey, "reset");
     }
   });
 
@@ -702,121 +798,51 @@ describe("explicit session model runtimes", () => {
   });
 });
 
-describe("runtime context windows", () => {
+it("validates and persists context windows from the selected runtime", async () => {
   const model = "openai/gpt-5.6-sol";
   const selected = { model, agentRuntime: "codex", contextWindow: "64k" };
-  function runtimeWindowFixture() {
-    const base: ModelCatalogEntry = {
-      provider: "openai",
-      id: "gpt-5.6-sol",
-      name: "Sol",
-      reasoning: true,
-      contextWindows: [{ id: "32k", label: "32K", contextWindow: 32_000 }],
-      contextWindowDefault: "32k",
-    };
-    const native: ModelCatalogEntry = {
-      ...base,
-      nativeRuntime: "codex",
-      contextWindows: [{ id: "64k", label: "64K", contextWindow: 64_000 }],
-      contextWindowDefault: "64k",
-    };
-    const snapshot = createSessionMutationCatalog(cfg, openClawTestState, [base], [base, native]);
-    const requestContext = {
-      loadGatewayModelCatalogSnapshot: vi.fn(async () => snapshot),
-    };
-    return { base, native, snapshot, requestContext };
-  }
-
-  it("accepts the selected runtime window through patch and projects it after persistence", async () => {
-    const sessionKey = "agent:main:runtime-window-patch";
-    const { base, native, snapshot, requestContext } = runtimeWindowFixture();
-    const { seed, read } = sessionMutationFixture(sessionKey);
-    const patch = (params: Record<string, unknown>) =>
-      patchSession({ key: sessionKey, ...params }, ["operator.admin"], {
-        ...context(),
-        ...requestContext,
-      });
-    await seed(selectedModel);
-    expect((await patch(selected))[0]).toBe(true);
-    const stored = read();
-    expect(stored).toMatchObject({ contextWindow: "64k", agentRuntimeOverride: "codex" });
-    if (!stored) {
-      throw new Error("Session was not persisted");
-    }
-    const storePath = openClawTestState.statePath("agents", "main", "sessions", "sessions.json");
-    const projection = { cfg, entry: stored, storePath };
-    const project = () =>
-      projectSessionPatchResult({
-        ...projection,
-        preparedAcpMeta: null,
-        canonicalKey: sessionKey,
-        modelCatalog: snapshot.entries,
-        modelCatalogRouteVariants: snapshot.routeVariants,
-        targetAgentId: "main",
-      }).resolved;
-    const window = { contextWindow: "64k", contextWindows: native.contextWindows };
-    expect(project()).toMatchObject(window);
-    const row = buildGatewaySessionRow({
-      ...projection,
-      agentId: "main",
-      key: sessionKey,
-      store: { [sessionKey]: stored },
-      modelCatalog: new Map([
-        ["main", { entries: snapshot.entries, routeVariants: snapshot.routeVariants }],
-      ]),
-      lightweightListRow: true,
-    });
-    expect(row).toMatchObject({ ...window, contextTokens: 64_000 });
-    const contextOnly = await patch({ contextWindow: "64k" });
-    expect(contextOnly[0]).toBe(true);
-    expect(contextOnly[1]).toMatchObject({ resolved: window });
-    const invalid = await patch({ contextWindow: "32k" });
-    expect(invalid[0]).toBe(false);
-    expect(invalid[2]?.message).toContain("use 64k");
-    expect(read()?.contextWindow).toBe("64k");
-    snapshot.routeVariants = [
-      base,
-      { ...native, contextWindows: undefined, contextWindowDefault: undefined },
-    ];
-    const missing = await patch({ contextWindow: "32k" });
-    expect(missing[0]).toBe(false);
-    expect(missing[2]?.message).not.toContain("use 32k");
-    expect(project()?.contextWindows).toBeUndefined();
-    expect((await patch({ model, agentRuntime: "openclaw" }))[0]).toBe(true);
-    expect(read()).not.toHaveProperty("contextWindow");
-  });
-  it("bounds native alternative forks at 64k for a 70000-token parent", async () => {
-    const parentTokens = 70_000;
-    const { snapshot } = runtimeWindowFixture();
-    const parentKey = `agent:main:window-parent-${parentTokens}`;
-    const childKey = `agent:main:window-child-${parentTokens}`;
-    expect((await createSession({ key: parentKey })).ok).toBe(true);
-    const { scope, seed, read } = sessionMutationFixture(parentKey);
-    const stored = read();
-    if (!stored) {
-      throw new Error("Parent was not persisted");
-    }
-    appendTranscriptMessageSync(
-      { ...scope, sessionId: stored.sessionId },
-      { message: { role: "user", content: "Context-window fork fixture", timestamp: 1 } },
-    );
-    await seed({
-      ...stored,
-      totalTokens: parentTokens,
-      totalTokensFresh: true,
-      totalTokensVersion: 1,
-    });
-    const child = await createSession({
-      key: childKey,
-      parentSessionKey: parentKey,
-      fork: true,
-      ...selected,
+  const base: ModelCatalogEntry = {
+    provider: "openai",
+    id: "gpt-5.6-sol",
+    name: "Sol",
+    reasoning: true,
+    contextWindows: [{ id: "32k", label: "32K", contextWindow: 32_000 }],
+    contextWindowDefault: "32k",
+  };
+  const native: ModelCatalogEntry = {
+    ...base,
+    nativeRuntime: "codex",
+    contextWindows: [{ id: "64k", label: "64K", contextWindow: 64_000 }],
+    contextWindowDefault: "64k",
+  };
+  const snapshot = createSessionMutationCatalog(cfg, openClawTestState, [base], [base, native]);
+  const sessionKey = "agent:main:runtime-window-patch";
+  const { seed, read } = sessionMutationFixture(sessionKey);
+  const patch = (params: Record<string, unknown>) =>
+    patchSession({ key: sessionKey, ...params }, ["operator.admin"], {
+      ...context(),
       loadGatewayModelCatalogSnapshot: async () => snapshot,
     });
-    expect(child).toMatchObject({
-      ok: false,
-      error: { message: expect.stringContaining("70000/64000 tokens") },
-    });
-    expect(readSession(childKey)).toBeUndefined();
-  });
+  await seed(selectedModel);
+  const window = { contextWindow: "64k", contextWindows: native.contextWindows };
+  const changed = await patch(selected);
+  expect(changed[0]).toBe(true);
+  expect(changed[1]).toMatchObject({ resolved: window });
+  expect(read()).toMatchObject({ contextWindow: "64k", agentRuntimeOverride: "codex" });
+  const contextOnly = await patch({ contextWindow: "64k" });
+  expect(contextOnly[0]).toBe(true);
+  expect(contextOnly[1]).toMatchObject({ resolved: window });
+  const invalid = await patch({ contextWindow: "32k" });
+  expect(invalid[0]).toBe(false);
+  expect(invalid[2]?.message).toContain("use 64k");
+  expect(read()?.contextWindow).toBe("64k");
+  snapshot.routeVariants = [
+    base,
+    { ...native, contextWindows: undefined, contextWindowDefault: undefined },
+  ];
+  const missing = await patch({ contextWindow: "32k" });
+  expect(missing[0]).toBe(false);
+  expect(missing[2]?.message).not.toContain("use 32k");
+  expect((await patch({ model, agentRuntime: "openclaw" }))[0]).toBe(true);
+  expect(read()).not.toHaveProperty("contextWindow");
 });

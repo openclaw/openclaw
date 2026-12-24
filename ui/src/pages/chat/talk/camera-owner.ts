@@ -1,4 +1,5 @@
-import { openRealtimeTalkCamera } from "./input.ts";
+import { listen } from "../../../lib/reactive/listener.ts";
+import { openRealtimeTalkCamera } from "./capture.ts";
 
 type RealtimeTalkCameraOwnerOptions = {
   getDeviceId: () => string | undefined;
@@ -9,11 +10,11 @@ type RealtimeTalkCameraOwnerOptions = {
   onReleased?: () => void;
 };
 
-// Owns camera tracks and their ended listeners; release detaches listeners before stopping tracks.
 export class RealtimeTalkCameraOwner {
   stream: MediaStream | null = null;
   video: HTMLVideoElement | null = null;
   private setupController: AbortController | null = null;
+  private trackListeners: (() => void)[] = [];
   private readonly handleTrackEnded = () => this.release();
 
   constructor(private readonly options: RealtimeTalkCameraOwnerOptions) {}
@@ -52,9 +53,10 @@ export class RealtimeTalkCameraOwner {
       return;
     }
     this.stream = stream;
-    stream
+    this.trackListeners.forEach((stop) => stop());
+    this.trackListeners = stream
       .getVideoTracks()
-      .forEach((track) => track.addEventListener("ended", this.handleTrackEnded, { once: true }));
+      .map((track) => listen(track, "ended", this.handleTrackEnded, { once: true }));
     const video = document.createElement("video");
     video.autoplay = true;
     video.muted = true;
@@ -84,9 +86,7 @@ export class RealtimeTalkCameraOwner {
         this.options.setDeviceId(previousDeviceId);
         try {
           await this.setEnabled(true);
-        } catch {
-          // Keep the original switch failure as the actionable error.
-        }
+        } catch {}
       }
       throw error;
     }
@@ -108,8 +108,9 @@ export class RealtimeTalkCameraOwner {
     this.setupController?.abort();
     this.setupController = null;
     this.options.onReleased?.();
+    this.trackListeners.forEach((stop) => stop());
+    this.trackListeners = [];
     this.stream?.getVideoTracks().forEach((track) => {
-      track.removeEventListener("ended", this.handleTrackEnded);
       track.stop();
     });
     this.stream = null;

@@ -1,25 +1,27 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { queryObjects } from "node:v8";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { settleReplyDispatcher } from "../../auto-reply/dispatch-dispatcher.js";
 import type { ReplyDispatchRuntimeInfo } from "../../auto-reply/reply/reply-dispatcher.types.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { forceFullGc } from "../../test-utils/retention.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "./result-fallback-classifier.js";
 import { makeAttemptResult } from "./run.overflow-compaction.fixture.js";
 import {
-  loadRunOverflowCompactionHarness,
   mockedBuildEmbeddedRunPayloads,
   mockedRunEmbeddedAttempt,
   createOverflowRunParams,
-  resetSharedRunIntegrationHarnessMocks,
   type TestRunEmbeddedAgent,
   useOpenAIPlatformAuthFixture,
-  warmRunOverflowCompactionHarness,
 } from "./run.overflow-compaction.harness.js";
+import {
+  createFreshRunIntegrationState,
+  loadSharedRunIntegrationHarness,
+} from "./run.shared-integration-harness.test-support.js";
 import { withAuthorizedPermissionChange } from "./run/permission-change.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./run/terminal-outcome.js";
+import { makeTerminalInput } from "./run/terminal-resolution.test-support.js";
 import { resolveEmbeddedRunTerminalTimeout } from "./run/terminal-timeout.js";
 import type { EmbeddedRunAttemptParams } from "./run/types.js";
 
@@ -32,9 +34,6 @@ function requestPermissionChange(
   return withAuthorizedPermissionChange(change.owner, mode, () => change.request(mode));
 }
 
-// The mocked harness only supports the OpenAI route, so these params keep the
-// plugin harness selected. Falling back to the built-in host harness would drag
-// the whole OpenClaw tool graph into this shard and prove the wrong owner.
 function createPluginHarnessRunParams(state: OpenClawTestState) {
   return {
     ...createOverflowRunParams(state),
@@ -50,28 +49,18 @@ describe("embedded run permissions and timeout delivery", () => {
   let runEmbeddedAgent: TestRunEmbeddedAgent;
   let buildEmbeddedRunPayloads: typeof import("./run/payloads.js").buildEmbeddedRunPayloads;
   let createReplyDispatcher: typeof import("../../auto-reply/reply/reply-dispatcher.js").createReplyDispatcher;
-  const run = (overrides: Partial<Parameters<TestRunEmbeddedAgent>[0]> = {}) =>
+  const run = (overrides: Partial<Parameters<TestRunEmbeddedAgent>[0]>) =>
     runEmbeddedAgent({ ...createPluginHarnessRunParams(state), ...overrides });
 
   beforeAll(async () => {
-    ({ runEmbeddedAgent } = await loadRunOverflowCompactionHarness());
-    const { withOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
-    await withOpenClawTestState({ label: "session-permissions-warmup" }, async (warmupState) => {
-      const { setRuntimeConfigSnapshot } = await import("../../config/runtime-snapshot.js");
-      setRuntimeConfigSnapshot({});
-      await warmRunOverflowCompactionHarness(runEmbeddedAgent, warmupState);
-    });
+    runEmbeddedAgent = await loadSharedRunIntegrationHarness();
     ({ buildEmbeddedRunPayloads } =
       await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js"));
     ({ createReplyDispatcher } = await import("../../auto-reply/reply/reply-dispatcher.js"));
   });
 
   beforeEach(async () => {
-    resetSharedRunIntegrationHarnessMocks();
-    const { createOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
-    state = await createOpenClawTestState({ label: "run.session-permissions" });
-    const { setRuntimeConfigSnapshot } = await import("../../config/runtime-snapshot.js");
-    setRuntimeConfigSnapshot({});
+    state = await createFreshRunIntegrationState("run.session-permissions");
     useOpenAIPlatformAuthFixture();
   });
 
@@ -120,17 +109,16 @@ describe("embedded run permissions and timeout delivery", () => {
       ]);
       expect(result.meta.error).toBeUndefined();
     }
-    // Mock call/result histories must not become an artificial transcript owner.
     vi.clearAllMocks();
     const control = new WeakRef({ unowned: true });
     await nextTurn();
-    queryObjects(WeakRef);
+    forceFullGc();
     expect(control.deref()).toBeUndefined();
     const whileCallbacksRetained = snapshots.filter((reference) => reference.deref()).length;
     expect(retainedCallbacks.length).toBe(12);
     retainedCallbacks.length = 0;
     await nextTurn();
-    queryObjects(WeakRef);
+    forceFullGc();
     const afterCallbacksReleased = snapshots.filter((reference) => reference.deref()).length;
     expect({ whileCallbacksRetained, afterCallbacksReleased }).toEqual({
       whileCallbacksRetained: 0,
@@ -198,6 +186,33 @@ describe("embedded run permissions and timeout delivery", () => {
 
     await expect(applied).resolves.toBe(true);
     expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(2);
+  });
+
+  it("runs under the admitted grant even when a caller forwards another mode and root", async () => {
+    const { createOperationalRunInstanceRef, prepareAgentRunAdmission } =
+      await import("../admitted-run-context.js");
+    const params = createPluginHarnessRunParams(state);
+    const preparedRunAdmission = prepareAgentRunAdmission({
+      cfg: {},
+      operationalRunInstance: createOperationalRunInstanceRef(params.runId),
+      executionGrant: { permissionMode: "read-only", sessionRoot: state.workspaceDir },
+      facts: {
+        runId: params.runId,
+        agentId: "main",
+        ingress: { kind: "system", boundary: "session-permissions-test", state: "present" },
+      },
+    });
+    mockedRunEmbeddedAttempt.mockImplementationOnce(async (attempt) => {
+      expect(attempt).toMatchObject({
+        permissionMode: "read-only",
+        sessionRoot: state.workspaceDir,
+      });
+      return makeAttemptResult({ assistantTexts: ["Read-only"] });
+    });
+
+    await run({ preparedRunAdmission, permissionMode: "full" });
+
+    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(1);
   });
 
   it("coalesces rapid permission selections and rejects stale attempt acknowledgements", async () => {
@@ -352,42 +367,19 @@ it("does not replace a successfully recovered final assistant after a prompt-tim
   const attempt = makeAttemptResult({
     terminal: { kind: "timeout", phase: "prompt", source: "runtime", aborted: true },
   });
-  const answer = "Completed answer after the timeout race.";
-  const payloads = [{ text: answer }];
-  const setTerminalLifecycleMeta = vi.fn();
+  const input = makeTerminalInput({ attempt });
   const result = resolveEmbeddedRunTerminalTimeout({
+    ...input,
     terminalPrepared: {
+      ...input.prepared,
       timedOutDuringPrompt: true,
       hasSuccessfulFinalAssistantAfterPromptTimeout: true,
-      hasPartialAssistantTextAfterPromptTimeout: false,
-      replyDeliveryState: "missing",
-      sourceReplyDeliveryState: "missing",
-      reportedModelRef: { provider: "openai", model: "gpt-5.4" },
-      preparedTerminalReply: {
-        text: answer,
-        terminalReply: { disposition: "visible", text: answer },
-      },
-      finalAssistantVisibleText: answer,
-      finalAssistantRawText: undefined,
-      finalAssistantMessageRawText: undefined,
-      recoveredFinalAssistantPayloadsAfterPromptTimeout: undefined,
-      payloads,
-      payloadsWithToolMedia: payloads,
-      payloadsForVisibleCompletion: payloads,
-      agentMeta: { sessionId: "session-1", provider: "openai", model: "gpt-5.4" },
-      attemptToolSummary: undefined,
-      failureSignal: undefined,
-      terminalToolFailure: undefined,
     },
-    attempt,
     terminalState: resolveEmbeddedRunAttemptTerminalState({
       attempt,
       assistant: attempt.lastAssistant,
     }),
-    resolveReplayInvalid: () => false,
-    setTerminalLifecycleMeta,
-    startedAtMs: Date.now(),
   });
   expect(result).toBeUndefined();
-  expect(setTerminalLifecycleMeta).not.toHaveBeenCalled();
+  expect(input.setTerminalLifecycleMeta).not.toHaveBeenCalled();
 });

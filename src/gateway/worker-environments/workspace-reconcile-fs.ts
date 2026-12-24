@@ -32,8 +32,6 @@ export async function removeEmptyWorkspaceDirectory(root: Root, entryPath: strin
     throw error;
   }
   if (children.length > 0) {
-    // Conflicted descendants deliberately keep their containing directory
-    // even when the cloud result removed that directory.
     return;
   }
   try {
@@ -76,12 +74,10 @@ export async function localWorkspaceNode(root: string, entryPath: string): Promi
 async function fileEntryMatches(
   absolute: string,
   entry: Extract<WorkerWorkspaceManifestEntry, { type: "file" }>,
-  root?: string,
 ): Promise<boolean> {
   const snapshot = await computeWorkspaceFileSnapshot(
     absolute,
     MAX_RECONCILIATION_FILE_BYTES,
-    root,
   ).catch((error: unknown) => {
     if (error instanceof WorkerTaskError) {
       throw error;
@@ -111,16 +107,6 @@ export async function absoluteEntryMatches(
     return false;
   }
   return await fileEntryMatches(absolute, entry);
-}
-
-export async function entryMatches(
-  root: string,
-  entry: WorkerWorkspaceManifestEntry,
-): Promise<boolean> {
-  if (entry.type === "symlink") {
-    return await absoluteEntryMatches(localPath(root, entry.path), entry);
-  }
-  return await fileEntryMatches(localPath(root, entry.path), entry, root);
 }
 
 export async function readWorkspaceTreeFile(params: {
@@ -196,7 +182,5 @@ export async function directoryContainsOnlyWorkspaceEntries(
     }
     foundEntry = true;
   }
-  // Journal-owned directories may be empty; an unlisted directory must contain
-  // derived content before it can be treated as disposable residue.
   return journal !== undefined || foundEntry;
 }

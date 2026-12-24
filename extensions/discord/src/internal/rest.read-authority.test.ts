@@ -26,6 +26,7 @@ function authority(kind: AuthorityKind = "read") {
   const method = kind === "read" ? "get" : "put";
   const path = kind === "read" ? "/channels/100/messages" : "/channels/100/pins/200";
   return {
+    signal: source.signal,
     revoke: () => source.abort(new Error(`${kind} authority revoked`)),
     run,
     request: (client: RequestClient) => run(() => client[method](path)),
@@ -72,7 +73,6 @@ it.each([
     await Promise.all(active);
     await rejected;
     expect(fetch).toHaveBeenCalledTimes(4);
-    // The revoked caller must not poison ordinary traffic on the same client.
     await expect(client.put("/channels/100/pins/200")).resolves.toEqual({ id: "other" });
   } finally {
     releaseWorkers.resolve();
@@ -128,7 +128,7 @@ it("settles an already-dispatched PUT after source authority closes", async () =
     dispatched.resolve();
     return response.promise;
   });
-  const client = new RequestClient(token, { fetch });
+  const client = new RequestClient(token, { fetch, callerSignal: caller.signal });
   const pending = caller.request(client);
   try {
     await Promise.race([dispatched.promise, pending]);

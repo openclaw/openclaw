@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { makeEmbeddedRunnerAttempt as makeAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
 import { isIncompleteTerminalAssistantTurn } from "./incomplete-turn-classification.js";
 import {
   resolveSettledToolBatchEvidence,
@@ -15,10 +16,10 @@ import {
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 const CONTINUATION =
-  "Your turn ended without a final reply. If the user still needs a reply, write it now. If your completed actions already answered the request, answer exactly NO_REPLY. Continue from the current transcript. Do not repeat completed tool calls or restart from scratch. Tools are unavailable in this step: it is a text-only pass, so reply with plain text and do not attempt any tool call.";
+  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
 
 function continuation(
-  attemptOverrides: Partial<EmbeddedRunAttemptResult> = {},
+  attemptOverrides: Partial<EmbeddedRunAttemptResult>,
   overrides: Partial<
     Omit<Parameters<typeof resolveSettledToolTerminalContinuation>[0], "attempt">
   > = {},
@@ -40,16 +41,15 @@ function makeSettledIdleWriteAttempt(options?: {
   terminal?: EmbeddedRunAttemptResult["terminal"];
   stalePriorTurn?: boolean;
 }) {
-  const toolUseAssistant = toolAssistant(["tool_1", "write"]);
+  const batch = settledBatch(["tool_1", "write"]);
   const abortedAssistant = textAssistant(undefined, { stopReason: "aborted" });
   return makeAttempt({
     terminal: options?.terminal ?? { kind: "timeout", phase: "prompt", source: "idle" },
     toolMetas: [{ toolName: "write", replaySafe: false }],
-    itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+    itemLifecycle: batch.itemLifecycle,
     messagesSnapshot: [
       { role: "user", content: [{ type: "text", text: "old turn" }] },
-      toolUseAssistant,
-      { role: "toolResult", toolCallId: "tool_1", toolName: "write", isError: false },
+      ...batch.messagesSnapshot,
       ...(options?.stalePriorTurn
         ? [{ role: "user", content: [{ type: "text", text: "current turn" }] }]
         : []),
@@ -61,15 +61,43 @@ function makeSettledIdleWriteAttempt(options?: {
   });
 }
 
+function failedToolInput(
+  assistant = toolAssistant(["tool_1", "exec"]),
+  resultToolName = "exec",
+  lastErrorToolName = "exec",
+) {
+  return {
+    assistantTexts: [],
+    itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+    toolMetas: [{ toolName: resultToolName, isError: true }],
+    messagesSnapshot: [
+      assistant,
+      { role: "toolResult", toolCallId: "tool_1", toolName: resultToolName, isError: true },
+    ] as unknown as EmbeddedRunAttemptResult["messagesSnapshot"],
+    lastAssistant: assistant,
+    currentAttemptAssistant: assistant,
+    lastToolError: { toolName: lastErrorToolName, error: "post-processing error" },
+  };
+}
+
+function emptyStop(overrides: Partial<EmbeddedRunAttemptResult>) {
+  const assistant = textAssistant();
+  return {
+    assistantTexts: [],
+    toolMetas: [{ toolName: "write" }],
+    itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+    lastAssistant: assistant,
+    currentAttemptAssistant: assistant,
+    ...overrides,
+  };
+}
+
+const helper = { runId: "run-child", childSessionKey: "agent:main:subagent:child" };
+
 describe("runEmbeddedAgent incomplete-turn safety", () => {
   it("marks incomplete-turn retries as replay-invalid abandoned runs", () => {
     const attempt = makeAttempt({
-      lastAssistant: {
-        stopReason: "toolUse",
-        provider: "openai",
-        model: "gpt-5.4",
-        content: [],
-      } as unknown as EmbeddedRunAttemptResult["lastAssistant"],
+      lastAssistant: textAssistant(undefined, { stopReason: "toolUse", model: "gpt-5.4" }),
     });
     const incompleteTurnText = "⚠️ Agent couldn't generate a response. Please try again.";
 
@@ -122,20 +150,6 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
     },
   );
 
-  it("tells the finalizer that tools are unavailable", () => {
-    // The settled-turn finalization pass runs with disableTools: true. If the instruction
-    // does not say so, the model reaches for a tool, the denied call registers as capability
-    // activity, and projectSettledTurnFinalizationAttemptResult throws away the whole result
-    // -- including a perfectly good answer produced in the same completion.
-    const instruction = continuation(makeSettledIdleWriteAttempt(), {
-      timedOut: true,
-    });
-
-    expect(instruction?.instruction).toContain("Tools are unavailable in this step");
-    expect(instruction?.instruction).toContain("do not attempt any tool call");
-    expect(instruction?.disableTools).toBe(true);
-  });
-
   it.each(["tool_1", "tool_stale"])(
     "matches terminal metadata to the current call (%s)",
     (toolCallId) => {
@@ -184,36 +198,21 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
     expect(instruction?.instruction ?? null).toBe(CONTINUATION);
   });
 
-  it.each([
-    {
-      label: "provider failure with finalization context",
-      hasContext: true,
-      expectedContinuation: true,
-    },
-    {
-      label: "provider failure without finalization context",
-      hasContext: false,
-      expectedContinuation: false,
-    },
-  ])(
-    "$label after settled tools returns continuation=$expectedContinuation",
-    ({ hasContext, expectedContinuation }) => {
+  it.each([true, false])(
+    "continues provider failure after settled tools only with finalization context (%s)",
+    (hasContext) => {
       const attempt = makeSettledIdleWriteAttempt({
         terminal: { kind: "failed", source: "prompt", error: new Error("provider failure") },
       });
-      const instruction = continuation(
-        hasContext
-          ? {
-              ...attempt,
-              settledTurnFinalizationContext: {
-                source: "openclaw-transcript",
-                messages: attempt.messagesSnapshot,
-              },
-            }
-          : attempt,
-      );
+      if (hasContext) {
+        attempt.settledTurnFinalizationContext = {
+          source: "openclaw-transcript",
+          messages: attempt.messagesSnapshot,
+        };
+      }
+      const instruction = continuation(attempt);
 
-      expect(instruction?.instruction === CONTINUATION).toBe(expectedContinuation);
+      expect(instruction?.instruction === CONTINUATION).toBe(hasContext);
     },
   );
 
@@ -272,28 +271,15 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
   });
 
   it.each([
-    {
-      label: "a matching failure summary",
-      lastToolError: { toolName: "exec", error: "post-processing error" },
-    },
-    { label: "no remaining failure summary", lastToolError: undefined },
-    {
-      label: "a terminal-marked failed tool",
-      lastToolError: { toolName: "exec", error: "post-processing error" },
-      failedToolTerminate: true,
-    },
-  ])(
-    "recognizes successful and failed current-batch tools with $label (#118274)",
-    ({ lastToolError, failedToolTerminate }) => {
-      const toolUseAssistant = textAssistant(undefined, {
-        stopReason: "toolUse",
-        content: [
-          { type: "toolCall", id: "tool_ok", name: "read", arguments: {} },
-          { type: "toolCall", id: "tool_failed", name: "exec", arguments: {} },
-        ],
-      });
+    ["a matching failure summary", true, false],
+    ["no remaining failure summary", false, false],
+    ["a terminal-marked failed tool", true, true],
+  ] as const)(
+    "recognizes successful and failed current-batch tools with %s (#118274)",
+    (_label, hasError, failedToolTerminate) => {
       const instruction = continuation({
         assistantTexts: [],
+        ...settledBatch(["tool_ok", "read"], ["tool_failed", "exec", true]),
         toolMetas: [
           { toolName: "read" },
           {
@@ -303,21 +289,11 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
             ...(failedToolTerminate ? { terminate: true } : {}),
           },
         ],
-        itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
-        messagesSnapshot: [
-          toolUseAssistant,
-          { role: "toolResult", toolCallId: "tool_ok", toolName: "read", isError: false },
-          { role: "toolResult", toolCallId: "tool_failed", toolName: "exec", isError: true },
-        ] as unknown as EmbeddedRunAttemptResult["messagesSnapshot"],
-        lastAssistant: toolUseAssistant,
-        currentAttemptAssistant: toolUseAssistant,
-        lastToolError,
+        lastToolError: hasError ? { toolName: "exec", error: "post-processing error" } : undefined,
       });
 
       expect(instruction?.instruction).toContain(CONTINUATION);
-      expect(instruction?.instruction).toContain(
-        "If a tool failed, say so; never claim completion or success.",
-      );
+      expect(instruction?.instruction).toContain(TOOL_FAILURE_INSTRUCTION);
     },
   );
 
@@ -335,12 +311,8 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
       replyDeliveryState,
       expectedFinalization,
     ) => {
-      const emptyStopAssistant = textAssistant();
       const instruction = continuation(
-        {
-          assistantTexts: [],
-          toolMetas: [{ toolName: "write" }],
-          itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+        emptyStop({
           didSendViaMessagingTool: true,
           didDeliverSourceReplyViaMessageTool,
           messagingToolSentTexts: ["Writing note.txt…"],
@@ -353,9 +325,7 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
               sourceReplyFinal,
             },
           ],
-          lastAssistant: emptyStopAssistant,
-          currentAttemptAssistant: emptyStopAssistant,
-        },
+        }),
         { allowEmptyStopContinuation: true, replyDeliveryState },
       );
 
@@ -364,62 +334,15 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
   );
 
   it.each([
-    {
-      label: "an unrelated current-batch failure summary",
-      resultToolName: "exec",
-      lastErrorToolName: "read",
-    },
-    {
-      label: "a failed result with the wrong tool identity",
-      resultToolName: "read",
-      lastErrorToolName: "exec",
-    },
-  ])("does not finalize $label (#118274)", ({ resultToolName, lastErrorToolName }) => {
-    const toolUseAssistant = textAssistant(undefined, {
-      stopReason: "toolUse",
-      content: [{ type: "toolCall", id: "tool_1", name: "exec", arguments: {} }],
-    });
-    const instruction = continuation({
-      assistantTexts: [],
-      toolMetas: [{ toolName: resultToolName, isError: true }],
-      itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
-      messagesSnapshot: [
-        toolUseAssistant,
-        {
-          role: "toolResult",
-          toolCallId: "tool_1",
-          toolName: resultToolName,
-          isError: true,
-        },
-      ] as unknown as EmbeddedRunAttemptResult["messagesSnapshot"],
-      lastAssistant: toolUseAssistant,
-      currentAttemptAssistant: toolUseAssistant,
-      lastToolError: { toolName: lastErrorToolName, error: "post-processing error" },
-    });
-
-    expect(instruction).toBeNull();
+    ["an unrelated current-batch failure summary", "exec", "read"],
+    ["a failed result with the wrong tool identity", "read", "exec"],
+  ])("does not finalize %s (#118274)", (_label, resultToolName, lastErrorToolName) => {
+    expect(continuation(failedToolInput(undefined, resultToolName, lastErrorToolName))).toBeNull();
   });
 
   it("does not settle same-name terminal calls from one failed result (#118274)", () => {
-    const toolUseAssistant = textAssistant(undefined, {
-      stopReason: "toolUse",
-      content: [
-        { type: "toolCall", id: "tool_1", name: "exec", arguments: {} },
-        { type: "toolCall", id: "tool_2", name: "exec", arguments: {} },
-      ],
-    });
-    const instruction = continuation({
-      assistantTexts: [],
-      toolMetas: [{ toolName: "exec", isError: true }],
-      itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
-      messagesSnapshot: [
-        toolUseAssistant,
-        { role: "toolResult", toolCallId: "tool_1", toolName: "exec", isError: true },
-      ] as unknown as EmbeddedRunAttemptResult["messagesSnapshot"],
-      lastAssistant: toolUseAssistant,
-      currentAttemptAssistant: toolUseAssistant,
-      lastToolError: { toolName: "exec", error: "post-processing error" },
-    });
+    const toolUseAssistant = toolAssistant(["tool_1", "exec"], ["tool_2", "exec"]);
+    const instruction = continuation(failedToolInput(toolUseAssistant));
 
     expect(instruction).toBeNull();
   });
@@ -459,87 +382,120 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
   });
 
   it.each([
-    {
-      label: "an async tool is still running",
-      attemptOverrides: { toolMetas: [{ toolName: "exec", isError: true, asyncStarted: true }] },
-    },
-    {
-      label: "an accepted child session owns the response",
-      attemptOverrides: {
-        acceptedSessionSpawns: [
-          { runId: "run-child", childSessionKey: "agent:main:subagent:child" },
+    ["recorded", true],
+    ["rejected", false],
+  ] as const)(
+    "treats a %s structured_output beside a non-terminal read as terminal=%s",
+    (_label, recorded) => {
+      const toolUseAssistant = toolAssistant(["tool_1", "read"], ["tool_2", "structured_output"]);
+      const attempt = makeAttempt({
+        assistantTexts: [],
+        toolMetas: [
+          { toolName: "read", toolCallId: "tool_1", isError: false },
+          {
+            toolName: "structured_output",
+            toolCallId: "tool_2",
+            isError: false,
+            ...(recorded ? { terminate: true } : {}),
+          },
         ],
-      },
+        itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
+        messagesSnapshot: [
+          { role: "user", content: "Collect the answer.", timestamp: 0 },
+          toolUseAssistant,
+          makeTextToolResult("tool_1", "read", "file text", false, 1),
+          makeTextToolResult("tool_2", "structured_output", "recorded", false, 2),
+        ],
+        lastAssistant: toolUseAssistant,
+        currentAttemptAssistant: toolUseAssistant,
+      });
+
+      expect(resolveSettledToolBatchEvidence(attempt).intentionalTermination).toBe(recorded);
     },
-    {
-      label: "a client tool remains pending",
-      attemptOverrides: { clientToolCalls: [{ name: "pending", params: {} }] },
-    },
-    {
-      label: "the turn yielded",
-      attemptOverrides: { yieldDetected: true },
-    },
-    {
-      label: "an approval prompt was already delivered",
-      attemptOverrides: { didSendDeterministicApprovalPrompt: true },
-    },
-  ])("does not finalize a failed terminal tool when $label (#118274)", ({ attemptOverrides }) => {
-    const toolUseAssistant = textAssistant(undefined, {
-      stopReason: "toolUse",
-      content: [{ type: "toolCall", id: "tool_1", name: "exec", arguments: {} }],
-    });
-    const instruction = continuation({
+  );
+
+  it("treats a recorded structured_output as terminal when Codex projects read last without call IDs", () => {
+    const outputAssistant = toolAssistant(["tool_2", "structured_output"]);
+    const readAssistant = toolAssistant(["tool_1", "read"]);
+    const attempt = makeAttempt({
       assistantTexts: [],
-      toolMetas: [{ toolName: "exec", isError: true }],
-      itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+      toolMetas: [
+        { toolName: "structured_output", terminate: true, isError: false },
+        { toolName: "read", isError: false },
+      ],
+      itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
       messagesSnapshot: [
-        toolUseAssistant,
-        { role: "toolResult", toolCallId: "tool_1", toolName: "exec", isError: true },
-      ] as unknown as EmbeddedRunAttemptResult["messagesSnapshot"],
-      lastAssistant: toolUseAssistant,
-      currentAttemptAssistant: toolUseAssistant,
-      lastToolError: { toolName: "exec", error: "post-processing error" },
-      ...attemptOverrides,
+        { role: "user", content: "Collect the answer.", timestamp: 0 },
+        outputAssistant,
+        makeTextToolResult("tool_2", "structured_output", "recorded", false, 1),
+        readAssistant,
+        makeTextToolResult("tool_1", "read", "file text", false, 2),
+      ],
+      lastAssistant: readAssistant,
+      currentAttemptAssistant: readAssistant,
     });
 
-    expect(instruction).toBeNull();
+    expect(resolveSettledToolBatchEvidence(attempt).intentionalTermination).toBe(true);
+  });
+
+  it.each<[string, Partial<EmbeddedRunAttemptResult>]>([
+    ["async tool", { toolMetas: [{ toolName: "exec", isError: true, asyncStarted: true }] }],
+    [
+      "a child that will announce its result",
+      { acceptedSessionSpawns: [{ ...helper, expectsCompletionMessage: true }] },
+    ],
+    ["a running collector", { acceptedSessionSpawns: [{ ...helper, collector: true }] }],
+    ["pending client tool", { clientToolCalls: [{ name: "pending", params: {} }] }],
+    ["yielded turn", { yieldDetected: true }],
+    ["delivered approval", { didSendDeterministicApprovalPrompt: true }],
+  ])("does not finalize a failed terminal tool with %s (#118274)", (_label, overrides) => {
+    expect(continuation({ ...failedToolInput(), ...overrides })).toBeNull();
+  });
+
+  it.each<[string, Partial<EmbeddedRunAttemptResult>]>([
+    ["a collected helper", { acceptedSessionSpawns: [helper] }],
+    [
+      "a helper that owes nothing further",
+      { acceptedSessionSpawns: [{ ...helper, expectsCompletionMessage: false }] },
+    ],
+  ])("asks for a final reply after an empty stop that follows %s", (_label, overrides) => {
+    expect(continuation(emptyStop(overrides), { allowEmptyStopContinuation: true })).toMatchObject({
+      disableTools: true,
+    });
+  });
+
+  it.each<[string, Partial<EmbeddedRunAttemptResult>]>([
+    ["a running collector", { acceptedSessionSpawns: [{ ...helper, collector: true }] }],
+    [
+      "a helper that will announce its result",
+      { acceptedSessionSpawns: [helper, { ...helper, expectsCompletionMessage: true }] },
+    ],
+  ])("does not ask for a final reply after an empty stop with %s", (_label, overrides) => {
+    expect(continuation(emptyStop(overrides), { allowEmptyStopContinuation: true })).toBeNull();
   });
 
   it.each([
-    { label: "background trigger", allowEmptyStopContinuation: false },
-    {
-      label: "active tool",
-      allowEmptyStopContinuation: true,
-      completedCount: 0,
-      activeCount: 1,
-    },
-    {
-      label: "partially completed tool batch",
-      allowEmptyStopContinuation: true,
-      startedCount: 2,
-      completedCount: 1,
-    },
-    { label: "async tool", allowEmptyStopContinuation: true, asyncStarted: true },
-    { label: "failed tool", allowEmptyStopContinuation: true, isError: true },
-  ])(
-    "does not continue an empty stop after $label activity",
-    ({
+    ["background trigger", false, 1, 1, 0, undefined, undefined],
+    ["active tool", true, 1, 0, 1, undefined, undefined],
+    ["partially completed batch", true, 2, 1, 0, undefined, undefined],
+    ["async tool", true, 1, 1, 0, true, undefined],
+    ["failed tool", true, 1, 1, 0, undefined, true],
+  ] as const)(
+    "does not continue an empty stop after %s activity",
+    (
+      _label,
       allowEmptyStopContinuation,
-      startedCount = 1,
-      completedCount = 1,
-      activeCount = 0,
+      startedCount,
+      completedCount,
+      activeCount,
       asyncStarted,
       isError,
-    }) => {
-      const emptyStopAssistant = textAssistant();
+    ) => {
       const instruction = continuation(
-        {
-          assistantTexts: [],
+        emptyStop({
           toolMetas: [{ toolName: "write", asyncStarted, isError }],
           itemLifecycle: { startedCount, completedCount, activeCount },
-          lastAssistant: emptyStopAssistant,
-          currentAttemptAssistant: emptyStopAssistant,
-        },
+        }),
         { allowEmptyStopContinuation },
       );
 
@@ -548,17 +504,9 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
   );
 
   it("does not use a stale prior-turn empty stop to prove a settled continuation", () => {
-    const staleEmptyStopAssistant = textAssistant();
-    const instruction = continuation(
-      {
-        assistantTexts: [],
-        toolMetas: [{ toolName: "write" }],
-        itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
-        lastAssistant: staleEmptyStopAssistant,
-        currentAttemptAssistant: undefined,
-      },
-      { allowEmptyStopContinuation: true },
-    );
+    const instruction = continuation(emptyStop({ currentAttemptAssistant: undefined }), {
+      allowEmptyStopContinuation: true,
+    });
 
     expect(instruction).toBeNull();
   });

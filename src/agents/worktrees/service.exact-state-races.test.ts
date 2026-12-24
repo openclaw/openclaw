@@ -4,15 +4,12 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { root as fsRoot, type Root } from "../../infra/fs-safe.js";
 import * as gitExec from "../../infra/git-exec.js";
 import * as commandRunner from "../../process/exec-runner.js";
-import {
-  closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
-  runOpenClawStateWriteTransaction,
-} from "../../state/openclaw-state-db.js";
+import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
 import { updateRegistryWorktreeInDatabase } from "./registry-run-end.worker.js";
 import * as registry from "./registry.js";
 import { updateRegistryWorktree } from "./registry.js";
@@ -34,14 +31,7 @@ async function git(cwd: string, ...args: string[]) {
 
 describe("exact-state retirement admission and recovery", () => {
   const initializeRepository = useManagedWorktreeTestRepository();
-  const temps = useAutoCleanupTempDirTracker((cleanup) =>
-    afterEach(async () => {
-      vi.restoreAllMocks();
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
-      cleanup();
-    }),
-  );
+  const temps = useStateDatabaseTempDirs();
   let repo: string;
   let env: NodeJS.ProcessEnv;
   let stateDir: string;
@@ -184,8 +174,6 @@ describe("exact-state retirement admission and recovery", () => {
         },
       });
       if (kind === "file" || kind === "claim") {
-        // A newly authorized recovery may reconcile the original incarnation in
-        // place. It must retain late bytes rather than overlay the old capture.
         expect((await recovery).removedAt).toBeUndefined();
         expect(await readme(f.record.path)).toBe(
           kind === "file" ? "concurrent change\n" : "working\n",
@@ -531,9 +519,10 @@ describe("exact-state retirement admission and recovery", () => {
       expect(getRegistryWorktree(env, f.record.id)).toBeDefined();
       expect(await refNames(result.snapshotRef!)).toBe("");
       expect(await refNames(receiptRef)).toBe("");
+      expect(await git(repo, "rev-parse", f.record.branch)).toBe(f.exactState.branchHead);
       expect((await service.gc()).snapshotsPruned).toBe(1);
       expect(getRegistryWorktree(env, f.record.id)).toBeUndefined();
-      expect(await git(repo, "rev-parse", f.record.branch)).toBe(f.exactState.branchHead);
+      expect(await refNames(`refs/heads/${f.record.branch}`)).toBe("");
     },
   );
 
@@ -639,7 +628,6 @@ describe("exact-state retirement admission and recovery", () => {
         .update(await fs.readFile(f.indexPath))
         .digest("hex");
       const result = await service.remove(f.request);
-      // Simulate interruption after the native move, before registry finalization.
       await git(repo, "worktree", "move", result.recoveryPath!, f.record.path);
       const bytes = await fs.readFile(shared);
       if (kind === "missing") {
@@ -742,7 +730,6 @@ describe("exact-state retirement admission and recovery", () => {
       const write = () => {
         attempted = true;
         try {
-          // The synthetic contender runs inside the synchronous expiry transaction.
           runOpenClawStateWriteTransaction(
             ({ db }) =>
               updateRegistryWorktreeInDatabase(db, {
@@ -852,10 +839,15 @@ describe("exact-state retirement admission and recovery", () => {
       }
       return result;
     });
-    const rename = fs.rename;
-    vi.spyOn(fs, "rename").mockImplementation(async (...args) => {
-      await rename(...args);
-      if (!interrupted && phase === "index-published" && args[1] === f.indexPath) {
+    const prototype = Object.getPrototypeOf(await fsRoot(repo)) as Root;
+    const copyIn = prototype.copyIn;
+    vi.spyOn(prototype, "copyIn").mockImplementation(async function (this: Root, ...args) {
+      await copyIn.apply(this, args);
+      if (
+        !interrupted &&
+        phase === "index-published" &&
+        path.join(this.rootDir, args[0]) === f.indexPath
+      ) {
         interrupted = true;
         throw new Error("controlled object restore interruption");
       }
@@ -1000,7 +992,7 @@ describe("exact-state retirement admission and recovery", () => {
     const f = await fixture();
     await expect(
       service.remove({ id: f.record.id, reason: "ordinary", allowSnapshotLoss: true }),
-    ).rejects.toThrow("HEAD no longer owns");
+    ).rejects.toThrow("has commits the checkout HEAD lacks");
     await expect(
       service.remove({ ...f.request, exactState: { ...f.exactState, ownerId: "other-owner" } }),
     ).rejects.toThrow("owner or lifecycle changed");

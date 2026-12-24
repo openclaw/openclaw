@@ -4,8 +4,12 @@ import { createRoot } from "solid-js";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
+import {
+  captureChatOutboxAdmission,
+  readRetiredOutboxFailureRuns,
+} from "../../lib/chat/outbox-store.ts";
 import { PRESENTATION_CHANGED_EVENT } from "../../lib/presentation.ts";
+import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
@@ -19,8 +23,10 @@ import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { createChatProps, disposeChatView, renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import { createComposerQuestions } from "./components/chat-composer-questions.ts";
+import { questionPanelIn } from "./components/chat-question-card.test-support.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import {
+  flushDeferredRowPrune,
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
@@ -44,6 +50,13 @@ const other = (element = container) =>
 const dock = (element = container) => element.querySelector(".agent-chat__question-dock");
 const summaryText = (element = container) =>
   element.querySelector(".chat-question-summary")?.textContent;
+const failedAnswer = (id: string, text: string): ChatQueueItem => ({
+  id,
+  asyncQuestionItemId: "audience",
+  text: `> Which audience?\n\n${text}`,
+  createdAt: 1,
+  sendState: "failed",
+});
 const terminal = (runId: string) => ({
   role: "assistant",
   runId,
@@ -80,7 +93,8 @@ it.each([false, true])(
       onAsyncQuestionSubmit: submit,
     });
     renderChatPropsInto(container, props);
-    await vi.waitFor(() => expect(other()).not.toBeNull());
+    await questionPanelIn(container);
+    expect(other()).not.toBeNull();
     const answer = other()!;
     answer.value = "New contributors";
     answer.dispatchEvent(new Event("input", { bubbles: true }));
@@ -132,23 +146,20 @@ it("selects a reopened historical question ahead of another pending request", as
   props.messages = [old, terminal("old-run"), latest, terminal("latest-run")];
   draw();
   await vi.waitFor(() => expect(dock()?.textContent).toContain("Which format?"));
-  const summary = [...container.querySelectorAll<HTMLElement>(".chat-question-summary")].find(
-    (element) => element.textContent?.includes("Which audience?"),
-  )!;
-  expect(summary.textContent).toContain("No longer pending");
+  const summary = await waitForSolid(() => {
+    const element = [...container.querySelectorAll<HTMLElement>(".chat-question-summary")].find(
+      (candidate) => candidate.textContent?.includes("Which audience?"),
+    );
+    expect(element?.textContent).toContain("No longer pending");
+    return element!;
+  });
   summary.querySelector<HTMLButtonElement>("button")!.click();
   await vi.waitFor(() => expect(dock()?.textContent).toContain("Which audience?"));
   expect(other()?.value).toBe("");
 });
 
 it("reads confirmed discard from the outbox before the next queue frame arrives", () => {
-  const row: ChatQueueItem = {
-    id: "discarded-answer",
-    asyncQuestionItemId: "audience",
-    text: "> Which audience?\n\nEngineers",
-    createdAt: 1,
-    sendState: "failed",
-  };
+  const row = failedAnswer("discarded-answer", "Engineers");
   let queue = [row];
   const props = {
     ...chatProps({
@@ -186,28 +197,23 @@ it("refreshes a mounted question summary when a canonical answer appears or is r
     __openclaw: { id: "audience-answer", seq: 2 },
   };
   const props = chatProps({ messages: [question] });
-  const draw = () => renderChatPropsInto(container, props);
-  const summary = summaryText;
-  draw();
-  await waitForSolid(() => expect(summary()).toContain("Answer above"));
-  props.messages = [question, answer];
-  draw();
-  await waitForSolid(() => {
-    expect(summary()).toContain("Everyone");
-    expect(summary()).not.toContain("Answer above");
-  });
-  props.messages = [question, { ...answer, content: "> Which audience?\n\nEngineers" }];
-  draw();
-  await waitForSolid(() => {
-    expect(summary()).toContain("Engineers");
-    expect(summary()).not.toContain("Everyone");
-  });
-  props.messages = [question];
-  draw();
-  await waitForSolid(() => {
-    expect(summary()).toContain("Answer above");
-    expect(summary()).not.toContain("Engineers");
-  });
+  for (const [text, previous] of [
+    [null, null],
+    ["Everyone", "Answer above"],
+    ["Engineers", "Everyone"],
+    [null, "Engineers"],
+  ]) {
+    props.messages = text
+      ? [question, { ...answer, content: `> Which audience?\n\n${text}` }]
+      : [question];
+    renderChatPropsInto(container, props);
+    await waitForSolid(() => {
+      expect(summaryText()).toContain(text ?? "Answer above");
+      if (previous) {
+        expect(summaryText()).not.toContain(previous);
+      }
+    });
+  }
 });
 
 it.each(["discard", "consumed"] as const)(
@@ -222,14 +228,11 @@ it.each(["discard", "consumed"] as const)(
       __openclaw: { id: "audience-question", seq: 1 },
     };
     const row: ChatQueueItem = {
-      id: "failed-answer",
+      ...failedAnswer("failed-answer", "New contributors"),
       sendRunId: "answer-run",
       sendAttempts: 1,
-      asyncQuestionItemId: "audience",
-      text: "> Which audience?\n\nNew contributors",
-      createdAt: 1,
-      sendState: "failed",
       sendError: "Synthetic rejection",
+      supersededFailureRunId: "superseded-failure",
     };
     const panes = ["first", "second"].map((paneId) => {
       const element = createComposerContainer();
@@ -282,19 +285,23 @@ it.each(["discard", "consumed"] as const)(
         host.chatMessages = [question, ...["question-run", "later-run"].map(terminal)];
         refresh();
       }
+      await flushDeferredRowPrune();
       const discard = () =>
         first.element.querySelector<HTMLButtonElement>(".chat-send-status__discard")!;
       expect(discard()).not.toBeNull();
-      const remove = vi.spyOn(storage, "removeItem").mockImplementation(() => {
+      const scope = resolveUiConversationIdentity(first.host, sessionKey);
+      const rejectedWrite = vi.spyOn(storage, "setItem").mockImplementationOnce(() => {
         throw new DOMException("Synthetic storage rejection", "QuotaExceededError");
       });
       discard().click();
-      expect(remove).toHaveBeenCalledOnce();
-      for (const { element } of panes) {
+      expect(rejectedWrite).toHaveBeenCalledOnce();
+      rejectedWrite.mockRestore();
+      expect(readRetiredOutboxFailureRuns(first.host, scope)).toEqual([]);
+      for (const { element, host } of panes) {
+        expect(host.chatQueue.map(({ id }) => id)).toEqual([row.id]);
         expect(dock(element)).toBeNull();
         expect(summaryText(element)).toContain("Answer not sent");
       }
-      remove.mockRestore();
       if (outcome === "discard") {
         discard().click();
       } else {
@@ -306,6 +313,9 @@ it.each(["discard", "consumed"] as const)(
           },
         );
       }
+      expect(readRetiredOutboxFailureRuns(first.host, scope)).toEqual(
+        outcome === "discard" ? ["superseded-failure"] : [],
+      );
       for (const { element, host, props } of panes) {
         expect(host.chatQueue).toEqual([]);
         if (outcome === "discard") {

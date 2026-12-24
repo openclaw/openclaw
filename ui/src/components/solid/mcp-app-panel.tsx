@@ -6,11 +6,9 @@ import {
   createOptimistic,
   Errored,
   latest,
-  lazy,
   Loading,
   onSettled,
   Show,
-  untrack,
 } from "solid-js";
 import type {
   McpAppSettings,
@@ -25,14 +23,11 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { McpAppOpenDetail, McpAppPanelRetirement } from "../mcp-app-launch.ts";
 import { McpAppRetirement } from "../mcp-app-retirement.tsx";
+import { McpAppView } from "../mcp-app-view-lazy.ts";
 import { McpAppSettingsForm } from "./mcp-app-settings.tsx";
 import "../../styles/mcp-app-extensions.css";
 
 registerMcpAppEnglish();
-
-const McpAppView = lazy(() => import("../mcp-app-view-registration.ts"), {
-  export: "McpAppView",
-});
 
 type McpAppPanelProps = { launch?: McpAppOpenDetail; observeRetirement: McpAppPanelRetirement };
 
@@ -55,7 +50,6 @@ export function McpAppPanel(props: McpAppPanelProps) {
   let mounted = true;
   function recordOutcome(identity: string, pending: Promise<unknown>) {
     const result = pending.then(() => null);
-    // A retired panel may never render its outcome; consume late failures too.
     void result.catch(() => {});
     setOperationReceipt({ identity, result });
   }
@@ -140,7 +134,6 @@ export function McpAppPanel(props: McpAppPanelProps) {
       try {
         if (loadView) {
           await McpAppView.preload();
-          // Loading presentation yields; recheck the live target before invoking a tool.
           if (!current()) {
             return;
           }
@@ -161,7 +154,6 @@ export function McpAppPanel(props: McpAppPanelProps) {
       if (!current()) {
         return;
       }
-      // The narrow outcome boundary consumes the operation's rejection.
       await presentOperation(current, complete, retirement.promise).catch(() => {});
     } finally {
       stopRetirement();
@@ -335,7 +327,6 @@ export function McpAppPanel(props: McpAppPanelProps) {
     </>
   );
   createEffect(openIdentity, () => {
-    // The memo schedules work; each operation samples its live admission target.
     generation++;
     setViewId("");
     setReceipt(null);
@@ -375,23 +366,25 @@ export function McpAppPanel(props: McpAppPanelProps) {
             </Errored>
             <McpAppRetirement identity={viewId()} roots={() => [host]}>
               {(id) => {
-                // Retiring App content keeps its original target until unmount is acknowledged.
-                const initial = untrack(() => ({ launch: launch(), identity: launchIdentity() }));
-                const viewLaunch = createMemo<McpAppOpenDetail>((previous) => {
+                const viewLaunch = createMemo<{
+                  launch: McpAppOpenDetail;
+                  identity: string;
+                }>((previous) => {
                   const current = launch();
-                  return launchIdentity() === initial.identity &&
-                    current.owner === initial.launch.owner
-                    ? current
-                    : (previous ?? initial.launch);
+                  const identity = launchIdentity();
+                  return !previous ||
+                    (identity === previous.identity && current.owner === previous.launch.owner)
+                    ? { launch: current, identity }
+                    : previous;
                 });
                 return id ? (
                   <Loading>
                     <McpAppView
-                      sessionKey={viewLaunch().sessionKey}
-                      agentId={viewLaunch().agentId ?? ""}
+                      sessionKey={viewLaunch().launch.sessionKey}
+                      agentId={viewLaunch().launch.agentId ?? ""}
                       viewId={id}
-                      title={viewLaunch().entrypoint.title}
-                      deepLink={viewLaunch().deepLink}
+                      title={viewLaunch().launch.entrypoint.title}
+                      deepLink={viewLaunch().launch.deepLink}
                       onRelaunch={() => void open()}
                       relaunching={busy()}
                     />

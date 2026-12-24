@@ -1,5 +1,5 @@
 import type { FormatCapabilityProfile, FormatConstruct } from "./format-capabilities.js";
-import { copyHtmlTags } from "./ir-metadata.js";
+import { attachBlockMetadata, copyHtmlTags, type MarkdownIRWithMetadata } from "./ir-metadata.js";
 import { sliceMarkdownIRRanges } from "./ir-slice.js";
 import {
   createStyleSpan,
@@ -32,7 +32,6 @@ function applyTextEdits(ir: MarkdownIR, edits: TextEdit[]): MarkdownIR {
       const previous = all[index - 1];
       return !previous || edit.start !== previous.start || edit.end !== previous.end;
     });
-  // Edited output drops list metadata, so do not rebuild it for every slice.
   const content: MarkdownIR = copyHtmlTags(ir, {
     text: ir.text,
     styles: ir.styles,
@@ -55,16 +54,35 @@ function applyTextEdits(ir: MarkdownIR, edits: TextEdit[]): MarkdownIR {
   if (result.annotations) {
     result.annotations = mergeAnnotationSpans(result.annotations);
   }
+  const metadataIR: MarkdownIRWithMetadata = ir;
+  if (metadataIR.blocks?.length) {
+    const mapOffset = (offset: number) => {
+      let shift = 0;
+      for (const edit of ordered) {
+        if (edit.end > offset) {
+          break;
+        }
+        shift += edit.text.length - (edit.end - edit.start);
+      }
+      return offset + shift;
+    };
+    attachBlockMetadata(
+      result,
+      // oxlint-disable-next-line oxc/no-map-spread -- Copy-on-write preserves source block offsets.
+      metadataIR.blocks.map((block) => ({
+        ...block,
+        start: mapOffset(block.start),
+        end: mapOffset(block.end),
+      })),
+    );
+  }
   return result;
 }
 
-/** Applies target-declared semantic fallbacks before a mechanism-specific renderer runs. */
 export function applyConstructFallbacks(
   ir: MarkdownIR,
   profile: FormatCapabilityProfile,
 ): MarkdownIR {
-  // Tables stay in convertMarkdownTables; images and mentions are already plain
-  // text in this flat IR, so those constructs have no shared fallback work here.
   const projected: MarkdownStyleSpan[] = [];
   let synthesizedHeading = false;
   for (const span of ir.styles) {
@@ -94,6 +112,10 @@ export function applyConstructFallbacks(
     ...ir,
     styles: synthesizedHeading ? mergeStyleSpans(projected) : projected,
   });
+  const metadataIR: MarkdownIRWithMetadata = ir;
+  if (metadataIR.blocks) {
+    attachBlockMetadata(styled, metadataIR.blocks);
+  }
   const listEdits: TextEdit[] = [];
   for (const item of styled.listItems ?? []) {
     if (item.task) {
@@ -124,5 +146,6 @@ export function applyConstructFallbacks(
             ? [{ start: link.end, end: link.end, text: ` (${href})` }]
             : [];
         });
-  return applyTextEdits(copyHtmlTags(listProjected, { ...listProjected, links }), linkEdits);
+  listProjected.links = links;
+  return applyTextEdits(listProjected, linkEdits);
 }

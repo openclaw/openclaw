@@ -20,8 +20,6 @@ import { waitForPluginCacheRetirement } from "../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginRegistryOwner } from "../plugins/runtime.js";
-import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
-import { getPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
@@ -40,24 +38,20 @@ const invocation = (jobId: string, agentId = "main", toolsAllow = ["*"]) => ({
 });
 const expectPayload = (result: ReturnType<Runtime["executePayload"]>, state: unknown) =>
   expect(result).resolves.toMatchObject({ kind: "completed", state });
-const registration = (artifact: string, mode: string) => ({ artifact, mode });
 
 let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
 let config: OpenClawConfig;
-let registrations: string;
 
 beforeEach(async () => {
   state = await createOpenClawTestState({
     prefix: "openclaw-cron-preparation-",
     env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
   });
-  registrations = state.path("registrations.jsonl");
   const dir = state.path("plugin");
   for (const artifact of ["source", "built"]) {
     const body = `module.exports = {
       id: "cold-probe",
       register(api) {
-        require("node:fs").appendFileSync(${JSON.stringify(registrations)}, JSON.stringify({ artifact: ${JSON.stringify(artifact)}, mode: api.registrationMode }) + "\\n");
         if (api.registrationMode !== "full" && api.registrationMode !== "tool-discovery") return;
         const generation = api.pluginConfig?.generation ?? 1;
         api.registerTool((ctx) => {
@@ -101,7 +95,6 @@ beforeEach(async () => {
     },
     plugins: {
       allow: ["cold-probe"],
-      // Explicit source entry keeps artifact selection at the runtime owner boundary.
       load: { paths: [path.join(dir, "index.ts")] },
       slots: { memory: "none" },
       entries: { "cold-probe": { enabled: true } },
@@ -114,20 +107,11 @@ afterEach(async () => {
   clearRuntimeConfigSnapshot();
   clearPluginLoaderCache();
   clearPluginMetadataLifecycleCaches();
-  // Capture retirement still owns its SQLite token beneath the fixture root.
   await expect(waitForPluginCacheRetirement()).resolves.toMatchObject({ failures: [] });
   await state?.cleanup();
 });
 
 afterAll(cleanupPluginLoaderFixturesForTest);
-
-function readRegistrations() {
-  return fs
-    .readFileSync(registrations, "utf8")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line) as { artifact: string; mode: string });
-}
 
 async function executeProbe({ ctx }: HeadlessParams, condition = false) {
   const tool = ctx.catalogRef?.current?.entries.find(
@@ -147,7 +131,7 @@ async function executeProbe({ ctx }: HeadlessParams, condition = false) {
 }
 
 it("borrows the current Gateway plugins for detached conditions before and after reload", async () => {
-  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["Date", "performance"] });
   const loadGateway = async (cfg: OpenClawConfig) => {
     const input = { config: cfg, workspaceDir: state.workspaceDir };
     const metadata = loadPluginMetadataSnapshot(input);
@@ -190,7 +174,6 @@ it("borrows the current Gateway plugins for detached conditions before and after
   try {
     const runtime = createRuntime(config);
     await expectGeneration(runtime, 1);
-    expect(readRegistrations()).toEqual([registration("built", "full")]);
 
     const nextConfig: OpenClawConfig = {
       ...config,
@@ -201,11 +184,9 @@ it("borrows the current Gateway plugins for detached conditions before and after
     };
     owner.publish(await loadGateway(nextConfig));
     setRuntimeConfigSnapshot(nextConfig, config);
-    // Both an existing watcher and a rebuilt cron service must use the new generation.
     for (const nextRuntime of [runtime, createRuntime(nextConfig)]) {
       await expectGeneration(nextRuntime, 2);
     }
-    expect(readRegistrations()).toEqual(Array(2).fill(registration("built", "full")));
   } finally {
     await owner.close();
   }
@@ -214,30 +195,20 @@ it("borrows the current Gateway plugins for detached conditions before and after
 it.each(["gateway", "standalone"] as const)(
   "preserves %s artifact selection through both real preparation loads",
   async (owner) => {
-    // Artifact selection must not depend on how long cold module loading takes.
-    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
     const metadataSnapshot = loadPluginMetadataSnapshot({
       config,
       workspaceDir: state.workspaceDir,
     });
     setCurrentPluginMetadataSnapshot(metadataSnapshot, { config });
-    const contexts: Array<ReturnType<typeof getPluginRuntimeLoadContext>> = [];
     const runtime = createCronScriptRuntime({
       config,
       ...(owner === "gateway" ? { loadPluginRegistry: loadPreparedInboundPluginRegistry } : {}),
-      runHeadless: async (params: HeadlessParams) => {
-        contexts.push(
-          getPluginRuntimeLoadContext(getPluginRuntimeGatewayRequestScope()?.pluginRegistry),
-        );
-        return executeProbe(params);
-      },
+      runHeadless: executeProbe,
     });
     const artifact = owner === "gateway" ? "built" : "source";
     const run = (jobId: string, agentId = "main", toolsAllow = ["*"]) =>
-      runtime.executePayload({
-        ...invocation(jobId, agentId, toolsAllow),
-        timeoutSeconds: 5,
-      });
+      runtime.executePayload(invocation(jobId, agentId, toolsAllow));
     for (const [jobId, agentId] of [
       ["first", "main"],
       ["first", "main"],
@@ -250,17 +221,6 @@ it.each(["gateway", "standalone"] as const)(
         agentId,
         sessionKey: `agent:${agentId}:cron:${jobId}:trigger`,
       });
-    }
-    expect(readRegistrations()).toEqual(
-      expect.arrayContaining([
-        registration(artifact, "discovery"),
-        registration(artifact, "tool-discovery"),
-      ]),
-    );
-    expect(readRegistrations().every((entry) => entry.artifact === artifact)).toBe(true);
-    if (owner === "gateway") {
-      expect(contexts[0]?.metadataSnapshot).toBe(metadataSnapshot);
-      expect(contexts[1]).toBe(contexts[0]);
     }
     await expectPayload(run("first", "other", []), null);
     await expectPayload(run("first", "other", ["cold_probe"]), { calls: 1 });

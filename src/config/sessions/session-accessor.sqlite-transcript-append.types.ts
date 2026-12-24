@@ -1,15 +1,15 @@
 import type { SessionRowTranscriptProjection } from "../../gateway/session-row-transcript-preview.js";
+import type { TranscriptUsageCursor } from "../../infra/session-cost-usage-write-through.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import type { createTranscriptIdentityReader } from "./session-accessor.sqlite-read.js";
-import type {
-  createTranscriptIdentityInserter,
-  TranscriptIdentityInsertRow,
-} from "./session-accessor.sqlite-transcript-identity.js";
+import type { createTranscriptIdentityInserter } from "./session-accessor.sqlite-transcript-identity.js";
+import type { readTranscriptAppendStateInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import type { createTranscriptIndexAppenderInTransaction } from "./session-transcript-index.js";
 import type {
   createTranscriptEventInserter,
   PreparedTranscriptPayload,
   TranscriptEventInsertRow,
+  TranscriptIdentityInsertRow,
 } from "./transcript-payload.js";
 
 export type TranscriptInsertRow = {
@@ -21,7 +21,6 @@ export type TranscriptInsertRow = {
 };
 
 export type TranscriptAppendOptions = {
-  /** Exact event bytes, including canonical media, prepared by the message append owner. */
   eventJson?: string;
   preparedPayload?: PreparedTranscriptPayload;
   allowStoredAlias?: boolean;
@@ -30,7 +29,7 @@ export type TranscriptAppendOptions = {
   onProjectionReconcileNeeded?: () => void;
   scheduleProjectionReconcile?: boolean;
   touchMutation?: boolean;
-  /** Keep logical actor snapshots while a later required append persists the watermark. */
+  independentMessageProjection?: boolean;
   persistActorMutation?: boolean;
 };
 
@@ -39,6 +38,8 @@ export type TranscriptAppendCursor = {
   windowUpdatedAt?: number;
   rowTranscript?: SessionRowTranscriptProjection;
   initialized?: boolean;
+  initialState?: ReturnType<typeof readTranscriptAppendStateInTransaction>;
+  generation?: string;
   readIdentity?: ReturnType<typeof createTranscriptIdentityReader>;
   nextSeq?: number;
   appendToIndex?: ReturnType<typeof createTranscriptIndexAppenderInTransaction>;
@@ -53,4 +54,5 @@ export type TranscriptAppendCursor = {
     preparedArray: boolean;
     bytes: number;
   };
+  usage?: TranscriptUsageCursor;
 };

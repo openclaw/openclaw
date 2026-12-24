@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import type { AgentHarnessSideQuestionParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createAdmittedHostCapabilityTestFixture } from "openclaw/plugin-sdk/plugin-test-runtime";
 import {
@@ -11,6 +12,7 @@ import { createCodexInferenceModelBinding } from "./inference-dispatch.js";
 import { getCodexInferenceThread, ownCodexInferenceClient } from "./inference-routing.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
+import { requestParams } from "./run-attempt-continuity.test-support.js";
 import {
   bindProductionHarnessHostCapabilitiesForTest,
   createCodexRuntimePlanFixture,
@@ -141,21 +143,16 @@ it.each(cases)("forks %j", async ({ completeParent, rebuilt }) => {
   const closeParentHost = await bindProductionHarnessHostCapabilitiesForTest(params, {
     profileId: "fork-parent-operator",
     scopes: ["operator.write"],
-    assertCurrent: () => {},
   });
   const parent = runCodexAppServerAttempt(params);
   await parent.waitForTurnAccepted();
   const binding = testCodexAppServerBindingStore.read(sessionBindingIdentity(params));
   expect(binding?.clientId).toBe(harness.client.getInstanceId());
   const route = getCodexInferenceThread(harness.client, binding?.threadId ?? "thread-1");
-  const parentTurn = harness.requests.find(({ method }) => method === "turn/start")?.params;
-  const parentGeneration =
-    isJsonObject(parentTurn) && isJsonObject(parentTurn.responsesapiClientMetadata)
-      ? parentTurn.responsesapiClientMetadata[CODEX_INFERENCE_GENERATION_KEY]
-      : undefined;
-  if (!route || !isJsonObject(parentTurn) || typeof parentGeneration !== "string") {
-    throw new Error("Expected a prepared parent inference generation");
-  }
+  const parentTurn = requestParams(harness, "turn/start");
+  assert(route && isJsonObject(parentTurn.responsesapiClientMetadata));
+  const parentGeneration = parentTurn.responsesapiClientMetadata[CODEX_INFERENCE_GENERATION_KEY];
+  assert(typeof parentGeneration === "string", "Expected a prepared parent inference generation");
   const parentInput: JsonObject[] = [
     { role: "developer", content: "exact parent environment\n".repeat(12000) },
     { role: "user", content: "parent task" },
@@ -171,8 +168,11 @@ it.each(cases)("forks %j", async ({ completeParent, rebuilt }) => {
     input: parentInput,
     client_metadata: clientMetadata(binding?.threadId ?? "thread-1", parentGeneration),
   };
-  route.context.prepare({ ...parentRequest, input: [] });
-  const expectedRequest = route.context.prepare(parentRequest).body;
+  const emptyParent = route.context.prepare({ ...parentRequest, input: [] });
+  emptyParent.retain?.(Buffer.byteLength(JSON.stringify(emptyParent.body)));
+  const preparedParent = route.context.prepare(parentRequest);
+  const expectedRequest = preparedParent.body;
+  preparedParent.retain?.(Buffer.byteLength(JSON.stringify(expectedRequest)));
   if (completeParent) {
     await harness.completeTurn({ threadId: binding?.threadId ?? "thread-1", turnId: "turn-1" });
     await parent;
@@ -182,7 +182,6 @@ it.each(cases)("forks %j", async ({ completeParent, rebuilt }) => {
     );
     expect(() => route.context.prepare(parentRequest)).toThrow("current admitted");
   }
-  // A separately prepared side credential must not replace the bound physical owner.
   const start = vi
     .spyOn(CodexAppServerClient, "start")
     .mockClear()
@@ -237,13 +236,10 @@ it.each(cases)("forks %j", async ({ completeParent, rebuilt }) => {
         turnId: "fork-turn",
       }),
     ).toBeUndefined();
-    const parentStart = harness.requests.find(({ method }) => method === "thread/start");
-    const fork = harness.requests.find(({ method }) => method === "thread/fork");
-    if (!isJsonObject(parentStart?.params) || !isJsonObject(fork?.params)) {
-      throw new Error("Expected real parent startup and side fork requests");
-    }
-    expect(fork.params.developerInstructions).toBe(parentStart.params.developerInstructions);
-    expect(fork.params.threadId).toBe(binding?.threadId);
+    expect(requestParams(harness, "thread/fork")).toMatchObject({
+      developerInstructions: requestParams(harness, "thread/start").developerInstructions,
+      threadId: binding?.threadId,
+    });
     expect(harness.client.getCloseError()).toBeUndefined();
   } finally {
     await harness.completeTurn({ threadId: binding?.threadId ?? "thread-1", turnId: "turn-1" });

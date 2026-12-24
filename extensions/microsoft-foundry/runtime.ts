@@ -1,7 +1,7 @@
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import type {
   ProviderPreparedRuntimeAuth,
-  ProviderPrepareRuntimeAuthContext,
+  ProviderPrepareRuntimeAuthContextV2,
 } from "openclaw/plugin-sdk/core";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { asDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
@@ -30,8 +30,6 @@ type FoundryToken = { apiKey: string; expiresAt: number };
 const cachedTokens = new Map<string, FoundryToken>();
 const refreshPromises = new Map<string, Promise<FoundryToken>>();
 const FOUNDRY_TOKEN_FALLBACK_LIFETIME_MS = 55 * 60 * 1000;
-// Bound settled credential material across profile generations. In-flight
-// refresh ownership remains separate so admission never evicts active work.
 const FOUNDRY_TOKEN_CACHE_MAX_ENTRIES = 128;
 
 async function refreshEntraToken(params?: {
@@ -55,7 +53,7 @@ async function refreshEntraToken(params?: {
 }
 
 export async function prepareFoundryRuntimeAuth(
-  ctx: ProviderPrepareRuntimeAuthContext,
+  ctx: Omit<ProviderPrepareRuntimeAuthContextV2, "capability">,
 ): Promise<ProviderPreparedRuntimeAuth> {
   if (ctx.apiKey !== "__entra_id_dynamic__") {
     return {
@@ -103,7 +101,6 @@ export async function prepareFoundryRuntimeAuth(
     const cachedToken = cachedTokens.get(cacheKey);
     let token: FoundryToken;
     if (cachedToken && cachedToken.expiresAt > Date.now() + TOKEN_REFRESH_MARGIN_MS) {
-      // Map insertion order is the eviction order; touch valid hits to retain active accounts.
       cachedTokens.delete(cacheKey);
       cachedTokens.set(cacheKey, cachedToken);
       token = cachedToken;

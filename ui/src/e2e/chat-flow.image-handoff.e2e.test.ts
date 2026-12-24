@@ -3,6 +3,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { ChatHost } from "../pages/chat/chat-send-contract.ts";
+import { mediaTicketPayload } from "../test-helpers/control-ui-attachment-fixtures.ts";
 import { takeControlUiElementScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   createChatFlowE2eSuite,
@@ -15,7 +16,7 @@ import {
 import { waitForCommittedState } from "./settle.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
-const orders = ["receipt-first", "event-first"] as const;
+const orders = ["history-first", "event-first"] as const;
 
 suite.define(() => {
   it.each(orders)("keeps image previews through the history handoff (%s)", async (order) => {
@@ -47,11 +48,7 @@ suite.define(() => {
       await route.fulfill(
         metadata
           ? {
-              json: {
-                available: true,
-                mediaTicket: "stable-image-ticket",
-                mediaTicketExpiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
-              },
+              json: mediaTicketPayload("stable-image-ticket", 5 * 60_000),
             }
           : { contentType: "image/png", body: imageBytes },
       );
@@ -76,7 +73,7 @@ suite.define(() => {
 
     try {
       await page.goto(`${suite.server.baseUrl}chat`);
-      await gateway.waitForRequest("chat.startup");
+      await gateway.waitForRequest("sessions.messages.subscribe", { match: { key: sessionKey } });
       await page.locator(".agent-chat__composer-combobox textarea").fill(prompt);
       await page.locator(".agent-chat__file-input").setInputFiles({
         name: "stable-preview.png",
@@ -84,7 +81,6 @@ suite.define(() => {
         buffer: imageBytes,
       });
       await page.getByRole("img", { name: "stable-preview.png" }).waitFor();
-      await gateway.deferNext("chat.history", { limit: 1000 });
       await gateway.deferNext("chat.send");
       await page.getByRole("button", { name: "Send message" }).click();
       const request = await gateway.waitForRequest("chat.send");
@@ -106,7 +102,8 @@ suite.define(() => {
           )
           .toBe(180);
       await expectDecodedImage();
-      expect(await userImage.getAttribute("src")).toMatch(/^blob:/u);
+      const localPreview = await userImage.getAttribute("src");
+      expect(localPreview).toMatch(/^blob:/u);
       const displayed = expectDefined(await userImage.elementHandle(), "submitted image");
       const initialPixels = await takeControlUiElementScreenshot(page, userImage, [userImage]);
       const continuity = await displayed.evaluateHandle((image) => {
@@ -137,8 +134,6 @@ suite.define(() => {
       const expectImageStillVisible = async (stage: string) => {
         expect(await displayed.evaluate((image) => image.isConnected)).toBe(true);
         expect(await userImage.count()).toBe(1);
-        // Native pending sources may report zero dimensions while the browser
-        // still paints the current decoded image. Compare the actual pixels.
         expect(await takeControlUiElementScreenshot(page, userImage, [userImage]), stage).toEqual(
           initialPixels,
         );
@@ -189,7 +184,6 @@ suite.define(() => {
         reason: "send",
       });
       await gateway.waitForRequest("chat.history", { after: histories });
-      // Custody starts the canonical media read while the send acknowledgment is held.
       await expect.poll(() => requested.has("metadata")).toBe(true);
       await expectImageStillVisible("02-custody");
       await gateway.resolveDeferred("chat.send", { runId, status: "started" });
@@ -203,14 +197,15 @@ suite.define(() => {
         },
         { runId },
       );
-      // The owning run's lifecycle update wakes its custody reconciliation.
+      const refreshes = (await gateway.getRequests("chat.history")).length;
+      await gateway.deferNext("chat.history");
       await gateway.emitGatewayEvent("sessions.changed", {
         ...sessionEvent,
         agentId: "main",
         runId,
-        reason: "agent.run.started",
+        reason: "send",
       });
-      await gateway.waitForRequest("chat.history", { match: { limit: 1000 } });
+      await gateway.waitForRequest("chat.history", { after: refreshes });
 
       const canonical = {
         ...pendingInput.message,
@@ -227,13 +222,9 @@ suite.define(() => {
         pendingInputs: { items: [], total: 0 },
       };
       await gateway.setMethodResponse("chat.history", canonicalHistory);
-      if (order === "receipt-first") {
-        const followups = (await gateway.getRequests("chat.history", { limit: 80 })).length;
+      if (order === "history-first") {
         await gateway.resolveDeferred("chat.history", canonicalHistory);
-        await gateway.waitForRequest("chat.history", {
-          match: { limit: 80 },
-          after: followups,
-        });
+        await page.locator('.chat-bubble[data-entry-id="accepted-image-input"]').waitFor();
       }
       await gateway.emitGatewayEvent("session.message", {
         sessionKey,
@@ -253,7 +244,7 @@ suite.define(() => {
       await expect.poll(() => requested.has("image")).toBe(true);
       await expectImageStillVisible("04-canonical-image-loading");
       gates.image.resolve();
-      await expect.poll(() => userImage.getAttribute("src")).toContain("stable-image-ticket");
+      await expect.poll(() => userImage.getAttribute("src")).not.toBe(localPreview);
       await expectDecodedImage();
       await expectImageStillVisible("05-canonical-image-ready");
       const frames = await continuity.evaluate((sampler) => sampler.stop());

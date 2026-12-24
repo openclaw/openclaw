@@ -1,10 +1,15 @@
-import { parentPort, workerData } from "node:worker_threads";
+import { createHash } from "node:crypto";
+import { parentPort, workerData, type MessagePort } from "node:worker_threads";
 import pg, { type QueryResult } from "pg";
 import {
   fingerprintPostgresGeneration,
   inspectPostgresGeneration,
   lockPostgresGeneration,
 } from "../../snapshot/postgres-generation.js";
+import { listDatabaseEngineStores } from "../database-engine/registry.js";
+import { materializeErrorStack } from "../error-graph-internal.js";
+import type { PostgresPoolEndpoint } from "./pool-state.js";
+import type { PostgresPoolSetup, PostgresPoolWorkerData } from "./pool.js";
 import type {
   BridgeReply,
   BridgeRequest,
@@ -12,91 +17,281 @@ import type {
   PostgresErrorData,
 } from "./protocol.js";
 
-const {
-  port,
-  signal,
-  url,
-  schema,
-  connectTimeoutMs,
-  lockTimeoutMs,
-  statementTimeoutMs,
-}: BridgeWorkerData = workerData;
-const control = new Int32Array(signal);
-let client: pg.Client;
-let connectionError: Error | undefined;
-process.once("exit", () => {
-  Atomics.store(control, 1, 1);
-  Atomics.notify(control, 1);
-});
+const { host: serviceHost, peers }: PostgresPoolWorkerData = workerData;
+function watchPeer({ port, signal }: PostgresPoolEndpoint) {
+  port.on("close", () => {
+    const peer = new Int32Array(signal);
+    Atomics.store(peer, 1, 1);
+    Atomics.notify(peer, 1);
+  });
+}
+peers.forEach(watchPeer);
+parentPort?.on("message", (message: { watch: PostgresPoolEndpoint }) => watchPeer(message.watch));
 
-async function handleRequest(request: BridgeRequest) {
-  let reply: BridgeReply;
-  try {
-    if (request.operation === "connect") {
-      if (client && !connectionError) {
-        try {
-          // Validate only while idle: user statements are never replayed after a lost connection.
-          await client.query("SELECT 1");
-          reply = {
-            id: request.id,
-            result: { inTransaction: false, rows: [], rowCount: 0, fields: [] },
-          };
-          port.postMessage(reply);
-          Atomics.store(control, 0, request.id);
-          Atomics.notify(control, 0);
-          return;
-        } catch (error) {
-          connectionError = error instanceof Error ? error : new Error(String(error));
-        }
-      }
-      if (client) {
-        await client.end().catch(() => {});
-      }
-      connectionError = undefined;
-      // URL parsing can throw too; every connect failure must wake the waiting host.
-      client = new pg.Client({
-        connectionString: url,
-        connectionTimeoutMillis: connectTimeoutMs,
-        types: {
-          // Store decoders own JSON parsing, including malformed legacy payload handling.
-          getTypeParser: (oid, format) =>
-            (oid === pg.types.builtins.JSON || oid === pg.types.builtins.JSONB) &&
-            format !== "binary"
-              ? (value: string) => value
-              : pg.types.getTypeParser(oid, format),
-        },
-      });
-      client.on("error", (error) => {
-        connectionError = error;
-      });
-      await client.connect();
-      await client.query(
-        "SELECT set_config('lock_timeout', $1, false), " +
-          "set_config('statement_timeout', $2, false), set_config('search_path', $3, false)",
-        [`${lockTimeoutMs}ms`, `${statementTimeoutMs}ms`, `"${schema.replaceAll('"', '""')}"`],
-      );
-      reply = {
-        id: request.id,
-        result: { inTransaction: false, rows: [], rowCount: 0, fields: [] },
-      };
-    } else if (request.operation === "close") {
-      await client.end();
-      reply = {
-        id: request.id,
-        result: { inTransaction: false, rows: [], rowCount: 0, fields: [] },
-      };
+function attachHost(host: MessagePort) {
+  const clients = new Set<() => void>();
+  host.on("message", (message: PostgresPoolSetup) => {
+    if ("host" in message) {
+      attachHost(message.host);
     } else {
-      if (connectionError) {
+      attachConnection(message.connection, clients);
+    }
+  });
+  host.on("close", () => {
+    for (const close of clients) {
+      close();
+    }
+  });
+}
+
+const STATEMENT_LIMIT = 256;
+const CACHED_PLAN_RESULT_CHANGED = "0A000";
+const TRANSPORT_TIMEOUT_MS = 10_000;
+
+function applicationName(namespace: string) {
+  const family = /^[a-z_][a-z0-9_]{0,26}_([a-z-]+)_[0-9a-f]{16}$/u.exec(namespace)?.[1];
+  const store = listDatabaseEngineStores().find(({ id, postgres }) => postgres && id === family);
+  return `openclaw:${store?.id ?? "other"}:${process.pid}`;
+}
+
+function createStatementCache(client: pg.Client) {
+  // SAFETY: pinned pg 8.23.1 records each ParseComplete name here; the PostgreSQL test proves it.
+  const { parsedStatements } = client.connection as typeof client.connection & {
+    parsedStatements: Record<string, string>;
+  };
+  const names = new Map<string, string>();
+  const stale = new Set<string>();
+
+  async function deallocate(name: string) {
+    await client.query(`DEALLOCATE "${name}"`);
+    delete parsedStatements[name];
+    stale.delete(name);
+  }
+
+  return {
+    async query(
+      sql: string,
+      parameters: readonly unknown[],
+      singleStatement = false,
+    ): Promise<QueryResult | QueryResult[]> {
+      if (parameters.length === 0 && !singleStatement) {
+        return client.query(sql);
+      }
+      let name = names.get(sql);
+      if (name === undefined) {
+        if (names.size >= STATEMENT_LIMIT) {
+          const [victimSql, victim] = names.entries().next().value!;
+          await deallocate(victim);
+          names.delete(victimSql);
+        }
+        name = createHash("sha1").update(sql).digest("hex");
+      } else {
+        names.delete(sql);
+      }
+      names.set(sql, name);
+      if (stale.has(name)) {
+        await deallocate(name);
+      }
+      const reused = parsedStatements[name] !== undefined;
+      const autocommit = client.getTransactionStatus() === "I";
+      const config = { name, text: sql, values: [...parameters] };
+      try {
+        return await client.query(config);
+      } catch (error) {
+        if (parsedStatements[name] === undefined) {
+          names.delete(sql);
+        }
+        if (
+          !reused ||
+          !(error instanceof pg.DatabaseError) ||
+          error.code !== CACHED_PLAN_RESULT_CHANGED
+        ) {
+          throw error;
+        }
+        stale.add(name);
+        if (!autocommit) {
+          throw error;
+        }
+        await deallocate(name);
+        return client.query(config);
+      }
+    },
+    async reset() {
+      if (names.size === 0) {
+        return;
+      }
+      await client.query("DEALLOCATE ALL");
+      names.clear();
+      stale.clear();
+      for (const name of Object.keys(parsedStatements)) {
+        delete parsedStatements[name];
+      }
+    },
+  };
+}
+
+function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
+  const { port, signal, url, connectTimeoutMs, lockTimeoutMs, statementTimeoutMs } = data;
+  let schema = data.schema;
+  let generatedName: string | null = null;
+  const control = new Int32Array(signal);
+  let client: pg.Client;
+  let statements: ReturnType<typeof createStatementCache>;
+  let connectionError: Error | undefined;
+  const close = () => {
+    clients.delete(close);
+    port.close();
+    void client?.end().catch(() => {});
+  };
+  clients.add(close);
+  port.on("close", close);
+
+  function send(reply: BridgeReply) {
+    port.postMessage(reply);
+    Atomics.store(control, 0, reply.id);
+    Atomics.notify(control, 0);
+  }
+
+  async function configureSchema(namespace: string, initial = false) {
+    const settings = {
+      text:
+        "SELECT set_config('search_path', $1, false), " +
+        "CASE WHEN current_setting('application_name') = $2 " +
+        "THEN set_config('application_name', $3, false) END AS generated_name" +
+        (initial
+          ? ", set_config('lock_timeout', $4, false), set_config('statement_timeout', $5, false)"
+          : ""),
+      values: [
+        `"${namespace.replaceAll('"', '""')}"`,
+        initial ? "" : generatedName,
+        applicationName(namespace),
+        ...(initial ? [`${lockTimeoutMs}ms`, `${statementTimeoutMs}ms`] : []),
+      ],
+      query_timeout: TRANSPORT_TIMEOUT_MS,
+    };
+    const result = await client.query<{ generated_name: string | null }>(settings);
+    if (initial && data.readOnly) {
+      const readOnly = {
+        text: "SET default_transaction_read_only = on",
+        query_timeout: TRANSPORT_TIMEOUT_MS,
+      };
+      await client.query(readOnly);
+    }
+    generatedName = result.rows[0]?.generated_name ?? null;
+    schema = namespace;
+  }
+
+  async function connect(namespace: string) {
+    if (client) {
+      await client.end().catch(() => {});
+    }
+    connectionError = undefined;
+    client = new pg.Client({
+      connectionString: url,
+      connectionTimeoutMillis: connectTimeoutMs,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: TRANSPORT_TIMEOUT_MS,
+      types: {
+        getTypeParser: (oid, format) =>
+          (oid === pg.types.builtins.JSON || oid === pg.types.builtins.JSONB) && format !== "binary"
+            ? (value: string) => value
+            : pg.types.getTypeParser(oid, format),
+      },
+    });
+    statements = createStatementCache(client);
+    client.on("error", (error) => {
+      materializeErrorStack(error);
+      connectionError = error;
+    });
+    await client.connect();
+    await configureSchema(namespace, true);
+  }
+
+  async function useSchema(namespace: string, reconnectIfIdle: boolean, validateIfIdle: boolean) {
+    if (connectionError) {
+      if (!reconnectIfIdle || client.getTransactionStatus() !== "I") {
         throw connectionError;
       }
-      if (request.operation === "release") {
-        // Server status also catches transactions opened later in a multi-statement query.
+      await connect(namespace);
+      return;
+    }
+    const switching = schema !== namespace;
+    if (!switching && !validateIfIdle) {
+      return;
+    }
+    if (client.getTransactionStatus() !== "I") {
+      throw new Error("Cannot switch PostgreSQL schemas inside a transaction");
+    }
+    try {
+      if (switching) {
+        await configureSchema(namespace);
+      } else {
+        const validation = { text: "SELECT 1", query_timeout: TRANSPORT_TIMEOUT_MS };
+        await client.query(validation);
+      }
+    } catch {
+      await connect(namespace);
+    }
+  }
+
+  async function query(sql: string, parameters: readonly unknown[]) {
+    if (!data.readOnly) {
+      return statements.query(sql, parameters);
+    }
+    if (
+      /^\s*BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY\s*;?\s*$/i.test(sql) ||
+      /^\s*(?:COMMIT|ROLLBACK(?: TO SAVEPOINT openclaw_tx_nested)?)\s*;?\s*$/i.test(sql)
+    ) {
+      return statements.query(sql, parameters, true);
+    }
+    const ownTransaction = client.getTransactionStatus() === "I";
+    try {
+      if (ownTransaction) {
+        await client.query("BEGIN READ ONLY");
+      }
+      await client.query("SELECT 1");
+      return await statements.query(sql, parameters, true);
+    } finally {
+      if (ownTransaction && client.getTransactionStatus() !== "I") {
+        await client.query("ROLLBACK");
+      }
+    }
+  }
+
+  async function handleRequest(request: BridgeRequest) {
+    let reply: BridgeReply;
+    const cutoff =
+      request.operation === "query" || request.operation === "recovery-generation"
+        ? setTimeout(() => void client.end().catch(() => {}), request.deadlineMs - 20_000)
+        : undefined;
+    try {
+      if (request.operation === "connect") {
+        await connect(request.schema);
+        reply = {
+          id: request.id,
+          result: { inTransaction: false, rows: [], rowCount: 0, fields: [] },
+        };
+      } else if (request.operation === "close") {
+        await client.end();
+        reply = {
+          id: request.id,
+          result: { inTransaction: false, rows: [], rowCount: 0, fields: [] },
+        };
+      } else if (request.operation === "release") {
+        if (connectionError) {
+          throw connectionError;
+        }
         const reusable = client.getTransactionStatus() === "I";
         if (!reusable) {
           await client.end();
         }
         reply = { id: request.id, reusable };
       } else if (request.operation === "recovery-generation") {
+        await useSchema(
+          request.schema,
+          request.reconnectIfIdle === true,
+          request.validateIfIdle === true,
+        );
         if (request.lock) {
           await lockPostgresGeneration(client, schema);
         }
@@ -105,11 +300,19 @@ async function handleRequest(request: BridgeRequest) {
           anchor,
           await inspectPostgresGeneration(client, anchor),
         );
-        reply = { id: request.id, generation };
+        reply = {
+          id: request.id,
+          generation,
+          inTransaction: client.getTransactionStatus() !== "I",
+        };
       } else {
-        const results = await client.query(request.sql, [...request.parameters]);
+        await useSchema(
+          request.schema,
+          request.reconnectIfIdle === true,
+          request.validateIfIdle === true,
+        );
+        const results = await query(request.sql, request.parameters);
         const result: QueryResult = Array.isArray(results) ? results.at(-1)! : results;
-        // A trailing SELECT must not hide an earlier write in the same SQL batch.
         const commands = (Array.isArray(results) ? results : [results]).map(
           ({ command }) => command,
         );
@@ -122,6 +325,9 @@ async function handleRequest(request: BridgeRequest) {
           : commands.some((command) => /^(?:INSERT|UPDATE|DELETE|MERGE)$/.test(command))
             ? "scoped"
             : undefined;
+        if (mutation === "unscoped") {
+          await statements.reset();
+        }
         reply = {
           id: request.id,
           result: {
@@ -134,49 +340,53 @@ async function handleRequest(request: BridgeRequest) {
           },
         };
       }
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      const reported =
+        request.operation === "connect"
+          ? new Error(
+              `PostgreSQL connection failed: ${failure.message}. Check database.postgres.connection, network, and credentials.`,
+            )
+          : failure;
+      if (request.operation === "connect") {
+        reported.name = "PostgresConnectionError";
+      }
+      const details: PostgresErrorData = {
+        name: reported.name,
+        message: reported.message,
+        stack: reported.stack,
+      };
+      if (
+        request.operation === "connect" &&
+        "code" in failure &&
+        typeof failure.code === "string"
+      ) {
+        details.code = failure.code;
+      }
+      if (error instanceof pg.DatabaseError) {
+        Object.assign(details, {
+          code: error.code,
+          detail: error.detail,
+          constraint: error.constraint,
+          column: error.column,
+        });
+      }
+      reply = { id: request.id, error: details };
     }
-  } catch (error) {
-    const failure = error instanceof Error ? error : new Error(String(error));
-    const reported =
-      request.operation === "connect"
-        ? new Error(
-            `PostgreSQL connection failed: ${failure.message}. Check database.postgres.connection, network, and credentials.`,
-          )
-        : failure;
-    if (request.operation === "connect") {
-      reported.name = "PostgresConnectionError";
+    clearTimeout(cutoff);
+    send(reply);
+    if (
+      request.operation === "close" ||
+      (request.operation === "connect" && "error" in reply) ||
+      ("reusable" in reply && !reply.reusable)
+    ) {
+      close();
     }
-    const details: PostgresErrorData = {
-      name: reported.name,
-      message: reported.message,
-      stack: reported.stack,
-    };
-    if (request.operation === "connect" && "code" in failure && typeof failure.code === "string") {
-      details.code = failure.code;
-    }
-    if (error instanceof pg.DatabaseError) {
-      Object.assign(details, {
-        code: error.code,
-        detail: error.detail,
-        constraint: error.constraint,
-        column: error.column,
-      });
-    }
-    reply = { id: request.id, error: details };
   }
-  port.postMessage(reply);
-  Atomics.store(control, 0, request.id);
-  Atomics.notify(control, 0);
-  if (
-    request.operation === "close" ||
-    (request.operation === "connect" && "error" in reply) ||
-    ("reusable" in reply && !reply.reusable)
-  ) {
-    port.close();
-    parentPort?.close();
-  }
-}
 
-port.on("message", (request: BridgeRequest) => {
-  void handleRequest(request);
-});
+  port.on("message", (request: BridgeRequest) => {
+    void handleRequest(request);
+  });
+}
+attachHost(serviceHost);
+parentPort?.postMessage({ poolReady: true }, []);

@@ -1,5 +1,6 @@
-// Shared harness for dispatch-from-config tests and mocked runtimes.
-import { afterEach, vi } from "vitest";
+import path from "node:path";
+import { afterAll, afterEach, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { withAcpSessionEntryRead } from "../../acp/runtime/session-meta-read.js";
 import type { readAcpSessionEntry } from "../../acp/runtime/session-meta.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -15,6 +16,8 @@ import {
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
 import type { ReplyPayload } from "../types.js";
+import type * as AbortRuntime from "./abort.runtime.js";
+import type { FastAbortResult } from "./abort.types.js";
 import { createPluginBindingRecord } from "./conversation-binding.test-fixtures.js";
 import {
   completeAcpSessionFixture,
@@ -25,12 +28,6 @@ import type { ReplyDispatcher } from "./reply-dispatcher.types.js";
 import type { StageSandboxMediaResult } from "./stage-sandbox-media.js";
 import { buildTestCtx } from "./test-ctx.js";
 
-type AbortResult = {
-  handled: boolean;
-  aborted: boolean;
-  rejectionReason?: "finalizing";
-  stoppedSubagents?: number;
-};
 type FastApproveResult = { handled: false } | { handled: true; reply?: ReplyPayload };
 type PluginTargetedInboundClaimOutcome = Awaited<
   ReturnType<ReturnType<typeof createHookRunner>["runInboundClaimForPluginOutcome"]>
@@ -43,13 +40,16 @@ const mocks = vi.hoisted(() => ({
     delivered: true,
     messageId: "mock",
   })),
-  tryFastAbortFromMessage: vi.fn<() => Promise<AbortResult>>(async () => ({
+  tryFastAbortFromMessage: vi.fn<() => Promise<FastAbortResult>>(async () => ({
     handled: false,
     aborted: false,
   })),
   tryFastApproveFromMessage: vi.fn<() => Promise<FastApproveResult>>(async () => ({
     handled: false,
   })),
+  tryRedeemChannelLinkCode: vi.fn<
+    () => Promise<{ handled: false } | { handled: true; reply: ReplyPayload }>
+  >(async () => ({ handled: false })),
 }));
 const globalMocks = vi.hoisted(() => ({
   logVerbose: vi.fn(),
@@ -64,7 +64,6 @@ const diagnosticMocks = vi.hoisted(() => ({
   logMessageProcessed: vi.fn(),
   logSessionStateChange: vi.fn(),
   markDiagnosticSessionProgress: vi.fn(),
-  // Opt in when a boundary test also observes the public diagnostic bus.
   forwardToRealPipeline: false,
 }));
 const messageAuditMocks = vi.hoisted(() => ({
@@ -155,6 +154,10 @@ export function mockPluginBinding(params: Parameters<typeof createPluginBindingR
 const pluginConversationBindingMocks = vi.hoisted(() => ({
   shownFallbackNoticeBindingIds: new Set<string>(),
 }));
+export const mockSessionStorePath = path.join(
+  useAutoCleanupTempDirTracker(afterAll).make("openclaw-dispatch-sessions-"),
+  "mock-sessions.json",
+);
 const sessionStoreMocks = vi.hoisted(() => ({
   databaseEntryLoader: undefined as
     | typeof import("../../config/sessions/session-accessor.sqlite-entry.js").loadSessionEntryForAdmission
@@ -163,7 +166,7 @@ const sessionStoreMocks = vi.hoisted(() => ({
   entriesBySessionKey: new Map<string, Record<string, unknown>>(),
   loadSessionEntry: vi.fn((..._args: unknown[]) => sessionStoreMocks.currentEntry),
   loadSessionStoreEntry: vi.fn((..._args: unknown[]) => sessionStoreMocks.currentEntry),
-  resolveSessionStorePathCore: vi.fn(() => "/tmp/mock-sessions.json"),
+  resolveSessionStorePathCore: vi.fn(() => mockSessionStorePath),
   updateSessionStoreEntry: vi.fn(
     async (params: {
       update: (entry: Record<string, unknown>) => Promise<Record<string, unknown> | null>;
@@ -310,19 +313,18 @@ vi.mock("./route-reply.js", () => ({
   routeReply: mocks.routeReply,
 }));
 
-vi.mock("./abort.runtime.js", () => ({
+vi.mock("./abort.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof AbortRuntime>()),
   tryFastAbortFromMessage: mocks.tryFastAbortFromMessage,
-  formatAbortReplyText: (stoppedSubagents?: number) => {
-    if (typeof stoppedSubagents !== "number" || stoppedSubagents <= 0) {
-      return "⚙️ Agent was aborted.";
-    }
-    const label = stoppedSubagents === 1 ? "sub-agent" : "sub-agents";
-    return `⚙️ Agent was aborted. Stopped ${stoppedSubagents} ${label}.`;
-  },
 }));
 
 vi.mock("./fast-approve.runtime.js", () => ({
   tryFastApproveFromMessage: mocks.tryFastApproveFromMessage,
+}));
+
+// mock-isolation: Link-code redemption writes canonical identity state outside this dispatch fixture.
+vi.mock("./channel-link-code.runtime.js", () => ({
+  tryRedeemChannelLinkCode: mocks.tryRedeemChannelLinkCode,
 }));
 
 vi.mock("../../globals.js", async (importOriginal) => {
@@ -515,9 +517,11 @@ vi.mock("../../acp/runtime/session-meta.js", () => ({
   upsertAcpSessionMetaForControl:
     vi.fn<typeof import("../../acp/runtime/session-meta.js").upsertAcpSessionMetaForControl>(),
 }));
-vi.mock("../../acp/runtime/registry.js", () => ({
+vi.mock("../../acp/runtime/registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../acp/runtime/registry.js")>()),
   getAcpRuntimeBackend: acpMocks.getAcpRuntimeBackend,
   requireAcpRuntimeBackend: acpMocks.requireAcpRuntimeBackend,
+  resolveAcpRuntimeBackendOwner: () => undefined,
 }));
 vi.mock("../../infra/outbound/session-binding-service.js", () => sessionBindingModule);
 vi.mock("../../infra/agent-events.js", () => ({
@@ -528,9 +532,6 @@ vi.mock("../../infra/agent-events.js", () => ({
   getAgentEventLifecycleGeneration: () => "test-generation",
   isAgentEventLifecycleGenerationCurrent: (generation: string) => generation === "test-generation",
   onAgentEvent: (listener: unknown) => agentEventMocks.onAgentEvent(listener),
-  // Plain stub, not a spy like onAgentEvent above: no test asserts per-run subscription,
-  // and staying out of agentEventMocks keeps the sibling mockReset() calls from clearing
-  // this implementation and handing the CLI bridges an undefined unsubscribe.
   onAgentEventForRun: () => () => {},
   registerAgentEventLifecycleRotationHandler: vi.fn(),
   runOncePerAgentRun: <T>(_runId: string, _operation: string, run: () => Promise<T>) => run(),
@@ -618,9 +619,6 @@ vi.mock("./conversation-binding-input.js", async (importOriginal) => ({
   resolveConversationBindingContextFromMessage:
     conversationBindingMocks.resolveConversationBindingContextFromMessage,
 }));
-vi.mock("../../tts/status-config.js", () => ({
-  resolveStatusTtsSnapshot: () => ttsMocks.state.statusSnapshot,
-}));
 vi.mock("./dispatch-acp-transcript.runtime.js", () => ({
   persistAcpDispatchTranscript: (params: unknown) =>
     transcriptMocks.persistAcpDispatchTranscript(params),
@@ -661,7 +659,6 @@ export function createDispatcher(): ReplyDispatcher {
   vi.spyOn(dispatcher, "sendFinalReply");
   vi.spyOn(dispatcher, "appendBeforeDeliver");
   vi.spyOn(dispatcher, "waitForIdle");
-  // Admission counts are explicit inputs in these fixtures; delivery receipts stay core-owned.
   vi.spyOn(dispatcher, "getQueuedCounts").mockImplementation(() => ({
     tool: 0,
     block: 0,
@@ -677,12 +674,6 @@ export function resetPluginTtsAndThreadMocks() {
   pluginConversationBindingMocks.shownFallbackNoticeBindingIds.clear();
   ttsMocks.state.synthesizeFinalAudio = false;
   ttsMocks.state.synthesizeToolAudio = false;
-  ttsMocks.state.statusSnapshot = {
-    autoMode: "always",
-    provider: "auto",
-    maxLength: 1500,
-    summarize: true,
-  };
   ttsMocks.maybeApplyTtsToPayload.mockReset().mockImplementation(ttsMocks.applyTtsToPayload);
   ttsMocks.normalizeTtsAutoMode
     .mockReset()

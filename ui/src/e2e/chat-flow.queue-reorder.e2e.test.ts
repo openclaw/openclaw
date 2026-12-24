@@ -62,7 +62,6 @@ suite.define(() => {
       await composer.press("Enter");
       await rows.filter({ hasText: "A: review" }).waitFor();
       await queueMessages(page, ["B: read this instruction first"]);
-      // Hold the browser's real Blob decoder after offline admission has stored every byte.
       const attachmentRead = await page.evaluateHandle(() => {
         const NativeFileReader = FileReader;
         const pending: Array<() => void> = [];
@@ -151,7 +150,6 @@ suite.define(() => {
         const target = rows.filter({ hasText: QUEUED[1] });
         const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
         try {
-          // Let the handle write its own drag payload before the row accepts the drop.
           await handle.dispatchEvent("dragstart", { dataTransfer });
           await target.dispatchEvent("dragover", { dataTransfer });
           expect(await target.getAttribute("class")).toContain("chat-queue__item--drop-target");
@@ -163,7 +161,6 @@ suite.define(() => {
       }
 
       await expect.poll(queueText).toEqual([QUEUED[2], QUEUED[1]]);
-      // The attempted send is hidden from this tray but still owns the first delivery slot.
       expect(await storedQueueOrder(page)).toEqual([QUEUED[0], QUEUED[2], QUEUED[1]]);
       if (interaction === "keyboard") {
         await page.keyboard.press("ArrowUp");
@@ -173,51 +170,4 @@ suite.define(() => {
       await expectRequestCountStable(gateway, "chat.send", 1);
     },
   );
-
-  it("keeps the queue order consistent through a reload after a mid-reorder storage failure", async () => {
-    const { page, gateway } = await openChat({
-      // A real active turn holds the restored queue while we inspect its order.
-      sessions: [
-        {
-          key: "agent:main:main",
-          kind: "direct",
-          hasActiveRun: true,
-          activeRunIds: ["queue-order-holder"],
-          status: "running",
-        },
-      ],
-    });
-
-    await gateway.setOnline(false);
-    await gateway.closeLatest();
-    await queueMessages(page);
-
-    const queueText = () => page.locator(".chat-queue__item .chat-queue__text").allTextContents();
-    expect(await queueText()).toEqual([...QUEUED]);
-
-    // A failed durable batch must reject the whole permutation.
-    await page.evaluate(() => {
-      window.sessionStorage.setItem = () => {
-        throw new DOMException("quota exceeded", "QuotaExceededError");
-      };
-    });
-
-    await page.locator(".chat-queue__item").nth(2).locator(".chat-queue__grip").focus();
-    await page.keyboard.press("ArrowUp");
-
-    await page
-      .getByRole("alert")
-      .filter({ hasText: "Could not store this message for reconnect." })
-      .waitFor();
-    expect(await queueText()).toEqual([...QUEUED]);
-
-    // Check durable order before reconnect mounts the session UI.
-    await page.reload();
-    expect(await storedQueueOrder(page)).toEqual([...QUEUED]);
-
-    await gateway.setOnline(true);
-    await page.locator("openclaw-chat-pane").waitFor({ state: "attached", timeout: 15_000 });
-    await page.locator(".chat-queue__item", { hasText: QUEUED[0] }).waitFor({ timeout: 10_000 });
-    expect(await queueText()).toEqual([...QUEUED]);
-  });
 });

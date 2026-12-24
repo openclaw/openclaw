@@ -14,8 +14,8 @@ import {
   subscribeModelCatalogChanges,
   type ModelCatalogPresentation,
 } from "./model-catalog-store.ts";
+import { listen } from "./reactive/listener.ts";
 
-/** A view's subscription and request lifetime; display rows remain owned by the catalog cache. */
 export class ModelCatalogReader {
   private binding?: {
     gateway: ApplicationGateway;
@@ -24,6 +24,8 @@ export class ModelCatalogReader {
   };
   private controller?: AbortController;
   private unsubscribe?: () => void;
+  private deferredRead = false;
+  private statusDuringRead = false;
   failed = false;
 
   constructor(
@@ -31,9 +33,9 @@ export class ModelCatalogReader {
     private readonly options: {
       timeoutMs?: GatewayProtocolRequestOptions["timeoutMs"];
       onResult?: (result: ModelCatalogResult) => void;
-      /** Observes admitted reads, including event refreshes; current failures reject. */
       onRead?: (read: Promise<ModelCatalogResult | undefined>) => void;
       onError?: (error: unknown) => void;
+      isPresented?: () => boolean;
     } = {},
   ) {}
 
@@ -83,8 +85,12 @@ export class ModelCatalogReader {
     );
     const unwatchEvents = subscribeModelCatalogChanges(
       gateway,
-      () => {
+      (invalidation) => {
         if (this.owns(binding)) {
+          if (invalidation === "pending" && this.pending && this.isPresented()) {
+            this.statusDuringRead = true;
+            return;
+          }
           void this.read();
         } else {
           this.notify();
@@ -92,9 +98,11 @@ export class ModelCatalogReader {
       },
       scope,
     );
+    const stopVisibility = listen(document, "visibilitychange", () => this.resume());
     this.unsubscribe = () => {
       unwatchCache();
       unwatchEvents();
+      stopVisibility();
     };
     return true;
   }
@@ -107,13 +115,27 @@ export class ModelCatalogReader {
     );
   }
 
+  private isPresented(): boolean {
+    return document.visibilityState !== "hidden" && this.options.isPresented?.() !== false;
+  }
+
   read(): Promise<ModelCatalogResult | undefined> {
+    return this.readCurrent(true);
+  }
+
+  private readCurrent(recheckStatus: boolean): Promise<ModelCatalogResult | undefined> {
     const binding = this.binding;
     if (!binding || !this.owns(binding)) {
       return Promise.resolve(undefined);
     }
     this.controller?.abort();
     this.controller = undefined;
+    if (!this.isPresented()) {
+      this.deferredRead = true;
+      return Promise.resolve(undefined);
+    }
+    this.deferredRead = false;
+    this.statusDuringRead = false;
     const cached = peekModelCatalog(binding.client, binding.scope);
     if (cached) {
       this.failed = false;
@@ -135,9 +157,17 @@ export class ModelCatalogReader {
         if (!this.owns(binding) || this.controller !== controller) {
           return undefined;
         }
+        const recheck =
+          recheckStatus &&
+          this.statusDuringRead &&
+          !result.refreshFailed &&
+          result.pendingProviders?.length;
         this.controller = undefined;
         this.options.onResult?.(result);
         this.notify();
+        if (recheck && this.owns(binding) && !this.controller) {
+          void this.readCurrent(false);
+        }
         return result;
       },
       (error: unknown) => {
@@ -156,8 +186,13 @@ export class ModelCatalogReader {
     );
     this.options.onRead?.(read);
     this.notify();
-    // Existing callers consume errors through onError; observers also receive the rejection.
     return this.options.onRead ? read.catch(() => undefined) : read;
+  }
+
+  resume(): void {
+    if (this.deferredRead) {
+      void this.read();
+    }
   }
 
   clear(): void {
@@ -167,5 +202,6 @@ export class ModelCatalogReader {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.failed = false;
+    this.deferredRead = false;
   }
 }

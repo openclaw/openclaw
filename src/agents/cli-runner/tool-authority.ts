@@ -1,7 +1,7 @@
 import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
-import { narrowSessionEventSettings } from "../../auto-reply/reply/session-event-policy.js";
+import { narrowSessionEventSettings } from "../../auto-reply/reply/session-event-policy-inheritance.js";
 import { intersectSessionEventToolsAllow } from "../../auto-reply/reply/session-event-target.js";
-import { captureReplyExecutionSelection } from "../../sessions/session-controller.execution-selection.js";
+import { captureReplyMessageJoinObservation } from "../../sessions/session-controller.message-join-observation.js";
 import { readSessionControllerOperationState } from "../../sessions/session-controller.state.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import {
@@ -15,45 +15,78 @@ import {
 } from "../harness/host-private-capabilities.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
-/** Capture the original CLI caller before native tool availability replaces its tool cap. */
 function prepareCliReplyToolAuthority(
   params: RunCliAgentParams,
-  workspace: { agentId: string; workspaceDir: string; cwd: string },
+  workspace: { agentId: string; workspaceDir: string; cwd: string; agentDir: string },
 ) {
-  return prepareReplyToolAuthority({
-    executionSelection: captureReplyExecutionSelection({
-      run: { ...params, ...workspace },
+  return prepareReplyToolAuthority(
+    {
+      originatingChannel: normalizeMessageChannel(params.messageChannel),
+      toolsAllow: params.toolsAllow,
+      disableTools: params.disableTools,
+      operatorAuthority:
+        readAdmittedRunOperatorAuthority(params.admittedRunContext) ??
+        readPreparedRunOperatorAuthority(params.preparedRunAdmission),
+      run: {
+        sessionId: params.sessionId,
+        sessionFile: params.sessionFile,
+        sessionKey: params.sessionKey,
+        runtimePolicySessionKey: params.runtimePolicySessionKey,
+        config: params.config,
+        agentDir: params.agentDir,
+        agentAccountId: params.agentAccountId,
+        operatorProfileId: params.operatorProfileId,
+        messageProvider: params.messageProvider,
+        requesterOrigin: params.requesterOrigin,
+        conversationId: params.conversationId,
+        messageThreadId: params.messageThreadId,
+        conversationToolPolicy: params.conversationToolPolicy,
+        senderIsOwner: params.senderIsOwner,
+        gitContributorProfileId: params.gitContributorProfileId,
+        inputProvenance: params.inputProvenance,
+        trustedInternalHandoff: params.trustedInternalHandoff,
+        scheduledToolPolicy: params.scheduledToolPolicy,
+        execOverrides: params.execOverrides,
+        bashElevated: params.bashElevated,
+        approvalReviewerDeviceId: params.approvalReviewerDeviceId,
+        authProfileId: params.authProfileId,
+        clientCaps: params.clientCaps,
+        gatewayUiCommandTarget: params.gatewayUiCommandTarget,
+        agentId: workspace.agentId,
+        chatType: params.chatType ?? params.sessionEntry?.chatType,
+        provider: params.modelProvider ?? params.provider,
+        model: params.model ?? "default",
+        workspaceDir: workspace.workspaceDir,
+        cwd: workspace.cwd,
+        permissionMode: params.sessionEntry?.permissionMode,
+        toolOverrides: params.toolOverrides ?? params.sessionEntry?.toolOverrides,
+        toolBindings: params.toolBindings,
+        senderId: params.senderId ?? undefined,
+        senderName: params.senderName ?? undefined,
+        senderUsername: params.senderUsername ?? undefined,
+        senderE164: params.senderE164 ?? undefined,
+        groupId: params.groupId ?? undefined,
+        groupChannel: params.groupChannel ?? undefined,
+        groupSpace: params.groupSpace ?? undefined,
+        spawnedBy: params.spawnedBy ?? undefined,
+      },
+    },
+    undefined,
+    undefined,
+    captureReplyMessageJoinObservation({
+      run: {
+        ...workspace,
+        cwd: params.cwd,
+        config: params.config,
+        sessionFile: params.sessionFile,
+        authProfileId: params.authProfileId,
+        authProfileIdSource: params.authProfileIdSource,
+      },
       sessionEntry: params.sessionEntry,
     }),
-    originatingChannel: normalizeMessageChannel(params.messageChannel),
-    toolsAllow: params.toolsAllow,
-    disableTools: params.disableTools,
-    operatorAuthority:
-      readAdmittedRunOperatorAuthority(params.admittedRunContext) ??
-      readPreparedRunOperatorAuthority(params.preparedRunAdmission),
-    run: {
-      ...params,
-      agentId: workspace.agentId,
-      chatType: params.chatType ?? params.sessionEntry?.chatType,
-      provider: params.modelProvider ?? params.provider,
-      model: params.model ?? "default",
-      workspaceDir: workspace.workspaceDir,
-      cwd: workspace.cwd,
-      permissionMode: params.sessionEntry?.permissionMode,
-      toolOverrides: params.toolOverrides ?? params.sessionEntry?.toolOverrides,
-      senderId: params.senderId ?? undefined,
-      senderName: params.senderName ?? undefined,
-      senderUsername: params.senderUsername ?? undefined,
-      senderE164: params.senderE164 ?? undefined,
-      groupId: params.groupId ?? undefined,
-      groupChannel: params.groupChannel ?? undefined,
-      groupSpace: params.groupSpace ?? undefined,
-      spawnedBy: params.spawnedBy ?? undefined,
-    },
-  });
+  );
 }
 
-/** Keep creator facts together while backend preparation translates the run's tool policy. */
 export function captureCliRunToolAuthority(
   params: RunCliAgentParams,
   workspace: Parameters<typeof prepareCliReplyToolAuthority>[1],
@@ -109,15 +142,16 @@ export function captureCliRunToolAuthority(
       const fingerprint = operation
         ? await operation.bindToolAuthorityRouteAsync(route)
         : await snapshot?.fingerprintAsync(route);
-      // Each question retains its original operation even if a later bind transfers the snapshot.
       const boundOperation = operation;
       assertSourceCurrent?.();
       const bind = (questionSessionKey: string, assertActive: () => void) => {
         const source = readSource();
-        source?.assertCurrent();
         const authority = createAgentQuestionAnswerAuthority({
           sessionKey: questionSessionKey,
           requesterProfileId: source?.profileId,
+          questionAnswerPrincipalKey: boundOperation
+            ? boundOperation.questionAnswerPrincipalKey
+            : snapshot?.questionAnswerPrincipalKey,
           fingerprint,
           prepareCaller: async (caller) =>
             prepareReplyToolAuthorityCallerRead(
@@ -133,7 +167,6 @@ export function captureCliRunToolAuthority(
               : snapshot?.project(caller, route),
           assertActive: () => {
             assertActive();
-            source?.assertCurrent();
             assertSourceCurrent?.();
             signal?.throwIfAborted();
             if (
@@ -143,7 +176,7 @@ export function captureCliRunToolAuthority(
                 boundOperation.toolAuthorityRoute.model !== route.model ||
                 boundOperation.toolAuthorityFingerprint !== fingerprint)
             ) {
-              throw new Error("question creator reply authority is no longer active");
+              throw new Error("The message turn has ended. Start a new turn to retry.");
             }
             assertActive();
           },
@@ -159,7 +192,6 @@ export function captureCliRunToolAuthority(
   };
 }
 
-/** Capture the original caller before CLI policy replaces its canonical tool allowlist. */
 function captureCliSessionEventSourcePolicy(
   params: RunCliAgentParams,
 ): NonNullable<PreparedCliRunContext["sessionEventSourcePolicy"]> {

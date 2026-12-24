@@ -44,15 +44,11 @@ function isPlaywrightDialogRaceUnhandledRejection(reason: unknown): boolean {
   return false;
 }
 
-type CreateBrowserRuntimeStateParams = {
+export async function createBrowserRuntimeState(params: {
   resolved: BrowserServerState["resolved"];
   port: number;
   server?: Server | null;
-};
-
-export async function createBrowserRuntimeState(
-  params: CreateBrowserRuntimeStateParams,
-): Promise<BrowserServerState> {
+}): Promise<BrowserServerState> {
   const state: BrowserServerState = {
     server: params.server ?? null,
     port: params.port,
@@ -83,10 +79,7 @@ async function stopBrowserRuntimeInternal(
   markBrowserRuntimeStopping(current);
   let firstError: Error | undefined;
 
-  // Viewers receive the shutdown code before profile invalidation closes their targets.
   const screencastDrain = finalizeGlobalAdapters ? stopBrowserScreencasts() : Promise.resolve();
-  // stopKnownBrowserProfiles invalidates every actor synchronously before its
-  // first await; only then do we wait for profile drains.
   const profileDrain = stopKnownBrowserProfiles({
     current,
     closeSharedAdapters: finalizeGlobalAdapters,
@@ -137,7 +130,6 @@ export async function stopBrowserRuntime(params: StopBrowserRuntimeParams): Prom
   await stopBrowserRuntimeInternal(params, true);
 }
 
-/** Internal bridge shutdown leaves process-global adapters owned by the main runtime intact. */
 export async function stopBrowserBridgeRuntime(params: StopBrowserRuntimeParams): Promise<void> {
   await stopBrowserRuntimeInternal(params, false);
 }

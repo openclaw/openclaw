@@ -23,7 +23,7 @@ vi.mock("../infra/shell-env.js", () => shellEnvMocks);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 beforeEach(() => {
-  shellEnvMocks.loadShellEnvFallback.mockReset().mockReturnValue({ ok: true, applied: [] });
+  shellEnvMocks.loadShellEnvFallback.mockReset().mockReturnValue([]);
   shellEnvMocks.resolveShellEnvFallbackTimeoutMs.mockReset().mockReturnValue(50);
   shellEnvMocks.shouldDeferShellEnvFallback.mockReset().mockReturnValue(false);
   shellEnvMocks.shouldEnableShellEnvFallback.mockReset().mockReturnValue(false);
@@ -73,6 +73,16 @@ it("reads only gateway dispatch fields from JSON5 config with includes and env v
   expect(shellEnvMocks.loadShellEnvFallback).not.toHaveBeenCalled();
 });
 
+it("keeps the database engine config that store-backed credentials read", () => {
+  const database = {
+    postgres: { connection: { source: "file", provider: "pgdsn", id: "value" } },
+    families: { state: { engine: "postgres" } },
+  };
+  const configPath = configFile({ gateway: { port: 18888 }, database });
+
+  expect(readGatewayDispatchConfig({ configPath, env: {} }).database).toEqual(database);
+});
+
 it("still reports broken includes in discarded config branches", () => {
   const configPath = configFile(
     '{ gateway: { port: 18888 }, models: { $include: "./missing-models.json5" } }',
@@ -81,6 +91,38 @@ it("still reports broken includes in discarded config branches", () => {
   expect(() => readGatewayDispatchConfig({ configPath, env: {} })).toThrow(
     "Failed to read include file: ./missing-models.json5",
   );
+});
+
+it.each([
+  {
+    entry: "synchronous",
+    read: readGatewayDispatchConfig,
+    env: {},
+    command: "openclaw config validate",
+  },
+  {
+    entry: "asynchronous with a profile",
+    read: readGatewayDispatchConfigWithShellEnvFallback,
+    env: { OPENCLAW_PROFILE: "work" },
+    command: "openclaw --profile work config validate",
+  },
+])("reports a malformed config through the $entry entry point", async ({ read, env, command }) => {
+  const configPath = configFile(`{
+  "gateway": {
+    "auth": { "mode": "token", "token": "FAKE-TOKEN-DO-NOT-LEAK" }
+    "port": 18888
+  }
+}`);
+
+  await expect(Promise.resolve().then(() => read({ configPath, env }))).rejects.toMatchObject({
+    code: "INVALID_CONFIG",
+    recovery: "manual",
+    message: [
+      `Invalid config at ${configPath}:`,
+      `- <root>: JSON5 parse failed: SyntaxError: JSON5: invalid character '\\"' at 4:5`,
+      `Run "${command}" for steps to fix it.`,
+    ].join("\n"),
+  });
 });
 
 it.each([
@@ -125,11 +167,10 @@ it("loads only gateway credential shell env keys on explicit fallback", async ()
   const env: NodeJS.ProcessEnv = { OPENCLAW_CONFIG_PATH: configPath };
   shellEnvMocks.loadShellEnvFallback.mockImplementation(({ env: targetEnv }) => {
     targetEnv.OPENCLAW_GATEWAY_TOKEN = "shell-token";
-    return { ok: true, applied: ["OPENCLAW_GATEWAY_TOKEN"] };
+    return ["OPENCLAW_GATEWAY_TOKEN"];
   });
   const config = await readGatewayDispatchConfigWithShellEnvFallback({ env });
   expect(shellEnvMocks.loadShellEnvFallback).toHaveBeenCalledWith({
-    enabled: true,
     env,
     expectedKeys: ["OPENCLAW_GATEWAY_TOKEN", "OPENCLAW_GATEWAY_PASSWORD"],
     timeoutMs: 123,

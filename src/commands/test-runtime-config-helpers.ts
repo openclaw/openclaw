@@ -1,11 +1,21 @@
-// Test helpers for command runtime/config fixtures.
-// Kept under commands because many command tests need the same mock runtime shapes.
-
 import { vi } from "vitest";
 import type { ConfigMutationResult } from "../config/mutate.js";
+import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
+import type { InstallOwner } from "../infra/install-owner.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { MockFn } from "../test-utils/vitest-mock-fn.js";
+
+export function createMacosAppInstallOwner(): InstallOwner {
+  return {
+    schemaVersion: 1,
+    owner: "macos-app",
+    displayName: "OpenClaw.app",
+    updateHint: "Update OpenClaw.app to update this Gateway.",
+  };
+}
+
+export const MACOS_APP_INSTALL_OWNER_MARKER = JSON.stringify(createMacosAppInstallOwner());
 
 export const baseConfigSnapshot = {
   path: "/tmp/openclaw.json",
@@ -18,7 +28,38 @@ export const baseConfigSnapshot = {
   legacyIssues: [],
 };
 
-/** Builds a complete config snapshot while preserving distinct authored and runtime fixtures. */
+export function createPluginPackagingConfigIssues(): Pick<
+  ConfigFileSnapshot,
+  "issues" | "warnings"
+> {
+  return {
+    issues: [{ path: "plugins.slots.memory", message: "plugin not found: source-only-pack" }],
+    warnings: [
+      {
+        path: "plugins",
+        message:
+          "plugin source-only-pack: installed plugin package requires compiled runtime output for TypeScript entry index.ts: expected ./dist/index.js. This is a plugin packaging issue, not a local config problem.",
+      },
+    ],
+  };
+}
+
+export function createTestModelDefinition(
+  id: string,
+  overrides: Partial<ModelDefinitionConfig> = {},
+): ModelDefinitionConfig {
+  return {
+    id,
+    name: id,
+    reasoning: false,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 8192,
+    maxTokens: 4096,
+    ...overrides,
+  };
+}
+
 export function createTestConfigSnapshot(
   sourceConfig: OpenClawConfig,
   runtimeConfig: OpenClawConfig = sourceConfig,
@@ -44,7 +85,6 @@ export function createTestConfigSnapshot(
   };
 }
 
-/** Virtual file ownership for command tests that keep the real post-write hook dispatcher. */
 export function createTestConfigFileStore() {
   const snapshots = new Map<string, ConfigFileSnapshot>();
   return {
@@ -89,7 +129,6 @@ type CapturingTestRuntime = {
   errors: string[];
 };
 
-/** Creates a mocked runtime whose calls can be asserted by Vitest tests. */
 export function createTestRuntime(): TestRuntime {
   const log = vi.fn<RuntimeEnv["log"]>();
   const error = vi.fn<RuntimeEnv["error"]>();
@@ -101,7 +140,6 @@ export function createTestRuntime(): TestRuntime {
   };
 }
 
-/** Creates a runtime that captures log/error strings in arrays. */
 export function createCapturingTestRuntime(): CapturingTestRuntime {
   const logs: string[] = [];
   const errors: string[] = [];
@@ -113,7 +151,6 @@ export function createCapturingTestRuntime(): CapturingTestRuntime {
   return { runtime, logs, errors };
 }
 
-/** Creates a runtime that throws on exit so tests can assert early termination. */
 export function createThrowingTestRuntime(): RuntimeEnv {
   return {
     log: vi.fn(),
@@ -121,5 +158,20 @@ export function createThrowingTestRuntime(): RuntimeEnv {
     exit: vi.fn(() => {
       throw new Error("exit");
     }),
+  };
+}
+
+export function createTestConfigReadMocks<TKey extends string, TArgs extends unknown[], TResult>(
+  owner: Record<TKey, (...args: TArgs) => TResult>,
+  key: TKey,
+) {
+  const loadConfig = owner[key];
+  return {
+    getRuntimeConfig: loadConfig,
+    loadConfig,
+    captureRuntimeConfigAsyncReader:
+      (...args: TArgs) =>
+      async () =>
+        owner[key](...args),
   };
 }

@@ -1,11 +1,18 @@
-/** Generic core consumers for provider-owned model route facts. */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   findConfiguredProviderModel,
   projectModelProviderConfig,
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
-import { projectConfigOntoRuntimeSourceSnapshot } from "../config/runtime-source-projection.js";
+import { getRuntimeConfigCapture } from "../config/runtime-config-capture-state.js";
+import {
+  getRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshotMetadata,
+} from "../config/runtime-snapshot.js";
+import {
+  captureRuntimeConfig,
+  projectConfigOntoRuntimeSourceSnapshot,
+} from "../config/runtime-source-projection.js";
 import type { ModelApi, ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderModelRouteCandidate } from "../plugin-sdk/provider-model-types.js";
@@ -20,13 +27,11 @@ import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { normalizeCatalogRouteBaseUrl } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 
-/** Canonicalizes a model id only when its provider owns catalog equivalence. */
 export function canonicalizeProviderModelId(providerId: string, modelId: string): string {
   const provider = normalizeProviderId(providerId);
   return (provider && resolveProviderModelCatalogId({ provider, modelId })) || modelId;
 }
 
-/** Provider and authored custom-row equivalence do not change the selected OpenClaw route. */
 export function isProviderModelRerouted(
   requested: { provider: string; model: string },
   effective: { provider: string; model: string; responseModel?: string },
@@ -69,7 +74,6 @@ export function isProviderModelRerouted(
   if (row?.responseModelEquivalent !== true || row.metadataSource === "models-add") {
     return true;
   }
-  // Official ownership remains authoritative even when it supplies no policy artifact.
   const metadata = getCurrentPluginMetadataSnapshotRequiredRuntime({
     allowScopedSnapshot: true,
     allowWorkspaceScopedSnapshot: true,
@@ -98,7 +102,6 @@ function routeTupleMatches(
   );
 }
 
-/** True when materialized model metadata belongs to the selected provider route. */
 export function modelMatchesProviderModelRoute(params: {
   provider: string;
   api?: string | null;
@@ -118,7 +121,6 @@ export function modelMatchesProviderModelRoute(params: {
     return false;
   }
 
-  // Re-resolve through the owner only to canonicalize endpoint spelling.
   const configuredProvider = {
     api: params.api as ModelApi,
     baseUrl: params.baseUrl,
@@ -139,7 +141,6 @@ export function modelMatchesProviderModelRoute(params: {
   );
 }
 
-/** Creates catalog equivalence and physical-route matching from provider facts. */
 export function createProviderModelCatalogRoutePolicy(providerId: string) {
   const provider = normalizeProviderId(providerId);
   return {
@@ -164,15 +165,47 @@ export function createProviderModelCatalogRoutePolicy(providerId: string) {
   };
 }
 
-/** Projects a selected route onto transient config used only for model materialization. */
+const preparedRouteConfigs = new WeakMap<
+  OpenClawConfig,
+  {
+    snapshot: ReturnType<typeof getRuntimeConfigSnapshotMetadata>;
+    routes: Map<string, OpenClawConfig>;
+  }
+>();
+
 export function projectProviderModelRouteConfig(params: {
   provider: string;
   config?: OpenClawConfig;
   route: ProviderModelRouteCandidate;
 }): OpenClawConfig {
-  return projectModelProviderConfig(params.config, params.provider, {
+  const canReuse =
+    getRuntimeConfigCapture(params.config) || params.config === getRuntimeConfigSnapshot();
+  const key = canReuse
+    ? JSON.stringify([
+        normalizeProviderId(params.provider),
+        params.route.authRequirement,
+        params.route.api,
+        params.route.baseUrl,
+      ])
+    : undefined;
+  const snapshot = getRuntimeConfigSnapshotMetadata();
+  const cached = params.config && preparedRouteConfigs.get(params.config);
+  const routes = cached?.snapshot === snapshot ? cached.routes : undefined;
+  const previous = key && routes?.get(key);
+  if (previous) {
+    return previous;
+  }
+  const projected = projectModelProviderConfig(params.config, params.provider, {
     auth: params.route.authRequirement === "subscription" ? "oauth" : "api-key",
     api: params.route.api,
     baseUrl: params.route.baseUrl,
   });
+  if (!key || !params.config) {
+    return projected;
+  }
+  const config = captureRuntimeConfig(projected);
+  const nextRoutes = routes ?? new Map<string, OpenClawConfig>();
+  nextRoutes.set(key, config);
+  preparedRouteConfigs.set(params.config, { snapshot, routes: nextRoutes });
+  return config;
 }

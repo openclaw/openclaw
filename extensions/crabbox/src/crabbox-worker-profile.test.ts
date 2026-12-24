@@ -1,3 +1,4 @@
+import type { WorkerProfile } from "openclaw/plugin-sdk/plugin-entry";
 import { expect, it } from "vitest";
 import {
   buildCrabboxAllocationArgs,
@@ -16,12 +17,59 @@ const storeRef = (id = "TOKEN", provider = "default") => ({
 
 it("explicitly requests Linux when the profile uses the default target", () => {
   const profile = parseCrabboxProfile({ provider: "aws", ttl: "24h", idleTimeout: "60m" });
-  expect(buildCrabboxAllocationArgs(profile, "cbx_linux", "linux-worker")).toEqual(
-    (
-      "--provider aws --network public --tailscale=false --target linux --ttl 24h " +
-      "--idle-timeout 60m --lease-id cbx_linux --slug linux-worker --keep=true"
-    ).split(" "),
+  const args = buildCrabboxAllocationArgs(profile, "cbx_linux", "linux-worker");
+  expect(args.slice(args.indexOf("--target"), args.indexOf("--target") + 2)).toEqual([
+    "--target",
+    "linux",
+  ]);
+});
+
+it("preserves stored Azure class profiles and their existing warm-image identity", () => {
+  const settings = JSON.parse(
+    '{"provider":"azure-sandbox","class":"small","ttl":"24h","idleTimeout":"60m"}',
   );
+  const { profile } = resolveCrabboxProvisionProfile(settings, undefined);
+  const args = buildCrabboxAllocationArgs(profile, "cbx_stored", "stored-worker");
+  expect(profile).toMatchObject({ class: "small", warmImage: true });
+  expect(args.slice(args.indexOf("--class"), args.indexOf("--class") + 2)).toEqual([
+    "--class",
+    "small",
+  ]);
+  expect(args).not.toContain("--type");
+  expect(resolveCrabboxWarmImageProfileKey(profile)).toBe(
+    "9614b34a617963158c2e0f0c5a218a860347347dad00caf82448b77a67b72d1a",
+  );
+});
+
+it("uses native Azure aliases for both configured and placement-selected sizes", () => {
+  const settings = { provider: "azure-sandbox", ttl: "24h", idleTimeout: "60m" };
+  for (const [profile, machineClass] of [
+    [{ ...settings, type: " xL " }, undefined],
+    [settings, "XL"],
+  ] as const) {
+    const resolved = resolveCrabboxProvisionProfile(profile, machineClass).profile;
+    const args = buildCrabboxAllocationArgs(resolved, "cbx_native", "native-worker");
+    expect(args.slice(args.indexOf("--type"), args.indexOf("--type") + 2)).toEqual([
+      "--type",
+      "4cpu-8gib",
+    ]);
+    expect(args).not.toContain("--class");
+    expect(resolveCrabboxPreparationTarget(profile, machineClass)).toMatchObject({
+      machineClass: "4cpu-8gib",
+      platform: "linux",
+    });
+  }
+});
+
+it.each<WorkerProfile>([
+  { provider: "azure-sandbox", type: null },
+  { provider: "azure-sandbox", type: "not-a-size" },
+  { provider: "aws", type: "XL" },
+  { provider: "azure-sandbox", type: "XL", class: "small" },
+])("rejects invalid native size settings before allocation %j", (settings) => {
+  expect(() =>
+    resolveCrabboxProvisionProfile({ ttl: "24h", idleTimeout: "60m", ...settings }, undefined),
+  ).toThrow(/type requires|type or class/u);
 });
 
 it("keys snapshots by resolved disk inputs while ignoring allocation policy", () => {
@@ -35,7 +83,6 @@ it("keys snapshots by resolved disk inputs while ignoring allocation policy", ()
     },
   });
   const key = resolveCrabboxWarmImageProfileKey(profile, "project-a");
-  // Retired plaintext setup images must never be adopted as protected-egress images.
   expect(key).not.toBe("94d5e2bed9c520eb30e92546173acae225ba557b9af4795ec1f95afa0d3fe178");
   const keyFor = (overrides: Partial<typeof profile>) =>
     resolveCrabboxWarmImageProfileKey({ ...profile, ...overrides }, "project-a");
@@ -72,7 +119,6 @@ it("keys snapshots by resolved disk inputs while ignoring allocation policy", ()
 
 it("pins the Linux warm-image profile key without setup secrets", () => {
   const profile = parseCrabboxProfile({ ...PROFILE, class: "tiny" });
-  // Changing this value invalidates every user's warm images on update; change deliberately and explain why in the PR.
   expect(resolveCrabboxWarmImageProfileKey(profile)).toBe(
     "6b01b9af04cfd3441ea20fde45d9951b39cf4c2da9a5df3c62dd8a1929725254",
   );
@@ -100,8 +146,8 @@ it.each([
   [{ TOKEN: storeRef("bad-name") }, "store SecretRef"],
   [{ "BAD-NAME": storeRef() }, "POSIX"],
   [{ HTTPS_PROXY: storeRef() }, "reserved"],
+  [{ CRABBOX_ENV_ALLOW: storeRef() }, "reserved"],
   [{ OPENCLAW_WORKTREE_PATH: storeRef() }, "reserved"],
-  [[], "map"],
   [
     Object.fromEntries(Array.from({ length: 17 }, (_, index) => [`TOKEN_${index}`, storeRef()])),
     "at most 16",
@@ -110,11 +156,21 @@ it.each([
   expect(() => parseCrabboxProfile({ ...PROFILE, setupSecrets })).toThrow(message);
 });
 
-it.each([{ setupEnv: [] }, { setupEnv: ["TOKEN"] }, { setupEnv: "TOKEN" }])(
-  "refuses retired setupEnv $setupEnv before provisioning",
-  ({ setupEnv }) => {
-    expect(() => resolveCrabboxProvisionProfile({ ...PROFILE, setupEnv }, undefined)).toThrow(
-      "run openclaw doctor --fix",
-    );
-  },
-);
+it("refuses retired setupEnv before provisioning", () => {
+  expect(() =>
+    resolveCrabboxProvisionProfile({ ...PROFILE, setupEnv: ["TOKEN"] }, undefined),
+  ).toThrow("run openclaw doctor --fix");
+});
+
+it.each([
+  { provider: "aws", azureSandboxDiskId: "disk" },
+  { provider: "azure-sandbox", azureSandboxDiskId: " " },
+  { provider: "azure-sandbox", azureSandboxDiskId: 123 },
+  { provider: "azure-sandbox", azureSandboxDiskId: "d".repeat(257) },
+])("rejects invalid Sandbox disk selection %j", (settings) => {
+  expect(() => parseCrabboxProfile({ ...PROFILE, ...settings })).toThrow("disk ID requires");
+});
+
+it.each([false, true])("accepts the core-owned setup policy %s", (runSetupScript) => {
+  expect(parseCrabboxProfile({ ...PROFILE, runSetupScript })).toEqual(parseCrabboxProfile(PROFILE));
+});

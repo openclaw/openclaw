@@ -1,9 +1,8 @@
-/** Tests configured MCP tools survive policy/splitting to the outbound request boundary. */
 import { GetPromptResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { fixtureCatalog, fixtureRuntime } from "./agent-bundle-mcp-fixture.test-support.js";
+import { fixtureCatalog, staticRuntime } from "./agent-bundle-mcp-fixture.test-support.js";
 import {
   createBundleMcpToolRuntime,
   materializeBundleMcpToolsForRun,
@@ -16,7 +15,6 @@ import { consumeMcpCodeModeGuestResult } from "./mcp-content.js";
 
 afterEach(() => vi.restoreAllMocks());
 
-// Regression #76063: configured MCP tools must survive materialization, policy, and SDK splitting.
 function makeConfiguredRuntime(
   params: {
     serverName?: string;
@@ -33,19 +31,16 @@ function makeConfiguredRuntime(
         description: `${serverName}.${toolName}`,
       })),
     );
-  return fixtureRuntime(catalog, {
+  return staticRuntime({
     sessionId: "session-request-boundary",
     workspaceDir: "/workspace",
     configFingerprint: "fingerprint",
-    createdAt: 0,
-    lastUsedAt: 0,
-    markUsed: () => {},
     peekCatalog: catalog,
+    getCatalog: async () => catalog(),
     callTool: async () => ({
       content: [{ type: "text", text: "FROM-CONFIG" }],
       isError: false,
     }),
-    dispose: async () => {},
   });
 }
 
@@ -198,7 +193,7 @@ describe("configured MCP tools reach the request boundary (#76063)", () => {
         ]);
       } else {
         expect(result.content).toEqual([
-          { type: "text", text: JSON.stringify(publicResults[operation], null, 2) },
+          { type: "text", text: JSON.stringify(publicResults[operation]) },
         ]);
       }
       expect(consumeMcpCodeModeGuestResult(result)).toEqual(publicResults[operation]);

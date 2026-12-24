@@ -1,9 +1,6 @@
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
-import {
-  findPreferredDmConversationByUserId,
-  mergeStoredConversationReference,
-} from "./conversation-store-helpers.js";
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type {
   MSTeamsConversationStore,
   MSTeamsConversationStoreEntry,
@@ -41,7 +38,6 @@ export function createMSTeamsConversationStoreState(params?: {
 
   const isExpired = (reference: StoredConversationReference): boolean => {
     const lastSeenAt = parseDateStringTimestampMs(reference.lastSeenAt);
-    // Preserve migrated legacy entries that have no lastSeenAt until they're seen again.
     return lastSeenAt != null && Date.now() - lastSeenAt > MSTEAMS_CONVERSATION_TTL_MS;
   };
 
@@ -106,7 +102,39 @@ export function createMSTeamsConversationStoreState(params?: {
   const findPreferredDmByUserId = async (
     id: string,
   ): Promise<MSTeamsConversationStoreEntry | null> => {
-    return findPreferredDmConversationByUserId(await list(), id);
+    const entries = await list();
+    const target = id.trim();
+    if (!target) {
+      return null;
+    }
+
+    let preferred: MSTeamsConversationStoreEntry | null = null;
+    let preferredIsPersonal = false;
+    let preferredTimestamp = 0;
+    for (const entry of entries) {
+      if (entry.reference.user?.aadObjectId !== target && entry.reference.user?.id !== target) {
+        continue;
+      }
+      const convType = normalizeLowercaseStringOrEmpty(
+        entry.reference.conversation?.conversationType,
+      );
+      if (convType === "channel" || convType === "groupchat") {
+        continue;
+      }
+      const isPersonal = convType === "personal";
+      const timestamp = parseDateStringTimestampMs(entry.reference.lastSeenAt) ?? 0;
+      if (
+        !preferred ||
+        (isPersonal && !preferredIsPersonal) ||
+        (isPersonal === preferredIsPersonal && timestamp > preferredTimestamp)
+      ) {
+        preferred = entry;
+        preferredIsPersonal = isPersonal;
+        preferredTimestamp = timestamp;
+      }
+    }
+
+    return preferred;
   };
 
   const upsert = async (
@@ -116,14 +144,17 @@ export function createMSTeamsConversationStoreState(params?: {
     const normalizedId = normalizeMSTeamsConversationId(conversationId);
     await withMSTeamsSqliteMutationLock(namespace, async () => {
       const existing = await lookupStored(normalizedId);
-      await register(
-        normalizedId,
-        mergeStoredConversationReference(
-          existing ?? undefined,
-          reference,
-          new Date().toISOString(),
-        ),
-      );
+      const previous = existing ?? undefined;
+      const nowIso = new Date().toISOString();
+      await register(normalizedId, {
+        ...(previous?.timezone && !reference.timezone ? { timezone: previous.timezone } : {}),
+        ...(previous?.tenantId && !reference.tenantId ? { tenantId: previous.tenantId } : {}),
+        ...(previous?.aadObjectId && !reference.aadObjectId
+          ? { aadObjectId: previous.aadObjectId }
+          : {}),
+        ...reference,
+        lastSeenAt: nowIso,
+      });
     });
   };
 

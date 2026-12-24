@@ -10,6 +10,7 @@ import {
   createSqliteAuditRecordWriter,
 } from "../infra/sqlite-audit-record-store.async.js";
 import { getUpdateAvailable, type UpdateAvailable } from "../infra/update-status-state.js";
+import { getOrCreateWeakOwnerMap } from "../shared/weak-owner-map.js";
 import { formatSystemAgentStartupMessage, type SystemAgentOverview } from "./overview.js";
 
 const SYSTEM_AGENT_GREETING_SCOPE = "system-agent-greeting";
@@ -24,7 +25,6 @@ export type SystemAgentGreetingFacts = {
   updateAvailable: string | null;
   channelHealth: { available: boolean; degraded: string[] };
   recentExternalEdit: boolean;
-  /** Newest config-audit sequence observed while these facts were built. */
   auditSequence: number;
 };
 
@@ -60,7 +60,6 @@ type SystemAgentGreetingConfigAuditStore = Pick<
 
 const greetingFlights = new WeakMap<object, Map<string, Promise<string>>>();
 const greetingFailures = new WeakMap<object, { factsHash: string; retryAfter: number }>();
-const defaultGreetingCacheKey = {};
 
 export function createSystemAgentGreetingCache(
   opts: { env?: NodeJS.ProcessEnv; assertCurrent?: () => void } = {},
@@ -96,7 +95,6 @@ async function mutateGreetingState(
     const current = await readGreetingCache(store);
     store.assertCurrent();
     const next = mutate(current);
-    // Only an acknowledged comparison conflict may repeat preparation.
     if (
       next === current ||
       (await store.compareAndSet(SYSTEM_AGENT_GREETING_KEY, current, next, createdAt))
@@ -129,8 +127,7 @@ function accountLooksDegraded(account: Record<string, unknown>): boolean {
   );
 }
 
-/** Extract only degraded channel labels from the gateway's existing cached health aggregate. */
-export function systemAgentGreetingChannelHealth(
+function systemAgentGreetingChannelHealth(
   health: HealthSummary | null,
 ): SystemAgentGreetingFacts["channelHealth"] {
   if (!health) {
@@ -146,28 +143,15 @@ export function systemAgentGreetingChannelHealth(
   return { available: true, degraded: [...degraded].toSorted((a, b) => a.localeCompare(b)) };
 }
 
-/** Read free facts from process/SQLite snapshots; this function never starts a probe. */
-export async function loadSystemAgentGreetingFacts(
-  opts: {
-    env?: NodeJS.ProcessEnv;
-    cacheStore?: SystemAgentGreetingCacheStore;
-    openCache?: () => SystemAgentGreetingCacheStore;
-    configAuditStore?: SystemAgentGreetingConfigAuditStore;
-    getUpdateAvailable?: () => UpdateAvailable | null;
-    getHealthCache?: () => HealthSummary | null;
-  } = {},
-): Promise<SystemAgentGreetingFacts> {
-  // Facts stay best-effort: a broken snapshot source degrades that fact
-  // instead of blocking the welcome.
-  // Capture both sources before either read yields; pagination keeps the same owner.
-  let cacheStore: SystemAgentGreetingCacheStore | undefined;
+export async function loadSystemAgentGreetingFacts(opts: {
+  env?: NodeJS.ProcessEnv;
+  cacheStore: SystemAgentGreetingCacheStore;
+  configAuditStore?: SystemAgentGreetingConfigAuditStore;
+  getUpdateAvailable?: () => UpdateAvailable | null;
+  getHealthCache?: () => HealthSummary | null;
+}): Promise<SystemAgentGreetingFacts> {
+  const cacheStore = opts.cacheStore;
   let auditStore: SystemAgentGreetingConfigAuditStore | undefined;
-  try {
-    cacheStore =
-      opts.cacheStore ?? opts.openCache?.() ?? createSystemAgentGreetingCache({ env: opts.env });
-  } catch {
-    // Unavailable cache state leaves the audit cursor unacknowledged.
-  }
   try {
     auditStore =
       opts.configAuditStore ??
@@ -175,11 +159,9 @@ export async function loadSystemAgentGreetingFacts(
         scope: CONFIG_AUDIT_SCOPE,
         env: opts.env,
       });
-  } catch {
-    // Unavailable audit state cannot advance delivery's cursor.
-  }
+  } catch {}
   const cache = await tryOr<SystemAgentGreetingCacheRecord | null>(null, () =>
-    cacheStore ? readGreetingCache(cacheStore) : null,
+    readGreetingCache(cacheStore),
   );
   const auditFacts = await tryOr({ auditSequence: 0, recentExternalEdit: false }, () =>
     auditStore
@@ -192,7 +174,7 @@ export async function loadSystemAgentGreetingFacts(
   const health = await tryOr<HealthSummary | null>(null, () =>
     (opts.getHealthCache ?? getHealthCache)(),
   );
-  cacheStore?.assertCurrent();
+  cacheStore.assertCurrent();
   auditStore?.assertCurrent();
   return {
     updateAvailable: update?.latestVersion ?? null,
@@ -201,7 +183,6 @@ export async function loadSystemAgentGreetingFacts(
   };
 }
 
-/** SHA-256 over greeting decisions only; paths, errors, timestamps, and tool probes stay out. */
 export function systemAgentGreetingFactsHash(
   overview: SystemAgentOverview,
   facts: SystemAgentGreetingFacts,
@@ -230,8 +211,6 @@ export function systemAgentGreetingFactsHash(
     updateAvailable: facts.updateAvailable,
     channelHealthAvailable: facts.channelHealth.available,
     degradedChannels: [...facts.channelHealth.degraded].toSorted((a, b) => a.localeCompare(b)),
-    // recentExternalEdit is deliberately absent: its alert is host-appended at
-    // delivery, so the cached model text stays valid across edit-flag flips.
   };
   return createHash("sha256").update(JSON.stringify(decisionFacts)).digest("hex");
 }
@@ -246,20 +225,12 @@ function normalizeGreetingText(text: string): string | null {
   if (lines.length === 0 || lines.some((line) => /^#{1,6}\s/.test(line))) {
     return null;
   }
-  // The prompt demands plain markdown lines; structured output must never be
-  // cached (a single bad slot would replay on every welcome until facts change).
-  // Every retained line is checked so a "Sure:" preamble cannot smuggle JSON.
   if (lines.some((line) => /^[[{]/.test(line) || line.startsWith("```"))) {
     return null;
   }
   return truncateUtf16Safe(lines.join("\n"), SYSTEM_AGENT_GREETING_MAX_CHARS).trim() || null;
 }
 
-/**
- * The external-edit alert is host-owned: delivery acknowledges the audit
- * cursor, so a model phrasing miss would silently lose the notification.
- * Appending deterministically removes that class instead of validating it.
- */
 export const SYSTEM_AGENT_EXTERNAL_EDIT_ALERT =
   "Heads up: the config was edited outside OpenClaw while I was away — open History to review it.";
 
@@ -270,14 +241,6 @@ function withHostOwnedAlerts(text: string, facts: SystemAgentGreetingFacts): str
   return `${text}\n${SYSTEM_AGENT_EXTERNAL_EDIT_ALERT}`;
 }
 
-/**
- * Positive-presence grounding only: exceptional facts the model was given must
- * appear in its text. Deliberately no negative-claim screening — keyword
- * blacklists false-reject phrasing like "no channels are degraded", and the
- * greeting is advisory chat text; chips, History, and health stay host-owned.
- * A hallucinated outage is bounded by the prompt, the 5-line cap, and template
- * fallback on the next facts change. Accepted tradeoff, not an oversight.
- */
 function modelGreetingCoversFacts(text: string, facts: SystemAgentGreetingFacts): boolean {
   const normalized = text.toLocaleLowerCase();
   if (facts.updateAvailable && !normalized.includes(facts.updateAvailable.toLocaleLowerCase())) {
@@ -319,8 +282,6 @@ function resolveSystemAgentGreetingFallback(
   } else if (!facts.channelHealth.available) {
     alerts.push("Channel health is not available yet.");
   }
-  // recentExternalEdit is deliberately absent: withHostOwnedAlerts appends the
-  // single canonical edit alert to every delivered greeting, template included.
   return [formatSystemAgentStartupMessage(overview), alerts.join(" ") || undefined]
     .filter((line): line is string => line !== undefined)
     .join("\n");
@@ -334,13 +295,10 @@ async function resolveUncachedSystemAgentGreeting(params: {
   factsHash: string;
   cacheKey: object;
   at: number;
-  timeoutMs?: number;
 }): Promise<string> {
-  const timeoutMs = params.timeoutMs ?? SYSTEM_AGENT_GREETING_TIMEOUT_MS;
+  const timeoutMs = SYSTEM_AGENT_GREETING_TIMEOUT_MS;
   let plan: SystemAgentGreetingPlan | null;
   try {
-    // This is the only metered greeting turn. The single-slot hash keeps unchanged
-    // caretaker opens at zero tokens while preserving a model-free rescue path.
     plan = await raceWithTimeout(
       params.planner({ overview: params.overview, facts: params.facts, timeoutMs }),
       timeoutMs,
@@ -354,7 +312,6 @@ async function resolveUncachedSystemAgentGreeting(params: {
   const groundedText = text && modelGreetingCoversFacts(text, params.facts) ? text : null;
   const modelRef = groundedText ? plan?.modelRef.trim() : undefined;
   if (!groundedText || !modelRef) {
-    // Keep provider outages cheap without writing a template into the model-greeting cache.
     greetingFailures.set(params.cacheKey, {
       factsHash: params.factsHash,
       retryAfter: params.at + SYSTEM_AGENT_GREETING_FAILURE_RETRY_MS,
@@ -377,9 +334,7 @@ async function resolveUncachedSystemAgentGreeting(params: {
       },
       params.at,
     );
-  } catch {
-    // Cache persistence is diagnostic-only; a successful greeting still wins.
-  }
+  } catch {}
   params.cacheStore.assertCurrent();
   return groundedText;
 }
@@ -388,23 +343,16 @@ type ResolveSystemAgentGreetingParams = {
   overview: SystemAgentOverview;
   facts: SystemAgentGreetingFacts;
   planner: SystemAgentGreetingPlanner;
-  /** False for internal session seeding: cache reads stay free and a miss uses the template. */
   allowInference?: boolean;
-  cacheStore?: SystemAgentGreetingCacheStore;
-  /** The Gateway session owner retains flight/backoff identity across captured reads. */
+  cacheStore: SystemAgentGreetingCacheStore;
   cacheOwner?: object;
-  openCache?: () => SystemAgentGreetingCacheStore;
-  now?: () => number;
-  timeoutMs?: number;
 };
 
 export async function resolveSystemAgentGreeting(
   params: ResolveSystemAgentGreetingParams,
 ): Promise<string> {
   const text = await resolveSystemAgentGreetingText(params);
-  params.cacheStore?.assertCurrent();
-  // Host-owned alerts append at delivery, never into the cache: the cached
-  // model text must stay valid for deliveries where the fact is absent.
+  params.cacheStore.assertCurrent();
   return withHostOwnedAlerts(text, params.facts);
 }
 
@@ -412,16 +360,9 @@ async function resolveSystemAgentGreetingText(
   params: ResolveSystemAgentGreetingParams,
 ): Promise<string> {
   if (requiresDeterministicGreeting(params.overview)) {
-    // When the system is broken, precision beats personality: the rescue path
-    // must neither depend on nor spend inference, and model text is never cached.
     return resolveSystemAgentGreetingFallback(params.overview, params.facts);
   }
-  let cacheStore: SystemAgentGreetingCacheStore;
-  try {
-    cacheStore = params.cacheStore ?? params.openCache?.() ?? createSystemAgentGreetingCache();
-  } catch {
-    return resolveSystemAgentGreetingFallback(params.overview, params.facts);
-  }
+  const cacheStore = params.cacheStore;
   const factsHash = systemAgentGreetingFactsHash(params.overview, params.facts);
   let cached: SystemAgentGreetingCacheRecord | null;
   try {
@@ -443,11 +384,8 @@ async function resolveSystemAgentGreetingText(
   }
 
   cacheStore.assertCurrent();
-  const cacheKey =
-    params.cacheOwner ??
-    (params.cacheStore || params.openCache ? cacheStore : defaultGreetingCacheKey);
-  const at = (params.now ?? Date.now)();
-  // Audit acknowledgement uses the captured monotonic sequence, not this cache timestamp.
+  const cacheKey = params.cacheOwner ?? cacheStore;
+  const at = Date.now();
   const failure = greetingFailures.get(cacheKey);
   if (failure?.factsHash === factsHash && failure.retryAfter > at) {
     return resolveSystemAgentGreetingFallback(params.overview, params.facts);
@@ -455,11 +393,7 @@ async function resolveSystemAgentGreetingText(
   if (failure && failure.retryAfter <= at) {
     greetingFailures.delete(cacheKey);
   }
-  let flights = greetingFlights.get(cacheKey);
-  if (!flights) {
-    flights = new Map();
-    greetingFlights.set(cacheKey, flights);
-  }
+  const flights = getOrCreateWeakOwnerMap(greetingFlights, cacheKey);
   const existingFlight = flights.get(factsHash);
   if (existingFlight) {
     const result = await existingFlight;
@@ -481,42 +415,30 @@ async function resolveSystemAgentGreetingText(
   }
 }
 
-/** Persist the config-audit cursor only after the host has delivered the greeting. */
 export async function acknowledgeSystemAgentGreetingDelivery(params: {
   auditSequence: number;
-  cacheStore?: SystemAgentGreetingCacheStore;
-  openCache?: () => SystemAgentGreetingCacheStore;
-  now?: () => number;
+  cacheStore: SystemAgentGreetingCacheStore;
 }): Promise<void> {
   if (!Number.isSafeInteger(params.auditSequence) || params.auditSequence < 0) {
     return;
   }
   try {
-    const cacheStore =
-      params.cacheStore ?? params.openCache?.() ?? createSystemAgentGreetingCache();
-    await mutateGreetingState(
-      cacheStore,
-      (current) => {
-        const lastSeenAuditSequence = Math.max(
-          current?.lastSeenAuditSequence ?? 0,
-          params.auditSequence,
-        );
-        if (current?.lastSeenAuditSequence === lastSeenAuditSequence) {
-          return current;
-        }
-        return {
-          ...current,
-          lastSeenAuditSequence,
-        };
-      },
-      (params.now ?? Date.now)(),
-    );
-  } catch {
-    // Delivery wins even when diagnostic acknowledgement cannot be persisted.
-  }
+    await mutateGreetingState(params.cacheStore, (current) => {
+      const lastSeenAuditSequence = Math.max(
+        current?.lastSeenAuditSequence ?? 0,
+        params.auditSequence,
+      );
+      if (current?.lastSeenAuditSequence === lastSeenAuditSequence) {
+        return current;
+      }
+      return {
+        ...current,
+        lastSeenAuditSequence,
+      };
+    });
+  } catch {}
 }
 
-/** Quick actions are host-derived so model wording can never invent executable replies. */
 export function buildSystemAgentGreetingQuestion(
   overview: SystemAgentOverview,
   facts: SystemAgentGreetingFacts,
@@ -527,8 +449,6 @@ export function buildSystemAgentGreetingQuestion(
   } else if (!overview.config.valid) {
     exceptional.push({ label: "Inspect config", reply: "doctor" });
   } else if (!overview.defaultModel) {
-    // A valid config without verified inference cannot hand off to an agent;
-    // setup is the canonical path to establish a model.
     exceptional.push(
       overview.setupModel
         ? { label: "Choose agent model", reply: "model setup" }
@@ -545,11 +465,7 @@ export function buildSystemAgentGreetingQuestion(
   if (facts.updateAvailable) {
     exceptional.push({ label: "Show update", reply: "status" });
   }
-  // Keep History and agent handoff reachable even when several exceptional facts compete
-  // for the schema's four slots. The greeting itself still names every exceptional fact.
   const options = exceptional.slice(0, 2);
-  // Without a model the handoff chip would advertise a dead action; the
-  // no-model branch above already routes users to setup instead.
   if (overview.defaultModel) {
     options.push({
       label: "Talk to my agent",

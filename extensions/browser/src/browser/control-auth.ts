@@ -46,8 +46,24 @@ export function shouldAutoGenerateBrowserAuth(env: NodeJS.ProcessEnv): boolean {
   return !vitest || ["0", "false", "off"].includes(vitest);
 }
 
+let trustedProxyBrowserPassword: string | undefined;
+
+function resolveTrustedProxyBrowserPassword(): {
+  auth: BrowserControlAuth;
+  generatedToken?: string;
+} {
+  if (trustedProxyBrowserPassword) {
+    return { auth: { password: trustedProxyBrowserPassword } };
+  }
+  trustedProxyBrowserPassword = crypto.randomBytes(24).toString("hex");
+  return {
+    auth: { password: trustedProxyBrowserPassword },
+    generatedToken: trustedProxyBrowserPassword,
+  };
+}
+
 async function generateAndPersistBrowserControlCredential(params: {
-  kind: "token" | "password";
+  kind: "token";
   env: NodeJS.ProcessEnv;
 }): Promise<{
   auth: BrowserControlAuth;
@@ -56,7 +72,6 @@ async function generateAndPersistBrowserControlCredential(params: {
   const credential = crypto.randomBytes(24).toString("hex");
   await persistBrowserControlCredential({ kind: params.kind, value: credential });
 
-  // Re-read to stay consistent with any concurrent config writer.
   const persistedAuth = resolveBrowserControlAuth(getRuntimeConfig(), params.env);
   if (persistedAuth.token || persistedAuth.password) {
     return {
@@ -84,12 +99,10 @@ export async function ensureBrowserControlAuth(params: {
     return { auth };
   }
 
-  // Respect explicit password mode even if currently unset.
   if (params.cfg.gateway?.auth?.mode === "password") {
     return { auth };
   }
 
-  // Re-read latest config to avoid racing with concurrent config writers.
   const latestCfg = getRuntimeConfig();
   const latestAuth = resolveBrowserControlAuth(latestCfg, env);
   if (latestAuth.token || latestAuth.password) {
@@ -103,15 +116,12 @@ export async function ensureBrowserControlAuth(params: {
     const kind = latestMode === "trusted-proxy" ? "password" : "token";
     const credential = latestCfg.gateway?.auth?.[kind];
     if (credential != null && typeof credential !== "string") {
-      // Avoid silently overwriting SecretRef-style gateway auth inputs with generated plaintext.
-      // Startup will fail closed if no resolved browser auth is available.
       return { auth: latestAuth };
     }
-    // trusted-proxy must use a browser-only password, never a gateway auth token.
-    return await generateAndPersistBrowserControlCredential({
-      kind,
-      env,
-    });
+    if (kind === "password") {
+      return resolveTrustedProxyBrowserPassword();
+    }
+    return await generateAndPersistBrowserControlCredential({ kind, env });
   }
 
   const ensured = await ensureGatewayStartupAuth({

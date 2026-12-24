@@ -1,15 +1,19 @@
-/** Declares the explicitly approved, lazily loaded node-backed Codex exec-server. */
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type {
   OpenClawPluginNodeHostCommand,
   OpenClawPluginNodeInvokePolicy,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
+const loadNodeExecServerRuntime = createLazyRuntimeModule(
+  () => import("./node-exec-server.runtime.js"),
+);
+
 const CODEX_NODE_EXEC_SERVER_COMMAND = "codex.exec-server.stdio.v1";
 
 const CODEX_NODE_EXEC_SERVER_CAPABILITY = "codex.exec-server";
 
-function parseCodexNodePlacementWorkspace(value: unknown) {
+export function parseCodexNodePlacementWorkspace(value: unknown) {
   if (
     !isRecord(value) ||
     Object.keys(value).length !== 5 ||
@@ -44,7 +48,6 @@ function parseCodexNodePlacementWorkspace(value: unknown) {
   };
 }
 
-/** Registers the exact pinned exec-server as an explicitly approved duplex node command. */
 export function createCodexNodeExecServerCommand(): OpenClawPluginNodeHostCommand {
   const activeProcesses = new Set<() => Promise<void>>();
   return {
@@ -92,7 +95,7 @@ export function createCodexNodeExecServerCommand(): OpenClawPluginNodeHostComman
         ? { ...io, signal: AbortSignal.any([io.signal, context.signal]) }
         : io;
       const assertExecAuthorized = context.prepareExecAuthorization(request.authorization);
-      const { runCodexNodeExecServer } = await import("./node-exec-server.runtime.js");
+      const { runCodexNodeExecServer } = await loadNodeExecServerRuntime();
       runtimeIo.signal.throwIfAborted();
       const workspace = await context.acquireManagedWorkspaceAsync(workspaceRequest);
       try {
@@ -111,7 +114,6 @@ export function createCodexNodeExecServerCommand(): OpenClawPluginNodeHostComman
   };
 }
 
-/** Keeps node launch behind command opt-in and a live Full owner or human decision. */
 export function createCodexNodeExecServerInvokePolicy(): OpenClawPluginNodeInvokePolicy {
   return {
     commands: [CODEX_NODE_EXEC_SERVER_COMMAND],
@@ -160,7 +162,6 @@ export function createCodexNodeExecServerInvokePolicy(): OpenClawPluginNodeInvok
       const nodeName = context.node?.displayName ?? context.nodeId;
       const approval = await context.approvals.request({
         title: "Run Codex on this node placement",
-        // Keep the risk visible when the Gateway bounds a long workspace description.
         description: `Allows arbitrary processes and filesystem access across the node account, not only this workspace. Allow always applies only while this exact placement remains active. ${nodeName}: ${placement.cwd}`,
         severity: "critical",
         allowedDecisions: ["allow-once", "allow-always"],

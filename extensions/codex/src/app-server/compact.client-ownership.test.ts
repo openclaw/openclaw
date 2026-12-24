@@ -160,7 +160,6 @@ it.each(["detached", "unconfirmed-close", "rejected-close"])(
       const harness = createOwnershipHarness((request, send) => {
         const threadId = request.params?.threadId;
         operations.push({ client: index, method: request.method, threadId });
-        // Codex's thread_resume cross-process contract retains the writer after turn completion.
         if (
           request.method === "thread/resume" &&
           threadId &&
@@ -181,7 +180,6 @@ it.each(["detached", "unconfirmed-close", "rejected-close"])(
           });
           return;
         }
-        // Unsubscribe stops notifications, but Codex keeps the writer until idle eviction or exit.
         if (
           (request.method === "turn/start" || request.method === "thread/compact/start") &&
           threadId
@@ -312,6 +310,8 @@ it.each([
     const ownerClaimed = subscription === "claimed";
     const ownerWrites = subscription === "untracked" ? [0, 0] : [0, 0, 0];
     let ownerExited = false;
+    let retirementReleased = false;
+    const retiredOwnerRead = createDeferred<void>();
     const resumes: number[] = [];
     const compactStarted = createDeferred<{
       id: number;
@@ -325,8 +325,16 @@ it.each([
         if (request.method === "thread/read") {
           send({
             id: request.id,
-            result: { thread: { ...result.thread, status: { type: "notLoaded" } } },
+            result: {
+              thread: {
+                ...result.thread,
+                status: { type: index === 0 && !ownerExited ? "idle" : "notLoaded" },
+              },
+            },
           });
+          if (index === 0 && retirementReleased) {
+            retiredOwnerRead.resolve();
+          }
           return;
         }
         if (request.method === "thread/resume" || request.method === "thread/start") {
@@ -437,6 +445,7 @@ it.each([
           const release = lease.release;
           vi.spyOn(lease, "release").mockImplementation((wait) => {
             const exit = release(wait);
+            retirementReleased = true;
             released.resolve();
             return exit;
           });
@@ -467,6 +476,9 @@ it.each([
         expect(acquired).toBe(lateRelease === "during-resume");
         if (lateRelease === "during-resume") {
           await released.promise;
+          if (!ownerClaimed) {
+            await retiredOwnerRead.promise;
+          }
           await setImmediate();
           if (ownerClaimed) {
             expect(

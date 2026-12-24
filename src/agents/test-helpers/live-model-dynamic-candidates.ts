@@ -7,21 +7,27 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Model } from "../../llm/types.js";
 import { withBundledPluginEnablementCompat } from "../../plugins/bundled-compat.js";
+import { resolveProviderRuntimePlugin } from "../../plugins/provider-hook-runtime.js";
 import type {
   prepareProviderDynamicModel,
   runProviderDynamicModel,
 } from "../../plugins/provider-runtime.js";
-import { resolveProviderModernModelRef } from "../../plugins/provider-runtime.js";
 import { resolveOwningPluginIdsForProviderRef } from "../../plugins/providers.js";
 import type { ProviderResolveDynamicModelContext } from "../../plugins/types.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { liveProvidersShareOwningPlugin } from "../live-provider-owner.js";
 
 type ModelRef = { provider?: string | null; id?: string | null };
-type LiveModelPolicyRef = ModelRef &
-  Pick<Parameters<typeof resolveProviderModernModelRef>[0], "config" | "workspaceDir" | "env">;
+type ResolvedModelRef = { provider: string; id: string };
+type LiveProviderScope = Pick<
+  Parameters<typeof resolveProviderRuntimePlugin>[0],
+  "config" | "workspaceDir" | "env"
+>;
+type LiveModelPolicyRef = ModelRef & LiveProviderScope;
 
 const HIGH_SIGNAL_LIVE_MODEL_PRIORITY = [
+  "anthropic/claude-opus-5-6",
+  "anthropic/claude-sonnet-5-6",
   "anthropic/claude-opus-5-5",
   "anthropic/claude-opus-5",
   "anthropic/claude-opus-4-8",
@@ -29,7 +35,7 @@ const HIGH_SIGNAL_LIVE_MODEL_PRIORITY = [
   "anthropic/claude-sonnet-5",
   "anthropic/claude-sonnet-4-6",
   "anthropic/claude-opus-4-7",
-  "google/gemini-4-argon",
+  "google/gemini-4-carbon",
   "google/gemini-3.1-pro-preview",
   "google/gemini-3.8-flash",
   "google/gemini-3.5-flash",
@@ -80,18 +86,18 @@ function canonicalLiveModelRef(ref: ModelRef): string | undefined {
   return provider && id ? `${provider}/${id}` : undefined;
 }
 
-function listLiveModelRefs(priority: readonly string[]): Array<{ provider: string; id: string }> {
+function listLiveModelRefs(priority: readonly string[]): ResolvedModelRef[] {
   return priority.map((ref) => {
     const separator = ref.indexOf("/");
     return { provider: ref.slice(0, separator), id: ref.slice(separator + 1) };
   });
 }
 
-export function listPrioritizedHighSignalLiveModelRefs(): Array<{ provider: string; id: string }> {
+export function listPrioritizedHighSignalLiveModelRefs(): ResolvedModelRef[] {
   return listLiveModelRefs(HIGH_SIGNAL_LIVE_MODEL_PRIORITY);
 }
 
-export function listPrioritizedSmallLiveModelRefs(): Array<{ provider: string; id: string }> {
+export function listPrioritizedSmallLiveModelRefs(): ResolvedModelRef[] {
   return listLiveModelRefs(SMALL_LIVE_MODEL_PRIORITY);
 }
 
@@ -112,18 +118,18 @@ export function isSmallLiveModelRef(ref: ModelRef): boolean {
 export function isModernModelRef(ref: LiveModelPolicyRef): boolean {
   const provider = normalizeProviderId(ref.provider ?? "");
   const modelId = normalizeLowercaseStringOrEmpty(ref.id);
-  // Live fixtures enable plugins in their scoped config; ambient Vitest defaults disable them.
-  return Boolean(
-    provider &&
-    modelId &&
-    resolveProviderModernModelRef({
-      provider,
-      config: ref.config,
-      workspaceDir: ref.workspaceDir,
-      env: ref.env,
-      context: { provider, modelId },
-    }) === true,
-  );
+  if (!provider || !modelId) {
+    return false;
+  }
+  const params = {
+    provider,
+    config: ref.config,
+    workspaceDir: ref.workspaceDir,
+    env: ref.env,
+    context: { provider, modelId },
+  };
+  const plugin = resolveProviderRuntimePlugin(params);
+  return plugin?.isModernModelRef?.(params.context) === true;
 }
 
 export function isHighSignalLiveModelRef(ref: LiveModelPolicyRef): boolean {
@@ -170,15 +176,14 @@ export function isHighSignalLiveModelRef(ref: LiveModelPolicyRef): boolean {
   return major > 4 || (major === 4 && minor >= 6);
 }
 
-export function shouldExcludeProviderFromDefaultHighSignalLiveSweep(params: {
-  provider?: string | null;
-  useExplicitModels: boolean;
-  providerFilter?: ReadonlySet<string> | null;
-  config?: OpenClawConfig;
-  workspaceDir?: string;
-  env?: NodeJS.ProcessEnv;
-  resolveProviderOwners?: (provider: string) => readonly string[] | undefined;
-}): boolean {
+export function shouldExcludeProviderFromDefaultHighSignalLiveSweep(
+  params: LiveProviderScope & {
+    provider?: string | null;
+    useExplicitModels: boolean;
+    providerFilter?: ReadonlySet<string> | null;
+    resolveProviderOwners?: (provider: string) => readonly string[] | undefined;
+  },
+): boolean {
   const provider = normalizeProviderId(params.provider ?? "");
   if (!provider || params.useExplicitModels || !excludedProviders.has(provider)) {
     return false;
@@ -232,12 +237,9 @@ function createLiveItemSelector(priority: readonly string[]) {
     const grouped = new Map<string, T[]>();
     for (const item of remaining) {
       const provider = providerOf(item);
-      const group = grouped.get(provider);
-      if (group) {
-        group.push(item);
-      } else {
-        grouped.set(provider, [item]);
-      }
+      const group = grouped.get(provider) ?? [];
+      group.push(item);
+      grouped.set(provider, group);
     }
     while (selected.length < maxItems && grouped.size > 0) {
       for (const [provider, group] of grouped) {
@@ -290,16 +292,14 @@ const providerRuntimeLoader = createLazyImportLoader(
 
 export function resolveLiveProviderDiscoveryProviderIds(params: {
   providerFilter: ReadonlySet<string> | null;
-  explicitRefs: readonly { provider: string; id: string }[];
-  priorityRefs?: readonly { provider: string; id: string }[];
+  explicitRefs: readonly ResolvedModelRef[];
+  priorityRefs?: readonly ResolvedModelRef[];
 }): string[] | undefined {
-  const providers = new Set<string>();
-  for (const provider of params.providerFilter ?? []) {
-    const normalized = normalizeProviderId(provider);
-    if (normalized) {
-      providers.add(normalized);
-    }
-  }
+  const providers = new Set(
+    [...(params.providerFilter ?? [])]
+      .map((provider) => normalizeProviderId(provider))
+      .filter(Boolean),
+  );
   for (const ref of [...params.explicitRefs, ...(params.priorityRefs ?? [])]) {
     providers.add(ref.provider);
   }
@@ -351,26 +351,20 @@ export function applyLiveProviderPluginDiscoveryCompat(params: {
   };
 }
 
-/**
- * Append missing live candidates through their owning resolution path.
- * Explicit selections use agent resolution, including accepted bundled aliases;
- * prioritized sweeps retain provider discovery without expanding static catalogs.
- */
-export async function appendLiveModelCandidates(params: {
-  models: Model[];
-  config?: OpenClawConfig;
-  agentDir: string;
-  workspaceDir?: string;
-  env?: NodeJS.ProcessEnv;
-  modelRegistry: ProviderResolveDynamicModelContext["modelRegistry"];
-  resolution?:
-    | { kind: "prioritized" }
-    | { kind: "explicit"; getDiscoveryStores: () => Promise<LiveModelDiscoveryStores> };
-  resolveDynamicModel?: DynamicModelResolver;
-  prepareDynamicModel?: DynamicModelPreparer;
-  normalizeModel?: DynamicModelNormalizer;
-  refs?: Array<{ provider: string; id: string }>;
-}): Promise<{ models: Model[]; added: Model[] }> {
+export async function appendLiveModelCandidates(
+  params: LiveProviderScope & {
+    models: Model[];
+    agentDir: string;
+    modelRegistry: ProviderResolveDynamicModelContext["modelRegistry"];
+    resolution?:
+      | { kind: "prioritized" }
+      | { kind: "explicit"; getDiscoveryStores: () => Promise<LiveModelDiscoveryStores> };
+    resolveDynamicModel?: DynamicModelResolver;
+    prepareDynamicModel?: DynamicModelPreparer;
+    normalizeModel?: DynamicModelNormalizer;
+    refs?: ResolvedModelRef[];
+  },
+): Promise<{ models: Model[]; added: Model[] }> {
   const { config, agentDir, workspaceDir, env, modelRegistry } = params;
   const resolveDynamicModel =
     params.resolveDynamicModel ??
@@ -381,13 +375,7 @@ export async function appendLiveModelCandidates(params: {
     (async (request: Parameters<DynamicModelPreparer>[0]) =>
       (await providerRuntimeLoader.load()).prepareProviderDynamicModel(request));
   const refs = params.refs ?? listPrioritizedHighSignalLiveModelRefs();
-  const seen = new Set<string>();
-  for (const model of params.models) {
-    const key = canonicalLiveModelRef(model);
-    if (key) {
-      seen.add(key);
-    }
-  }
+  const seen = new Set(params.models.map(canonicalLiveModelRef).filter((key) => key !== undefined));
 
   const models = [...params.models];
   const added: Model[] = [];
@@ -408,8 +396,6 @@ export async function appendLiveModelCandidates(params: {
       });
       model = result.model;
     } else {
-      // Dynamic model hooks receive the originally requested provider/id so they
-      // can map aliases or live service identifiers before returning a catalog row.
       const context = {
         config,
         agentDir,
@@ -433,19 +419,16 @@ export async function appendLiveModelCandidates(params: {
       const normalizeModel =
         params.normalizeModel ??
         (async (entry: Model) =>
-          (await import("../model-discovery-normalize.js")).normalizeDiscoveredAgentModel(
-            entry,
+          (await import("../model-discovery-normalize.js")).createDiscoveredAgentModelNormalizer(
             agentDir,
             { config, workspaceDir },
-          ));
+          )(entry));
       model = await normalizeModel(resolved as Model, agentDir);
     }
     if (!model) {
       continue;
     }
     const resolvedKey = canonicalLiveModelRef(model);
-    // De-dupe against the resolved identity as well as the requested ref; hooks
-    // may canonicalize provider ids or return aliases.
     if (!resolvedKey || seen.has(resolvedKey)) {
       continue;
     }

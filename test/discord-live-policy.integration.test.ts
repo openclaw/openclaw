@@ -79,7 +79,6 @@ function waitForFast(callback: () => unknown) {
 
 describe("Discord admission through Gateway policy publication", () => {
   it("admits newly allowed Discord messages during active work without restarting", async () => {
-    // Describe the public calls this fixture consumes without importing plugin implementation types.
     const discord = await loadBundledPluginFacade<{
       createDiscordMessageHandler: (options: ReturnType<typeof createHandlerOptions>) => {
         (raw: ReturnType<typeof createRawMessage>, transport: typeof client): Promise<void>;
@@ -110,7 +109,6 @@ describe("Discord admission through Gateway policy publication", () => {
     discord.setDiscordRuntime(api.runtime);
     const queue = api.runtime.state.openChannelIngressQueue({ accountId: "default" });
     const waitForIngress = async () => {
-      // Admission ends at enqueue; observe settlement before asserting a policy denied delivery.
       await waitForFast(async () =>
         expect(await queue.listUnsettled?.()).toEqual({ pending: [], claims: [] }),
       );
@@ -121,7 +119,6 @@ describe("Discord admission through Gateway policy publication", () => {
     let channelLookupStarted = false;
     const guildId = "123";
     const userId = "789";
-    // The synthetic transport supplies only metadata lookups; preflight stays real.
     const client = {
       fetchChannel: async () => {
         channelLookupStarted = true;
@@ -144,6 +141,7 @@ describe("Discord admission through Gateway policy publication", () => {
       client,
       cfg,
       discordConfig: cfg.channels?.discord,
+      buildContext: api.runtime.channel.inbound.buildContext,
       accountId: "default",
       token: "synthetic-token",
       runtime: {
@@ -171,24 +169,9 @@ describe("Discord admission through Gateway policy publication", () => {
       channel_id: channelId,
       guild_id: guildId,
       content: "hello",
-      author: {
-        id: userId,
-        username: "synthetic",
-        discriminator: "0",
-        avatar: null,
-        global_name: null,
-      },
-      attachments: [],
-      embeds: [],
-      mentions: [],
-      mention_roles: [],
-      components: [],
-      mention_everyone: false,
+      author: { id: userId, username: "synthetic", discriminator: "0" },
       timestamp: "2026-09-06T00:00:00.000Z",
-      edited_timestamp: null,
       type: 0,
-      tts: false,
-      pinned: false,
     });
     const handler = discord.createDiscordMessageHandler(
       createHandlerOptions(discord.createNoopThreadBindingManager("default")),
@@ -278,16 +261,14 @@ describe("Discord admission through Gateway policy publication", () => {
       expect(admitted()).toEqual(["newly-allowed"]);
       channelId = "457";
       channelLookupStarted = false;
-      let releaseChannelLookup!: () => void;
-      pendingChannelLookup = new Promise<void>((resolve) => {
-        releaseChannelLookup = resolve;
-      });
+      const lookup = createDeferred();
+      pendingChannelLookup = lookup.promise;
       const pendingMessage = send("pending-revocation");
       try {
         await waitForFast(() => expect(channelLookupStarted).toBe(true));
         await apply(cfg);
       } finally {
-        releaseChannelLookup();
+        lookup.resolve();
         await pendingMessage;
       }
       await waitForIngress();

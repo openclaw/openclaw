@@ -8,19 +8,19 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { getSafeLocalStorage } from "../../local-storage.ts";
 import { initialWizardValue } from "../model-setup/state.ts";
 import {
   ModelSetupWizardRunner,
   type ModelSetupWizardCompletion,
 } from "../model-setup/wizard-runner.ts";
-import { resolveCustodianConfiguredInferenceState } from "./custodian-session-variant.ts";
+import type { CustodianConfiguredInferenceState } from "./custodian-session-variant.ts";
 
 export type { SetupAutoCandidate, SetupAutoResult };
 
 const DISMISSED_KEY = "openclaw.custodian.setup-dismissed.v1:";
 
-/** Connection-owned first-run setup. The Gateway owns selection and verification. */
 export class CustodianAutoSetup {
   result: SetupAutoResult | null = null;
   pending = false;
@@ -52,7 +52,7 @@ export class CustodianAutoSetup {
     },
     onBackgroundCompletion: (completion) => this.finishSignIn(completion),
     requestFailedMessage: () => t("custodian.autoSetup.failed"),
-    cancelledMessage: () => t("custodian.cancel"),
+    cancelledMessage: () => t("modelSetup.wizard.cancelled"),
     sessionExpiredMessage: () => t("modelSetup.wizard.sessionExpired"),
     gatewayNotRespondingMessage: () => t("modelSetup.wizard.gatewayNotResponding"),
   });
@@ -67,13 +67,35 @@ export class CustodianAutoSetup {
     return this.result?.status === "configured" || this.result?.status === "activated";
   }
 
-  get configuredInferenceState() {
+  get configuredInferenceState(): CustodianConfiguredInferenceState {
     if (this.blocksGreeting) {
       return "unresolved";
     }
-    return this.supported && this.ready
+    if (this.supported && this.ready) {
+      return "ready";
+    }
+    const context = this.context;
+    if (!context || context.gateway.snapshot.phase !== "connected") {
+      return "unresolved";
+    }
+    const agentsList = context.agents.state.agentsList;
+    if (!agentsList) {
+      return "unresolved";
+    }
+    const selectedId = normalizeAgentId(
+      context.gateway.snapshot.assistantAgentId ?? agentsList.defaultId ?? "",
+    );
+    const selectedAgent = agentsList.agents.find(
+      (agent) => normalizeAgentId(agent.id) === selectedId,
+    );
+    if (!selectedAgent) {
+      return "unresolved";
+    }
+    return selectedAgent.model?.primary?.trim()
       ? "ready"
-      : resolveCustodianConfiguredInferenceState(this.context);
+      : selectedAgent.utilityModel?.trim()
+        ? "utility"
+        : "required";
   }
 
   get blocksGreeting(): boolean {
@@ -104,7 +126,6 @@ export class CustodianAutoSetup {
           this.dismissed = false;
         }
       } else if (!this.result) {
-        // A disconnected request may still be running on the Gateway; rejoin its single flight.
         this.started = false;
       }
     }
@@ -151,7 +172,6 @@ export class CustodianAutoSetup {
   }
 
   retry(): Promise<void> {
-    // Verification and plugin preparation can exceed a minute. The Gateway owns the lifetime.
     return this.run((client) =>
       client.request<SetupAutoResult>("openclaw.setup.auto", {}, { timeoutMs: null }),
     );
@@ -244,9 +264,7 @@ export class CustodianAutoSetup {
     this.dismissed = true;
     try {
       getSafeLocalStorage()?.setItem(this.dismissalKey, "1");
-    } catch {
-      // Dismissal still lasts for this store when browser storage is unavailable.
-    }
+    } catch {}
     this.changed();
   }
 }

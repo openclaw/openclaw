@@ -15,7 +15,6 @@ import {
   type ChannelMessageSendMediaContext,
   type MessageReceiptPartKind,
 } from "openclaw/plugin-sdk/channel-outbound";
-import { createTextPairingAdapter } from "openclaw/plugin-sdk/channel-pairing";
 import { createConditionalWarningCollector } from "openclaw/plugin-sdk/channel-policy";
 import { createEmptyChannelDirectoryAdapter } from "openclaw/plugin-sdk/directory-runtime";
 import {
@@ -24,6 +23,7 @@ import {
   channelStoppedPatch,
 } from "openclaw/plugin-sdk/gateway-runtime";
 import { parseStrictNonNegativeInteger } from "openclaw/plugin-sdk/number-runtime";
+import { buildAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import {
   createComputedAccountStatusAdapter,
   createDefaultChannelRuntimeState,
@@ -40,7 +40,10 @@ import {
 } from "openclaw/plugin-sdk/text-chunking";
 import { listAccountIds, resolveAccount } from "./accounts.js";
 import { SYNOLOGY_CHAT_TEXT_CHUNK_LIMIT, sendHostedFileUrl, sendMessage } from "./client.js";
-import { SynologyChatChannelConfigSchema } from "./config-schema.js";
+import {
+  SYNOLOGY_CHAT_ALLOWLIST_GUIDANCE,
+  SynologyChatChannelConfigSchema,
+} from "./config-schema.js";
 import { synologyChatDoctor } from "./doctor.js";
 import {
   collectSynologyGatewayRoutingFindings,
@@ -50,7 +53,6 @@ import {
 import { resolveSynologyHostedMediaRoute } from "./hosted-media-route.js";
 import { prepareSynologyHostedMedia } from "./outbound-media.js";
 import { collectSynologyChatSecurityAuditFindings } from "./security-audit.js";
-import { buildSynologyChatOutboundSessionKey } from "./session-key.js";
 import { synologyChatSetupContract, synologyChatSetupWizard } from "./setup-surface.js";
 import type { ResolvedSynologyChatAccount } from "./types.js";
 
@@ -86,8 +88,9 @@ const resolveSynologyChatDmPolicy = createScopedDmSecurityResolver<ResolvedSynol
   resolvePolicy: (account) => account.dmPolicy,
   resolveAllowFrom: (account) => account.allowedUserIds,
   policyPathSuffix: "dmPolicy",
+  allowFromPathSuffix: "allowedUserIds",
   defaultPolicy: "allowlist",
-  approveHint: "openclaw pairing approve synology-chat <code>",
+  approveHint: SYNOLOGY_CHAT_ALLOWLIST_GUIDANCE,
   normalizeEntry: (raw) => normalizeLowercaseStringOrEmpty(raw),
 });
 
@@ -191,7 +194,6 @@ function createSynologyChatSendResult(params: {
 }) {
   return {
     channel: CHANNEL_ID,
-    // A bare acknowledgment stays identityless; only recipient-matched post IDs confirm a send.
     messageId: params.messageIds[0] ?? "",
     target: { kind: "chat" as const, id: params.chatId },
     receipt: createMessageReceiptFromOutboundResults({
@@ -200,7 +202,6 @@ function createSynologyChatSendResult(params: {
         messageId,
         target: { kind: "chat" as const, id: params.chatId },
       })),
-      threadId: params.chatId,
       kind: params.kind,
     }),
   };
@@ -272,8 +273,6 @@ async function sendSynologyChatMedia(ctx: SynologyMediaContext & { mediaUrl: str
     throw new Error("Synology Chat rejected the attachment request");
   }
   if (sendResult.status === "indeterminate") {
-    // A timeout or lost response is indeterminate: the NAS may already have
-    // queued this capability. Retain it until bounded expiry for delayed fetches.
     throw new Error("Synology Chat attachment request acceptance could not be confirmed");
   }
   const result = createSynologyChatSendResult({
@@ -347,10 +346,12 @@ export const synologyChatPlugin = {
         return null;
       }
       const resolvedAccountId = accountId?.trim() || DEFAULT_ACCOUNT_ID;
-      const sessionKey = buildSynologyChatOutboundSessionKey({
+      const sessionKey = buildAgentSessionKey({
         agentId,
+        channel: CHANNEL_ID,
         accountId: resolvedAccountId,
-        chatUserId,
+        peer: { kind: "direct", id: `chat-api-${chatUserId}` },
+        dmScope: "per-account-channel-peer",
       });
       return {
         sessionKey,
@@ -410,7 +411,6 @@ export const synologyChatPlugin = {
       log?.info?.(`Registered HTTP route: ${account.webhookPath} for Synology Chat`);
       ctx.setStatus?.(channelReadyPatch({ accountId }));
 
-      // Resolving before abort would make the Gateway restart this account.
       return waitUntilAbort(abortSignal, async () => {
         log?.info?.(`Stopping Synology Chat channel (account: ${accountId})`);
         await cleanup();
@@ -449,14 +449,6 @@ export const synologyChatPlugin = {
   },
   message: synologyChatMessageAdapter,
   conversationBindings: { supportsCurrentConversationBinding: true },
-  pairing: createTextPairingAdapter({
-    idLabel: "synologyChatUserId",
-    message: "OpenClaw: your access has been approved.",
-    normalizeAllowEntry: (entry: string) => normalizeLowercaseStringOrEmpty(entry),
-    notify: async (params) => {
-      await sendSynologyChatText({ ...params, to: params.id, text: params.message });
-    },
-  }),
   security: {
     resolveDmPolicy: resolveSynologyChatDmPolicy,
     collectWarnings: ({ account, cfg }) => [

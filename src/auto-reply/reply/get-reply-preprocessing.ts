@@ -1,5 +1,4 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-// Optional utility preprocessing keeps its runtime loaders lazy and cancellation explicit.
 import type { ActiveMediaModel } from "../../../packages/media-understanding-common/src/active-model.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
@@ -14,12 +13,20 @@ import { logVerbose } from "../../globals.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
+import type { MediaExecutionContext } from "../../media-understanding/provider-execution.js";
+import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import {
+  createExactToolMatcher,
+  isExactToolGrant,
+  toolGrantNames,
+  type ToolGrant,
+} from "../../shared/tool-grant.js";
+import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
-import { hasInboundMediaForUnderstanding } from "./inbound-media.js";
+import { hasInboundAudio, hasInboundMediaForUnderstanding } from "./inbound-media.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 import { assertPreparedConversationBindingRouteCurrent } from "./session-conversation-binding.js";
 
 const mediaUnderstandingApplyRuntimeLoader = createLazyImportLoader(
@@ -40,17 +47,46 @@ export async function applyMediaUnderstandingIfNeeded(params: {
   agentId?: string;
   agentDir?: string;
   workspaceDir?: string;
-  activeModel: ActiveMediaModel;
+  activeModel?: ActiveMediaModel;
+  execution?: MediaExecutionContext;
   processingMode?: "audio-only" | "files-only" | "audio-and-files";
   selfServeLocalPaths?: boolean;
+  restrictToConfiguredAudio?: boolean;
+  recordAudioApiKeyFailures?: UserTurnTranscriptRecorder["recordAudioApiKeyFailures"];
 }): Promise<ApplyMediaUnderstandingResult | undefined> {
   if (!hasInboundMediaForUnderstanding(params.ctx)) {
     return undefined;
   }
   try {
     const { applyMediaUnderstanding } = await mediaUnderstandingApplyRuntimeLoader.load();
-    return await applyMediaUnderstanding(params);
+    const audio = params.cfg.tools?.media?.audio;
+    const processingMode = params.restrictToConfiguredAudio
+      ? hasInboundAudio(params.ctx) && audio && audio.enabled !== false
+        ? "audio-and-files"
+        : "files-only"
+      : params.processingMode;
+    const result = await applyMediaUnderstanding({ ...params, processingMode });
+    if (params.recordAudioApiKeyFailures) {
+      const audioDecision = params.ctx.MediaUnderstandingDecisions?.findLast(
+        (decision) => decision.capability === "audio",
+      );
+      const failures = (params.ctx.media ?? []).flatMap((fact, index) => {
+        const disposition = audioDecision?.attachmentDispositions?.[index];
+        const reference = fact.url ?? fact.path;
+        return fact.source !== "quote" &&
+          reference &&
+          disposition?.kind === "failed" &&
+          disposition.apiKeyRequired
+          ? [{ reference, provider: disposition.apiKeyRequired }]
+          : [];
+      });
+      await params.recordAudioApiKeyFailures(failures);
+    }
+    return result;
   } catch (err) {
+    if (params.execution && isAbortError(err)) {
+      throw err;
+    }
     logVerbose(
       `media understanding failed, proceeding with raw content: ${formatErrorMessage(err)}`,
     );
@@ -58,12 +94,8 @@ export async function applyMediaUnderstandingIfNeeded(params: {
   }
 }
 
-export function hasExplicitAudioUnderstandingConfig(cfg: OpenClawConfig): boolean {
-  const audio = cfg.tools?.media?.audio;
-  return audio !== undefined && audio.enabled !== false;
-}
-
 export async function applyLinkUnderstandingIfNeeded(params: {
+  onPreparedLinks?: (select: (edited: string) => string) => void;
   ctx: MsgContext;
   cfg: OpenClawConfig;
   signal?: AbortSignal;
@@ -86,8 +118,11 @@ export async function applyLinkUnderstandingIfNeeded(params: {
   }
 }
 
-/** Refuse a changed channel choice before preparing an agent's model or workspace. */
-export async function resolveReplyAgentScope(params: { cfg: OpenClawConfig; ctx: MsgContext }) {
+export async function resolveReplyAgentScope(params: {
+  cfg: OpenClawConfig;
+  ctx: MsgContext;
+  signal?: AbortSignal;
+}) {
   const { cfg, ctx } = params;
   const targetSessionKey = resolveCommandTurnTargetSessionKey(ctx);
   if (
@@ -98,21 +133,24 @@ export async function resolveReplyAgentScope(params: { cfg: OpenClawConfig; ctx:
     await assertPreparedConversationBindingRouteCurrent(ctx);
   }
   const agentSessionKey = targetSessionKey || ctx.SessionKey;
-  return {
-    agentSessionKey,
-    agentId: resolveSessionAgentId({
-      sessionKey: agentSessionKey,
-      config: cfg,
-      fallbackAgentId: ctx.AgentId,
-    }),
-  };
+  const agentId = resolveSessionAgentId({
+    sessionKey: agentSessionKey,
+    config: cfg,
+    fallbackAgentId: ctx.AgentId,
+  });
+  await waitForAgentInputAdmission(agentId, {
+    cfg,
+    sessionKey: agentSessionKey,
+    signal: params.signal,
+  });
+  return { agentSessionKey, agentId };
 }
 
-/** Expose local attachment paths only when this request can actually read them. */
 export async function canReadReplyAttachmentPaths(params: {
   cfg: OpenClawConfig;
   agentId: string;
   sessionKey?: string;
+  runtimePolicySessionKey: string;
   sessionCtx: MsgContext;
   workspaceDir: string;
   stagedAttachmentCount: number;
@@ -122,12 +160,13 @@ export async function canReadReplyAttachmentPaths(params: {
   modelProvider: string;
   modelId: string;
   operatorProfileId?: string;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
 }): Promise<boolean> {
   const {
     cfg,
     agentId,
     sessionKey,
+    runtimePolicySessionKey: policySessionKey,
     sessionCtx,
     workspaceDir,
     stagedAttachmentCount,
@@ -138,12 +177,9 @@ export async function canReadReplyAttachmentPaths(params: {
     operatorProfileId,
     toolsAllow,
   } = params;
-  const policySessionKey = resolveRuntimePolicySessionKey({
-    cfg,
-    agentId,
-    ctx: sessionCtx,
-    sessionKey,
-  });
+  if (isExactToolGrant(toolsAllow) && !createExactToolMatcher(toolsAllow)("read")) {
+    return false;
+  }
   const sandboxed = (
     await resolveSandboxRuntimeStatusAsync({
       cfg,
@@ -187,7 +223,7 @@ export async function canReadReplyAttachmentPaths(params: {
       modelProvider,
       modelId,
       workspaceDir,
-      runtimeToolAllowlist: toolsAllow,
+      runtimeToolAllowlist: toolGrantNames(toolsAllow),
       inheritRuntimeToolAllowlist: true,
       inputProvenance: sessionCtx.InputProvenance,
     });

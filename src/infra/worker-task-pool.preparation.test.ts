@@ -5,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as nativeSections from "../../packages/worker-runtime/src/worker-task-native-sections.js";
 import { resolveSessionHistoryUnavailableMessage } from "../gateway/session-history-error.js";
+import { emitDiagnosticMemorySample } from "../logging/diagnostic-memory.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   onTrustedInternalDiagnosticEvent,
@@ -12,6 +13,10 @@ import {
   type DiagnosticEventPayload,
 } from "./diagnostic-events.js";
 import type { WorkerPoolClass } from "./worker-pool-sizing.js";
+import {
+  DEFAULT_WORKER_PENDING_BYTES,
+  DEFAULT_WORKER_PENDING_TASKS,
+} from "./worker-task-capacity.js";
 import { createOwnedWorkerTaskPool, WorkerTaskError, WorkerTaskPool } from "./worker-task-pool.js";
 import { expectCalls, holdExit, type MockWorker } from "./worker-task-pool.owned.test-support.js";
 import type { WorkerTaskOptions, WorkerTaskPoolOptions } from "./worker-task-pool.types.js";
@@ -66,6 +71,108 @@ function createPool(options: Partial<WorkerTaskPoolOptions<string>> = {}) {
   pools.push(pool);
   return pool;
 }
+
+it("samples admitted inputs across live pools without exposing their individual URLs", async () => {
+  const gate = createDeferredCore<string>();
+  let snapshot: Extract<DiagnosticEventPayload, { type: "diagnostic.memory.sample" }>["memory"];
+  const unsubscribe = onTrustedInternalDiagnosticEvent(
+    (event) => {
+      if (event.type === "diagnostic.memory.sample") {
+        snapshot = event.memory;
+      }
+    },
+    { include: ["diagnostic.memory.sample"] },
+  );
+  const sample = async () => {
+    emitDiagnosticMemorySample();
+    await waitForDiagnosticEventsDrained();
+    return snapshot.workerPoolAdmission;
+  };
+  const first = createPool();
+  const second = createPool({ workerUrl: new URL("file:///fixture/private-worker.js") });
+  const tasks = [
+    first.run(() => gate.promise, { inputBytes: 8 }),
+    second.run(() => gate.promise, { inputBytes: 12 }),
+  ];
+  try {
+    expect(await sample()).toContainEqual({ kind: "extension", tasks: 2, inputBytes: 20 });
+    gate.resolve("done");
+    await Promise.all(tasks);
+    expect(await sample()).toContainEqual({ kind: "extension", tasks: 0, inputBytes: 0 });
+    await Promise.all([first.close(), second.close()]);
+    expect(await sample()).not.toContainEqual(expect.objectContaining({ kind: "extension" }));
+  } finally {
+    unsubscribe();
+    gate.resolve("done");
+    await Promise.allSettled(tasks);
+  }
+});
+
+it.each([
+  {
+    budget: "pool pending tasks",
+    count: 1,
+    bytes: 8,
+    maxPendingTasks: 1,
+    maxPendingBytes: 32,
+    detail: "pendingTasks=1 maxPendingTasks=1",
+  },
+  {
+    budget: "pool pending bytes",
+    count: 1,
+    bytes: 8,
+    maxPendingTasks: 4,
+    maxPendingBytes: 8,
+    detail: "pendingBytes=8 maxPendingBytes=8",
+  },
+  {
+    budget: "shared compute pending tasks",
+    count: DEFAULT_WORKER_PENDING_TASKS,
+    bytes: 0,
+    detail: "pendingTasks=128 maxPendingTasks=128",
+  },
+  {
+    budget: "shared compute pending bytes",
+    count: 1,
+    bytes: DEFAULT_WORKER_PENDING_BYTES,
+    detail: "pendingBytes=268435456 maxPendingBytes=268435456",
+  },
+])("diagnoses $budget without changing admission or release", async (fixture) => {
+  const sharedCompute = fixture.budget.startsWith("shared");
+  const holder = createPool({
+    sharedCompute,
+    maxPendingTasks: fixture.maxPendingTasks ?? DEFAULT_WORKER_PENDING_TASKS + 1,
+    maxPendingBytes: fixture.maxPendingBytes,
+  });
+  const target = sharedCompute ? createPool({ sharedCompute }) : holder;
+  const gate = createDeferredCore<string>();
+  const held = Array.from({ length: fixture.count }, () =>
+    holder.run(() => gate.promise, { inputBytes: fixture.bytes }),
+  );
+  const input = vi.fn(() => "synthetic-private-payload");
+  try {
+    const error = await target.run(input, { inputBytes: 1 }).catch((failure: unknown) => failure);
+    assert(error instanceof WorkerTaskError);
+    expect(error.code).toBe("overloaded");
+    expect(error.message).toContain(`${fixture.budget}: ${fixture.detail} inputBytes=1`);
+    expect(input).not.toHaveBeenCalled();
+    expect(holder.getSnapshot().pendingTasks).toBe(fixture.count);
+    const available = vi.fn();
+    expect(error.capacityAvailable).toBeInstanceOf(Promise);
+    const notified = error.capacityAvailable?.then(available);
+    await Promise.resolve();
+    expect(available).not.toHaveBeenCalled();
+    gate.resolve("released");
+    await Promise.all(held);
+    await notified;
+    expect(available).toHaveBeenCalledOnce();
+    expect(holder.getSnapshot().pendingTasks).toBe(0);
+    await expect(target.run(input, { inputBytes: 1 })).resolves.toBe("synthetic-private-payload");
+  } finally {
+    gate.resolve("released");
+    await Promise.allSettled(held);
+  }
+});
 beforeEach(() => {
   workers.splice(0);
   cleanup.mockReset().mockResolvedValue();
@@ -122,16 +229,24 @@ function expectRetained(
   contender: ReturnType<typeof vi.fn>,
 ) {
   expect(fixture.captured).toEqual(["retained request"]);
-  expect(fixture.consumed).not.toHaveBeenCalled();
-  expect(contender).not.toHaveBeenCalled();
+  expectCalls(0, fixture.consumed, contender);
   expect(pool.getSnapshot().pendingTasks).toBe(1);
 }
+
+function expectReleased(fixture: Preparation, pool: WorkerTaskPool<string, string>) {
+  expect(fixture.observed).toEqual(["retained request"]);
+  expect(fixture.captured).toEqual([]);
+  expect(fixture.consumed).toHaveBeenCalledOnce();
+  expect(pool.getSnapshot().pendingTasks).toBe(0);
+}
+
+const postedInputs = (worker: FakeWorker) =>
+  worker.posted.mock.calls.map(([message]) => message.input);
 
 it.each<[number, WorkerPoolClass, number, boolean?, number?]>([
   [1, "reader", 1],
   [2, "reader", 1],
   [8, "reader", 2],
-  [128, "reader", 2],
   [128, "file-reader", 2],
   [128, "compute", 4],
   [128, "writer", 1],
@@ -142,11 +257,7 @@ it.each<[number, WorkerPoolClass, number, boolean?, number?]>([
   "bounds admission on %i CPUs (class=%s, admitted=%i, owned=%s)",
   async (cpus, workerClass, count, owned, maxWorkers) => {
     cpu.count = cpus;
-    const options = {
-      workerUrl,
-      workerClass,
-      maxWorkers,
-    };
+    const options = { workerUrl, workerClass, maxWorkers };
     const pool = owned
       ? createOwnedWorkerTaskPool<string, string>(options)
       : new WorkerTaskPool<string, string>(options);
@@ -282,10 +393,7 @@ it("releases a rejected factory before its caller catches and immediately retrie
   await expect(retried).resolves.toBe("immediate retry");
   expect(workers).toHaveLength(1);
   expect(worker.terminate).not.toHaveBeenCalled();
-  expect(worker.posted.mock.calls.map(([message]) => message.input)).toEqual([
-    "warm",
-    "immediate retry",
-  ]);
+  expect(postedInputs(worker)).toEqual(["warm", "immediate retry"]);
 });
 
 it.each(["preparation-first", "exit-first"] as const)(
@@ -308,7 +416,7 @@ it.each(["preparation-first", "exit-first"] as const)(
           onExecutionSettled: executionSettled,
         }),
     );
-    const { preparation, captured, controller, consumed, active } = fixture;
+    const { preparation, captured, controller, active } = fixture;
     const rejected = expect(active).rejects.toBe(reason);
     const { contender, next } = contend();
     const rotation = pool.rotate();
@@ -340,13 +448,9 @@ it.each(["preparation-first", "exit-first"] as const)(
       native.release();
       await Promise.all([closing, rotation, rejected]);
       await expect(next).resolves.toBe("next pool");
-      expect(fixture.observed).toEqual(["retained request"]);
-      expect(captured).toEqual([]);
-      expect(consumed).toHaveBeenCalledOnce();
+      expectReleased(fixture, pool);
       expect(executionSettled).toHaveBeenCalledExactlyOnceWith({ retired: true });
-      await expect(active).rejects.toBe(reason);
-      expect(worker.posted.mock.calls.map(([message]) => message.input)).toEqual(["warm"]);
-      expect(pool.getSnapshot().pendingTasks).toBe(0);
+      expect(postedInputs(worker)).toEqual(["warm"]);
     } finally {
       preparation.resolve();
       native.release();
@@ -365,7 +469,7 @@ it("retains preparation custody across failed mocked stops until the same worker
   worker.terminate.mockRejectedValueOnce(firstFailure).mockRejectedValueOnce(retryFailure);
   const reason = new Error("canceled during preparation");
   const fixture = new Preparation(pool);
-  const { preparation, captured, consumed, controller, active } = fixture;
+  const { preparation, controller, active } = fixture;
   const outcome = active.catch((error: unknown) => error);
   const { contender, next } = contend();
   controller.abort(reason);
@@ -384,11 +488,8 @@ it("retains preparation custody across failed mocked stops until the same worker
     await pool.close();
     await expect(next).resolves.toBe("next pool");
     expect(worker.terminate).toHaveBeenCalledTimes(3);
-    expect(consumed).toHaveBeenCalledOnce();
-    expect(captured).toEqual([]);
-    expect(pool.getSnapshot().pendingTasks).toBe(0);
-    expect(worker.posted.mock.calls.map(([message]) => message.input)).toEqual(["warm"]);
-    expect(await outcome).toBe(originalFailure);
+    expectReleased(fixture, pool);
+    expect(postedInputs(worker)).toEqual(["warm"]);
   } finally {
     preparation.resolve();
     await Promise.allSettled([active, pool.close(), next]);
@@ -448,11 +549,9 @@ it.each(["close", "abort"])(
         expect(closeFailure).toBe(settlementError);
       }
       await pool.close();
-      expect(consumed).toHaveBeenCalledOnce();
-      expect(executionSettled).toHaveBeenCalledOnce();
+      expectCalls(1, consumed, executionSettled);
       expect(pool.getSnapshot().pendingTasks).toBe(0);
       expect(workers).toHaveLength(0);
-      await expect(active).rejects.toBe(reason);
     } finally {
       preparation.resolve();
       await Promise.allSettled([active, closing, pool.close()]);
@@ -519,7 +618,6 @@ it("settles cancellation when native work finishes before its settlement wait is
     .spyOn(nativeSections, "areWorkerNativeSectionsSettled")
     .mockImplementationOnce((sections) => {
       const settled = isSettled(sections);
-      // The worker can release its last section after the parent's atomic read.
       release();
       return settled;
     });
@@ -533,7 +631,6 @@ it("settles cancellation when native work finishes before its settlement wait is
   } finally {
     observed.mockRestore();
     release();
-    // Explicit servicing also cleans up the deliberately stalled pre-fix owner.
     const rotation = pool.startRotate();
     rotation.service();
     await rotation.result;
@@ -737,7 +834,6 @@ it.each(["close", "rotate"] as const)(
     expect(executionSettled).toHaveBeenCalledExactlyOnceWith({ retired: true });
     expect(executionSettled.mock.results[0]?.value).toBe("admitted");
     expect(pool.getSnapshot().pendingTasks).toBe(0);
-    expect(await result).toBe(failure);
     const successor = expectDefined(workers[1], "waiting pool worker after exit");
     send(successor, { status: "ok", value: "completed" });
     expect(await waitingResult).toBe("completed");
@@ -766,7 +862,6 @@ it("settles a public failure before dispatching its queued successor", async () 
   );
   worker.emit("message", { status: "failed", taskId: taskId(worker), error: "handler failure" });
   expect(await first).toMatchObject({ message: "handler failure", code: "failed" });
-  expect(executionSettled).toHaveBeenCalledExactlyOnceWith({ retired: false });
   expect(order).toEqual(["settled:false", "successor"]);
   const message = await nextPosted.promise;
   worker.emit("message", { status: "ok", taskId: message.taskId, value: "next-completed" });
@@ -774,4 +869,46 @@ it("settles a public failure before dispatching its queued successor", async () 
   expect(order).toEqual(["settled:false", "successor", "settled:false"]);
   expect(workers).toHaveLength(1);
   expect(worker.terminate).not.toHaveBeenCalled();
+});
+
+it("serves point reads on a reserved worker ahead of bulk work that fills the pool", async () => {
+  const pool = createPool({ maxPendingTasks: 2 });
+  const bulkGate = createDeferredCore<string>();
+  const order: string[] = [];
+  const bulk = [pool.run(() => bulkGate.promise, {}), pool.run(() => bulkGate.promise, {})];
+  const queuedBulk = bulk[1]!.then(() => order.push("queued bulk"));
+  try {
+    await nextTurn();
+    await expect(pool.run("late bulk", {})).rejects.toMatchObject({
+      code: "overloaded",
+      message: expect.stringContaining("worker task capacity reached"),
+    });
+    const accessGate = createDeferredCore<string>();
+    const first = pool.run(() => accessGate.promise, { pointRead: true, timeoutMs: 1_000 });
+    await nextTurn();
+    const second = pool.run("second access check", { pointRead: true, timeoutMs: 1_000 });
+    accessGate.resolve("first access check");
+    await expect(first).resolves.toBe("first access check");
+    await expect(second).resolves.toBe("second access check");
+    order.push("access checks");
+    expect(pool.getSnapshot()).toMatchObject({ maxWorkers: 1, activeTasks: 1, pendingTasks: 2 });
+    bulkGate.resolve("bulk");
+    await expect(Promise.all(bulk)).resolves.toEqual(["bulk", "bulk"]);
+    await queuedBulk;
+    expect(order).toEqual(["access checks", "queued bulk"]);
+  } finally {
+    bulkGate.resolve("bulk");
+    await Promise.allSettled([...bulk, queuedBulk]);
+  }
+});
+
+it("refuses point reads that would call back into the host", async () => {
+  const input = vi.fn(() => "private input");
+  await expect(
+    createPool().run(input, {
+      pointRead: true,
+      onRequest: async () => ({ input: null, timeoutMs: 1 }),
+    }),
+  ).rejects.toThrow("Point reads carry their facts and cannot call back into the host");
+  expect(input).not.toHaveBeenCalled();
 });

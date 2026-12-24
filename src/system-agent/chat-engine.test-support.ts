@@ -7,6 +7,7 @@ import {
 } from "../agents/execution-auth-binding.js";
 import * as harnessRegistry from "../agents/harness/registry.js";
 import { committedConfigFiles as hostedConfigFiles } from "../commands/committed-config.test-support.js";
+import { createTestConfigSnapshot } from "../commands/test-runtime-config-helpers.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import type { runSetupMemoryImportStep } from "../wizard/setup.memory-import.js";
 import { runSystemAgentTurn as runTurn } from "./agent-turn.js";
@@ -81,8 +82,6 @@ vi.mock("./verified-inference.js", async (importOriginal) => {
     resolveSystemAgentVerifiedInferenceRoute: (
       ...args: Parameters<typeof actual.resolveSystemAgentVerifiedInferenceRoute>
     ) => {
-      // Most cases own chat state, not inference ownership. Explicit bindings
-      // still run the real resolver so every drift and apply-boundary test stays end-to-end.
       if (args[0] === mocks.sharedVerifiedInference) {
         return Promise.resolve(args[0].execution);
       }
@@ -139,19 +138,10 @@ export function useTempStateDir(): string {
 
 export function configSnapshot(config: OpenClawConfig): ConfigFileSnapshot {
   return {
-    exists: true,
-    valid: true,
-    path: "/tmp/openclaw.json",
+    ...createTestConfigSnapshot(config),
     hash: "h",
-    config,
-    runtimeConfig: config,
-    sourceConfig: config,
     raw: null,
     parsed: config,
-    resolved: config,
-    issues: [],
-    warnings: [],
-    legacyIssues: [],
   };
 }
 
@@ -362,10 +352,8 @@ export { expectDefined } from "@openclaw/normalization-core";
 export { hashSystemAgentOperation } from "./operator-approval.js";
 export type { OpenClawConfig };
 export type { WizardPrompter } from "../wizard/prompts.js";
-export { classifySystemAgentApprovalText } from "./operator-approval.js";
 export { SystemAgentWizardAnswerError } from "./chat-engine.js";
 export type { SystemAgentChatEngineOptions } from "./chat-engine.js";
 export { SystemAgentInferenceUnavailableError } from "./inference-error.js";
-export { verifyConfigAfterSystemAgentWrite } from "./post-write-verification.js";
 export { RuntimeSystemAgentChatEngine, mocks };
 export { operationMocks } from "./chat-engine.mocks.test-support.js";

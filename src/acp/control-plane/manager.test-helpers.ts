@@ -1,7 +1,7 @@
-/** Shared ACP manager test harness, mocks, fixtures, and assertion helpers. */
 import type {
   AcpRuntime,
   AcpRuntimeCapabilities,
+  AcpRuntimeHandle,
   AcpRuntimeTurn,
 } from "@openclaw/acp-core/runtime/types";
 import { afterEach, beforeEach, expect, vi } from "vitest";
@@ -54,7 +54,6 @@ async function mockAcpSessionMetaUpsert(params: AcpMetaUpsertInput) {
     },
   };
   const result = await hoistedMocks.upsertAcpSessionMetaMock(observed);
-  // Value-only persistence fixtures still evaluate the mutation while its actor is live.
   if (!invoked) {
     const current = readySessionMeta();
     observed.mutate(current, {
@@ -90,10 +89,12 @@ vi.mock("../runtime/session-meta.js", () => ({
   upsertAcpSessionMetaForControl: mockAcpSessionMetaUpsert,
 }));
 
-vi.mock("../runtime/registry.js", () => ({
+vi.mock("../runtime/registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../runtime/registry.js")>()),
   getAcpRuntimeBackend: (backendId?: string) => hoistedMocks.getAcpRuntimeBackendMock(backendId),
   requireAcpRuntimeBackend: (backendId?: string) =>
     hoistedMocks.requireAcpRuntimeBackendMock(backendId),
+  resolveAcpRuntimeBackendOwner: () => undefined,
 }));
 
 export const hoisted = hoistedMocks;
@@ -103,7 +104,6 @@ type AcpRunTurnInput = import("./manager.types.js").AcpRunTurnInput;
 type TestAcpRunTurnInput = Omit<AcpRunTurnInput, "admittedRunContext"> &
   Partial<Pick<AcpRunTurnInput, "admittedRunContext">>;
 
-/** Keeps production ACP admission mandatory while centralizing legacy fixture setup. */
 export class AcpSessionManager extends managerModule.AcpSessionManager {
   override async runTurn(input: TestAcpRunTurnInput): Promise<void> {
     if (input.admittedRunContext) {
@@ -137,8 +137,8 @@ export const baseCfg = {
 } as const;
 const ORIGINAL_STATE_DIR = process.env.OPENCLAW_STATE_DIR;
 
-export async function flushMicrotasks(rounds = 3): Promise<void> {
-  for (let index = 0; index < rounds; index += 1) {
+export async function flushMicrotasks(): Promise<void> {
+  for (let index = 0; index < 3; index += 1) {
     await Promise.resolve();
   }
 }
@@ -161,17 +161,23 @@ export function runtimeTurn(
   };
 }
 
-export function resolvedIdentity(overrides: Partial<NonNullable<SessionAcpMeta["identity"]>> = {}) {
+export function resolvedIdentity(overrides: Partial<NonNullable<SessionAcpMeta["identity"]>>) {
   return { state: "resolved" as const, source: "status" as const, lastUpdatedAt: 1, ...overrides };
+}
+
+export function runtimeHandle(
+  sessionKey: string,
+  runtimeSessionName: string,
+  overrides: Partial<AcpRuntimeHandle> = {},
+): AcpRuntimeHandle {
+  return { sessionKey, runtimeSessionName, backend: "acpx", ...overrides };
 }
 
 export function createRuntime() {
   const mocks = {
-    ensureSession: vi.fn<AcpRuntime["ensureSession"]>(async (input) => ({
-      sessionKey: input.sessionKey,
-      backend: "acpx",
-      runtimeSessionName: `${input.sessionKey}:${input.mode}:runtime`,
-    })),
+    ensureSession: vi.fn<AcpRuntime["ensureSession"]>(async (input) =>
+      runtimeHandle(input.sessionKey, `${input.sessionKey}:${input.mode}:runtime`),
+    ),
     runTurn: vi.fn<AcpRuntime["runTurn"]>(async function* () {
       yield { type: "done" as const };
     }),
@@ -204,7 +210,7 @@ export function mockMutableSession(sessionKey: string, state: MutableMeta) {
 }
 
 export function managerFixture(
-  sessionKey = "agent:codex:acp:session-1",
+  sessionKey: string,
   meta = readySessionMeta(),
   cfg: OpenClawConfig = baseCfg,
 ) {

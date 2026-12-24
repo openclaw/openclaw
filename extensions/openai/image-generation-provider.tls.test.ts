@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, type Server } from "node:https";
 import { TLSSocket, getCACertificates, setDefaultCACertificates } from "node:tls";
-// Prepare lazy SDK imports before starting request deadlines.
 import "openclaw/plugin-sdk/image-generation";
 import "openclaw/plugin-sdk/media-generation-runtime";
 import "openclaw/plugin-sdk/provider-http";
@@ -13,6 +12,7 @@ import {
 } from "openclaw/plugin-sdk/test-env";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { buildOpenAIImageGenerationProvider } from "./image-generation-provider.js";
+import { openAIImageConfig } from "./image-generation-provider.test-support.js";
 
 vi.mock("openclaw/plugin-sdk/provider-auth-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/provider-auth-runtime")>()),
@@ -95,17 +95,15 @@ it.each(["same-origin", "cross-origin", "redirect"])("%s TLS identity", async (r
     route === "redirect" ? "/redirect" : "/image.png",
     route === "cross-origin" ? imageOrigin : providerOrigin,
   ).href;
-  const openai = {
-    baseUrl: `${providerOrigin}/v1`,
-    apiKey: "endpoint-key",
-    models: [],
-    request: { tls },
-  };
   const result = await provider.generateImage({
     provider: "openai",
     model: "gpt-image-2",
     prompt: "Synthetic image",
-    cfg: { models: { providers: { openai } } },
+    cfg: openAIImageConfig({
+      baseUrl: `${providerOrigin}/v1`,
+      apiKey: "endpoint-key",
+      request: { tls },
+    }),
     ssrfPolicy: { allowedOrigins: [providerOrigin, imageOrigin] },
   });
   expect(result.images[0]?.buffer).toEqual(png);
@@ -118,7 +116,6 @@ it.each(["same-origin", "cross-origin", "redirect"])("%s TLS identity", async (r
     path: "/image.png",
     certificate: route === "same-origin",
   });
-  // Undici omits IP SNI on Node and sends the destination IP on Bun.
   const serverNames =
     route === "same-origin" ? [tls.serverName] : [false, new URL(imageOrigin).hostname];
   expect(serverNames).toContain(imageRequest?.serverName);

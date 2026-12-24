@@ -1,26 +1,13 @@
-// Covers disk-space formatting and warning generation.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createLowDiskSpaceWarning, formatDiskSpaceBytes, tryReadDiskSpace } from "./disk-space.js";
-
-function statfsFixture(params: {
-  bavail: number;
-  bsize?: number;
-  blocks?: number;
-}): ReturnType<typeof fs.statfsSync> {
-  return {
-    type: 0,
-    bsize: params.bsize ?? 1024,
-    blocks: params.blocks ?? 2_000_000,
-    bfree: params.bavail,
-    bavail: params.bavail,
-    files: 0,
-    frsize: params.bsize ?? 1024,
-    ffree: 0,
-  };
-}
+import {
+  describePackageStagingShortfall,
+  formatDiskSpaceBytes,
+  tryReadDiskSpace,
+} from "./disk-space.js";
+import { createStatfsFixture as statfsFixture } from "./disk-space.test-support.js";
 
 describe("disk-space helpers", () => {
   afterEach(() => {
@@ -52,22 +39,17 @@ describe("disk-space helpers", () => {
     }
   });
 
-  it("formats low disk warnings without making them hard errors", () => {
+  it("refuses package staging sized from the target's unpacked size", () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-disk-space-"));
     try {
-      vi.spyOn(fs, "statfsSync").mockReturnValue(
-        statfsFixture({
-          bavail: 256,
-          bsize: 1024 * 1024,
-        }),
+      const statfs = vi.spyOn(fs, "statfsSync");
+      const unpacked = 100 * 1024 * 1024;
+      statfs.mockReturnValue(statfsFixture({ bavail: 256, bsize: 1024 * 1024 }));
+      expect(describePackageStagingShortfall(tempDir, unpacked)).toBe(
+        `Update refused: 256 MiB free on the volume holding ${tempDir}; this package update needs about 440 MiB. Free 184 MiB there, then retry openclaw update. No changes were made.`,
       );
-
-      expect(
-        createLowDiskSpaceWarning({
-          targetPath: tempDir,
-          purpose: "test staging",
-        }),
-      ).toBe(`Low disk space near ${tempDir}: 256 MiB available; test staging may fail.`);
+      statfs.mockReturnValue(statfsFixture({ bavail: 440, bsize: 1024 * 1024 }));
+      expect(describePackageStagingShortfall(tempDir, unpacked)).toBeNull();
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
@@ -79,11 +61,9 @@ describe("disk-space helpers", () => {
   });
 
   it("promotes MiB values that round up to 1024 into GiB", () => {
-    // mib in [1023.5, 1024) rounds to 1024; must render as GiB, not "1024 MiB".
     expect(formatDiskSpaceBytes(Math.round(1023.6 * 1024 * 1024))).toBe("1.0 GiB");
     expect(formatDiskSpaceBytes(Math.round(1023.9 * 1024 * 1024))).toBe("1.0 GiB");
     expect(formatDiskSpaceBytes(1024 * 1024 * 1024)).toBe("1.0 GiB");
-    // Just below the rounding boundary still reads as MiB.
     expect(formatDiskSpaceBytes(Math.round(1023.4 * 1024 * 1024))).toBe("1023 MiB");
   });
 });

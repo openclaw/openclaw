@@ -1,61 +1,67 @@
 import { describe, expect, it } from "vitest";
 import { toPublicUpdateRun } from "../../../src/infra/update-run-record.js";
+import { createUpdateRunRecordFixture } from "../../../src/infra/update-run-record.test-support.js";
 import { UpdateRunRecordSchema as LedgerRecordSchema } from "../../../src/infra/update-run-schema.js";
 import {
+  validateUpdateRunChangedEvent,
   validateUpdateRunRecord,
+  validateUpdateRunResult,
+  validateUpdateRunsGetParams,
   validateUpdateRunsGetResult,
   validateUpdateRunsListResult,
   validateUpdateStatusResult,
 } from "./index.js";
 
-const run = LedgerRecordSchema.parse({
-  runId: "27d967ef-0485-4f98-a93a-229d50c75111",
-  createdAtMs: 100,
-  updatedAtMs: 300,
-  trigger: "campaign",
-  phase: "finished",
-  status: "succeeded",
-  reason: null,
-  origin: {
-    driver: { host: "gateway.test", pid: 1234, startIdentity: "98765" },
-    previousDrivers: [{ host: "gateway.test", pid: 1200, startIdentity: "98700" }],
-    requester: { channel: "telegram", accountId: "primary", senderId: "operator" },
-    sessionKey: "agent:main:main",
-    deliveryContext: { channel: "telegram", to: "chat", accountId: "default", threadId: "1" },
-    campaignId: "campaign-1",
-    doctorHint: "openclaw doctor",
-    nextAction: "openclaw update status",
-  },
-  target: { channel: "dev", tag: "latest", kind: "git", version: "2026.9.1", sha: "abcdef" },
-  before: { version: "2026.8.1", sha: null, buildId: null },
-  after: { version: "2026.9.1", sha: "abcdef", buildId: "build-1" },
-  steps: [{ step: "doctor", status: "completed", startedAtMs: 100, endedAtMs: 200, detail: "ok" }],
-  verification: {
-    booted: true,
-    runningVersion: "2026.9.1",
-    runningBuildId: "build-1",
-    serviceRunning: true,
-    pid: 123,
-    port: 19001,
-    versionMatch: true,
-    pluginErrors: [],
-    channelsReady: true,
-    noticeDelivered: true,
-    doctorHint: "openclaw doctor",
-  },
-  repair: [
-    {
-      attempt: 1,
-      status: "succeeded",
-      startedAtMs: 150,
-      endedAtMs: 175,
-      summary: "Repaired",
-      reason: "doctor",
-    },
-  ],
-  confirmedAtMs: 290,
-  finishedAtMs: 300,
-  downtimeMs: 25,
+const run = LedgerRecordSchema.parse(
+  createUpdateRunRecordFixture("27d967ef-0485-4f98-a93a-229d50c75111", {}),
+);
+
+function expectWireRecord(record: unknown) {
+  expect(validateUpdateRunRecord(record)).toBe(true);
+  expect(validateUpdateRunsGetResult({ run: record })).toBe(true);
+  expect(validateUpdateRunsListResult({ runs: [record] })).toBe(true);
+  expect(
+    validateUpdateStatusResult({ sentinel: null, updateAvailable: null, lastRun: record }),
+  ).toBe(true);
+}
+
+describe("update.run response contract", () => {
+  it.each([
+    { name: "accepted", runId: run.runId, ok: true },
+    { name: "recorded failure", runId: run.runId, ok: false },
+    { name: "refused before run creation", runId: null, ok: false },
+  ])("accepts a $name response", ({ runId, ok }) => {
+    expect(validateUpdateRunResult({ runId, ok, result: { status: ok ? "ok" : "error" } })).toBe(
+      true,
+    );
+  });
+
+  it("requires a run ID field even when no run was created", () => {
+    expect(validateUpdateRunResult({ ok: false, result: { status: "error" } })).toBe(false);
+  });
+
+  it.each(["", "not-a-run-id", 42])("rejects an invalid response run ID: %s", (runId) => {
+    expect(validateUpdateRunResult({ runId, ok: false, result: { status: "error" } })).toBe(false);
+  });
+
+  it("rejects extra response fields", () => {
+    expect(validateUpdateRunResult({ runId: null, ok: false, result: {}, unexpected: true })).toBe(
+      false,
+    );
+  });
+
+  it("keeps record, event and lookup run IDs non-null", () => {
+    expect(validateUpdateRunRecord({ ...toPublicUpdateRun(run), runId: null })).toBe(false);
+    expect(
+      validateUpdateRunChangedEvent({
+        runId: null,
+        phase: run.phase,
+        status: run.status,
+        updatedAtMs: run.updatedAtMs,
+      }),
+    ).toBe(false);
+    expect(validateUpdateRunsGetParams({ runId: null })).toBe(false);
+  });
 });
 
 describe("update run wire contract", () => {
@@ -67,12 +73,7 @@ describe("update run wire contract", () => {
       }),
     );
     expect(record.verification.coreReady).toBe(coreReady);
-    expect(validateUpdateRunRecord(record)).toBe(true);
-    expect(validateUpdateRunsGetResult({ run: record })).toBe(true);
-    expect(validateUpdateRunsListResult({ runs: [record] })).toBe(true);
-    expect(
-      validateUpdateStatusResult({ sentinel: null, updateAvailable: null, lastRun: record }),
-    ).toBe(true);
+    expectWireRecord(record);
   });
 
   it("carries snapshot capacity evidence through the wire projection", () => {
@@ -86,16 +87,30 @@ describe("update run wire contract", () => {
         selection: { kind: "state-volume", directory: "/synthetic/state.update-captures" },
       },
     };
-    const record = LedgerRecordSchema.parse({
-      ...run,
-      steps: [{ ...run.steps[0], ...evidence }],
-    });
+    const record = toPublicUpdateRun(
+      LedgerRecordSchema.parse({
+        ...run,
+        steps: [{ step: "snapshot", status: "completed", ...evidence }],
+      }),
+    );
     expect(record.steps[0]).toMatchObject(evidence);
-    expect(validateUpdateRunRecord(record)).toBe(true);
-    expect(validateUpdateRunsGetResult({ run: record })).toBe(true);
-    expect(validateUpdateRunsListResult({ runs: [record] })).toBe(true);
-    expect(
-      validateUpdateStatusResult({ sentinel: null, updateAvailable: null, lastRun: record }),
-    ).toBe(true);
+    expectWireRecord(record);
+  });
+
+  it("keeps candidate release admission evidence out of Gateway responses", () => {
+    const releaseAdmission = {
+      owner: "candidate",
+      candidateVersion: "2100.1.0",
+      verdict: "admit",
+      warnings: [{ code: "configured-plugin-path-unavailable", message: "Plugin path is absent" }],
+    };
+    const stored = LedgerRecordSchema.parse({
+      ...run,
+      origin: { ...run.origin, releaseAdmission },
+    });
+    const record = toPublicUpdateRun(stored);
+    expectWireRecord(record);
+    expect(record.origin).not.toHaveProperty("releaseAdmission");
+    expect(stored.origin.releaseAdmission).toEqual(releaseAdmission);
   });
 });

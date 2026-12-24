@@ -1,5 +1,7 @@
 import {
+  holdsSessionControllerTurnOrder,
   ReplyRunAlreadyActiveError,
+  ReplyRunLifecycleAdmissionBlockedError,
   ReplyRunFollowupAdmissionBlockedError,
   ReplyRunSuccessorAdmissionBlockedError,
   type SessionControllerInput,
@@ -18,17 +20,12 @@ type TurnAdmissionRefusalReason =
   | "entry-retired"
   | "mailbox-clearing";
 
-export type TurnAdmissionDecision =
-  | { admitted: true }
-  | { admitted: false; reason: TurnAdmissionRefusalReason };
-
 const waitsForFollowupBarrier = {
   visible: false,
   queued_followup: true,
   direct: false,
 } as const satisfies Record<SessionControllerTurnKind, boolean>;
 
-/** Delivery delays follow-ups; execution and source cleanup fence every turn kind. */
 export function evaluateTurnAdmission(
   entry: SessionControllerEntry,
   options: {
@@ -38,7 +35,7 @@ export function evaluateTurnAdmission(
     claim?: SessionControllerMailboxClaim;
     selectedInput?: SessionControllerInput | null;
   },
-): TurnAdmissionDecision {
+): { admitted: true } | { admitted: false; reason: TurnAdmissionRefusalReason } {
   if (options.registeredEntry !== entry) {
     return { admitted: false, reason: "entry-retired" };
   }
@@ -46,8 +43,6 @@ export function evaluateTurnAdmission(
   if (mailbox?.clearing) {
     return { admitted: false, reason: "mailbox-clearing" };
   }
-  // Normal completion retains source cleanup after the operation clears.
-  // Only a live, explicitly fenced producer can yield before releasing its claim.
   if (mailbox?.claim?.releaseRequested || mailbox?.claim?.operation?.result) {
     return { admitted: false, reason: "stale-claim" };
   }
@@ -128,20 +123,13 @@ export function evaluateTurnAdmission(
   if (
     !options.claim &&
     options.selectedInput === undefined &&
-    // Consumed inputs remain here until source cleanup settles. Fenced operations
-    // are the only exception: their admission was explicitly retired by the owner.
-    mailbox?.entries.some((input) => !input.claim?.operation?.admissionRetired)
+    mailbox?.entries.some(holdsSessionControllerTurnOrder)
   ) {
     return { admitted: false, reason: "waiting-inputs" };
   }
   return { admitted: true };
 }
 
-/**
- * A mutation body's own turn request runs under that mutation's fence instead of
- * waiting for it to release. Queued mutations behind it do not block that turn;
- * admission closures and retained foreign operations still do.
- */
 export function isMutationOwnedTurn(
   entry: SessionControllerEntry,
   input: SessionControllerInput | null | undefined,
@@ -159,7 +147,6 @@ export function isMutationOwnedTurn(
   );
 }
 
-/** Throws the caller-facing admission error when the turn is refused. */
 export function assertTurnAdmission(
   entry: SessionControllerEntry,
   options: Parameters<typeof evaluateTurnAdmission>[1],
@@ -173,6 +160,9 @@ export function assertTurnAdmission(
   }
   if (admission.reason === "successor-barrier") {
     throw new ReplyRunSuccessorAdmissionBlockedError(options.sessionKey);
+  }
+  if (admission.reason === "lifecycle-blocked") {
+    throw new ReplyRunLifecycleAdmissionBlockedError(options.sessionKey);
   }
   throw new ReplyRunAlreadyActiveError(options.sessionKey);
 }

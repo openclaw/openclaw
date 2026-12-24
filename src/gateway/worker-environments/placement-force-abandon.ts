@@ -7,7 +7,7 @@ import {
   type WorkerSessionTurnClaim,
 } from "./placement-record.js";
 import type { PlacementRecoveryDeps } from "./placement-recovery-contract.js";
-import { isCurrentWorkerWorkspacePendingResultOwner } from "./placement-workspace-result.js";
+import { isCurrentWorkerWorkspacePendingResultOwner } from "./placement-workspace-result-owner.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile.js";
 import {
   deleteStagedWorkerWorkspaceResult,
@@ -16,7 +16,6 @@ import {
   workerWorkspaceResultRef,
 } from "./workspace-result-staging.js";
 
-// Preserve the persisted producer identity, including remote-exec's local claim owner.
 function capturePlacementTurnClaim(
   placement: Pick<WorkerSessionPlacementRecord, "sessionId" | "turnClaim"> & {
     environmentId: string;
@@ -47,12 +46,10 @@ function capturePlacementTurnClaim(
   };
 }
 
-// A claim successor can reuse the environment and placement generation without owning this Stop.
 function isCapturedPlacementCurrent(
   captured: WorkerSessionPlacementRecord | undefined,
   current: WorkerSessionPlacementRecord | undefined,
 ): boolean {
-  // Stale artifacts without a working placement still need their existing cleanup path.
   if (!captured || !current) {
     return !current || current.state === "local" || current.state === "reclaimed";
   }
@@ -61,7 +58,6 @@ function isCapturedPlacementCurrent(
     captured.activeOwnerEpoch === current.activeOwnerEpoch &&
     captured.generation === current.generation &&
     captured.executionMode === current.executionMode &&
-    // A completed captured turn leaves this placement eligible for abandonment.
     (!current.turnClaim ||
       (captured.turnClaim?.claimId === current.turnClaim.claimId &&
         captured.turnClaim?.runId === current.turnClaim.runId &&
@@ -77,12 +73,9 @@ export function reportWorkerAbandonmentCleanupError(
 ): void {
   try {
     onCleanupError?.(error);
-  } catch {
-    // Cleanup reporting cannot overturn a committed forced abandonment.
-  }
+  } catch {}
 }
 
-/** Fence nested tool admission, drain entered work, then abandon the environment's results. */
 export async function forceAbandonWorkerEnvironment(
   params: Pick<PlacementRecoveryDeps, "placements" | "resolveWorkspace"> & {
     environmentId: string;
@@ -92,7 +85,6 @@ export async function forceAbandonWorkerEnvironment(
   const { environmentId, placements } = params;
   const failedPlacements = new Map<string, WorkerSessionPlacementRecord>();
   const reconcilePlacements = await placements.listForReconcileAsync();
-  // Refuse before fencing or mutating any owner: there is no Gateway copy to recover.
   for (const placement of reconcilePlacements) {
     if (
       placement.environmentId === environmentId &&
@@ -108,7 +100,6 @@ export async function forceAbandonWorkerEnvironment(
     reconcilePlacements.map((placement) => [placement.sessionId, placement]),
   );
   const toolDrains: Promise<void>[] = [];
-  // Invoke every captured close before yielding: journal preparation cannot admit more tools.
   for (const placement of reconcilePlacements) {
     if (placement.environmentId === environmentId && placement.activeOwnerEpoch !== null) {
       const claim = capturePlacementTurnClaim({
@@ -208,7 +199,6 @@ export async function forceAbandonWorkerEnvironment(
       retainedJournalSessions.add(placement.sessionId);
       continue;
     }
-    // Carry the original claim or claimlessness through both native transitions.
     const claim =
       current.state === "active" || current.state === "draining"
         ? capturePlacementTurnClaim(current)
@@ -223,8 +213,6 @@ export async function forceAbandonWorkerEnvironment(
       });
     }
     if (current.state === "draining") {
-      // Worker tools can be reauthorized during preparation; local claims cannot admit them.
-      // The native transaction validates this same capture after entered work drains.
       if (claim?.owner.kind === "worker") {
         await placements.closeWorkerTurnToolState(claim);
       }
@@ -247,8 +235,6 @@ export async function forceAbandonWorkerEnvironment(
     failedPlacements.set(current.sessionId, current);
   }
 
-  // The durable fence is now closed. Filesystem rollback and ref cleanup are
-  // useful hygiene, but a changed or missing workspace must not revive it.
   for (const cleanup of journalCleanups) {
     if (
       retainedJournalSessions.has(cleanup.owner.sessionId) ||
@@ -270,8 +256,6 @@ export async function forceAbandonWorkerEnvironment(
       retainedJournalSessions.add(cleanup.owner.sessionId);
     }
   }
-  // Placement failure is durable before journal removal. A crash during the
-  // best-effort rollback therefore leaves a fenced placement and retriable journal.
   for (const owner of journalOwners) {
     if (retainedJournalSessions.has(owner.sessionId)) {
       continue;
@@ -280,8 +264,6 @@ export async function forceAbandonWorkerEnvironment(
   }
   for (const cleanup of stagedResultCleanups) {
     try {
-      // Repository refs remain the durable session data even when the operator
-      // abandons a worker; only the repository workspace deletion owns them.
       if (cleanup.repositoryWorkspaceId) {
         continue;
       }

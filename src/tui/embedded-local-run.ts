@@ -2,10 +2,16 @@ import type { QueueSettings } from "../auto-reply/reply/queue/types.js";
 import type { createDraftStreamLoop } from "../channels/draft-stream-loop.js";
 import type { AssistantTextSnapshot } from "../gateway/agent-event-assistant-text.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
+import type { ImageContent } from "../llm/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { settlesWithin } from "../shared/settle-within.js";
-import { buildCollectPrompt, previewQueueSummaryPrompt } from "../utils/queue-helpers.js";
+import { buildCollectPrompt } from "../utils/queue-helpers.js";
 import { resolveLocalRunShutdownGraceMs } from "./local-run-shutdown.js";
+
+export type LocalQueuedPromptItem = {
+  message: string;
+  images?: ImageContent[];
+};
 
 export type LocalRunState = {
   sessionKey: string;
@@ -28,12 +34,11 @@ export type LocalRunState = {
   registered: boolean;
   pendingQueue?: {
     mode: "followup" | "collect";
-    messages: string[];
+    items: LocalQueuedPromptItem[];
     debounceMs: number;
     lastEnqueuedAt: number;
     dropPolicy: NonNullable<QueueSettings["dropPolicy"]>;
-    droppedCount: number;
-    summaryLines: string[];
+    overflowItems: LocalQueuedPromptItem[];
   };
   queuedAfter?: QueuedSessionRun;
   promise?: Promise<void>;
@@ -70,7 +75,6 @@ export function createLocalRunState(
   controller.signal.addEventListener(
     "abort",
     () => {
-      // Capture before downstream abort listeners clear the provider wait.
       if (getAgentRunContext(runId)?.localModelWait) {
         run.localModelMayStillBeFinishing = true;
       }
@@ -87,17 +91,41 @@ export function timeoutSecondsFromMs(timeoutMs?: number): string | undefined {
   return String(Math.max(0, Math.ceil(timeoutMs / 1000)));
 }
 
-export function buildLocalQueuedPrompt(queue: NonNullable<LocalRunState["pendingQueue"]>): string {
-  const summary = previewQueueSummaryPrompt(queue);
-  const prompt =
-    queue.mode === "collect" && queue.messages.length > 1
-      ? buildCollectPrompt({
-          title: "[Queued messages while agent was busy]",
-          items: queue.messages,
-          renderItem: (message, index) => `---\nQueued #${index + 1}\n${message}`,
-        })
-      : (queue.messages[0] ?? "");
-  return [summary, prompt].filter(Boolean).join("\n\n");
+function formatLocalQueuedItemSummary(item: LocalQueuedPromptItem): string {
+  const imageCount = item.images?.length ?? 0;
+  if (!imageCount) {
+    return item.message;
+  }
+  const imageLabel = imageCount === 1 ? "[1 image attached]" : `[${imageCount} images attached]`;
+  return item.message.trim().length > 0 ? `${item.message}\n${imageLabel}` : imageLabel;
+}
+
+export function buildLocalQueuedPrompt(queue: NonNullable<LocalRunState["pendingQueue"]>): {
+  message: string;
+  images?: ImageContent[];
+} {
+  const allItems = [...queue.overflowItems, ...queue.items];
+  const images = allItems.flatMap((item) => item.images ?? []);
+  if (allItems.length === 1) {
+    return {
+      message: allItems[0]?.message ?? "",
+      ...(images.length > 0 ? { images } : {}),
+    };
+  }
+  const messages = allItems.map((item) =>
+    item.message.trim().length > 0 ? item.message : formatLocalQueuedItemSummary(item),
+  );
+  return {
+    message:
+      messages.length > 1
+        ? buildCollectPrompt({
+            title: "[Queued messages while agent was busy]",
+            items: messages,
+            renderItem: (message, index) => `---\nQueued #${index + 1}\n${message}`,
+          })
+        : (messages[0] ?? ""),
+    ...(images.length > 0 ? { images } : {}),
+  };
 }
 
 export async function waitForLocalRunShutdown(promises: Promise<void>[]): Promise<boolean> {
@@ -117,7 +145,6 @@ export async function waitForQueuedLocalRun(
 ): Promise<void> {
   await previousRun.run.queuedRunReady;
   if (previousRun.run.controller.signal.aborted && previousRun.run.queuedAfter) {
-    // Preserve canceled-slot ancestry and the live run's bounded maintenance wait.
     return await waitForQueuedLocalRun(previousRun.run.queuedAfter, runId);
   }
   if (!previousRun.run.finishing && !previousRun.run.lifecycleEnded) {

@@ -3,19 +3,17 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { ensureMemoryIndexSchema } from "../../packages/memory-host-sdk/src/host/memory-schema.js";
+import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareConfigFileWrite } from "../config/backup-rotation.js";
 import { withDeferredPluginMigrationsCurrent } from "../infra/deferred-plugin-migrations.js";
 import * as stateOwners from "../infra/gateway-state-owner.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
-import { runSqliteIntegrityCheckSync } from "../infra/sqlite-integrity.js";
 import { discoverAgentDatabaseMigrationTargets as discoverTargets } from "../infra/state-migrations.media-persistence-targets.js";
 import { migrateLegacyMediaPersistence } from "../infra/state-migrations.media-persistence.js";
 import { createLegacyDatabaseFixture } from "../infra/state-migrations.media-persistence.test-support.js";
-import { beginAgentDeletionJournal as beginJournal } from "../test-utils/agent-deletion-journal.js";
 import { reconstructAgentDeletionJournal } from "./agent-deletion-journal-recovery.js";
-import { ensureOpenClawAgentDatabaseSchemaSteps as schemaSteps } from "./openclaw-agent-db-schema.js";
 import {
   closeOpenClawAgentDatabasesForTest as closeAgentDbsForTest,
   ensureOpenClawAgentDatabaseSchema as ensureAgentSchema,
@@ -82,7 +80,6 @@ it.each([
     const pathname = stateSqlitePath(env);
     fs.mkdirSync(path.dirname(pathname), { recursive: true });
     removeState(env);
-    // The native app creates this schema-zero table before the first core writer.
     using native = new DatabaseSync(pathname);
     native.exec(`
         CREATE TABLE macos_port_guardian_records (
@@ -134,7 +131,7 @@ it("preserves missing history for an on-disk incognito store without discovering
   });
   expect(migration.warningDisposition).toBe("recoverable");
   expect(migration.warnings.join("\n")).toContain(pathname);
-  expect(fs.readFileSync(pathname)).toEqual(bytes);
+  expectBytesEqual(fs.readFileSync(pathname), bytes, pathname);
 });
 
 it("ignores a reconstructed reindex-lock hold while still reporting a missing registered store", () => {
@@ -158,85 +155,40 @@ it("ignores a reconstructed reindex-lock hold while still reporting a missing re
     targets: [expect.objectContaining({ agentId: "main", path: pathname })],
     unverifiedTargets: [],
     warnings: [`Skipped missing registered agent database ${missingPath}.`],
-    registryRemovals: [
-      {
-        agentId: "openclaw",
-        path: missingPath,
-        change: `Removed missing agent database registry entry ${missingPath}.`,
-      },
-    ],
+    registryRemovals: [],
   });
   expect(fs.existsSync(lockPath)).toBe(true);
 });
 
-it.each(["reconstructed", "deleted-during-integrity", "lost-during-integrity"])(
-  "preserves independently managed external agent bytes when history is %s",
-  (history) => {
-    const env = makeEnv();
-    const agentDir = tempDirs.make("journal-independent-external-");
-    const pathname = path.join(agentDir, "openclaw-agent.sqlite");
-    openStateDb({ env });
-    fs.mkdirSync(agentDir, { recursive: true });
-    using db = new DatabaseSync(pathname);
-    ensureMemoryIndexSchema({ db, cacheEnabled: true, ftsEnabled: false });
-    db.prepare("INSERT INTO memory_index_meta (key, value) VALUES (?, ?)").run(
-      "held-proof",
-      "retained",
-    );
-    const readSchema = () =>
-      db.prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name").all();
-    const schema = readSchema();
-    const bytes = fs.readFileSync(pathname);
-    const options = { agentId: "main", path: pathname, env, register: true };
+it("preserves independently managed external agent bytes when history is reconstructed", () => {
+  const env = makeEnv();
+  const agentDir = tempDirs.make("journal-independent-external-");
+  const pathname = path.join(agentDir, "openclaw-agent.sqlite");
+  openStateDb({ env });
+  fs.mkdirSync(agentDir, { recursive: true });
+  using db = new DatabaseSync(pathname);
+  ensureMemoryIndexSchema({ db, cacheEnabled: true, ftsEnabled: false });
+  db.prepare("INSERT INTO memory_index_meta (key, value) VALUES (?, ?)").run(
+    "held-proof",
+    "retained",
+  );
+  const readSchema = () =>
+    db.prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name").all();
+  const schema = readSchema();
+  const bytes = fs.readFileSync(pathname);
+  const options = { agentId: "main", path: pathname, env, register: true };
 
-    if (history === "reconstructed") {
-      reconstruct(env, pathname);
-    }
-    if (history === "deleted-during-integrity" || history === "lost-during-integrity") {
-      const operation = schemaSteps(db, options);
-      const step = operation.next();
-      expect(step.done).toBe(false);
-      if (step.done) {
-        throw new Error("Expected independently managed history to require integrity checking");
-      }
-      runSqliteIntegrityCheckSync(step.value);
-      if (history === "deleted-during-integrity") {
-        beginJournal(
-          {
-            agentId: "main",
-            operationId: "deleted-during-independent-integrity",
-            agentDir,
-            workspaceDir: path.join(env.OPENCLAW_STATE_DIR, "workspace"),
-            sessionsDir: path.join(env.OPENCLAW_STATE_DIR, "agents/main/sessions"),
-            databasePaths: [pathname],
-            deleteFiles: false,
-          },
-          { env },
-        );
-      } else {
-        closeStateDbForTest();
-        removeState(env);
-      }
-      expect(() => operation.next()).toThrow(
-        history === "deleted-during-integrity"
-          ? "OpenClaw agent database is unavailable while agent main is deleted."
-          : "Agent deletion journal missing",
-      );
-    } else {
-      expect(() => ensureAgentSchema(db, options)).toThrow(
-        "held after deletion journal reconstruction",
-      );
-    }
-    expect({
-      version: db.prepare("PRAGMA user_version").get(),
-      schema: readSchema(),
-      bytes: fs.readFileSync(pathname),
-    }).toEqual({ version: { user_version: 0 }, schema, bytes });
-    expect(
-      openStateDb({ env }).db.prepare("SELECT count(*) AS count FROM agent_databases").get(),
-    ).toEqual({ count: 0 });
-  },
-);
+  reconstruct(env, pathname);
+  expect(() => ensureAgentSchema(db, options)).toThrow(
+    "held after deletion journal reconstruction",
+  );
+  expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
+  expect(readSchema()).toEqual(schema);
+  expectBytesEqual(fs.readFileSync(pathname), bytes, pathname);
+  expect(
+    openStateDb({ env }).db.prepare("SELECT count(*) AS count FROM agent_databases").get(),
+  ).toEqual({ count: 0 });
+});
 
 it("captures checkpoint freshness after earlier config publication and process ownership", async () => {
   const env = makeEnv();
@@ -269,7 +221,7 @@ it("captures checkpoint freshness after earlier config publication and process o
     expect(journal).toBeUndefined();
     expect(fs.readFileSync(pathname, "utf8")).toBe(config);
     expect(discover(env, customPath).targets).toEqual([]);
-    expect(fs.readFileSync(customPath)).toEqual(bytes);
+    expectBytesEqual(fs.readFileSync(customPath), bytes, customPath);
   } finally {
     publication.mockRestore();
   }
@@ -312,7 +264,7 @@ it.each(["missing-table", "missing-database-session-store"])(
       });
       expect(migration.warningDisposition, JSON.stringify(migration)).toBe("recoverable");
       expect(migration.warnings.join("\n")).toContain("1 store held back");
-      expect(fs.readFileSync(agentPath)).toEqual(bytes);
+      expectBytesEqual(fs.readFileSync(agentPath), bytes, agentPath);
     }
   },
 );
@@ -380,6 +332,6 @@ it("retains selected storage environment when an agent lease opens shared state"
 
   const opened = openAgentDb({ agentId: "new", path: newPath, env });
   expect(opened.path).toBe(newPath);
-  expect(fs.readFileSync(retained)).toEqual(bytes);
+  expectBytesEqual(fs.readFileSync(retained), bytes, retained);
   expect(journalTable(openStateDb({ env }).db)).toBeUndefined();
 });

@@ -1,11 +1,16 @@
 {
   "id": "vercel-ai-gateway",
   "categories": ["models"],
+  "homepage": "https://vercel.com/ai-gateway",
+  "termsOfServiceUrl": "https://vercel.com/legal/ai-product-terms",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["vercel-ai-gateway"],
+  "providerNames": {
+    "vercel-ai-gateway": "Vercel AI Gateway"
+  },
   "providerEndpoints": [
     {
       "endpointClass": "vercel-ai-gateway",

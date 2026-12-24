@@ -1,10 +1,11 @@
-// Control UI tests cover the responsive disconnected login gate.
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { BrowserContextOptions, Page } from "playwright";
-import { assert, beforeEach, expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
@@ -38,19 +39,13 @@ async function expectReconnecting(page: Page) {
   await expect
     .poll(() => page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase))
     .toBe("reconnecting");
-  expect(await page.locator(".connection-action-block").count()).toBe(0);
   expect(await page.locator("#control-ui-main").getAttribute("inert")).toBeNull();
   expect(await page.locator("openclaw-router-outlet").getAttribute("inert")).toBeNull();
+  expect(await page.locator("openclaw-router-outlet").getAttribute("aria-disabled")).toBeNull();
 }
 
-let RECOVERY_ARTIFACT_DIR: string;
-
-beforeEach(() => {
-  RECOVERY_ARTIFACT_DIR = createControlUiE2eArtifactDir("zombie-reload");
-});
-
 suite.define(() => {
-  it("counts down and automatically enters a reachable Gateway after refused upgrades", async () => {
+  it("keeps recovery visible and automatically enters a reachable Gateway after refused upgrades", async () => {
     const page = await newPage();
     await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
     await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
@@ -88,24 +83,26 @@ suite.define(() => {
     });
 
     await page.goto(suite.server.baseUrl);
-    await page.clock.runFor(1);
-    const failure = page.locator('.login-gate__failure[data-kind="busy"]');
-    await failure.waitFor();
-    expect((await failure.locator(".login-gate__failure-title").textContent())?.trim()).toBe(
-      "Gateway busy, retrying…",
-    );
+    const recovery = page.locator('.gateway-connection-view[data-connection-state="reconnecting"]');
+    await expect
+      .poll(async () => {
+        await page.clock.runFor(1);
+        return recovery.isVisible();
+      })
+      .toBe(true);
+    expect((await recovery.getByRole("heading").textContent())?.trim()).toBe("Still connecting");
+    expect(await page.locator("openclaw-login-gate").count()).toBe(0);
     expect(await gateway.getRequests("connect")).toHaveLength(0);
 
     const retryHealthResponse = page.waitForResponse("**/healthz");
     await page.clock.runFor(1_000);
-    // The first probe's busy state can survive while the retry probe is still in flight.
-    // Finish its real response before advancing the virtual one-second abort deadline.
     expect(await (await retryHealthResponse).finished()).toBeNull();
-    const countdown = failure.locator(".login-gate__retry");
-    await countdown.filter({ hasText: "Retrying in 2s…" }).waitFor();
+    await recovery.waitFor();
+    expect(await gateway.getRequests("connect")).toHaveLength(0);
     await page.clock.runFor(1_000);
-    expect((await countdown.textContent())?.trim()).toBe("Retrying in 1s…");
-    expect(await page.locator("openclaw-app-shell").count()).toBe(0);
+    expect(await recovery.isVisible()).toBe(true);
+    expect(await gateway.getRequests("connect")).toHaveLength(0);
+    expect(await page.locator("openclaw-app-shell").count()).toBe(1);
 
     await page.clock.runFor(1_000);
     await gateway.waitForRequest("connect");
@@ -115,25 +112,73 @@ suite.define(() => {
     expect(await gateway.getRequests("connect")).toHaveLength(1);
   });
 
-  it("shows a bare protocol mismatch as compatibility guidance without reconnecting", async () => {
+  it("reloads a protocol mismatch once, then keeps visible manual recovery", async () => {
     const page = await newPage();
-    await page.clock.install();
+    const artifactDir = createControlUiE2eArtifactDir("protocol-mismatch-recovery");
+    const documents: string[] = [];
+    page.on("request", (request) => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+        documents.push(request.url());
+      }
+    });
     const gateway = await installMockGateway(page, { deferredMethods: ["connect"] });
-
+    const mismatch = {
+      code: "INVALID_REQUEST",
+      message: "protocol mismatch",
+      details: {
+        code: ConnectErrorDetailCodes.PROTOCOL_MISMATCH,
+        gatewayBuildId: "protocol-build",
+        reloadRequired: true,
+      },
+    };
     await page.goto(suite.server.baseUrl);
     await gateway.waitForRequest("connect");
-    await gateway.rejectDeferred("connect", {
-      code: "INVALID_REQUEST",
-      message: "protocol mismatch: Control UI updated; reload this page to continue",
-      details: { code: ConnectErrorDetailCodes.PROTOCOL_MISMATCH },
-    });
+    const reloaded = page.waitForEvent("domcontentloaded");
+    await gateway.rejectDeferred("connect", mismatch);
+    await reloaded;
+    await expect.poll(() => documents.length).toBe(2);
+    expect(new URL(documents[1]!).searchParams.has("openclaw_mount_recovery")).toBe(true);
 
+    await gateway.waitForRequest("connect");
+    await page.clock.install();
+    await gateway.rejectDeferred("connect", mismatch);
     const failure = page.locator('.login-gate__failure[data-kind="protocol-mismatch"]');
-    await failure.waitFor({ timeout: 10_000 });
-    expect((await failure.textContent())?.toLowerCase()).toContain("supported connection protocol");
-    expect(await failure.locator(".login-gate__failure-refresh").isVisible()).toBe(true);
-    await page.clock.runFor(1_600);
+    await failure.waitFor();
+    expect(await failure.locator(".login-gate__failure-title").textContent()).toBe(
+      "Incompatible versions",
+    );
+    expect(await failure.locator(".login-gate__failure-summary").textContent()).toBe(
+      "Couldn’t connect because this page and the Gateway use incompatible versions. Choose Refresh page or reopen OpenClaw.",
+    );
+    expect(await failure.locator(".login-gate__failure-steps li").allTextContents()).toEqual([
+      "If you manage this Gateway, run openclaw dashboard on the computer running OpenClaw to reopen its Control UI.",
+      "If you use pnpm ui:dev, restart it from a checkout that matches the Gateway’s version, then reload the page.",
+      "If you manage the Gateway and haven’t restarted it since updating OpenClaw, restart it now.",
+    ]);
+    const refresh = failure.locator(".login-gate__failure-refresh");
+    expect(await refresh.isVisible()).toBe(true);
+    await page.clock.runFor(120_000);
+    expect(documents).toHaveLength(2);
     expect(await gateway.getRequests("connect")).toHaveLength(1);
+    await page.clock.resume();
+    const before = await takeControlUiScreenshotFrame(page, failure, [refresh], {
+      animations: "disabled",
+    });
+    await writeFile(path.join(artifactDir, "before-manual-recovery.png"), before.png);
+
+    const refreshed = page.waitForEvent("domcontentloaded");
+    await refresh.click();
+    await refreshed;
+    await expect.poll(() => documents.length).toBe(3);
+    await gateway.waitForRequest("connect");
+    await gateway.resolveDeferred("connect");
+    const shell = page.locator("openclaw-app-shell");
+    await shell.waitFor();
+    await expect.poll(() => page.locator("openclaw-login-gate").count()).toBe(0);
+    const after = await takeControlUiScreenshotFrame(page, shell, [page.locator(".shell")], {
+      animations: "disabled",
+    });
+    await writeFile(path.join(artifactDir, "after-manual-recovery.png"), after.png);
   });
 
   it("lets reload-required recovery outrank a manually pinned login gate", async () => {
@@ -156,7 +201,7 @@ suite.define(() => {
     await expect.poll(async () => (await gateway.getRequests("connect")).length).toBe(2);
     await gateway.rejectDeferred("connect", {
       code: "UNAVAILABLE",
-      message: "protocol mismatch: Control UI updated; reload this page to continue",
+      message: "protocol mismatch: OpenClaw updated; reload this page to continue",
       details: {
         code: ConnectErrorDetailCodes.PROTOCOL_MISMATCH,
         gatewayBuildId: "replacement-build",
@@ -172,38 +217,35 @@ suite.define(() => {
         }),
       )
       .toBe("reload-required");
-    await page.getByRole("button", { name: /Server updated/u }).waitFor();
+    await page.getByRole("button", { name: /OpenClaw was updated/u }).waitFor();
     expect(await page.locator("openclaw-login-gate").count()).toBe(0);
   });
 
-  it("keeps settings content interactive while reconnecting", async () => {
+  it("keeps offline session actions and layout controls available while reconnecting", async () => {
     const page = await newPage();
-    const gateway = await installMockGateway(page);
-
-    await page.goto(new URL("settings/talk", suite.server.baseUrl).href);
-    await page.locator("openclaw-app-shell").waitFor();
-    await page.locator("openclaw-config-page .content-header").waitFor();
-    await gateway.deferNext("connect");
-    await gateway.closeLatest(1012, "test reconnect");
-
-    await expectReconnecting(page);
-    const outlet = page.locator("openclaw-router-outlet");
-    expect(await outlet.getAttribute("aria-disabled")).toBeNull();
-    expect(await page.locator("openclaw-config-page .content-header").isVisible()).toBe(true);
-    await page.screenshot({
-      path: path.join(RECOVERY_ARTIFACT_DIR, "02-reconnecting-settings-interactive.png"),
-      fullPage: true,
+    const mutations = await holdModuleResponse(
+      page,
+      controlUiE2eBuiltModuleRequest("ui/src/lib/sessions/session-mutation-operations.runtime.ts"),
+    );
+    const sessionKey = "agent:main:offline-actions";
+    const gateway = await installMockGateway(page, {
+      sessionKey,
+      sessions: [
+        {
+          key: sessionKey,
+          kind: "direct",
+          label: "Offline review",
+          worktree: { id: "review", repoRoot: "/workspace/review", branch: "offline-review" },
+        },
+      ],
     });
-  });
 
-  it("keeps the session header available while disabling Gateway actions on reconnect", async () => {
-    const page = await newPage();
-    const sessionKey = "agent:main:main";
-    const gateway = await installMockGateway(page, { sessionKey });
-
-    await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey, "dashboard"));
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey, "dashboard"), {
+      waitUntil: "commit",
+    });
     const header = page.locator(".chat-pane__header");
     await header.waitFor({ state: "visible" });
+    mutations.release();
     const actions = header.locator(".chat-header-session-menu__trigger");
     await actions.click();
     const split = page.getByRole("menuitem", { name: "Open split view", exact: true });
@@ -218,21 +260,30 @@ suite.define(() => {
     }
     const sideHeader = page.locator('[data-region-header="side"]');
     await sideHeader.waitFor();
+    const details = header.getByRole("button", { name: "Details", exact: true });
+    await details.waitFor();
     await gateway.setOnline(false);
 
     await expectReconnecting(page);
-    await page.screenshot({
-      path: path.join(RECOVERY_ARTIFACT_DIR, "03-session-reconnecting-after.png"),
-      fullPage: true,
-    });
     const outlet = page.locator("openclaw-router-outlet");
     expect(await outlet.getAttribute("aria-disabled")).toBeNull();
     expect(await header.isVisible()).toBe(true);
 
-    expect(await actions.isVisible()).toBe(false);
-    expect(await header.getByRole("button", { name: "Details", exact: true }).isEnabled()).toBe(
-      true,
-    );
+    expect(await actions.isVisible()).toBe(true);
+    await actions.click();
+    const archive = page.getByRole("menuitem", { name: "Archive session", exact: true });
+    await archive.waitFor({ state: "visible" });
+    expect(await archive.isEnabled()).toBe(true);
+    expect(
+      await page.getByRole("menuitem", { name: "Mark as unread", exact: true }).isDisabled(),
+    ).toBe(true);
+    await page.getByRole("menuitem", { name: "Advanced", exact: true }).click();
+    const deleteSession = page.getByRole("menuitem", { name: "Delete…", exact: true });
+    await deleteSession.waitFor({ state: "visible" });
+    expect(await deleteSession.isEnabled()).toBe(true);
+    await actions.click();
+    await deleteSession.waitFor({ state: "hidden" });
+    expect(await details.isEnabled()).toBe(true);
     const position = sideHeader.getByRole("button", { name: "Panel position", exact: true });
     expect(await position.isEnabled()).toBe(true);
     await position.click();
@@ -244,6 +295,9 @@ suite.define(() => {
     await panels.click();
     await sideHeader.waitFor({ state: "hidden" });
     await gateway.setOnline(true);
+    await expect
+      .poll(() => page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase))
+      .toBe("connected");
     await actions.waitFor();
     await actions.click();
     expect(await split.isEnabled()).toBe(true);
@@ -252,6 +306,7 @@ suite.define(() => {
   });
 
   it.each([
+    { name: "desktop", width: 1280 },
     { name: "tablet", width: 900 },
     { name: "phone", width: 390 },
   ])("keeps the $name settings viewport interactive while reconnecting", async ({ width }) => {
@@ -260,6 +315,7 @@ suite.define(() => {
 
     await page.goto(new URL("settings/talk", suite.server.baseUrl).href);
     await page.locator("openclaw-app-shell").waitFor();
+    await page.locator("openclaw-config-page .content-header").waitFor();
     await gateway.deferNext("connect");
     await gateway.closeLatest(1012, "test reconnect");
 
@@ -268,7 +324,7 @@ suite.define(() => {
   });
 
   it("retries pending pairing and enters the app after approval without clicks", async () => {
-    const page = await newPage();
+    const page = await newPage({ viewport: { width: 390, height: 844 } });
     const gateway = await installMockGateway(page, { deferredMethods: ["connect"] });
     const pairingError = {
       code: "NOT_PAIRED",
@@ -288,13 +344,19 @@ suite.define(() => {
     const failure = page.locator('.login-gate__failure[data-kind="pairing-required"]');
     await failure.waitFor();
     await gateway.waitForRequest("connect", { after: 1 });
-    await page.screenshot({
-      path: path.join(RECOVERY_ARTIFACT_DIR, "pairing-wait.png"),
-      fullPage: true,
-    });
-    expect(await failure.textContent()).toContain(
-      "Waiting for approval… this page connects on its own once the request is approved.",
+    const waiting = failure.getByText(
+      "Waiting for approval… This page connects automatically once approved.",
+      { exact: true },
     );
+    const lineStarts = await waiting.evaluate(async (paragraph) => {
+      await document.fonts.ready;
+      const range = document.createRange();
+      const text = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT).nextNode()!;
+      range.selectNodeContents(text);
+      return [...range.getClientRects()].map((line) => line.left);
+    });
+    expect(lineStarts.length).toBeGreaterThan(1);
+    expect(Math.max(...lineStarts) - Math.min(...lineStarts)).toBeLessThanOrEqual(1);
     expect(await failure.getByRole("button", { name: "Check now", exact: true }).isEnabled()).toBe(
       true,
     );
@@ -352,10 +414,6 @@ suite.define(() => {
       await page.clock.runFor(60_000);
       expect(await gateway.getRequests("connect")).toHaveLength(1);
       expect(await page.getByText("Waiting for approval", { exact: false }).count()).toBe(0);
-      await page.screenshot({
-        path: path.join(RECOVERY_ARTIFACT_DIR, `pairing-${decision}.png`),
-        fullPage: true,
-      });
       await gateway.deferNext("connect");
       await page.getByRole("button", { name: "Request again", exact: true }).click();
       await gateway.waitForRequest("connect", { after: 1 });
@@ -363,30 +421,6 @@ suite.define(() => {
       await page.locator("openclaw-app-shell").waitFor();
     },
   );
-
-  it("copies an exact recovery command from the application gateway snapshot", async () => {
-    const page = await newPage({
-      permissions: ["clipboard-read", "clipboard-write"],
-      viewport: { height: 900, width: 1280 },
-    });
-    const gateway = await installMockGateway(page, { deferredMethods: ["connect"] });
-
-    await page.goto(suite.server.baseUrl);
-    await gateway.waitForRequest("connect");
-    await gateway.rejectDeferred("connect", authRequiredError);
-
-    const failure = page.locator('.login-gate__failure[data-kind="auth-required"]');
-    await failure.waitFor({ timeout: 10_000 });
-    const command = failure
-      .locator(".login-gate__command")
-      .filter({ hasText: "openclaw gateway auth-token --show" });
-    await command.click();
-
-    await expect
-      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-      .toBe("openclaw gateway auth-token --show");
-    expect(await command.locator(".chat-copy-btn").getAttribute("aria-label")).toBe("Copied!");
-  });
 
   it("retires the static startup fallback after rendering auth-required guidance", async () => {
     const page = await newPage();
@@ -418,6 +452,44 @@ suite.define(() => {
     ).toBe("1");
   });
 
+  it("serves the still sign-in logo under reduced motion and follows live preference changes", async () => {
+    const page = await newPage({ reducedMotion: "reduce" });
+    await renderLoginGate(page, suite.server.baseUrl);
+    const logo = page.locator("img.login-gate__logo");
+    const logoPath = () =>
+      logo.evaluate((img) => new URL((img as HTMLImageElement).currentSrc).pathname);
+
+    await expect.poll(logoPath).toMatch(/\/favicon-still\.svg$/);
+
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await expect.poll(logoPath).toMatch(/\/favicon\.svg$/);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect.poll(logoPath).toMatch(/\/favicon-still\.svg$/);
+
+    const logoInset = await page.evaluate(() => {
+      const brand = document.querySelector(".login-gate__brand");
+      const img = document.querySelector("img.login-gate__logo");
+      if (!(brand instanceof HTMLElement) || !(img instanceof HTMLElement)) {
+        return null;
+      }
+      const brandRect = brand.getBoundingClientRect();
+      const imgRect = img.getBoundingClientRect();
+      const padLeft = Number.parseFloat(getComputedStyle(brand).paddingLeft) || 0;
+      return imgRect.left - (brandRect.left + padLeft);
+    });
+    assert(logoInset !== null);
+    expect(Math.abs(logoInset)).toBeLessThanOrEqual(1);
+  });
+
+  it("keeps the animated sign-in logo when no motion preference is set", async () => {
+    const page = await newPage();
+    await renderLoginGate(page, suite.server.baseUrl);
+    const logo = page.locator("img.login-gate__logo");
+    await expect
+      .poll(() => logo.evaluate((img) => new URL((img as HTMLImageElement).currentSrc).pathname))
+      .toMatch(/\/favicon\.svg$/);
+  });
+
   it("keeps mobile controls compact, touchable, and keyboard-friendly", async () => {
     const page = await newPage({
       hasTouch: true,
@@ -433,7 +505,6 @@ suite.define(() => {
     expect(await gatewayInput.getAttribute("spellcheck")).toBe("false");
     expect(await gatewayInput.getAttribute("enterkeyhint")).toBe("go");
 
-    // Editing the production form rerenders the root while preserving its connection action.
     const originalUrl = await gatewayInput.inputValue();
     await gatewayInput.fill(`${originalUrl}/edited`);
     await gatewayInput.fill(originalUrl);
@@ -452,44 +523,31 @@ suite.define(() => {
     expect(await page.locator(".login-gate__help").count()).toBe(0);
 
     const metrics = await page.evaluate(() => {
-      const gate = document.querySelector<HTMLElement>(".login-gate");
-      const card = document.querySelector<HTMLElement>(".login-gate__card");
-      const inputs = Array.from(
-        document.querySelectorAll<HTMLElement>(".login-gate__form .field input"),
-      );
-      const toggles = Array.from(
-        document.querySelectorAll<HTMLElement>(".login-gate__form .settings-secret__toggle"),
-      );
-      const connect = document.querySelector<HTMLElement>(".login-gate__connect");
-      const commands = Array.from(
-        document.querySelectorAll<HTMLElement>(".login-gate__failure-steps .login-gate__command"),
-      );
-      if (!gate || !card || !connect) {
-        throw new Error("Missing login gate elements");
-      }
-      const gateStyle = getComputedStyle(gate);
-      const cardStyle = getComputedStyle(card);
+      const get = (selector: string) => document.querySelector<HTMLElement>(selector)!;
+      const all = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)];
+      const gate = get(".login-gate");
+      const card = get(".login-gate__card");
+      const style = (element: Element) => getComputedStyle(element);
       return {
-        cardPadding: cardStyle.padding,
+        cardPadding: style(card).padding,
         cardTop: card.getBoundingClientRect().top,
-        commandBounds: commands.map((command) => {
-          const bounds = command.getBoundingClientRect();
-          return {
-            left: bounds.left,
-            right: bounds.right,
-          };
+        commandBounds: all(".login-gate__failure-steps .login-gate__command").map((command) => {
+          const { left, right } = command.getBoundingClientRect();
+          return { left, right };
         }),
-        connectMinHeight: getComputedStyle(connect).minHeight,
+        connectMinHeight: style(get(".login-gate__connect")).minHeight,
         documentClientWidth: document.documentElement.clientWidth,
         documentScrollWidth: document.documentElement.scrollWidth,
         gateClientHeight: gate.clientHeight,
-        gateOverflowY: gateStyle.overflowY,
-        gatePadding: gateStyle.padding,
+        gateOverflowY: style(gate).overflowY,
+        gatePadding: style(gate).padding,
         gateScrollHeight: gate.scrollHeight,
-        inputMinHeights: inputs.map((input) => getComputedStyle(input).minHeight),
-        toggleSizes: toggles.map((toggle) => {
-          const style = getComputedStyle(toggle);
-          return { height: style.height, width: style.width };
+        inputMinHeights: all(".login-gate__form .field input").map(
+          (input) => style(input).minHeight,
+        ),
+        toggleSizes: all(".login-gate__form .settings-secret__toggle").map((toggle) => {
+          const { height, width } = style(toggle);
+          return { height, width };
         }),
       };
     });
@@ -535,7 +593,6 @@ suite.define(() => {
       await page.locator('.login-gate__failure[data-kind="auth-required"]').waitFor();
       const chatModuleUrl = await chatModule.request;
       const priorConnects = await gateway.deferNext("connect");
-      // Retry clears the owner error and pins the gate while the handshake is held.
       await page.getByRole("button", { name: "Connect", exact: true }).click();
       await gateway.waitForRequest("connect", { after: priorConnects });
       expect(await page.locator("openclaw-chat-page").count()).toBe(0);
@@ -572,7 +629,6 @@ suite.define(() => {
         root.style.setProperty("--safe-area-bottom", "21px");
         root.style.setProperty("--safe-area-left", "18px");
         if (installed) {
-          // Installed-mode contract simulation, not a native iPhone capture.
           for (const sheet of document.styleSheets) {
             for (const rule of sheet.cssRules) {
               if (rule instanceof CSSMediaRule) {

@@ -1,4 +1,3 @@
-// Test environment tests validate shared env setup helpers.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -23,6 +22,7 @@ import {
   deleteTestEnvValue,
   setTestEnvValue,
   withEnv,
+  withEnvAsync,
 } from "../src/test-utils/env.js";
 import { cleanupTempDirs, makeTempDir } from "./helpers/temp-dir.js";
 import { installTestEnv } from "./test-env.js";
@@ -61,8 +61,8 @@ function useProfileHome(env: Record<string, string | undefined> = {}) {
   return home;
 }
 
-function install(options?: Parameters<typeof installTestEnv>[0]) {
-  const result = installTestEnv(options);
+async function install(options?: Parameters<typeof installTestEnv>[0]) {
+  const result = await installTestEnv(options);
   cleanupFns.push(result.cleanup);
   return result;
 }
@@ -71,7 +71,6 @@ function expectEnvAbsent(keys: string[]) {
   expect(keys.filter((key) => process.env[key] !== undefined)).toEqual([]);
 }
 
-// Compare every key without printing ambient credentials in assertion failures.
 function changedEnvKeys(expected: NodeJS.ProcessEnv): string[] {
   return [...new Set([...Object.keys(expected), ...Object.keys(process.env)])].filter(
     (key) => expected[key] !== process.env[key],
@@ -115,7 +114,7 @@ afterEach(() => {
 describe("installTestEnv", () => {
   it.each([".openclaw", ".claude"])(
     "rolls back live staging failure at %s before another installation",
-    (failedDirectory) => {
+    async (failedDirectory) => {
       const sandbox = makeTempDir(tempDirs, "openclaw-env-acquisition-");
       const realHome = createTempHome();
       writeFile(
@@ -131,7 +130,7 @@ describe("installTestEnv", () => {
       writeFile(path.join(realHome, ".claude", "settings.json"), "{}\n");
       vi.spyOn(os, "tmpdir").mockReturnValue(sandbox);
 
-      withEnv(
+      await withEnvAsync(
         {
           HOME: realHome,
           USERPROFILE: realHome,
@@ -148,7 +147,7 @@ describe("installTestEnv", () => {
           ACQUISITION_PROFILE_ADDED: undefined,
           ACQUISITION_PROFILE_EMPTY: "",
         },
-        () => {
+        async () => {
           const callerEnv = { ...process.env };
           const failure = new Error(`staging failed at ${failedDirectory}`);
           const mkdirSync = fs.mkdirSync;
@@ -164,7 +163,7 @@ describe("installTestEnv", () => {
           try {
             let caught: unknown;
             try {
-              install();
+              await install();
             } catch (error) {
               caught = error;
             }
@@ -178,7 +177,7 @@ describe("installTestEnv", () => {
           expect(fs.readdirSync(sandbox)).toEqual([]);
           expect(fs.readFileSync(configPath, "utf8")).toBe("{}\n");
 
-          const next = install();
+          const next = await install();
           expect(next.tempHome).not.toBe(failedHome);
           expectEnvAbsent(["OPENCLAW_AGENT_DIR", "PI_CODING_AGENT_DIR"]);
           expect(process.env.ACQUISITION_PROFILE_ADDED).toBe("from-profile");
@@ -198,7 +197,7 @@ describe("installTestEnv", () => {
     },
   );
 
-  it("keeps live tests on a temp HOME while copying config and auth state", () => {
+  it("keeps live tests on a temp HOME while copying config and auth state", async () => {
     const realHome = useProfileHome({ OPENCLAW_LIVE_TEST: "1", OPENCLAW_LIVE_TEST_QUIET: "1" });
     const openClawHome = createTempHome();
     const priorIsolatedHome = createTempHome();
@@ -211,10 +210,6 @@ describe("installTestEnv", () => {
           entries: { dev: { workspace: "/Users/peter/dev-workspace", agentDir: "/Users/peter/.openclaw/agents/dev/agent" } },
         },
         models: { providers: { custom: { baseUrl: "https://example.test/v1" } } },
-        channels: { telegram: { streaming: {
-          mode: "block", chunkMode: "newline", block: { enabled: true },
-          preview: { chunk: { minChars: 120 } },
-        } } },
       }`,
     );
     writeHomeFiles(openClawHome, {
@@ -267,15 +262,18 @@ describe("installTestEnv", () => {
       ".gemini/commands/Cache/review.toml": "prompt\n",
       ".minimax/Cache/credentials.json": "minimax\n",
     };
+    const excludedDirectories = [
+      ".claude/projects",
+      ".codex/sessions",
+      ".gemini/antigravity-browser-profile",
+      ".gemini/antigravity/browser_recordings",
+      ".gemini/cli-browser-profile",
+      ".gemini/GPUCache",
+      ".gemini/Service Worker/CacheStorage",
+    ];
     writeHomeFiles(realHome, {
       ...copiedFiles,
-      ".claude/projects/old-session.jsonl": "session\n",
-      ".codex/sessions/2026/02/26/rollout.jsonl": "session\n",
-      ".gemini/antigravity-browser-profile/Default/Cache/Cache_Data/blob": "cached-browser-bytes\n",
-      ".gemini/antigravity/browser_recordings/session.webm": "recording\n",
-      ".gemini/cli-browser-profile/Default/History": "browser-history\n",
-      ".gemini/GPUCache/data.bin": "gpu-cache\n",
-      ".gemini/Service Worker/CacheStorage/cache.bin": "worker-cache\n",
+      ...Object.fromEntries(excludedDirectories.map((dir) => [`${dir}/fixture`, "ignored\n"])),
     });
     fs.mkdirSync(path.join(realHome, ".claude", "settings.local.json"), { recursive: true });
 
@@ -287,7 +285,7 @@ describe("installTestEnv", () => {
     setTestEnvValue("OPENCLAW_TEST_HOME", priorIsolatedHome);
     setTestEnvValue("OPENCLAW_STATE_DIR", path.join(priorIsolatedHome, ".openclaw"));
 
-    const testEnv = install();
+    const testEnv = await install();
 
     expect(testEnv.tempHome).not.toBe(realHome);
     expect(process.env.HOME).toBe(testEnv.tempHome);
@@ -308,12 +306,6 @@ describe("installTestEnv", () => {
       expect(copiedConfig).not.toHaveProperty(`${agentPath}.workspace`);
       expect(copiedConfig).not.toHaveProperty(`${agentPath}.agentDir`);
     }
-    expect(copiedConfig).toHaveProperty("channels.telegram.streaming", {
-      mode: "block",
-      chunkMode: "newline",
-      block: { enabled: true },
-      preview: { chunk: { minChars: 120 } },
-    });
 
     const stagedAgentDir = path.join(testEnv.tempHome, ".openclaw", "agents", "main", "agent");
     expect(inspectPersistedAuthProfileStoreRaw(stagedAgentDir)).toEqual({
@@ -333,26 +325,59 @@ describe("installTestEnv", () => {
       ],
       [
         ".openclaw/agents/main/agent/auth-profiles.json",
-        ".claude/projects",
         ".claude/settings.local.json",
-        ".codex/sessions",
-        ".gemini/antigravity-browser-profile",
-        ".gemini/antigravity/browser_recordings",
-        ".gemini/cli-browser-profile",
-        ".gemini/GPUCache",
-        ".gemini/Service Worker/CacheStorage",
+        ...excludedDirectories,
       ],
     );
   });
 
-  it("allows explicit live runs against the real HOME", () => {
+  it("normalizes live plugin config with prepared contracts while preserving the source", async () => {
+    const realHome = useProfileHome({
+      OPENCLAW_LIVE_TEST: "1",
+      OPENCLAW_LIVE_TEST_QUIET: "1",
+      OPENCLAW_LIVE_TEST_NORMALIZE_CONFIG: "1",
+      OPENCLAW_BUNDLED_PLUGINS_DIR: path.resolve("extensions"),
+      OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0",
+    });
+    const configPath = path.join(realHome, ".openclaw", "openclaw.json");
+    const source = JSON.stringify({
+      gateway: { mode: "local" },
+      plugins: {
+        entries: { "github-copilot": { enabled: true, config: { discovery: { enabled: false } } } },
+      },
+    });
+    writeFile(configPath, source);
+    const testEnv = await install();
+    const staged = JSON.parse(
+      fs.readFileSync(path.join(testEnv.tempHome, ".openclaw", "openclaw.json"), "utf8"),
+    );
+    expect(staged.plugins.entries["github-copilot"]).toEqual({ enabled: true, config: {} });
+    expect(fs.readFileSync(configPath, "utf8")).toBe(source);
+  });
+
+  it.each([false, true])("allows explicit live HOME with bash unavailable=%s", async (noBash) => {
     const realHome = useProfileHome(liveHome);
     const agentDir = path.join(realHome, "caller-agent");
     const legacyAgentDir = path.join(realHome, "caller-legacy-agent");
     setTestEnvValue("OPENCLAW_AGENT_DIR", agentDir);
     setTestEnvValue("PI_CODING_AGENT_DIR", legacyAgentDir);
 
-    const testEnv = installTestEnv();
+    let installLive = installTestEnv;
+    if (noBash) {
+      vi.doMock("node:child_process", () => ({
+        execFileSync: () => {
+          throw Object.assign(new Error("bash missing"), { code: "ENOENT" });
+        },
+      }));
+      installLive = (
+        await importFreshModule<typeof import("./test-env.js")>(
+          import.meta.url,
+          "./test-env.js?scope=profile-fallback",
+        )
+      ).installTestEnv;
+    }
+    const testEnv = await installLive();
 
     expect(testEnv.tempHome).toBe(realHome);
     expect(process.env.HOME).toBe(realHome);
@@ -364,7 +389,7 @@ describe("installTestEnv", () => {
     expect(process.env.PI_CODING_AGENT_DIR).toBe(legacyAgentDir);
   });
 
-  it("keeps hermetic mode isolated when live flags request the real HOME", () => {
+  it("keeps hermetic mode isolated when live flags request the real HOME", async () => {
     const realHome = useProfileHome({ ...liveHome, LIVE: "1", OPENCLAW_LIVE_GATEWAY: "1" });
     writeFile(path.join(realHome, ".openclaw", "openclaw.json"), '{"live":true}\n');
     writeFile(path.join(realHome, ".openclaw", "credentials", "token.txt"), "secret\n");
@@ -377,7 +402,7 @@ describe("installTestEnv", () => {
     setTestEnvValue("OPENCLAW_AGENT_DIR", path.join(realHome, "caller-agent"));
     setTestEnvValue("PI_CODING_AGENT_DIR", path.join(realHome, "caller-legacy-agent"));
 
-    const testEnv = install({ mode: "hermetic" });
+    const testEnv = await install({ mode: "hermetic" });
 
     expect(testEnv.tempHome).not.toBe(realHome);
     expect(process.env.HOME).toBe(testEnv.tempHome);
@@ -399,25 +424,31 @@ describe("installTestEnv", () => {
     );
   });
 
-  it.each(["OPENCLAW_HOME", "OPENCLAW_AGENT_DIR", "PI_CODING_AGENT_DIR"])(
-    "clears and restores %s for normal isolated test runs",
-    (key) => {
-      const realHome = createTempHome();
-      const callerPath = path.join(realHome, "caller-override");
-      setTestEnvValue("HOME", realHome);
-      setTestEnvValue("USERPROFILE", realHome);
-      setTestEnvValue(key, callerPath);
+  it.each([
+    ["OPENCLAW_HOME", "live-aware"],
+    ["OPENCLAW_AGENT_DIR", "live-aware"],
+    ["PI_CODING_AGENT_DIR", "live-aware"],
+    ["TWILIO_ACCOUNT_SID", "hermetic"],
+    ["TWILIO_AUTH_TOKEN", "hermetic"],
+    ["TWILIO_PHONE_NUMBER", "hermetic"],
+    ["TWILIO_SMS_FROM", "hermetic"],
+    ["TWILIO_MESSAGING_SERVICE_SID", "hermetic"],
+  ] as const)("clears and restores %s for normal isolated test runs", async (key, mode) => {
+    const realHome = createTempHome();
+    const callerPath = path.join(realHome, "caller-override");
+    setTestEnvValue("HOME", realHome);
+    setTestEnvValue("USERPROFILE", realHome);
+    setTestEnvValue(key, callerPath);
 
-      const testEnv = install();
+    const testEnv = await install({ mode });
 
-      expect(testEnv.tempHome).not.toBe(realHome);
-      expect(process.env[key]).toBeUndefined();
-      setTestEnvValue(key, path.join(testEnv.tempHome, "explicit-override"));
+    expect(testEnv.tempHome).not.toBe(realHome);
+    expect(process.env[key]).toBeUndefined();
+    setTestEnvValue(key, path.join(testEnv.tempHome, "explicit-override"));
 
-      testEnv.cleanup();
-      expect(process.env[key]).toBe(callerPath);
-    },
-  );
+    testEnv.cleanup();
+    expect(process.env[key]).toBe(callerPath);
+  });
 
   it.each([
     ["explicit", "tool-cache", "xdg", "local", "tool-cache"],
@@ -430,9 +461,9 @@ describe("installTestEnv", () => {
     ["OS home"],
   ])(
     "preserves the %s Corepack cache across HOME isolation and cleanup",
-    (_name, corepack?: string, xdg?: string, local?: string, cache?: string) => {
+    async (_name, corepack?: string, xdg?: string, local?: string, cache?: string) => {
       const realHome = createTempHome();
-      withEnv(
+      await withEnvAsync(
         {
           HOME: realHome,
           USERPROFILE: realHome,
@@ -441,7 +472,7 @@ describe("installTestEnv", () => {
           XDG_RUNTIME_DIR: path.join(realHome, "runtime"),
           LOCALAPPDATA: local,
         },
-        () => {
+        async () => {
           const callerEnv = { ...process.env };
           const expected =
             cache === undefined
@@ -453,7 +484,7 @@ describe("installTestEnv", () => {
               : corepack === undefined
                 ? path.normalize(cache)
                 : cache;
-          const testEnv = install({ mode: "hermetic" });
+          const testEnv = await install({ mode: "hermetic" });
 
           expect(process.env.HOME).toBe(testEnv.tempHome);
           expect(process.env.XDG_CACHE_HOME).toBe(path.join(testEnv.tempHome, ".cache"));
@@ -468,25 +499,9 @@ describe("installTestEnv", () => {
     },
   );
 
-  it.each([
-    "TWILIO_ACCOUNT_SID",
-    "TWILIO_AUTH_TOKEN",
-    "TWILIO_PHONE_NUMBER",
-    "TWILIO_SMS_FROM",
-    "TWILIO_MESSAGING_SERVICE_SID",
-  ])("isolates and restores the SMS activation variable %s", (key) => {
-    setTestEnvValue(key, "test-channel-value");
-
-    const testEnv = install({ mode: "hermetic" });
-
-    expect(process.env[key]).toBeUndefined();
-    testEnv.cleanup();
-    expect(process.env[key]).toBe("test-channel-value");
-  });
-
   it.each(["live-aware", "hermetic"] as const)(
     "clears counted Git config together and restores it in non-live %s mode",
-    (mode) => {
+    async (mode) => {
       const gitConfig = {
         GIT_CONFIG_COUNT: "2",
         GIT_CONFIG_KEY_0: "http.https://config-fixture.invalid/.extraheader",
@@ -496,7 +511,7 @@ describe("installTestEnv", () => {
         GIT_CONFIG_KEY_19: "openclaw.unused",
         GIT_CONFIG_VALUE_19: "",
       };
-      withEnv(
+      await withEnvAsync(
         {
           LIVE: undefined,
           OPENCLAW_LIVE_TEST: undefined,
@@ -505,9 +520,9 @@ describe("installTestEnv", () => {
           FAL_KEY: "fal-sentinel-not-a-real-key-0123456789",
           OPENAI_API_KEY: "synthetic-provider-key",
         },
-        () => {
+        async () => {
           const callerEnv = { ...process.env };
-          const testEnv = install({ mode });
+          const testEnv = await install({ mode });
           const git = spawnSync(
             "git",
             ["-c", "openclaw.isolated=active", "config", "--get", "openclaw.isolated"],
@@ -525,7 +540,7 @@ describe("installTestEnv", () => {
 
   it.each(["live-aware", "hermetic"] as const)(
     "isolates and restores inherited supervisor identity in %s mode",
-    (mode) => {
+    async (mode) => {
       const supervisorEnv = {
         LAUNCH_JOB_LABEL: "ai.openclaw.gateway",
         LAUNCH_JOB_NAME: "ai.openclaw.gateway",
@@ -547,7 +562,7 @@ describe("installTestEnv", () => {
       setEnv(supervisorEnv);
       setTestEnvValue("TEST_UNRELATED_SERVICE_HINT", "preserved");
 
-      const testEnv = install({ mode });
+      const testEnv = await install({ mode });
 
       expect(isCurrentProcessLaunchdServiceLabel("ai.openclaw.gateway")).toBe(false);
       for (const platform of ["darwin", "linux", "win32"] as const) {
@@ -569,30 +584,31 @@ describe("installTestEnv", () => {
     },
   );
 
-  it("does not load ~/.profile for normal isolated test runs", () => {
+  it.each(["live-aware", "hermetic"] as const)(
+    "isolates and restores container and session bus variables in %s mode",
+    async (mode) => {
+      const containerEnv = {
+        DISTROBOX_ENTER_PATH: "/usr/bin/distrobox-enter",
+        CONTAINER_ID: "dev-box",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+      };
+      setEnv(containerEnv);
+
+      const testEnv = await install({ mode });
+
+      expectEnvAbsent(Object.keys(containerEnv));
+      testEnv.cleanup();
+      for (const [key, value] of Object.entries(containerEnv)) {
+        expect(process.env[key]).toBe(value);
+      }
+    },
+  );
+
+  it("does not load ~/.profile for normal isolated test runs", async () => {
     const realHome = useProfileHome(Object.fromEntries(liveFlags.map((key) => [key, undefined])));
-    const testEnv = install();
+    const testEnv = await install();
 
     expect(testEnv.tempHome).not.toBe(realHome);
     expect(process.env.TEST_PROFILE_ONLY).toBeUndefined();
-  });
-
-  it("falls back to parsing ~/.profile when bash is unavailable", async () => {
-    const realHome = useProfileHome(liveHome);
-
-    vi.doMock("node:child_process", () => ({
-      execFileSync: () => {
-        throw Object.assign(new Error("bash missing"), { code: "ENOENT" });
-      },
-    }));
-
-    const { installTestEnv: installFreshTestEnv } = await importFreshModule<
-      typeof import("./test-env.js")
-    >(import.meta.url, "./test-env.js?scope=profile-fallback");
-
-    const testEnv = installFreshTestEnv();
-
-    expect(testEnv.tempHome).toBe(realHome);
-    expect(process.env.TEST_PROFILE_ONLY).toBe("from-profile");
   });
 });

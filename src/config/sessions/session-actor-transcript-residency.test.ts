@@ -30,15 +30,14 @@ import {
 } from "./session-actor-transcript-replica.js";
 import { summaryFacts, transcriptTurnCommand } from "./session-actor-transcript.test-support.js";
 import { withActor, type Fixture, type Mutation } from "./session-actor-worker.test-support.js";
-import {
-  mutateSessionColdTranscriptInWorker,
-  prepareSessionColdBatchInWorker,
-  prepareSessionColdRestoreInWorker,
-} from "./session-cold-storage-worker.js";
+import { prepareSessionColdBatchInWorker } from "./session-cold-storage-prepare.js";
+import { restoreSessionColdTranscriptInWorker } from "./session-cold-storage-restore.js";
+import { mutateSessionColdTranscriptInWorker } from "./session-cold-storage-worker.js";
 import { readRetainedSessionEntryFacts } from "./session-entry-read-facts.js";
 import type { PreparedSessionTranscriptHydration } from "./session-history-read.types.js";
 import { readSessionTranscriptAnchorFactsInDatabase } from "./session-transcript-anchor-read.kernel.js";
 import { readPreparedSessionTranscriptChange } from "./session-transcript-authority.js";
+import { timedMessageEvent } from "./transcript-message.test-support.js";
 
 // mock-isolation: The fixture owns its database and transcript maintenance lifetime.
 vi.mock("./session-accessor.sqlite-maintenance-kick.js", () => ({
@@ -48,20 +47,14 @@ vi.mock("./session-accessor.sqlite-maintenance-kick.js", () => ({
 vi.mock("./session-history-eviction.js", () => ({ kickSessionHistoryDiskBudgetMaintenance() {} }));
 
 const limits = { maxBytes: 1024 * 1024, maxEvents: 100 };
-const question = {
-  type: "message",
-  id: "question",
-  parentId: null,
-  timestamp: "2026-01-01T00:00:01Z",
-  message: { role: "user", content: "Original question" },
-};
-const answer = {
-  type: "message",
-  id: "answer",
-  parentId: "question",
-  timestamp: "2026-01-01T00:00:02Z",
-  message: { role: "assistant", content: "Original answer" },
-};
+const question = timedMessageEvent("question", null, "2026-01-01T00:00:01Z", {
+  role: "user",
+  content: "Original question",
+});
+const answer = timedMessageEvent("answer", "question", "2026-01-01T00:00:02Z", {
+  role: "assistant",
+  content: "Original answer",
+});
 
 function transcript(f: Fixture) {
   return [
@@ -230,6 +223,11 @@ it("keeps settled append bodies in receipts and storage without evicting navigat
         "slow SQLite transaction hold",
         expect.objectContaining({
           operation: "session.actor.appendTranscriptEvent",
+          statementTiming: expect.objectContaining({
+            statements: expect.arrayContaining([
+              expect.objectContaining({ id: expect.stringMatching(/^[0-9a-f]{16}$/) }),
+            ]),
+          }),
           context: {
             payloadBytes: Buffer.byteLength(JSON.stringify(event)),
             actorResident: index > 0,
@@ -460,7 +458,7 @@ it("settles a resident correlation rewrite once and leaves rollback payloads unc
       }
     });
     try {
-      context.seed();
+      const before = context.seed();
       const row = readTranscriptEventRows(f.database, f.scope.sessionId)[1]!;
       const rewritten = correlation("next-run");
       const rewrite = (event = rewritten, expectedEventJson = row.eventJson) =>
@@ -475,13 +473,11 @@ it("settles a resident correlation rewrite once and leaves rollback payloads unc
         }),
       ).toThrow("Synthetic rewrite rollback");
       expect(publications).toEqual([]);
-      expectInvalidated(context);
+      expect(context.read()?.snapshot.events).toEqual(transcript(f));
+      expectProjections(context);
       expect(readSessionTranscriptBoundedActiveContextCore(f.scope, limits).events).toEqual(
         transcript(f),
       );
-      const before = context.seed();
-      expect(context.read()?.snapshot.events).toEqual(transcript(f));
-
       runSqliteImmediateTransactionSync(f.database.db, () => rewrite());
       expect(publications).toHaveLength(1);
       expect(context.read()?.snapshot.events).toEqual([transcript(f)[0], rewritten, answer]);
@@ -595,7 +591,8 @@ it("invalidates retained context for nonactor content and topology writer classe
       } else if (change === "replacement" || change === "suffix-trim") {
         expect(readTranscriptEventRows(f.database, f.scope.sessionId)).toHaveLength(2);
       } else if (change === "rewind") {
-        expect(after.entry?.sessionId).not.toBe(before.entry?.sessionId);
+        expect(after.entry?.sessionId).toBe(before.entry?.sessionId);
+        expect(after.entry?.lifecycleRevision).not.toBe(before.entry?.lifecycleRevision);
       } else if (change === "delete") {
         expect(after.entry).toBeUndefined();
       } else {
@@ -666,8 +663,13 @@ it("drops retained context on cold archival and leaves restoration to a fresh bo
       sessionId: f.scope.sessionId,
       archive: prepared.prepared[0]!.archive,
     };
-    const records = await prepareSessionColdRestoreInWorker(plan);
-    expect(mutateSessionColdTranscriptInWorker(plan, records, () => {})).toMatchObject({
+    expect(
+      await restoreSessionColdTranscriptInWorker(
+        plan,
+        async (run) => run(),
+        () => {},
+      ),
+    ).toMatchObject({
       restored: true,
     });
     expectInvalidated(context);

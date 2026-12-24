@@ -1,9 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { WorkspaceFilesystemEvidence } from "../../agents/workspace-state-guard.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import { runWithAsyncStore } from "../../shared/async-store.js";
 import type { SessionAdmissionTransition } from "./session-admission-transition.types.js";
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import type { SessionPendingInputAuthorityFacts } from "./session-pending-input-authority.js";
+import type { SessionStoreReadCustody } from "./session-store-read-candidates.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
@@ -12,7 +14,6 @@ export type SessionSourceConversationPredicate = {
   sessionKey: string | null;
 };
 
-/** Same-store facts are compared on the writer; published foreign sources may admit once. */
 export type SessionSourcePredicate = {
   source: CapturedSessionEntryReadSource;
   sessionKey: string;
@@ -30,7 +31,6 @@ export type SessionSourcePredicateFacts = {
 
 const publishedSourceAdmissions = new WeakMap<SessionSourcePredicate, () => void>();
 
-/** Bind the existing owner's live publication without copying authority into another cache. */
 export function bindPublishedSessionSourceAdmission(
   predicate: SessionSourcePredicate,
   admit: () => void,
@@ -38,7 +38,6 @@ export function bindPublishedSessionSourceAdmission(
   publishedSourceAdmissions.set(predicate, admit);
 }
 
-/** Each durable operation admits anew; later disclosure and execution keep their live checks. */
 export function admitPublishedSessionSource(predicate: SessionSourcePredicate): boolean {
   const admit = publishedSourceAdmissions.get(predicate);
   if (!admit) {
@@ -48,7 +47,6 @@ export function admitPublishedSessionSource(predicate: SessionSourcePredicate): 
   return true;
 }
 
-/** Current source facts supplied by the mutation's own transaction. */
 export type SessionSourceTransactionGrant = {
   source: CapturedSessionEntryReadSource;
   agentId: string;
@@ -73,51 +71,52 @@ export type SessionSourceValidation = {
 };
 
 export type PreparedSessionSourceAuthority = {
+  readCustody?: readonly SessionStoreReadCustody[];
+  workspaceEvidence?: readonly WorkspaceFilesystemEvidence[];
   transaction?: SessionSourceTransactionGrant;
-  /** Process-held sources require native atomicity when writing a durable target. */
   nativeSource?: boolean;
-  /** Released SDK callbacks can perform arbitrary synchronous SQLite reads. */
   opaqueCommitGuard?: boolean;
-  /** Wrapper checks need a native transaction unless the caller owns a prepared commit hook. */
   hasOpaqueCheck?: boolean;
   assertCurrent: () => void;
-  /** Prepared components only; the owning commit boundary must also run opaque checks. */
   assertPreparedCurrent?: () => void;
   checks: {
     predicate: SessionSourcePredicate;
     refuse: (facts: SessionSourcePredicateFacts) => never;
-    /** The returned array is filled by the next host assertion. */
     acceptConversationMatches?: (alternatives: readonly number[]) => number[];
   }[];
   release?: () => void | Promise<void>;
   scopedSources?: ReadonlyMap<SessionSourceAssertion, PreparedSessionSourceAuthority>;
 };
 
+export type PreparedSessionSourceEffect = {
+  readCustody?: readonly SessionStoreReadCustody[];
+  workspaceEvidence?: readonly WorkspaceFilesystemEvidence[];
+  assertCurrent: () => void;
+  release?: () => void | Promise<void>;
+  scopedSources?: ReadonlyMap<SessionSourceAssertion, PreparedSessionSourceEffect>;
+};
+
 export type SessionSourceAssertion = (() => void) & {
   nativeSource?: boolean;
   opaqueCommitGuard?: boolean;
-  /** Host commit notification only; never a substitute for the normal source checks. */
   onSessionCompactionCommitted?: (
     transition: SessionAdmissionTransition,
     entry: SessionEntry,
   ) => void;
-  /** Keep the source owner alive through accepted work that outlasts its request. */
   retain?: () => () => void;
-  /** Checks the scope owner without invoking storage-dependent source predicates. */
   assertScopeCurrent?: () => void;
   prepareSessionSource?: () => Promise<PreparedSessionSourceAuthority>;
   prepareSessionSourceScope?: () => Promise<PreparedSessionSourceAuthority | undefined>;
+  prepareSessionSourceEffect?: () => Promise<PreparedSessionSourceEffect>;
+  prepareSessionSourceStorageEffect?: () => Promise<PreparedSessionSourceEffect>;
 };
 
-/** Sources supplied to worker mutation APIs must own asynchronous predicate preparation. */
 export type PreparedSessionSourceAssertion = SessionSourceAssertion & {
   prepareSessionSource: () => Promise<PreparedSessionSourceAuthority>;
 };
 
-/** Public boolean callbacks stay callable; bundled owners also carry their prepared writer source. */
 export type SessionSourceCheck = (() => boolean) & { sessionSource?: SessionSourceAssertion };
 
-/** Async effect checks also expose worker predicates and a storage-free host assertion. */
 export type AsyncSessionSourceCheck = (() => Promise<boolean>) & {
   sessionSource: PreparedSessionSourceAssertion & { assertScopeCurrent: () => void };
 };
@@ -126,7 +125,6 @@ export function sessionEntryCommitGuardOptions(source: SessionSourceAssertion | 
   return source?.nativeSource ? { assertCommitAllowed: source } : { workerGuard: { source } };
 }
 
-/** Install transaction facts before composed host assertions recheck their live alternatives. */
 export function acceptSessionSourceValidation(
   source: PreparedSessionSourceAuthority,
   validation: SessionSourceValidation | undefined,
@@ -157,13 +155,92 @@ export function acceptSessionSourceValidation(
 }
 
 const sessionSourceScopes = new AsyncLocalStorage<
-  ReadonlyMap<SessionSourceAssertion, PreparedSessionSourceAuthority>
+  ReadonlyMap<SessionSourceAssertion, Pick<PreparedSessionSourceAuthority, "assertCurrent">>
 >();
 
-/** Classify request/SDK callbacks before adapters compose them with prepared internal authority. */
+const synchronousSources = new WeakSet<SessionSourceAssertion>();
+const composedSources = new WeakSet<SessionSourceAssertion>();
+let validatedSources: Map<SessionSourceAssertion, object> | undefined;
+
+export function bindSynchronousSessionSource(assertion: SessionSourceAssertion): void {
+  synchronousSources.add(assertion);
+}
+
+export function withSessionSourceValidation<T>(run: () => T): T {
+  const previous = validatedSources;
+  validatedSources = new Map();
+  try {
+    return run();
+  } finally {
+    previous?.clear();
+    validatedSources = previous;
+  }
+}
+
+function assertSessionSource(assertion: SessionSourceAssertion, run = assertion): void {
+  if (!synchronousSources.has(assertion)) {
+    const previous = validatedSources;
+    previous?.clear();
+    validatedSources = undefined;
+    try {
+      run();
+    } finally {
+      previous?.clear();
+      validatedSources = previous;
+    }
+    return;
+  }
+  const validate = () => {
+    const key = sessionSourceScopes.getStore()?.get(assertion) ?? assertion;
+    if (validatedSources!.get(assertion) !== key) {
+      run();
+      validatedSources!.set(assertion, key);
+    }
+  };
+  if (validatedSources) {
+    validate();
+  } else {
+    withSessionSourceValidation(validate);
+  }
+}
+
+export async function prepareSessionSourceEffect(
+  assertion: SessionSourceAssertion,
+): Promise<PreparedSessionSourceEffect> {
+  const prepared = assertion.prepareSessionSourceEffect
+    ? await assertion.prepareSessionSourceEffect()
+    : { assertCurrent: assertion };
+  const scopes = new Map([
+    ...(sessionSourceScopes.getStore() ?? []),
+    ...(prepared.scopedSources ?? []),
+  ]);
+  scopes.set(assertion, prepared);
+  let active = true;
+  return {
+    workspaceEvidence: prepared.workspaceEvidence,
+    readCustody: prepared.readCustody,
+    assertCurrent: () => {
+      if (!active) {
+        throw new Error("Session source effect authority is released");
+      }
+      runWithAsyncStore(sessionSourceScopes, scopes, prepared.assertCurrent);
+    },
+    release: async () => {
+      if (active) {
+        active = false;
+        await prepared.release?.();
+      }
+    },
+  };
+}
+
 export function captureExternalSessionCommitGuard(guard: SessionSourceAssertion | undefined) {
   return guard && !guard.prepareSessionSource
-    ? Object.assign(() => guard(), { nativeSource: true, opaqueCommitGuard: true })
+    ? Object.assign(() => guard(), {
+        nativeSource: true,
+        opaqueCommitGuard: true,
+        prepareSessionSourceStorageEffect: guard.prepareSessionSourceStorageEffect?.bind(guard),
+      })
     : guard;
 }
 
@@ -195,7 +272,6 @@ export async function prepareSessionSourceAuthority(
       };
 }
 
-/** Bootstrap grants consume prepared liveness, never opaque or native source reads. */
 export function assertPreparedSessionSourceCurrent(source: PreparedSessionSourceAuthority): void {
   if (source.assertPreparedCurrent) {
     source.assertPreparedCurrent();
@@ -210,7 +286,6 @@ export async function prepareSessionSourceScope(
   return assertion?.prepareSessionSourceScope?.();
 }
 
-/** A fence owns its live source predicates until all work inside that scope settles. */
 export async function runWithSessionSourceScope<T>(
   assertion: SessionSourceAssertion | undefined,
   run: () => Promise<T>,
@@ -250,13 +325,12 @@ export async function runWithSessionSourceScope<T>(
   }
 }
 
-/** A live selector may advance between operations, never during one prepared write. */
 export function createDynamicSessionSourceAssertion(
   select: () => SessionSourceAssertion | undefined,
   refuse: () => never,
 ): PreparedSessionSourceAssertion {
   const prepareSelected = <T>(
-    prepare: (assertion: SessionSourceAssertion | undefined) => Promise<T>,
+    prepare: (assertion: ReturnType<typeof composeSessionSourceAssertion>) => Promise<T>,
   ) => {
     const selected = select();
     return prepare(
@@ -278,6 +352,23 @@ export function createDynamicSessionSourceAssertion(
         select()?.onSessionCompactionCommitted?.(transition, entry),
       prepareSessionSource: () => prepareSelected(prepareSessionSourceAuthority),
       prepareSessionSourceScope: () => prepareSelected(prepareSessionSourceScope),
+      prepareSessionSourceEffect: () =>
+        prepareSelected((source) => source.prepareSessionSourceEffect()),
+      prepareSessionSourceStorageEffect: async () => {
+        const selected = select();
+        const prepared = await composeSessionSourceAssertion([
+          selected,
+        ]).prepareSessionSourceStorageEffect();
+        return {
+          assertCurrent: () => {
+            if (select() !== selected) {
+              refuse();
+            }
+            prepared.assertCurrent();
+          },
+          release: prepared.release,
+        };
+      },
     },
   );
   return Object.defineProperty(assertion, "nativeSource", {
@@ -286,20 +377,27 @@ export function createDynamicSessionSourceAssertion(
   });
 }
 
-/** Preserve each owner's error/lifetime wrapper while preparing its storage-dependent sources. */
+const forwardSessionSources = (assertSources: () => void) => assertSources();
+
 export function composeSessionSourceAssertion(
   sources: readonly (SessionSourceAssertion | undefined)[],
-  check: (assertSources: () => void) => void = (assertSources) => assertSources(),
+  check: (assertSources: () => void) => void = forwardSessionSources,
   options?: {
-    preparedCheck: (assertSources: () => void) => void;
+    preparedCheck?: (assertSources: () => void) => void;
     hasOpaqueCheck?: boolean;
+    synchronousCheck?: true;
   },
-): PreparedSessionSourceAssertion {
+): PreparedSessionSourceAssertion & {
+  prepareSessionSourceEffect: () => Promise<PreparedSessionSourceEffect>;
+  prepareSessionSourceStorageEffect: () => Promise<PreparedSessionSourceEffect>;
+} {
   function prepare(scoped: true): Promise<PreparedSessionSourceAuthority | undefined>;
   function prepare(scoped?: false): Promise<PreparedSessionSourceAuthority>;
   async function prepare(scoped = false): Promise<PreparedSessionSourceAuthority | undefined> {
     const prepared: PreparedSessionSourceAuthority[] = [];
-    const scopedSources = new Map<SessionSourceAssertion, PreparedSessionSourceAuthority>();
+    const scopedSources = scoped
+      ? new Map<SessionSourceAssertion, PreparedSessionSourceAuthority>()
+      : undefined;
     const release = () => releaseSessionSourceAuthorities(prepared);
     const assertCurrentSources = () => {
       for (const source of prepared) {
@@ -316,7 +414,7 @@ export function composeSessionSourceAssertion(
         const value = scoped
           ? await prepareSessionSourceScope(source)
           : await prepareSessionSourceAuthority(source);
-        if (scoped && value && source) {
+        if (scopedSources && value && source) {
           for (const [assertion, nested] of value.scopedSources ?? []) {
             scopedSources.set(assertion, nested);
           }
@@ -332,10 +430,12 @@ export function composeSessionSourceAssertion(
           },
         );
       }
-      if (scoped && scopedSources.size === 0) {
+      if (scopedSources?.size === 0) {
         return undefined;
       }
       return {
+        workspaceEvidence: prepared.flatMap((source) => source.workspaceEvidence ?? []),
+        readCustody: prepared.flatMap((source) => source.readCustody ?? []),
         nativeSource: prepared.some((source) => source.nativeSource),
         opaqueCommitGuard: prepared.some((source) => source.opaqueCommitGuard),
         hasOpaqueCheck: options?.hasOpaqueCheck || prepared.some((source) => source.hasOpaqueCheck),
@@ -343,16 +443,18 @@ export function composeSessionSourceAssertion(
         assertPreparedCurrent: () => (options?.preparedCheck ?? check)(assertPreparedSources),
         ...(scoped ? { scopedSources } : {}),
         checks: prepared.flatMap((source, index) =>
-          source.checks.map(({ refuse, ...preparedCheck }) => ({
-            ...preparedCheck,
-            refuse: (facts) => {
-              check(() => {
-                prepared.slice(0, index).forEach((previous) => previous.assertCurrent());
-                refuse(facts);
-              });
-              throw new Error("Source authority refusal was suppressed");
-            },
-          })),
+          source.checks.length === 0
+            ? source.checks
+            : source.checks.map(({ refuse, ...preparedCheck }) => ({
+                ...preparedCheck,
+                refuse: (facts) => {
+                  check(() => {
+                    prepared.slice(0, index).forEach((previous) => previous.assertCurrent());
+                    refuse(facts);
+                  });
+                  throw new Error("Source authority refusal was suppressed");
+                },
+              })),
         ),
         release,
       };
@@ -376,14 +478,70 @@ export function composeSessionSourceAssertion(
   }
   const assertSources = () => {
     for (const source of sources) {
-      source?.();
+      if (source) {
+        if (composedSources.has(source)) {
+          source();
+        } else {
+          assertSessionSource(source);
+        }
+      }
     }
   };
-  const assertion: PreparedSessionSourceAssertion = Object.assign(
-    () => {
-      const scoped = sessionSourceScopes.getStore()?.get(assertion);
-      return scoped ? scoped.assertCurrent() : check(assertSources);
-    },
+  const prepareEffect = async (): Promise<PreparedSessionSourceEffect> => {
+    const prepared: PreparedSessionSourceEffect[] = [];
+    const scopedSources = new Map<SessionSourceAssertion, PreparedSessionSourceEffect>();
+    try {
+      for (const source of sources) {
+        if (!source) {
+          continue;
+        }
+        const value = source.prepareSessionSourceEffect
+          ? await source.prepareSessionSourceEffect()
+          : { assertCurrent: source };
+        prepared.push(value);
+        for (const [nested, authority] of value.scopedSources ?? []) {
+          scopedSources.set(nested, authority);
+        }
+        if (source.prepareSessionSourceEffect) {
+          scopedSources.set(source, value);
+        }
+      }
+      return {
+        workspaceEvidence: prepared.flatMap((source) => source.workspaceEvidence ?? []),
+        readCustody: prepared.flatMap((source) => source.readCustody ?? []),
+        assertCurrent: () =>
+          check(() => {
+            for (const source of prepared) {
+              source.assertCurrent();
+            }
+          }),
+        scopedSources,
+        release: () => releaseSessionSourceAuthorities(prepared),
+      };
+    } catch (error) {
+      let failure = error;
+      try {
+        check(() => {
+          throw error;
+        });
+      } catch (translated) {
+        failure = translated;
+      }
+      await releaseSessionSourceAuthorities(prepared, [failure]);
+      throw failure;
+    }
+  };
+  const synchronous = sources.every((source) => !source || synchronousSources.has(source));
+  const forward = check === forwardSessionSources && synchronous;
+  const run = () => {
+    const scoped = sessionSourceScopes.getStore()?.get(assertion);
+    return scoped ? scoped.assertCurrent() : check(assertSources);
+  };
+  const assertion: PreparedSessionSourceAssertion & {
+    prepareSessionSourceEffect: () => Promise<PreparedSessionSourceEffect>;
+    prepareSessionSourceStorageEffect: () => Promise<PreparedSessionSourceEffect>;
+  } = Object.assign(
+    () => (forward && validatedSources ? run() : assertSessionSource(assertion, run)),
     {
       onSessionCompactionCommitted: (
         transition: SessionAdmissionTransition,
@@ -395,8 +553,34 @@ export function composeSessionSourceAssertion(
       },
       prepareSessionSource: () => prepare(),
       prepareSessionSourceScope: () => prepare(true),
+      prepareSessionSourceEffect: prepareEffect,
+      prepareSessionSourceStorageEffect: async () => {
+        const prepared: PreparedSessionSourceEffect[] = [];
+        try {
+          for (const source of sources) {
+            if (source?.prepareSessionSourceStorageEffect) {
+              prepared.push(await source.prepareSessionSourceStorageEffect());
+            }
+          }
+          return {
+            assertCurrent: () => {
+              for (const source of prepared) {
+                source.assertCurrent();
+              }
+            },
+            release: () => releaseSessionSourceAuthorities(prepared),
+          };
+        } catch (error) {
+          await releaseSessionSourceAuthorities(prepared, [error]);
+          throw error;
+        }
+      },
     },
   );
+  composedSources.add(assertion);
+  if ((options?.synchronousCheck || check === forwardSessionSources) && synchronous) {
+    bindSynchronousSessionSource(assertion);
+  }
   if (sources.some((source) => source?.retain)) {
     Object.assign(assertion, {
       retain: () => {
@@ -416,4 +600,21 @@ export function composeSessionSourceAssertion(
     enumerable: true,
     get: () => sources.some((source) => source?.nativeSource),
   });
+}
+
+export function composePreparedOnlySessionSource(caller?: {
+  operationalRunInstance?: object;
+  approvalSignals?: readonly AbortSignal[];
+  receiptAuthority?: SessionSourceAssertion;
+}) {
+  if (!caller?.operationalRunInstance) {
+    return undefined;
+  }
+  const assertNotStopped = () =>
+    caller.approvalSignals?.forEach((signal) => signal.throwIfAborted());
+  const fences = composeSessionSourceAssertion([caller.receiptAuthority], (assertSources) => {
+    assertNotStopped();
+    assertSources();
+  });
+  return Object.assign(assertNotStopped, fences);
 }

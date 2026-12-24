@@ -4,10 +4,10 @@ import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred, awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import type { SessionMcpRuntime } from "../../agents/agent-bundle-mcp-types.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import {
   fetchMcpAppView,
   getMcpAppViewLease,
@@ -25,12 +25,8 @@ import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-ag
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { createMcpAppWorkspaceUploadProvider } from "../mcp-app-form-resources.js";
-import {
-  prepareMcpAppHostFile,
-  readMcpAppHostFile,
-  writeMcpAppHostFile,
-  subscribeMcpAppHostFile,
-} from "../mcp-app-host-files.js";
+import { prepareMcpAppHostFile, readMcpAppHostFile } from "../mcp-app-host-files.js";
+import { runtime as createMcpRuntime } from "./mcp-app.test-support.js";
 import * as openPath from "./open-path.js";
 import { loadSessionDiff } from "./sessions-diff.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
@@ -149,6 +145,7 @@ it("keeps MCP file and upload authority on the original actor when a same-ID act
   withoutHostSql(async () => {
     using connection = createSessionFileDownloadClient();
     const options = {
+      req: { type: "req", id: "actor-file-view", method: "mcp.app.launch" },
       client: {
         connId: "actor-file-view",
         connect: { role: "operator", scopes: ["operator.admin"] },
@@ -163,12 +160,11 @@ it("keeps MCP file and upload authority on the original actor when a same-ID act
       text: "<p>editor</p>",
     };
     const runtime = {
+      ...createMcpRuntime(),
       sessionId: sid,
       sessionKey: key,
-      mcpAppsEnabled: true,
-      markUsed() {},
       readResource: async () => ({ contents: [resource] }),
-    } as unknown as SessionMcpRuntime;
+    };
     const file = await prepareMcpAppHostFile(options, { ...target, path: "example.txt" });
     const upload = createMcpAppWorkspaceUploadProvider({
       workspaceDir: workspace,
@@ -200,16 +196,8 @@ it("keeps MCP file and upload authority on the original actor when a same-ID act
       const view = getMcpAppViewLease(viewId, runtime);
       assert(view);
       const read = () => readMcpAppHostFile(options, view, { uri: file.resourceUri });
-      await read();
-      expect(
-        await writeMcpAppHostFile(options, view, { uri: file.resourceUri, text: "MCP saved\n" }),
-      ).toMatchObject({ outcome: "saved" });
-      const uploaded = await uploadText("upload.txt", "uploaded");
-      expect(uploaded).toHaveLength(1);
-      expect(await readFile(new URL(uploaded[0]!.uri), "utf8")).toBe("uploaded");
-      await subscribeMcpAppHostFile(options, view, file.resourceUri, true);
       const download = await files.ok("download", "example.txt", undefined, connection);
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const release = createDeferred();
       const original = workspaceFs.readWorkspaceFile;
       vi.spyOn(workspaceFs, "readWorkspaceFile").mockImplementationOnce(async (...args) => {
@@ -220,11 +208,7 @@ it("keeps MCP file and upload authority on the original actor when a same-ID act
       const reading = read();
       const rejected = expect(reading).rejects.toThrow(/Incognito|incognito/);
       try {
-        await awaitGateBeforeSettlement(
-          entered.promise,
-          reading,
-          "MCP read skipped its file boundary",
-        );
+        await entered.waitBefore(reading, "MCP read skipped its file boundary");
         memorySessionActorOwners.closeDatabase({ agentId: "main", path: storePath });
       } finally {
         release.resolve();

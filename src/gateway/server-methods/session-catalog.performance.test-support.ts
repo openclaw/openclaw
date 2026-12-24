@@ -16,6 +16,7 @@ import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite
 import { observeSessionMaintenanceCompletion } from "../../config/sessions/session-accessor.sqlite-maintenance-completion.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readGatewayLockProcessNamespace } from "../../infra/gateway-lock-payload.js";
+import { gatewayOwnerPayload } from "../../infra/gateway-owner-payload.test-support.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createPluginRecord } from "../../plugins/loader-records.js";
@@ -55,7 +56,6 @@ const SETUP_LIST_MAX_ATTEMPTS = 3;
 export async function createComposedCatalogFixture(
   state: OpenClawTestState,
   counters: ReturnType<typeof createCatalogIoCounters>,
-  options: { beforeNativeListResponse?: () => Promise<void> } = {},
 ) {
   const agentDir = state.agentDir("main");
   await fs.mkdir(path.join(agentDir, "codex-home"), { recursive: true });
@@ -140,19 +140,7 @@ export async function createComposedCatalogFixture(
         });
         return;
       }
-      const respond = () => send({ result });
-      if (request.method === "thread/list" && options.beforeNativeListResponse) {
-        void options.beforeNativeListResponse().then(respond, (error: unknown) => {
-          send({
-            error: {
-              code: -32603,
-              message: error instanceof Error ? error.message : "Synthetic native list failed",
-            },
-          });
-        });
-      } else {
-        respond();
-      }
+      send({ result });
     }),
   );
   await once(server, "listening");
@@ -205,6 +193,7 @@ export async function createComposedCatalogFixture(
         url: `ws://127.0.0.1:${address.port}`,
       },
       computerUse: { enabled: false },
+      supervision: { enabled: true },
     };
     const config: OpenClawConfig = {
       agents: { entries: { main: { agentDir, workspace: state.workspaceDir } } },
@@ -215,20 +204,11 @@ export async function createComposedCatalogFixture(
     };
     await state.writeConfig(config);
     setRuntimeConfigSnapshot(config);
-    // Exercise the serving Gateway's admission path, including worker reads.
     stateOwner = acquireGatewayStateOwner({
       databasePath: resolveOpenClawStateSqlitePath(),
-      payload: {
-        pid: process.pid,
-        processNamespace: readGatewayLockProcessNamespace(),
-        createdAt: new Date().toISOString(),
-        configPath: state.configPath,
-        stateDir: state.stateDir,
-        role: "gateway",
-      },
+      payload: gatewayOwnerPayload(state, readGatewayLockProcessNamespace),
     });
     counters.observeOwnershipFile(stateOwner.path);
-    // These are resident catalog rows, not an age-pruning fixture.
     const localUpdatedAt = Date.now();
     const databasePath = runOpenClawAgentWriteTransaction(
       (database) => {
@@ -267,7 +247,7 @@ export async function createComposedCatalogFixture(
     const service = builder.registry.services.find(
       (entry) => entry.service.id === "codex-session-catalog",
     )?.service;
-    if (!service) {
+    if (!service || service.apiVersion === 2 || service.apiVersion === 3) {
       throw new Error("Codex did not register its catalog lifecycle");
     }
     const serviceContext = {
@@ -372,10 +352,9 @@ export async function createComposedCatalogFixture(
       });
       try {
         const result = await work.track(() => requestList({ ...params, progressId }));
-        // Warm responses can precede refresh publication; count that work in the same sample.
         return await work.runWhenIdle(() => {
           const current = result.catalogs.find((value) => value.id === "codex");
-          return current?.error?.code === "catalog_pending" ? (published ?? current) : current;
+          return current?.pending ? (published ?? current) : current;
         });
       } finally {
         listPublications.delete(progressId);
@@ -396,8 +375,6 @@ export async function createComposedCatalogFixture(
           host.error?.code === "APP_SERVER_UNAVAILABLE" &&
           host.error.message === "Codex session catalog is still loading. Retry shortly."
         ) {
-          // Foreground cold-list expiry does not stop index-owned hydration. Retry only
-          // fixture setup; measured list() calls retain the original single-request boundary.
           await nextTurn();
           continue;
         }
@@ -407,14 +384,11 @@ export async function createComposedCatalogFixture(
     const setupMaintenance = { completed: 0 };
     let maintenanceReady: ReturnType<typeof observeSessionMaintenanceCompletion> | undefined;
     return {
-      api,
       projection,
       list,
       setupList,
       setupMaintenance,
       async continueSession(hostId: string, threadId: string, sourceHomeId?: string) {
-        // Fresh adoptions reuse the first acknowledged maintenance deadline; subsequent
-        // no-op writes need not schedule another pass for the fixture to observe.
         const completed = (maintenanceReady ??= observeSessionMaintenanceCompletion(databasePath, {
           automatic: true,
         })).then(() => {

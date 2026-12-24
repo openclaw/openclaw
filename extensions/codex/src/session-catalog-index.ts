@@ -24,10 +24,7 @@ import {
   type CodexCatalogOrderKey,
 } from "./session-catalog-index-order.js";
 import { prepareCodexCatalogQuery } from "./session-catalog-index-query.js";
-import type {
-  CodexCatalogIndexRow,
-  CodexCatalogRolloutFingerprint,
-} from "./session-catalog-index-row.js";
+import { CodexCatalogPreviews, type CodexCatalogIndexRow } from "./session-catalog-index-row.js";
 import {
   codexCatalogMetadataPage,
   CodexCatalogPersistence,
@@ -59,9 +56,9 @@ import type {
 
 const SAFETY_INTERVAL_MS = 15 * 60_000;
 
-/** One home owns resident queries and authoritative overflow discovery. */
 export class CodexCatalogIndex {
   private readonly rows = new Map<string, CodexCatalogIndexRow>();
+  private readonly previews = new CodexCatalogPreviews();
   private readonly availability = new CodexCatalogAvailability();
   private readonly liveStatus = new CodexCatalogStatusIndex();
   private readonly liveSettings = new CodexCatalogSettingsIndex();
@@ -89,7 +86,7 @@ export class CodexCatalogIndex {
   private readonly unsubscribe: () => void;
   private reconciling: Promise<void> | undefined;
   private reconcilingNative: Promise<void> | undefined;
-  private observedFiles = new Map<string, CodexCatalogRolloutFingerprint>();
+  private observedFiles = new Map<string, NonNullable<CodexCatalogIndexRow["fingerprint"]>>();
   private readonly persistence: CodexCatalogPersistence;
   private readonly obsoleteStoredKeys = new Set<string>();
   private readonly ordering = new CodexCatalogOrdering();
@@ -203,9 +200,11 @@ export class CodexCatalogIndex {
     if (isDeepStrictEqual(previous, row)) {
       return;
     }
+    this.previews.retain(row, previous);
     const oldest = retainCodexCatalogRow(this.rows, row);
     this.overflow ||= this.rows.size >= CODEX_CATALOG_MAX_ROWS;
     if (oldest?.threadId === row.threadId) {
+      this.previews.release(row.preview);
       return;
     }
     if (oldest) {
@@ -216,9 +215,9 @@ export class CodexCatalogIndex {
   }
 
   private evict(threadId: string, row = this.rows.get(threadId)): void {
-    // Retention does not withdraw observations supported by an open native connection.
     this.rows.delete(threadId);
     if (row) {
+      this.previews.release(row.preview);
       this.ordering.remove(row);
     }
     this.persistence.remove(threadId);
@@ -254,7 +253,6 @@ export class CodexCatalogIndex {
           await this.reconcile();
           await this.reconcileNative();
         }
-        // A complete replacement walk also satisfies a pending snapshot refresh.
         this.needsNativeRefresh = false;
         this.initialized = true;
         this.startCurrency();
@@ -301,6 +299,7 @@ export class CodexCatalogIndex {
             this.persistence.put(patched);
           }
           const previous = this.rows.get(patched.threadId);
+          this.previews.retain(patched, previous);
           const evicted = retainCodexCatalogRow(this.rows, patched);
           if (evicted) {
             this.evict(evicted.threadId, evicted);
@@ -318,7 +317,6 @@ export class CodexCatalogIndex {
           this.startCurrency();
         }
       } catch (error) {
-        // Unknown stored keys cannot be certified by a replacement hydration.
         this.persistence.invalidate(error);
       }
       this.restored = true;
@@ -355,7 +353,6 @@ export class CodexCatalogIndex {
     return true;
   }
 
-  /** Full safety walks serve catalog demand; an idle resident index does not start one. */
   private refreshNativeIfDue(): void {
     if (!this.currencyTimer || Date.now() < this.nextNativeAt || this.safetyRefresh) {
       return;
@@ -379,7 +376,6 @@ export class CodexCatalogIndex {
             ),
           );
         });
-      // A failed walk must not restart on every busy catalog read.
       this.nextNativeAt = Date.now() + SAFETY_INTERVAL_MS;
     };
     this.safetyRefresh = refresh().finally(() => {
@@ -403,7 +399,6 @@ export class CodexCatalogIndex {
       if (!filesDue && !nativeDue) {
         return;
       }
-      // Consume only work admitted to this cycle; activity stays queued during a full walk.
       if (nativeDue) {
         this.nativeDirty = false;
       }
@@ -433,7 +428,6 @@ export class CodexCatalogIndex {
     }, 30_000);
     this.currencyTimer.unref();
     if (this.rolloutScanner) {
-      // Restored snapshots serve immediately; the initial delta scan runs separately.
       this.initialScan = setTimeout(() => {
         this.initialScan = undefined;
         void this.reconcile().catch((error: unknown) => this.report(error));
@@ -452,7 +446,6 @@ export class CodexCatalogIndex {
   }
 
   private observeFields(row: CodexCatalogIndexRow): void {
-    // Display observations are last-completion-wins; periodic reconciliation repairs races.
     const session = row.page.sessions[0];
     if (!session) {
       return;
@@ -489,11 +482,12 @@ export class CodexCatalogIndex {
     const files =
       this.rolloutScanner && !useStateDbOnly
         ? (await this.rolloutScanner.scan(new Set())).files
-        : new Map<string, CodexCatalogRolloutFingerprint>();
+        : new Map<string, NonNullable<CodexCatalogIndexRow["fingerprint"]>>();
     this.assertCurrent();
     let frontier: CodexCatalogOrderKey | undefined;
     const batchOrder = this.ordering.captureBatch(this.availability.complete);
-    const remaining = incremental ? undefined : new Map(this.rows);
+    const trackRemovals = !incremental && (!useStateDbOnly || !this.options.localSessionsRoot);
+    const remaining = trackRemovals ? new Map(this.rows) : undefined;
     const pages = readCodexCatalogHydrationPages(async (params, remainingRows) => {
       this.assertCurrent();
       return await this.options.readNative(params, remainingRows);
@@ -527,8 +521,6 @@ export class CodexCatalogIndex {
         changed ||= this.rows.get(row.threadId) !== previous;
         frontier = this.rows.get(row.threadId) ?? frontier;
       }
-      // Recency-descending pages have a known prefix once a whole page is unchanged.
-      // Silent older metadata/membership changes belong to the full safety walk.
       if (
         incremental &&
         ((!changed && page.rows.length > 0) || sourceOrder >= CODEX_CATALOG_MAX_ROWS)
@@ -541,15 +533,11 @@ export class CodexCatalogIndex {
         this.assertCurrent();
       }
     }
-    // DB-only listing can omit local files when indexing is incomplete or the
-    // database is unavailable. Verified file absence and events own their removal.
-    if (remaining && (!useStateDbOnly || !this.options.localSessionsRoot)) {
-      for (const [id, row] of remaining) {
-        if (this.rows.get(id) === row) {
-          this.remove(id);
-        }
+    remaining?.forEach((row, id) => {
+      if (this.rows.get(id) === row) {
+        this.remove(id);
       }
-    }
+    });
     this.availability.publish(frontier, true);
     await this.persistence.finishHydration(this.overflow);
   }
@@ -585,7 +573,6 @@ export class CodexCatalogIndex {
     try {
       this.assertCurrent();
     } catch {
-      // Retiring a view must not turn an acknowledged native mutation into failure.
       return;
     }
     this.nativeDirty = true;
@@ -641,7 +628,6 @@ export class CodexCatalogIndex {
       const fingerprint = resolveCodexCatalogRolloutFingerprint(row.rolloutPath, previous);
       this.put({
         ...row,
-        // Preserve notification order when tied turns' metadata reads finish out of order.
         ...(sourceOrder !== undefined ? { sourceOrder } : {}),
         ...(fingerprint ? { fingerprint } : {}),
       });
@@ -649,8 +635,6 @@ export class CodexCatalogIndex {
   }
 
   archive(threadId: string): void {
-    // A native acknowledgement is a fact about the captured home even if its
-    // serving configuration changed while the pinned action was running.
     if (this.closed) {
       return;
     }
@@ -717,32 +701,29 @@ export class CodexCatalogIndex {
     });
   }
 
-  /** Fence future publications before a replacement opens the same persisted home. */
   retire(): Promise<void> {
     this.closed = true;
     this.availability.fail(new Error("Codex resident catalog is closed"));
     this.liveStatus.invalidate();
     this.liveSettings.invalidate();
     this.unsubscribe();
-    this.rolloutScanner?.close();
-    // close() joins the running scan after retirement has fenced its publications.
     this.stopCurrency();
-    return this.persistence.retire();
+    return Promise.all([this.persistence.retire(), this.rolloutScanner?.close()]).then(() => {});
   }
 
   async close(): Promise<void> {
-    const writes = this.retire();
     await Promise.allSettled([
+      this.retire(),
       this.initializing,
       this.restoring,
       this.reconciling,
       this.reconcilingNative,
       this.currencyWork,
       this.safetyRefresh,
-      writes,
       this.events.close(),
     ]);
     this.rows.clear();
+    this.previews.clear();
     this.observedFiles.clear();
     this.ordering.clear();
   }

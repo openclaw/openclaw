@@ -142,8 +142,8 @@ describe("openclaw-exec-approval", () => {
     }
     flush();
 
-    expect(countdown.textContent?.trim()).toBe("expires in 01:31");
-    expect(dialog.getAttribute("aria-description")).toBe("expires in 01:31");
+    expect(countdown.textContent?.trim()).toBe("1:31");
+    expect(dialog.getAttribute("aria-description")).toBe("expires in 1:31");
 
     const card = container.querySelector(".exec-approval-card");
     nowMs = 1_000;
@@ -153,11 +153,42 @@ describe("openclaw-exec-approval", () => {
     }
     tick();
     flush();
-    expect(countdown.textContent?.trim()).toBe("expires in 01:30");
+    expect(countdown.textContent?.trim()).toBe("1:30");
     await getRenderedModalDialog(container);
 
-    expect(dialog.getAttribute("aria-description")).toBe("expires in 01:30");
+    expect(dialog.getAttribute("aria-description")).toBe("expires in 1:30");
     expect(container.querySelector(".exec-approval-card")).toBe(card);
+  });
+
+  it("releases the clock while a retained modal shows an expired approval", async () => {
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    const cleared = vi.spyOn(globalThis, "clearInterval");
+    let nowMs = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    const request = createExecRequest({ expiresAtMs: -1 });
+    const { dialog } = await renderOpenedApproval(request);
+    const card = query(".exec-approval-card");
+    expect(dialog.getAttribute("aria-description")).toBe("expired");
+    expect(intervals.mock.calls.filter(([, delay]) => delay === 1_000)).toHaveLength(0);
+
+    await renderApproval({ ...request, expiresAtMs: 2_000 });
+    expect(query(".exec-approval-card")).toBe(card);
+    expect(dialog.getAttribute("aria-description")).toBe("expires in 0:02");
+    const clockIntervals = intervals.mock.calls.flatMap(([tick, delay], index) =>
+      delay === 1_000 ? [{ tick, handle: intervals.mock.results[index]?.value }] : [],
+    );
+    expect(clockIntervals).toHaveLength(1);
+    const clock = clockIntervals[0];
+    if (typeof clock?.tick !== "function") {
+      throw new Error("Expected countdown interval");
+    }
+    nowMs = 2_000;
+    clock.tick();
+    flush();
+    await getRenderedModalDialog(container);
+    expect(query(".exec-approval-card")).toBe(card);
+    expect(dialog.getAttribute("aria-description")).toBe("expired");
+    expect(cleared).toHaveBeenCalledWith(clock.handle);
   });
 
   it("selects another queued request without changing queue order", async () => {
@@ -170,40 +201,57 @@ describe("openclaw-exec-approval", () => {
       }),
     ];
     const { approval, onDecision } = await renderOpenedApproval(queue);
-    const card = query(".exec-approval-card")!;
-    const actions = card.querySelector(".exec-approval-actions")!;
-    const pending = container.querySelector(".exec-approval-list")!;
-    expect(card.contains(pending)).toBe(true);
-    expect(card.lastElementChild).toBe(actions);
-    expect(
-      pending.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-
     expect(activeId()).toBe("approval-oldest");
     container.querySelector<HTMLButtonElement>(".exec-approval-list__item")?.click();
     await approval.updateComplete;
 
     expect(activeId()).toBe("approval-newer");
     expect(queue.map((entry) => entry.id)).toEqual(["approval-oldest", "approval-newer"]);
-    container.querySelector<HTMLButtonElement>(".exec-approval-actions button:last-child")!.click();
+    container
+      .querySelector<HTMLButtonElement>('.exec-approval-actions button[aria-label="Allow once"]')!
+      .click();
     expect(onDecision).toHaveBeenCalledWith("approval-newer", "allow-once");
   });
 
-  it("compacts queued commands without splitting a surrogate pair", async () => {
-    const queue = [
+  it("keeps focus on a queued request while the dialog receives updates", async () => {
+    const active = createExecRequest({ id: "approval-active" });
+    const queued = createExecRequest({
+      id: "approval-queued",
+      request: { command: "pnpm test", agentId: "worker" },
+    });
+    const { approval } = await renderOpenedApproval([active, queued]);
+    const row = query(".exec-approval-list__item")!;
+    row.focus();
+    expect(document.activeElement).toBe(row);
+
+    const refreshed = { ...queued, request: { ...queued.request, command: "pnpm test ui" } };
+    const added = createExecRequest({ id: "approval-added" });
+    await renderApproval([added, active, refreshed]);
+    await approval.updateComplete;
+
+    expect(container.querySelectorAll(".exec-approval-list__item")).toHaveLength(2);
+    expect(row.textContent).toContain("pnpm test ui");
+    expect(document.activeElement).toBe(row);
+  });
+
+  it("keeps complete queued commands and agent names available when the row is compact", async () => {
+    const command = `${"a".repeat(60)}🙂 --with-extra-arguments\n  --output /workspace/report.txt`;
+    const agent = "release-review-worker";
+    await renderOpenedApproval([
       createExecRequest({ id: "approval-active", createdAtMs: 1 }),
       createExecRequest({
         id: "approval-queued",
         createdAtMs: 2,
-        // The emoji straddles code unit 61, so a hard slice(0, 61) would
-        // leave a dangling high surrogate in front of the ellipsis.
-        request: { command: `${"a".repeat(60)}🙂 --with-extra-arguments` },
+        request: { command, agentId: agent },
       }),
-    ];
-    await renderOpenedApproval(queue);
-
-    expect(container.querySelector(".exec-approval-list__command")?.textContent).toBe(
-      `${"a".repeat(60)}…`,
+    ]);
+    expect(container.querySelector(".exec-approval-list__command")?.textContent).toBe(command);
+    const row = container.querySelector<HTMLButtonElement>(".exec-approval-list__item")!;
+    expect(row.getAttribute("aria-label")).toContain(command);
+    expect(row.getAttribute("aria-label")).toContain(agent);
+    row.click();
+    await waitForSolid(() =>
+      expect(container.querySelector(".exec-approval-command")?.textContent).toBe(command),
     );
   });
 
@@ -252,15 +300,7 @@ describe("openclaw-exec-approval", () => {
         container.querySelectorAll<HTMLButtonElement>(".exec-approval-actions button"),
       );
 
-      if (connected) {
-        expect(container.querySelector(".exec-approval-warning")?.textContent?.trim()).toBe(
-          "Review only. Sign in with approval access to record a decision.",
-        );
-      } else {
-        expect(container.textContent).not.toContain("Sign in");
-      }
       expect(buttons.every((button) => button.disabled)).toBe(true);
-
       buttons[0]?.click();
       modal.dispatchEvent(chord("Enter"));
       modal.dispatchEvent(chord("d"));
@@ -269,19 +309,25 @@ describe("openclaw-exec-approval", () => {
     },
   );
 
+  it("allows the creator's exact request by keyboard without broad approvals", async () => {
+    const { onDecision, modal } = await renderOpenedApproval(
+      createExecRequest({ canDecide: true }),
+      { canGrant: false },
+    );
+    modal.dispatchEvent(chord("Enter"));
+    expect(onDecision).toHaveBeenCalledWith("approval-1", "allow-once");
+  });
+
   it("keeps the displayed approval pinned when an older request arrives", async () => {
     const newer = createExecRequest({ id: "approval-newer", createdAtMs: 2_000 });
     const older = createExecRequest({ id: "approval-older", createdAtMs: 1_000 });
     const { approval } = await renderOpenedApproval([newer]);
     expect(activeId()).toBe("approval-newer");
 
-    // Oldest-first sorting puts the late arrival at the head, but the card
-    // the user is reading must not swap out from under them.
     await renderApproval([older, newer]);
     await approval.updateComplete;
     expect(activeId()).toBe("approval-newer");
 
-    // Once the pinned request settles, the head takes over.
     await renderApproval([older]);
     await approval.updateComplete;
     expect(activeId()).toBe("approval-older");
@@ -327,8 +373,6 @@ describe("openclaw-exec-approval", () => {
     expect(onDecision).not.toHaveBeenCalled();
   });
 
-  // Settings Escape guards read this fact; a pending queue alone must not
-  // report an open dialog now that approvals surface passively.
   it("records dialogOpen only while the dialog is explicitly open", async () => {
     const { approval, onDecision } = await renderApproval();
     const opener = document.createElement("button");
@@ -371,5 +415,18 @@ describe("openclaw-exec-approval", () => {
     await rendered.approval.updateComplete;
 
     expect(container.querySelector("openclaw-modal-dialog")).toBeNull();
+  });
+
+  it("returns focus to the supplied opener when focus moved before the dialog mounted", async () => {
+    const { approval } = await renderApproval();
+    const opener = container.appendChild(document.createElement("button"));
+    const laterFocus = container.appendChild(document.createElement("input"));
+    laterFocus.focus();
+
+    approval.show({ opener, pane: null });
+    const { dialog } = await getRenderedModalDialog(container);
+    dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+
+    expect(document.activeElement).toBe(opener);
   });
 });

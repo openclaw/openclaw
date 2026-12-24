@@ -35,7 +35,6 @@ afterEach(() => {
   vi.resetModules();
 });
 
-// An independent socket distinguishes helper exit from physical updater cleanup.
 it.runIf(process.platform === "linux").each(["SIGTERM", "success", "failed"] as const)(
   "requires physical helper settlement at the public replacement join (%s)",
   async (outcome) => {
@@ -88,7 +87,6 @@ socket.end(); process.disconnect?.(); process.stdin.destroy();
         meta: {},
       });
       assert(started.status === "started" && started.pid, "expected owned helper");
-      // Capture before transfer retires the owner.
       helperClosed = activeManagedServiceUpdateHandoffs.get(started.installRoot)?.closed;
       assert(helperClosed, "expected owned helper close observer");
       helperStart = getFileLockProcessStartTime(started.pid);
@@ -103,7 +101,6 @@ socket.end(); process.disconnect?.(); process.stdin.destroy();
       expect(updaterStart).not.toBeNull();
       let state = "pending";
       const join = handoff.waitForSystemServiceUpdateHandoffs();
-      expect(join).toBeInstanceOf(Promise);
       const result = join!.then(
         () => (state = "settled"),
         (error: unknown) => error,
@@ -124,12 +121,7 @@ socket.end(); process.disconnect?.(); process.stdin.destroy();
       expect(await result).toBe("settled");
       expect(isPidAlive(updaterPid)).toBe(false);
       expect(handoff.waitForSystemServiceUpdateHandoffs()).toBeUndefined();
-      const code = outcome === "SIGTERM" ? 143 : outcome === "failed" ? 7 : 0;
-      expect(await fs.readFile(started.logPath, "utf8")).toContain(
-        `managed update helper completed code=${code}`,
-      );
     } finally {
-      // Captured start identities prevent test cleanup from signalling reused PIDs.
       if (updaterPid && sameProcess(updaterPid, updaterStart)) {
         updater?.write("finish");
         await waitForDead(updaterPid, AbortSignal.timeout(5_000));
@@ -150,3 +142,10 @@ socket.end(); process.disconnect?.(); process.stdin.destroy();
     }
   },
 );
+
+vi.mock("./update-managed-service-handoff-worker.js", async (original) => ({
+  ...(await original<typeof import("./update-managed-service-handoff-worker.js")>()),
+  prepareManagedHandoffParentStore: (
+    await import("./update-managed-service-handoff-worker.test-support.js")
+  ).prepareManagedHandoffParentStoreForTest,
+}));

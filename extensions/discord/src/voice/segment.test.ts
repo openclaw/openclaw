@@ -6,6 +6,22 @@ import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
 
 defineDiscordVoiceTests((h) => {
   const { expect, it, vi } = h;
+
+  it.each([
+    ["other prefixes", "speaker-2: hello there", "speaker-2: hello there"],
+    [
+      "reply tags and speaker prefixes",
+      "[[reply_to_current]] speaker-1: hello there",
+      "hello there",
+    ],
+    ["decorative emoji", "😀 hello there 🎉", "hello there"],
+    ["punctuation after emoji", "✅ done!", "done!"],
+  ])("prepares speech with %s", async (_name, replyText, text) => {
+    const { synthesizeVoiceReplyAudio } = await import("./tts.js");
+    await synthesizeVoiceReplyAudio({ cfg: {}, replyText, speakerLabel: "speaker-1" });
+    expect(h.lastTtsArgs().text).toBe(text);
+  });
+
   function streamReply({ empty = false, open = false } = {}) {
     const release = vi.fn(async () => undefined);
     return {
@@ -32,11 +48,14 @@ defineDiscordVoiceTests((h) => {
 
   async function createBatchFixture() {
     const discordConfig = h.makeVoiceConfig({}, { groupPolicy: "open", allowFrom: ["333"] });
-    let cfg: OpenClawConfig = { channels: { discord: discordConfig } };
+    let cfg: OpenClawConfig = {
+      plugins: { enabled: false },
+      channels: { discord: discordConfig },
+    };
     const client = h.createClientWithMember("333", "Guest", "4321");
     const manager = new h.managerModule.DiscordVoiceManager({
       scheduler: createTestPluginServiceScheduler(),
-      cfg,
+      readConfig: () => cfg,
       discordConfig,
       client: client as never,
       accountId: "default",
@@ -56,7 +75,7 @@ defineDiscordVoiceTests((h) => {
       entry: h.getSessionEntry(manager),
       player: h.getLastAudioPlayer(),
       revokePolicy() {
-        cfg = { channels: { discord: { ...discordConfig, groupPolicy: "disabled" } } };
+        cfg = { ...cfg, channels: { discord: { ...discordConfig, groupPolicy: "disabled" } } };
       },
     };
   }
@@ -78,12 +97,14 @@ defineDiscordVoiceTests((h) => {
     async (phase, transition, result, shouldFallback) => {
       const fixture = await createBatchFixture();
       const voiceIngress = await import("./ingress.js");
+      const started = createDeferred<void>();
       const resume = createDeferred<void>();
       const answer = createDeferred<{ payloads: Array<{ text: string }> }>();
       const controlEffect = vi.fn();
       const fallback = vi.spyOn(voiceIngress, "runDiscordVoiceAgentTurn");
       if (phase === "control") {
         h.controlRealtimeVoiceAgentRunMock.mockImplementationOnce(async (params) => {
+          started.resolve();
           await resume.promise;
           if (result === "error") {
             throw new Error("Control runtime unavailable");
@@ -92,7 +113,7 @@ defineDiscordVoiceTests((h) => {
             throw new DOMException("Control was cancelled", "AbortError");
           }
           if (result === "guarded") {
-            params.getToolAuthorityOverlay?.();
+            await params.getToolAuthorityOverlayAsync?.();
             controlEffect();
           }
           return {
@@ -109,7 +130,10 @@ defineDiscordVoiceTests((h) => {
         });
         h.agentCommandMock.mockResolvedValue({ payloads: [{ text: "Fallback answer" }] });
       } else {
-        h.agentCommandMock.mockReturnValueOnce(answer.promise);
+        h.agentCommandMock.mockImplementationOnce(() => {
+          started.resolve();
+          return answer.promise;
+        });
       }
       const text = phase === "control" ? "stop using the slow path" : "Read the agenda";
       const processing = h.receiveRecordedSpeech(fixture.manager, text, fixture.entry, "333").then(
@@ -117,9 +141,7 @@ defineDiscordVoiceTests((h) => {
         (error: unknown) => ({ error }),
       );
       try {
-        const pending =
-          phase === "control" ? h.controlRealtimeVoiceAgentRunMock : h.agentCommandMock;
-        await vi.waitFor(() => expect(pending).toHaveBeenCalledOnce());
+        await expect(Promise.race([started.promise, processing])).resolves.toBeUndefined();
         if (transition === "stop") {
           await fixture.manager.leave({ guildId: "g1" });
         }
@@ -130,6 +152,9 @@ defineDiscordVoiceTests((h) => {
         answer.resolve({ payloads: [{ text: "Completed shared work" }] });
         expect(await processing).toEqual({ ok: true });
         await fixture.entry.playbackQueue;
+        expect(
+          phase === "control" ? h.controlRealtimeVoiceAgentRunMock : h.agentCommandMock,
+        ).toHaveBeenCalledOnce();
         if (phase === "control") {
           expect({
             control: controlEffect.mock.calls.length,
@@ -145,7 +170,6 @@ defineDiscordVoiceTests((h) => {
             playback: transition === "none" && result !== "abort" ? 1 : 0,
           });
         } else {
-          expect(h.agentCommandMock).toHaveBeenCalledOnce();
           expect(h.textToSpeechStreamMock).toHaveBeenCalledTimes(transition === "none" ? 1 : 0);
           expect(fixture.player.play).toHaveBeenCalledTimes(transition === "none" ? 1 : 0);
         }
@@ -158,6 +182,23 @@ defineDiscordVoiceTests((h) => {
       }
     },
   );
+
+  it("prepares queued speech before the current reply finishes", async () => {
+    const { manager, entry, player } = await createBatchFixture();
+    const idle = createDeferred<void>();
+    entry.playbackQueue = idle.promise;
+    h.agentCommandMock.mockResolvedValueOnce({ payloads: [{ text: "Next reply" }] });
+    try {
+      await h.receiveRecordedSpeech(manager, undefined, entry, "333");
+      expect(h.textToSpeechMock).toHaveBeenCalledOnce();
+      expect(h.textToSpeechStreamMock).not.toHaveBeenCalled();
+      expect(player.play).not.toHaveBeenCalled();
+    } finally {
+      idle.resolve();
+      await entry.playbackQueue;
+    }
+    expect(player.play).toHaveBeenCalledOnce();
+  });
 
   it.each(["complete", "empty", "buffering", "playing"] as const)(
     "releases streaming TTS at the correct playback boundary (%s)",

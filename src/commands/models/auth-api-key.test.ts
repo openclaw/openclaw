@@ -62,6 +62,7 @@ const save = (
     provider: "sample",
     apiKey,
     profileId,
+    agentId: "writer",
     agentDir: agentDir("writer"),
     ...options,
   });
@@ -163,6 +164,11 @@ it.each([
   ["config transform", true],
 ] as const)("checks requester authority after %s (revoked=%s)", async (stage, revoke) => {
   await seedKey("sample:manual", "synthetic-before", "writer");
+  const seeded = await readConfig();
+  writeConfig({
+    ...seeded,
+    agents: { ...seeded.agents, defaults: { modelPolicy: { allow: ["other/*"] } } },
+  });
   const beforeConfig = configBytes();
   const beforeProfiles = profiles();
   let callbackComplete = false;
@@ -210,7 +216,9 @@ it.each([
   } else {
     await expect(result).resolves.toMatchObject({ profileId: "sample:manual" });
     if (stage === "config transform") {
-      expect((await readConfig()).auth?.profiles?.["sample:manual"]).toMatchObject(profileConfig);
+      const saved = await readConfig();
+      expect(saved.auth?.profiles?.["sample:manual"]).toMatchObject(profileConfig);
+      expect(saved.agents?.defaults?.modelPolicy?.allow).toEqual(["other/*", "sample/*"]);
     }
   }
   expect(callbackComplete).toBe(true);
@@ -263,9 +271,12 @@ it.each(["restart-pending", "unclaimed"] as const)(
       }
     });
     try {
+      vi.stubEnv("OPENCLAW_PROFILE", "default");
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
       expect(await save()).toEqual({
         profileId: "sample:manual",
-        warning: expect.stringContaining("Gateway has not confirmed applying"),
+        warning:
+          "API key saved, but the Gateway has not confirmed applying the provider settings. Run `openclaw --profile default gateway restart` to apply them.",
       });
       expect((await readConfig()).auth?.profiles?.["sample:manual"]).toEqual(profileConfig);
       expect(savedProfile()).toMatchObject({ key: "synthetic-new-key" });
@@ -274,6 +285,24 @@ it.each(["restart-pending", "unclaimed"] as const)(
     }
   },
 );
+
+it.each([
+  ["no auth order", undefined],
+  ["the user's auth order", { sample: ["sample:plan"] }],
+])("saving a key beside a subscription sign-in keeps %s", async (_, order) => {
+  const signIn = { provider: "sample", mode: "oauth" as const };
+  writeConfig({
+    plugins: { allow: [] },
+    auth: { profiles: { "sample:plan": signIn }, ...(order ? { order } : {}) },
+  });
+
+  await save();
+
+  expect((await readConfig()).auth).toEqual({
+    profiles: { "sample:plan": signIn, "sample:manual": profileConfig },
+    ...(order ? { order } : {}),
+  });
+});
 
 it.each(["configured", "explicit", "ordered"])(
   "replaces the %s key at its owner, preserving metadata and unselected accounts",
@@ -885,4 +914,16 @@ it("keeps the active OAuth connection when saving an explicit backup profile", a
   });
   expect((await readConfig()).models?.providers?.sample).toEqual(provider);
   expect(savedProfile("sample:backup")).toMatchObject({ key: "backup-key" });
+});
+
+it("stores the llmman local marker as the provider's key without writing a connection", async () => {
+  expect(await save("llmman-local", undefined, { provider: "llmman" })).toMatchObject({
+    profileId: "llmman:manual",
+  });
+  expect(savedProfile("llmman:manual")).toMatchObject({
+    type: "api_key",
+    provider: "llmman",
+    key: "llmman-local",
+  });
+  expect((await readConfig()).models?.providers?.llmman).toBeUndefined();
 });

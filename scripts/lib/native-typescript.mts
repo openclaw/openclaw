@@ -9,10 +9,103 @@ import {
   type Project,
   type Snapshot,
 } from "typescript/sync";
+import { launchableCompilerPath } from "./local-check-runtime.mts";
 
 export type NativeTypeScriptSource = { fileName: string; text: string };
 export type NativeTypeScriptParser = ReturnType<typeof createNativeTypeScriptParser>;
 export type NativeTypeScriptProject = ReturnType<typeof createNativeTypeScriptProject>;
+export type NativeTypeScriptObserver = (
+  phase: string,
+  facts?: Readonly<Record<string, string | number>>,
+) => void;
+
+const escapes = /\\/g;
+
+export function containsTrigger(
+  text: string,
+  pattern: RegExp,
+  accept: (token: string) => boolean = () => true,
+): (node: { pos: number; end: number }) => boolean {
+  const positions: number[] = [];
+  for (const match of text.matchAll(pattern)) {
+    if (accept(match[0])) {
+      positions.push(match.index);
+    }
+  }
+  for (const match of text.matchAll(escapes)) {
+    positions.push(match.index);
+  }
+  positions.sort((left, right) => left - right);
+  return ({ pos, end }) => {
+    let low = 0;
+    let high = positions.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (positions[middle]! < pos) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return low < positions.length && positions[low]! < end;
+  };
+}
+
+export function identifierTokens(names: Iterable<string>): RegExp {
+  const identifier = /^[\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*$/u;
+  const other = [...names]
+    .filter((name) => !identifier.test(name))
+    .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return new RegExp(
+    [...other, String.raw`[\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*`].join("|"),
+    "gu",
+  );
+}
+
+export function reportNativeTypeScriptPhase(
+  observer: NativeTypeScriptObserver | undefined,
+  phase: string,
+  facts?: Readonly<Record<string, string | number>>,
+) {
+  try {
+    observer?.(phase, facts);
+  } catch {}
+}
+
+function nativePhaseReporter(getApi: () => API | undefined, observer: NativeTypeScriptObserver) {
+  let totals: Readonly<Record<string, number>> | undefined;
+  return (phase: string, sample = true) => {
+    const api = getApi();
+    if (!api) {
+      return;
+    }
+    let fresh = false;
+    if (sample) {
+      try {
+        const timing = api.getTimingInfo().totals;
+        totals = Object.fromEntries(
+          (
+            [
+              "requestCount",
+              "roundTripMs",
+              "serverTimeMs",
+              "bytesSent",
+              "bytesReceived",
+              "sourceFilesFetched",
+              "nodesFetched",
+              "nodesMaterialized",
+            ] as const
+          ).map((metric) => [metric, timing[metric]]),
+        );
+        fresh = true;
+      } catch {}
+    }
+    reportNativeTypeScriptPhase(observer, phase, {
+      ...totals,
+      timingSample: fresh ? "current" : totals ? "last-successful" : "unavailable",
+    });
+  };
+}
 
 type ProjectOptions = {
   cwd: string;
@@ -21,28 +114,31 @@ type ProjectOptions = {
   fs?: FileSystemCallbacks;
 };
 
-/** Select the same installed compiler as the native API, including in relocated tooling. */
 export function resolveInstalledNativeTypeScriptCompiler() {
   const require = createRequire(import.meta.url);
   const packageJson = require.resolve("typescript/package.json");
   const getExePath: { default: () => string } = require(
     path.join(path.dirname(packageJson), "lib/getExePath.js"),
   );
-  return { executable: getExePath.default(), packageJson };
+  return { executable: launchableCompilerPath(getExePath.default()), packageJson };
 }
 
 function compilerFileName(cwd: string, file: string) {
   return path.resolve(cwd, file).split(path.sep).join("/");
 }
 
-/** Own one native compiler process and its immutable semantic snapshot. */
-export function createNativeTypeScriptProject(options: ProjectOptions) {
+export function createNativeTypeScriptProject(
+  options: ProjectOptions & { observer?: NativeTypeScriptObserver },
+) {
   const cwd = path.resolve(options.cwd);
   const configFileName = compilerFileName(cwd, options.configFileName);
   const api = new API({
     cwd,
     fs: options.fs,
+    tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
+    collectTiming: options.observer ? true : undefined,
   });
+  const checkpoint = options.observer && nativePhaseReporter(() => api, options.observer);
   let snapshot: Snapshot;
   let project: Project;
   try {
@@ -63,8 +159,10 @@ export function createNativeTypeScriptProject(options: ProjectOptions) {
       throw new Error(`Native TypeScript did not open ${configFileName}`);
     }
     project = opened;
+    checkpoint?.("project");
   } catch (error) {
     api.close();
+    checkpoint?.("close", false);
     throw error;
   }
   let closed = false;
@@ -74,11 +172,11 @@ export function createNativeTypeScriptProject(options: ProjectOptions) {
     }
     closed = true;
     api.close();
+    checkpoint?.("close", false);
   };
-  return { api, snapshot, project, close, [Symbol.dispose]: close };
+  return { api, snapshot, project, checkpoint, close, [Symbol.dispose]: close };
 }
 
-/** The async transport keeps its child referenced while close ends the server's input. */
 export async function createNativeTypeScriptProjectAsync(options: ProjectOptions) {
   const { API: AsyncAPI } = await import("typescript/async");
   const cwd = path.resolve(options.cwd);
@@ -86,6 +184,7 @@ export async function createNativeTypeScriptProjectAsync(options: ProjectOptions
   const api = new AsyncAPI({
     cwd,
     fs: options.fs,
+    tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
   });
   try {
     const snapshot = await api.createSnapshot({
@@ -113,14 +212,15 @@ export async function createNativeTypeScriptProjectAsync(options: ProjectOptions
   }
 }
 
-/** Batch syntax scans share one explicit process; source trees remain local after disposal. */
 export function createNativeTypeScriptParser({
   cwd = process.cwd(),
   tsserverPath,
-}: { cwd?: string; tsserverPath?: string } = {}) {
+  observer,
+}: { cwd?: string; tsserverPath?: string; observer?: NativeTypeScriptObserver } = {}) {
   const root = path.resolve(cwd);
   const configFileName = compilerFileName(root, ".openclaw-native-parser.tsconfig.json");
   let api: API | undefined;
+  const checkpoint = observer && nativePhaseReporter(() => api, observer);
   let snapshot: Snapshot | undefined;
   let project: Project | undefined;
   let sourceNames: string[] = [];
@@ -163,14 +263,14 @@ export function createNativeTypeScriptParser({
     });
     api ??= new API({
       cwd: root,
-      tsserverPath,
+      tsserverPath: tsserverPath ?? resolveInstalledNativeTypeScriptCompiler().executable,
+      collectTiming: observer ? true : undefined,
     });
     const previousNames = new Set(sourceNames);
     const currentNames = new Set(names);
     const changes: CreateSnapshotParams = {
       ...(previous ? {} : { openProjects: [configFileName] }),
       fileSystem: createFileSystem(Object.entries(files)),
-      // A config-file change reloads its root list; invalidateAll retains the old roots.
       fileNotifications: {
         changed: [configFileName, ...names.filter((name) => previousNames.has(name))],
         created: names.filter((name) => !previousNames.has(name)),
@@ -186,13 +286,16 @@ export function createNativeTypeScriptParser({
       throw new Error("Native TypeScript did not open the syntax scan project");
     }
     const program = project.program;
-    return names.map((fileName) => {
+    checkpoint?.("project");
+    const parsed = names.map((fileName) => {
       const sourceFile = program.getSourceFile(fileName);
       if (!sourceFile) {
         throw new Error(`Native TypeScript did not parse ${fileName}`);
       }
       return sourceFile;
     });
+    checkpoint?.("sources");
+    return parsed;
   };
   const close = () => {
     if (closed) {
@@ -200,12 +303,14 @@ export function createNativeTypeScriptParser({
     }
     closed = true;
     api?.close();
+    checkpoint?.("close", false);
     api = undefined;
     project = undefined;
     snapshot = undefined;
     sourceNames = [];
   };
   return {
+    checkpoint,
     parseSourceFiles,
     parseSourceFile(fileName: string, text: string): SourceFile {
       const sourceFile = parseSourceFiles([{ fileName, text }])[0];

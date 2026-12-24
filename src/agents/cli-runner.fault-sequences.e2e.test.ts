@@ -1,4 +1,3 @@
-// Exercises ordered CLI process faults through recovery, model fallback, and bridge boundaries.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,11 +8,13 @@ import {
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { onAgentEvent } from "../infra/agent-events.js";
+import { enableTurnObjectCensus, readTurnObjectCensus } from "../infra/turn-object-census.js";
 import type { RunExit } from "../process/supervisor/types.js";
 import {
   createTestAdmittedRunContext,
   withTestRunAdmission,
 } from "./admitted-run-context.test-support.js";
+import { createRunExit } from "./bash-tools.exec-runtime.test-support.js";
 import { runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext } from "./cli-runner.test-helpers.js";
 import { createManagedRun, supervisorSpawnMock } from "./cli-runner/execute.test-support.js";
@@ -146,17 +147,7 @@ function fallbackConfig(fallbacks: string[] = []): OpenClawConfig {
 }
 
 function makeExit(overrides: Partial<RunExit> = {}): RunExit {
-  return {
-    reason: "exit",
-    exitCode: 0,
-    exitSignal: null,
-    durationMs: 10,
-    stdout: "",
-    stderr: "",
-    timedOut: false,
-    noOutputTimedOut: false,
-    ...overrides,
-  };
+  return createRunExit({ durationMs: 10, ...overrides });
 }
 
 function managedRun(overrides: Partial<RunExit> = {}) {
@@ -168,11 +159,11 @@ function claudeJsonl(events: unknown[]): string {
   return `${events.map((event) => JSON.stringify(event)).join("\n")}\n`;
 }
 
-function successExit(text: string, sessionId = "cli-success"): RunExit {
+function successExit(text: string): RunExit {
   return makeExit({
     stdout: claudeJsonl([
-      { type: "system", subtype: "init", session_id: sessionId },
-      { type: "result", subtype: "success", session_id: sessionId, result: text },
+      { type: "system", subtype: "init", session_id: "cli-success" },
+      { type: "result", subtype: "success", session_id: "cli-success", result: text },
     ]),
   });
 }
@@ -410,7 +401,7 @@ describe("CLI runner fault sequences", () => {
     expect(isFailoverError(error)).toBe(true);
     expect(error).toMatchObject({ code: "cli_max_turns" });
     expect(toolEvents.filter((event) => event.phase === "result")).toEqual([
-      expect.objectContaining({ name: "mcp__openclaw__memory_search" }),
+      expect.objectContaining({ name: "memory_search" }),
     ]);
     expect(supervisorSpawnMock).toHaveBeenCalledTimes(1);
     expectCounts();
@@ -439,6 +430,15 @@ describe("CLI runner fault sequences", () => {
       expected: { mode: "no-output", timeoutSeconds: 4 },
     },
   ])("marks a partial-effect $label replay-unsafe without another attempt", async (testCase) => {
+    enableTurnObjectCensus();
+    const countAbortedAttempts = () =>
+      readTurnObjectCensus()
+        .filter(
+          (row) =>
+            row.kind === "attempt_context" && row.harness === "cli" && row.outcome === "aborted",
+        )
+        .reduce((total, row) => total + row.created, 0);
+    const abortedBefore = countAbortedAttempts();
     const phases: string[] = [];
     harness.contextFor = (params) => {
       const context = buildProcessContext(params);
@@ -464,6 +464,7 @@ describe("CLI runner fault sequences", () => {
         backgroundTaskCount: 0,
       },
     });
+    expect(countAbortedAttempts()).toBe(abortedBefore + 1);
     expect(phases.filter((phase) => phase === "tool_execution_started")).toHaveLength(1);
     expect(supervisorSpawnMock).toHaveBeenCalledTimes(1);
     expectCounts();

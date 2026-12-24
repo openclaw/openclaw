@@ -51,78 +51,67 @@ const allFiles = live.collectAllLiveTestFiles();
 const preparation = (shard: string) =>
   live.resolveLiveShardPreparation(live.selectLiveShardFiles(shard, allFiles));
 
-it("drops release-waived single-case live files only for the waived candidate version", () => {
-  const files = [
-    "src/gateway/gateway-progress-refresh.live.test.ts",
-    "src/gateway/gateway-codex-harness.live.test.ts",
-    "test/gateway-subagent-restart.live.test.ts",
-  ];
-  for (const version of ["2026.9.8", "2026.9.9", "2026.9.33"]) {
-    expect(live.withoutReleaseWaivedLiveFiles(files, version)).toEqual([
-      "src/gateway/gateway-codex-harness.live.test.ts",
-    ]);
-  }
-  expect(live.withoutReleaseWaivedLiveFiles(files, "2026.9.10")).toEqual(files);
-  expect(live.withoutReleaseWaivedLiveFiles(files, undefined)).toEqual(files);
-});
-
 it("discovers live tests without scanning source roots in-process", () => {
   expectNoReaddirSyncDuring(() => {
     const files = live.collectAllLiveTestFiles();
 
     expect(files.length).toBeGreaterThan(0);
     expect(files.every((file) => file.endsWith(".live.test.ts"))).toBe(true);
+    expect(files).not.toContain("src/gateway/gateway-thinking-probe.live.test.ts");
   });
 });
 
-it("covers every native live test and tracks provider-filtered release fanout", () => {
-  const selected = live.RELEASE_LIVE_TEST_SHARDS.flatMap((shard) =>
-    live.selectLiveShardFiles(shard, allFiles).map((file) => ({ file, shard })),
+it("covers every native live test in the release partition", () => {
+  const selectedFiles = live.RELEASE_LIVE_TEST_SHARDS.flatMap((shard) =>
+    live.selectLiveShardFiles(shard, allFiles),
   );
-  const selectedFiles = selected.map(({ file }) => file);
-  const duplicateFiles = selectedFiles.filter(
-    (file, index) => selectedFiles.indexOf(file) !== index,
-  );
-  const musicProviderFanout = selected
-    .filter(({ file }) => file === "extensions/music-generation-providers.live.test.ts")
-    .map(({ shard }) => shard)
-    .toSorted();
-
   expect(allFiles.length).toBeGreaterThan(0);
   expect([...new Set(selectedFiles)].toSorted((a, b) => a.localeCompare(b))).toEqual(allFiles);
-  expect(duplicateFiles).toEqual([
-    "src/agents/zai.live.test.ts",
-    "extensions/music-generation-providers.live.test.ts",
-  ]);
-  expect(musicProviderFanout).toEqual([
-    "native-live-extensions-media-music-google",
-    "native-live-extensions-media-music-minimax",
-  ]);
-});
-
-it("keeps aggregate shard aliases available outside the release partition", () => {
-  expect(live.LIVE_TEST_SHARDS).toEqual([
-    ...live.RELEASE_LIVE_TEST_SHARDS,
-    "native-live-extensions-o-z",
-    "native-live-extensions-media",
-    "native-live-extensions-media-music",
-  ]);
 });
 
 it.each([
   { alias: "o-z", members: ["o-z-other", "xai"] },
   { alias: "media", members: ["media-audio", "media-music", "media-video"] },
+  { alias: "media-music", members: ["media-music-google"] },
 ])("keeps $alias as the union of its component shards", ({ alias, members }) => {
   const select = (name: string) =>
     live.selectLiveShardFiles(`native-live-extensions-${name}`, allFiles);
   expect(select(alias)).toEqual(members.flatMap(select).toSorted((a, b) => a.localeCompare(b)));
 });
 
+it("requires frozen OpenAI long-context evidence only in the primary OpenAI profile", () => {
+  const historical = "src/gateway/gateway-openai-long-context.live.test.ts";
+  const models = "src/gateway/gateway-models.profiles.live.test.ts";
+  const files = [models, historical];
+  const profiles = "native-live-src-gateway-profiles";
+  expect(live.selectLiveShardFiles("native-live-src-gateway-core", files)).toEqual([]);
+  expect(live.selectLiveShardFiles(profiles, files)).toEqual(files);
+  for (const other of ["google", "openai-api-default", "openai-gpt56-ultra"]) {
+    expect(live.selectLiveShardFiles(profiles, files, `${profiles}-${other}`)).toEqual([models]);
+  }
+  const suite = `${profiles}-openai`;
+  const selected = live.selectLiveShardFiles(profiles, files, suite);
+  expect(selected).toEqual(files);
+  const prepared = live.resolveLiveShardPreparation(selected, suite);
+  const { env } = live.buildLiveShardSpawnParams({}, process.platform, prepared?.runtimeEnv);
+  expect(env).toEqual({
+    ...runtimeEnv,
+    OPENCLAW_LIVE_OPENAI_LONG_CONTEXT: "1",
+    OPENCLAW_LIVE_OPENAI_LONG_CONTEXT_PROFILE: "full",
+  });
+  expect(live.resolveLiveShardPreparation([models], suite)?.runtimeEnv).toEqual(runtimeEnv);
+  const passed = reportFile(models, "passed");
+  expectReport(
+    report(1, 2, passed, reportFile(historical, "pending")),
+    `selected live test files had no passing assertions: ${historical}`,
+    selected,
+    env,
+  );
+  expectReport(report(2, 2, passed, reportFile(historical, "passed")), undefined, selected, env);
+});
+
 it("rejects unknown shard names", () => {
   expect(() => live.selectLiveShardFiles("native-live-missing")).toThrow(
-    /Unknown live test shard/u,
-  );
-  expect(() => live.selectLiveShardFiles("native-live-extensions-l-z")).toThrow(
     /Unknown live test shard/u,
   );
 });
@@ -177,7 +166,6 @@ it("adds JSON report evidence without dropping operator output", () => {
 
 it.each([
   ["extensions-o-z-other", "qaRuntime"],
-  ["extensions-o-z", "qaRuntime"],
   ["extensions-xai", null],
   ["src-gateway-profiles", "sourcePerformance"],
   ["extensions-openai", "sourcePerformance"],
@@ -224,7 +212,6 @@ it.each([
   { payload: report(1, 3), reason: undefined },
   { payload: report(4, 3), reason: "numPassedTests exceeds numTotalTests." },
   { payload: report(0, 3), reason: "has no passing live tests." },
-  { payload: report(0, 0), reason: "has no passing live tests." },
   { payload: { numPassedTests: 0 }, reason: "numTotalTests must be a non-negative integer." },
 ])("validates live shard report counts: $payload", ({ payload, reason }) =>
   expectReport(payload, reason),
@@ -241,9 +228,87 @@ it("requires live shard report evidence for each selected file", () => {
   expectReport(report(1, 1), "is missing testResults file evidence.", [ACP_FILE]);
 });
 
-it("respects explicit opt-in and pass evidence", () => {
-  const reviewFile = "test/e2e/crabbox-sandbox.live.test.ts";
-  const optInEnv = "OPENCLAW_E2E_CRABBOX";
+it("reports only the 2026.11.34 native Decision credential gap without counting a pass", () => {
+  const root = createTempDir("openclaw-live-shard-");
+  const version = (value: string) =>
+    fs.writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "openclaw", version: value }),
+    );
+  version("2026.11.34");
+  const file = "test/decision-index-providers.live.test.ts";
+  const other = "test/other.live.test.ts";
+  const entry = (name: string, status: string) => ({ name, assertionResults: [{ status }] });
+  const env = { GITHUB_ACTIONS: "true", OPENCLAW_LIVE_SUITE_ID: "native-live-test" };
+  const decision = {
+    name: file,
+    status: "passed",
+    assertionResults: ["celeris", "fastino", "nace", "perplexity-decisions"].map((provider) => ({
+      status: "skipped",
+      title: `evaluates a synthetic batch through native ${provider}`,
+    })),
+  };
+  const passed = entry(other, "passed");
+  const payload = {
+    ...report(1, 5, passed, decision),
+    success: true,
+    numFailedTests: 0,
+    numFailedTestSuites: 0,
+  };
+  const check = (
+    overrides: Record<string, unknown> = {},
+    inputs: NodeJS.ProcessEnv = {},
+    files = [other, file],
+  ) =>
+    live.validateLiveShardReportPayload({ ...payload, ...overrides }, files, root, {
+      ...env,
+      ...inputs,
+    });
+  expect(check()).toEqual({ ok: true, unexercised: file });
+  for (const key of ["CELERIS_API_KEY", "FASTINO_API_KEY", "NACE_API_KEY", "PERPLEXITY_API_KEY"]) {
+    expect(check({}, { [key]: "false" }).ok).toBe(false);
+  }
+  expect(check({}, { OPENCLAW_LIVE_SUITE_ID: "other" }).ok).toBe(false);
+  expect(check({}, { GITHUB_ACTIONS: "false" }).ok).toBe(false);
+  expect(check({}, { OPENCLAW_LIVE_TEST: "0" }).ok).toBe(false);
+  expect(check({ success: false }).ok).toBe(false);
+  expect(check({ numFailedTests: 1 }).ok).toBe(false);
+  expect(check({ numFailedTestSuites: 1 }).ok).toBe(false);
+  expect(check({ testResults: [passed, decision, decision] }).ok).toBe(false);
+  expect(check({ testResults: [passed] }).ok).toBe(false);
+  expect(check({ testResults: [entry(other, "skipped"), decision] }).ok).toBe(false);
+  const third = entry("test/third.live.test.ts", "skipped");
+  expect(check({ testResults: [passed, decision, third] }, {}, [other, file, third.name]).ok).toBe(
+    false,
+  );
+  const [first, ...rest] = decision.assertionResults;
+  for (const assertionResults of [
+    rest,
+    [...rest, { ...first, title: "unrelated" }],
+    [...rest, { ...first, status: "failed" }],
+    [...rest, { ...first, status: "todo" }],
+    [...rest, { ...first, status: "" }],
+  ]) {
+    expect(check({ testResults: [passed, { ...decision, assertionResults }] }).ok).toBe(false);
+  }
+  expect(
+    check({ testResults: [passed, entry(file, "passed")] }, { CELERIS_API_KEY: "fixture" }),
+  ).toEqual({ ok: true });
+  version("2026.11.35");
+  expect(check().ok).toBe(false);
+});
+
+it.each([
+  ["extensions/agentsapi/agentsapi-harness.live.test.ts", "OPENCLAW_LIVE_AGENTSAPI"],
+  ["extensions/comfy/comfy.live.test.ts", "COMFY_LIVE_TEST"],
+  ["test/e2e/crabbox-sandbox.live.test.ts", "OPENCLAW_E2E_CRABBOX"],
+  ["src/gateway/node-plugin-tool-inventory.live.test.ts", "OPENCLAW_LIVE_NODE_INVENTORY"],
+  ["src/gateway/gateway-codex-subagent-shell.live.test.ts", "OPENCLAW_LIVE_CODEX_SUBAGENT_SHELL"],
+  [
+    "src/gateway/gateway-personal-native-child-abort.live.test.ts",
+    "OPENCLAW_LIVE_CODEX_HARNESS_PERSONAL_STOP",
+  ],
+])("respects explicit opt-in and pass evidence for %s", (reviewFile, optInEnv) => {
   const payload = report(
     1,
     2,
@@ -253,6 +318,12 @@ it("respects explicit opt-in and pass evidence", () => {
   const expectedFiles = [REASONING_FILE, reviewFile];
 
   expectReport(payload, undefined, expectedFiles, {});
+  expectReport(
+    report(1, 2, reportFile(REASONING_FILE, "passed"), reportFile(reviewFile, "failed")),
+    `selected live test files had no passing assertions: ${reviewFile}`,
+    expectedFiles,
+    {},
+  );
   expectReport(
     payload,
     `selected live test files had no passing assertions: ${reviewFile}`,
@@ -282,6 +353,46 @@ it("does not count disabled opt-in sentinel assertions as live shard proof", () 
     payload,
     "has no enabled selected live test files with passing assertions.",
     [CODEX_FILE, BACKEND_FILE],
+    {},
+  );
+});
+
+it("allows Decision opt-out only alongside an enabled pass without covering other skips", () => {
+  const decision = "test/decision-index-providers.live.test.ts";
+  const passed = reportFile(REASONING_FILE, "passed");
+  const skipped = reportFile(decision, "skipped");
+  const withMarker = (
+    status: string,
+    title = "Decision provider live coverage disabled (opt-in)",
+  ) => ({
+    ...skipped,
+    assertionResults: [{ status }, { status: "passed", title }],
+  });
+  const optedOut = withMarker("skipped");
+  const selected = [REASONING_FILE, decision];
+  const noPass = "selected live test files had no passing assertions: " + decision;
+
+  expectReport(report(2, 3, passed, optedOut), undefined, selected, {});
+  expectReport(report(1, 2, passed, skipped), noPass, selected, {});
+  expectReport(report(2, 2, passed, reportFile(decision, "passed")), undefined, selected, {});
+  expectReport(report(2, 3, passed, withMarker("failed")), noPass, selected, {});
+  expectReport(
+    report(2, 3, passed, withMarker("skipped", "Other coverage disabled (opt-in)")),
+    noPass,
+    selected,
+    {},
+  );
+  const required = "test/required.live.test.ts";
+  expectReport(
+    report(2, 4, passed, optedOut, reportFile(required, "skipped")),
+    "selected live test files had no passing assertions: " + required,
+    [...selected, required],
+    {},
+  );
+  expectReport(
+    report(1, 2, optedOut),
+    "has no enabled selected live test files with passing assertions.",
+    [decision],
     {},
   );
 });
@@ -326,8 +437,6 @@ it.skipIf(process.platform === "win32")(
 
     try {
       writeFakePnpm(fakePnpmPath);
-      // Give the real shard selector an APNs-only inventory: readiness must belong
-      // to the live-test child, not a build prerequisite of another infra test.
       fs.mkdirSync(path.join(root, "src/infra"), { recursive: true });
       fs.writeFileSync(path.join(root, "src/infra/push-apns-http2.live.test.ts"), "");
       const startedRunner = spawn(
@@ -386,7 +495,6 @@ it.skipIf(process.platform === "win32")(
         code: null,
         signal: "SIGTERM",
       });
-      // The fixture writes before exit; the runner joins its child before re-raising.
       expect(fs.readFileSync(signaledPath, "utf8")).toBe("SIGTERM");
       for (const pid of pids) {
         await waitForProcessExit(pid, signal);
@@ -396,15 +504,12 @@ it.skipIf(process.platform === "win32")(
         if (runner?.pid && isProcessAlive(runner.pid)) {
           runner.kill("SIGTERM");
         }
-        // Join before removing the receipts needed for cancellation cleanup.
         await runnerClosed;
       } finally {
-        // Read durable ownership even when test cancellation interrupted readiness.
         pids = pidPaths.map(
           (file, index) =>
             pids[index] || (fs.existsSync(file) ? Number(fs.readFileSync(file, "utf8")) : 0),
         );
-        // A failed shim join must not skip cleanup of already observed descendants.
         for (const pid of pids) {
           if (pid && isProcessAlive(pid)) {
             process.kill(pid, "SIGKILL");

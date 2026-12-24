@@ -217,10 +217,12 @@ export function parseSpawnInput(
   };
 }
 
-export function parseSteerInput(tokens: string[]): Result<ParsedSteerInput, string> {
-  const normalizedTokens = tokens.map(normalizeAcpOptionToken);
+export function parseSteerInput(text: string): Result<ParsedSteerInput, string> {
+  const matches = Array.from(text.matchAll(/\S+/g));
+  const normalizedTokens = matches.map((match) => normalizeAcpOptionToken(match[0]));
   let sessionToken: string | undefined;
-  const instructionTokens: string[] = [];
+  let instruction = "";
+  let copiedTo = 0;
 
   for (let i = 0; i < normalizedTokens.length;) {
     const sessionOption = readOptionValue({
@@ -236,15 +238,15 @@ export function parseSteerInput(tokens: string[]): Result<ParsedSteerInput, stri
         };
       }
       sessionToken = normalizeOptionalString(sessionOption.value.value);
+      instruction += text.slice(copiedTo, matches[i]?.index);
       i = sessionOption.value.nextIndex;
+      copiedTo = matches[i]?.index ?? text.length;
       continue;
     }
-
-    instructionTokens.push(tokens[i] ?? "");
     i += 1;
   }
 
-  const instruction = instructionTokens.join(" ").trim();
+  instruction = `${instruction}${text.slice(copiedTo)}`.trim();
   if (!instruction) {
     return {
       ok: false,

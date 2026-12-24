@@ -1,6 +1,5 @@
 import { MeetingPlatformAdapter } from "openclaw/plugin-sdk/meeting-runtime";
 import { SLACK_HUDDLE_SELECTORS } from "./slack-huddles-selectors.js";
-import { slackHuddleStatusCall } from "./slack-huddles-status-call-source.js";
 import {
   SLACK_HUDDLE_JOIN_SETTLE_MS,
   slackHuddleStatusPrelude,
@@ -21,13 +20,11 @@ export const slackHuddlePageScripts = MeetingPlatformAdapter.createPageScripts({
   },
   normalizeUrl: normalizeSlackHuddleUrlForReuse,
   pageIdentitySource: (expectedIdentity) => {
-    // Team-scoped requests need the page's team to match; a page URL without one fails closed.
     const teamScoped = /^slack-huddle:[TE][A-Z0-9]+:/.test(expectedIdentity ?? "");
     const ownershipHooks = JSON.stringify({
       inHuddle: SLACK_HUDDLE_SELECTORS.channelHeaderInHuddle,
       inCall: SLACK_HUDDLE_SELECTORS.inCall,
     });
-    // Status, audio capture, captions, and leave all resolve ownership through this identity.
     return `const meetingIdentity = (rawUrl) => {
     try {
       const url = new URL(rawUrl);
@@ -67,7 +64,26 @@ export const slackHuddlePageScripts = MeetingPlatformAdapter.createPageScripts({
       return undefined;
     }`,
   statusPrelude: slackHuddleStatusPrelude,
-  statusCall: slackHuddleStatusCall,
+  statusCall: {
+    liveOwnershipSource: "authorityHolds()",
+    afterAudioRoutingSource: `if (inCall && !authorityHolds()) inCall = false;
+  if (inCall && allowMicrophone) {
+    refreshAudioInput();
+    if (canMutateSession && !audioInputRouted && readMicrophone() === "on") await setMicrophone("off");
+  }`,
+    captionEnableSource: `if (inCall && !authorityHolds()) {
+      inCall = false;
+      notes.push("Slack huddle membership changed during status; captions were not collected.");
+    }
+    if (inCall && captureCaptions && !captionsEnabledNow) {
+      notes.push("Slack captions are off or not visible. Enable the Slack preference to turn on captions by default when joining huddles.");
+    }`,
+    extraResultSource: `inCall: inCall && authorityHolds(),
+    meetingTitle: inCall && authorityHolds() ? text(firstRaw(selectors.title)) || undefined : undefined,
+    participantCount: inCall && authorityHolds()
+      ? new Set(selectors.participants.flatMap((selector) => [...document.querySelectorAll(selector)])).size
+      : undefined,`,
+  },
   audioOwnershipSource: ({ expectedIdentity, pageIdentitySource }) => `
       ${pageIdentitySource}
       const expectedIdentity = ${JSON.stringify(expectedIdentity)};
@@ -83,8 +99,6 @@ export const slackHuddlePageScripts = MeetingPlatformAdapter.createPageScripts({
         meetingIdentity(location.href) === expectedIdentity && member && workspaceBound);
     `,
   leave: {
-    // Leave buttons are global: only Slack's membership header for the requested channel authorizes
-    // them, and departure needs proof too, so a view without that header keeps the session in the call.
     controlSource: `const firstMatch = (list) => list.map((selector) => document.querySelector(selector)).find(Boolean);
   const headerInHuddle = Boolean(expectedIdentity && currentIdentity === expectedIdentity &&
     firstMatch(selectors.channelHeaderInHuddle));

@@ -2,16 +2,17 @@ import type { SqliteTranscriptSnapshotRow } from "./session-accessor.sqlite-read
 
 export type TranscriptReplacementOptions = {
   createdAtByIndex?: readonly number[];
-  /** Keep maintenance rewrites at their existing recency while invalidating stale projections. */
   preserveSessionWindowRecency?: boolean;
+  rebuildProjectionSynchronously?: true;
   scheduleProjectionReconcile?: boolean;
   onProjectionReconcileNeeded?: () => void;
-  /** Capture inserted bytes only when the caller retains a replacement snapshot. */
   writtenRows?: SqliteTranscriptSnapshotRow[];
+  captureSnapshotDigest?: true;
 };
 
 export type TranscriptRewriteOptions = {
   legacyTextStorage?: boolean;
   projectionCurrent?: boolean;
   touchMutation?: boolean;
+  previousGeneration?: string | null;
 };

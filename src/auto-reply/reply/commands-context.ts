@@ -5,14 +5,47 @@ import {
 import { normalizeAnyChannelId } from "../../channels/registry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { CommandAuthorization } from "../command-auth.js";
+import { projectChannelCommandText, readChannelCommandSource } from "../command-source.js";
 import { normalizeCommandBody } from "../commands-registry-normalize.js";
 import type { MsgContext } from "../templating.js";
 import type { CommandContext, HandleCommandsParams } from "./commands-types.js";
 import { stripMentions } from "./mentions.js";
 
-/** Selection and execution must bind to the same channel, including origin-routed turns. */
 export function resolveCommandChannel(ctx: MsgContext): string {
   return normalizeLowercaseStringOrEmpty(ctx.OriginatingChannel ?? ctx.Provider ?? ctx.Surface);
+}
+
+export function resolveOriginalCommandInvocation(
+  ctx: MsgContext,
+  commandBody: string,
+  cfg: OpenClawConfig,
+  agentId?: string,
+): string {
+  if (ctx.CommandSource === "native" || ctx.CommandTurn?.kind === "native") {
+    return commandBody;
+  }
+  const raw = ctx.ChannelContext?.chat?.commandInvocationText;
+  const source = readChannelCommandSource(ctx);
+  if (typeof raw !== "string" || !source) {
+    return commandBody;
+  }
+  const isGroup = ctx.ChatType === "group" || ctx.ChatType === "channel";
+  const normalizeOriginal = (text: string) =>
+    normalizeCommandBody(isGroup ? stripMentions(text, ctx, cfg, agentId) : text, {
+      botUsername: ctx.BotUsername,
+    });
+  const command = /^\/[^\s:]+/u.exec(commandBody)?.[0].toLowerCase();
+  const matches = (text: string) =>
+    command && /^\/[^\s:]+/u.exec(text)?.[0].toLowerCase() === command;
+  const original = normalizeOriginal(raw);
+  if (matches(original)) {
+    return original;
+  }
+  const projected = projectChannelCommandText(source);
+  const invocation = normalizeOriginal(
+    source.text.slice(projected.length - projected.trimStart().length),
+  );
+  return matches(invocation) ? invocation : commandBody;
 }
 
 export function buildPluginCommandContext(params: HandleCommandsParams) {
@@ -23,7 +56,6 @@ export function buildPluginCommandContext(params: HandleCommandsParams) {
     channelId: command.channelId,
     isAuthorizedSender: command.isAuthorizedSender,
     senderIsOwner: command.senderIsOwner,
-    assertOwnerCurrent: command.assertOwnerCurrent,
     gatewayClientScopes: ctx.GatewayClientScopes,
     agentId: params.agentId,
     sessionKey: params.sessionKey,
@@ -70,8 +102,10 @@ export function buildCommandContext(
     accountId: normalizeOptionalString(ctx.AccountId),
     ownerList: auth.ownerList,
     senderIsOwner: auth.senderIsOwner,
-    ...(auth.assertOwnerCurrent ? { assertOwnerCurrent: auth.assertOwnerCurrent } : {}),
     isAuthorizedSender: auth.isAuthorizedSender,
+    ...(auth.assertAuthorizedCurrent
+      ? { assertAuthorizedCurrent: auth.assertAuthorizedCurrent }
+      : {}),
     senderId: auth.senderId,
     abortKey,
     rawBodyNormalized,

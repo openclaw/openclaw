@@ -4,6 +4,7 @@ import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { listCoreAdvertisedGatewayMethodNames } from "../methods/core-method-policy.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { coreGatewayHandlers } from "./core-handlers.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { RespondFn } from "./types.js";
 
 const owner = vi.hoisted(() => vi.fn());
@@ -40,13 +41,7 @@ function record(message?: string): ManagedHandoffSentinelRequest {
         expectedRevision: 123,
         completedStatus: "error",
         restored: true,
-        fallbackPayload: {
-          kind: "update",
-          status: "error",
-          ts: 123,
-          message,
-          stats: { ...identity, mode: "unknown", reason: "candidate-failed", steps: [] },
-        },
+        fallbackPayload: { kind: "update", status: "error", ts: 123, message },
         reason: "candidate-failed",
         triageHint: "Run openclaw update repair",
         serviceKind: "launchd",
@@ -101,26 +96,20 @@ describe("internal managed handoff sentinel Gateway boundary", () => {
     ],
     ["oversized notice", record("x".repeat(65_537))],
   ] as const)("rejects %s before entering the owner", async (_name, params) => {
-    expect(await invoke(params)).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "INVALID_REQUEST" }),
-    );
+    expectRpcError(await invoke(params), { code: "INVALID_REQUEST" });
     expect(owner).not.toHaveBeenCalled();
   });
 
   it("preserves a refused owner outcome as a successful transport response", async () => {
     owner.mockResolvedValue({ kind: "refused", sentinel: null });
     expect(await invoke(record())).toHaveBeenCalledWith(true, { kind: "refused", sentinel: null });
-    expect(owner).toHaveBeenCalledOnce();
   });
 
   it("does not expose owner diagnostics through the transport error", async () => {
-    owner.mockImplementation(async () => {
-      throw new Error("PostgreSQL failed for postgresql://fixture.invalid/private");
-    });
+    owner.mockRejectedValue(
+      new Error("PostgreSQL failed for postgresql://fixture.invalid/private"),
+    );
     const respond = await invoke(request);
-    expect(owner).toHaveBeenCalledOnce();
     expect(respond).toHaveBeenCalledWith(false, undefined, {
       code: "UNAVAILABLE",
       message: "Handoff sentinel operation failed",

@@ -5,31 +5,57 @@ import type {
   ApprovalPresentation,
   ApprovalSnapshot,
 } from "../../../../packages/gateway-protocol/src/approval-result-validators.js";
-import { summarizeApprovalScopeLabel } from "../../app/approval-presentation.ts";
+import {
+  escapeApprovalReviewJson,
+  escapeApprovalReviewText,
+} from "../../../../src/infra/exec-approval-text-sanitize.ts";
+import {
+  approvalHostLabel,
+  grantsForSession,
+  summarizeApprovalScopeLabel,
+} from "../../app/approval-presentation.ts";
 import { registerApprovalsEnglish } from "../../i18n/locales/en-approvals.ts";
+import { registerPluginConsentEnglish } from "../../i18n/locales/en-plugin-consent.ts";
 import { formatDateTimeMs } from "../../lib/reactive/format.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 
 registerEnglishCatalog(registerApprovalsEnglish);
+registerEnglishCatalog(registerPluginConsentEnglish);
 
 export type ResolutionOrigin = "here" | "elsewhere" | "observed";
 
 type ApprovalPageView = {
   read: () => {
     resolutionOrigin: ResolutionOrigin;
-    requestError: "connection" | "unavailable" | null;
+    requestError: "access" | "connection" | "unavailable" | null;
+    canDecide?: boolean;
+    pluginReviewEvidence: string | null;
+    systemAgentEvidence: string | null;
+    systemAgentEvidenceUnavailable: boolean;
   };
   setHeading: (element: HTMLHeadingElement) => void;
-  hasApprovalGrantAccess: () => boolean;
+  canDecide: () => boolean;
   hasGatewayConnection: () => boolean;
   resolvingDecision: () => ApprovalDecision | null;
   resolveApproval: (decision: ApprovalDecision) => Promise<void>;
 };
 
-export function decisionLabel(
-  decision: ApprovalDecision,
-  presentation: ApprovalPresentation,
-): string {
+export function approvalSeverity(presentation?: ApprovalPresentation) {
+  const raw = presentation?.kind === "plugin" ? presentation.severity?.trim().toLowerCase() : null;
+  return presentation?.kind === "exec" || raw === "warning" || raw === "warn"
+    ? "warning"
+    : raw === "danger" || raw === "critical" || raw === "error"
+      ? "danger"
+      : "info";
+}
+
+const SEVERITY_LABEL_KEYS = {
+  info: "pluginConsent.installPolicy.severity.info",
+  warning: "pluginConsent.installPolicy.severity.warn",
+  danger: "pluginConsent.installPolicy.severity.critical",
+} as const;
+
+function decisionLabel(decision: ApprovalDecision, presentation: ApprovalPresentation): string {
   const proposal = presentation.kind === "exec" ? presentation.streamProposal : undefined;
   if (proposal && decision !== "allow-always") {
     return t(
@@ -40,6 +66,13 @@ export function decisionLabel(
           : "execApproval.saveWatcher",
     );
   }
+  if (
+    decision === "allow-always" &&
+    presentation.kind !== "system-agent" &&
+    grantsForSession(presentation.scope)
+  ) {
+    return t("execApproval.allowForSession");
+  }
   return t(
     {
       "allow-once": "execApproval.allowOnce",
@@ -49,7 +82,7 @@ export function decisionLabel(
   );
 }
 
-export function terminalTitle(approval: ApprovalSnapshot, origin: ResolutionOrigin): string {
+function terminalTitle(approval: ApprovalSnapshot, origin: ResolutionOrigin): string {
   if (origin === "elsewhere" && (approval.status === "allowed" || approval.status === "denied")) {
     return t("approvalPage.resolvedElsewhere");
   }
@@ -70,7 +103,7 @@ export function terminalTitle(approval: ApprovalSnapshot, origin: ResolutionOrig
   );
 }
 
-export function terminalDescription(approval: ApprovalSnapshot, origin: ResolutionOrigin): string {
+function terminalDescription(approval: ApprovalSnapshot, origin: ResolutionOrigin): string {
   if (approval.presentation.kind === "exec" && approval.presentation.streamProposal) {
     const outcome = t(
       approval.status === "allowed"
@@ -88,9 +121,12 @@ export function terminalDescription(approval: ApprovalSnapshot, origin: Resoluti
   }
   if (approval.status === "allowed") {
     return t(
-      approval.decision === "allow-always"
-        ? "approvalPage.allowedAlwaysDescription"
-        : "approvalPage.allowedOnceDescription",
+      approval.decision !== "allow-always"
+        ? "approvalPage.allowedOnceDescription"
+        : approval.presentation.kind !== "system-agent" &&
+            grantsForSession(approval.presentation.scope)
+          ? "approvalPage.allowedForSessionDescription"
+          : "approvalPage.allowedAlwaysDescription",
     );
   }
   return t(
@@ -135,11 +171,10 @@ function renderMetaRow(label: string, value?: string | null) {
   ) : null;
 }
 
-export function renderApprovalPresentation(presentation: ApprovalPresentation) {
-  const scopeLabel =
-    presentation.kind !== "system-agent" && presentation.scope
-      ? summarizeApprovalScopeLabel(presentation.scope)
-      : null;
+function renderApprovalPresentation(
+  presentation: Exclude<ApprovalPresentation, { kind: "system-agent" }>,
+) {
+  const scopeLabel = presentation.scope ? summarizeApprovalScopeLabel(presentation.scope) : null;
   const scope = scopeLabel ? (
     <div class="approval-page__warning" role="note">
       {scopeLabel}
@@ -172,7 +207,7 @@ export function renderApprovalPresentation(presentation: ApprovalPresentation) {
           {presentation.commandText}
         </pre>
         <dl class="approval-page__meta">
-          {renderMetaRow(t("execApproval.labels.host"), presentation.host)}
+          {renderMetaRow(t("execApproval.labels.host"), approvalHostLabel(presentation.host))}
           {renderMetaRow(t("approvalPage.nodeLabel"), presentation.nodeId)}
         </dl>
       </>
@@ -185,7 +220,7 @@ export function renderApprovalPresentation(presentation: ApprovalPresentation) {
       <div class="approval-page__preview approval-page__preview--prose">
         {presentation.description}
       </div>
-      {presentation.kind === "plugin" && presentation.detail ? (
+      {presentation.detail ? (
         <pre class="approval-page__preview mono" dir="ltr">
           {presentation.detail}
         </pre>
@@ -213,6 +248,14 @@ export function ApprovalContent(props: {
 }) {
   const pending = () => props.approval.status === "pending";
   const presentation = () => props.approval.presentation;
+  const systemAgentPresentation = () => {
+    const value = presentation();
+    return value.kind === "system-agent" ? value : null;
+  };
+  const otherPresentation = () => {
+    const value = presentation();
+    return value.kind === "system-agent" ? null : value;
+  };
   const origin = () => props.page.read().resolutionOrigin;
   const pluginPresentation = () => {
     const value = presentation();
@@ -232,7 +275,15 @@ export function ApprovalContent(props: {
           ]}
           aria-hidden="true"
         />
-        {pending() ? t("approvalPage.pending") : terminalTitle(props.approval, origin())}
+        {}
+        <Show when={pending() && pluginPresentation()}>
+          {(value) => (
+            <span class="sr-only">{t(SEVERITY_LABEL_KEYS[approvalSeverity(value())])} </span>
+          )}
+        </Show>
+        <span>
+          {pending() ? t("approvalPage.pending") : terminalTitle(props.approval, origin())}
+        </span>
       </div>
       <div class="approval-page__heading">
         <h1
@@ -256,14 +307,48 @@ export function ApprovalContent(props: {
         <p>
           {pending()
             ? t(
-                props.page.hasApprovalGrantAccess()
-                  ? "approvalPage.pendingDescription"
-                  : "execApproval.reviewOnly",
+                props.page.read().canDecide === false
+                  ? "approvalPage.creatorOnlyDecision"
+                  : props.page.canDecide()
+                    ? "approvalPage.pendingDescription"
+                    : "execApproval.reviewOnly",
               )
             : terminalDescription(props.approval, origin())}
         </p>
       </div>
-      {renderApprovalPresentation(presentation())}
+      <Show when={systemAgentPresentation()}>
+        {(value) => (
+          <>
+            <div class="approval-page__preview-label">{t("approvalPage.summaryLabel")}</div>
+            <div class="approval-page__preview approval-page__preview--prose">
+              {value().description}
+            </div>
+            <Show when={props.page.read().systemAgentEvidence !== null}>
+              <div class="approval-page__preview-label">{t("approvalPage.requestLabel")}</div>
+              <pre class="approval-page__preview mono" dir="ltr" data-system-agent-evidence>
+                {escapeApprovalReviewJson(props.page.read().systemAgentEvidence ?? "")}
+              </pre>
+            </Show>
+          </>
+        )}
+      </Show>
+      <Show when={otherPresentation()}>
+        {(value) => <>{renderApprovalPresentation(value())}</>}
+      </Show>
+      <Show when={pluginPresentation() && props.page.read().pluginReviewEvidence !== null}>
+        <pre class="approval-page__preview mono" dir="ltr" data-plugin-review-evidence>
+          {escapeApprovalReviewText(props.page.read().pluginReviewEvidence ?? "")}
+        </pre>
+      </Show>
+      <Show when={pending() && props.page.read().systemAgentEvidenceUnavailable}>
+        <div class="approval-page__callout" role="alert">
+          <div>
+            <strong>{t("approvalPage.evidenceUnavailableTitle")}</strong>
+            <span>{t("approvalPage.evidenceUnavailableDescription")}</span>
+          </div>
+          {props.retry("btn btn--sm")}
+        </div>
+      </Show>
       <div class="approval-page__timing">
         <span>{pending() ? t("approvalPage.expiresLabel") : t("approvalPage.resolvedLabel")}</span>
         <time datetime={new Date(resolvedAt()).toISOString()}>
@@ -296,12 +381,19 @@ export function ApprovalContent(props: {
             {(decision) => (
               <button
                 type="button"
-                class={["btn approval-page__action", `approval-page__action--${decision()}`]}
+                class={[
+                  "btn approval-page__action",
+                  `approval-page__action--${decision()}`,
+                  { primary: decision() === "allow-once" },
+                ]}
                 data-decision={decision()}
                 disabled={
                   props.page.resolvingDecision() !== null ||
                   !props.page.hasGatewayConnection() ||
-                  !props.page.hasApprovalGrantAccess() ||
+                  !props.page.canDecide() ||
+                  (decision() !== "deny" &&
+                    presentation().kind === "system-agent" &&
+                    props.page.read().systemAgentEvidence === null) ||
                   props.page.read().requestError !== null
                 }
                 onClick={() => void props.page.resolveApproval(decision())}

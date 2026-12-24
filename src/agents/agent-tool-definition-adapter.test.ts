@@ -1,37 +1,32 @@
-/** Runtime/client tool coercion, delegation, and conflicts at the definition boundary. */
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { AgentTool } from "openclaw/plugin-sdk/agent-core";
 import { Type } from "typebox";
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-  withTestTimeout,
-} from "../../test/helpers/promise.js";
+  attachInternalToolExecutionPreparer,
+  getInternalToolExecutionPreparer,
+} from "../../packages/agent-core/src/internal-hooks.js";
+import { createDeferred, withinTest, withTestTimeout } from "../../test/helpers/promise.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import {
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
 } from "./admitted-run-context.js";
+import { toClientToolDefinitions, toToolDefinitions } from "./agent-tool-definition-adapter.js";
+import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
+import { createHostWorkspaceEditTool } from "./agent-tools.read.js";
+import { createExecTool } from "./bash-tools.exec-run.js";
+import type { ClientToolDefinition } from "./command/shared-types.js";
 import {
   findClientToolNameConflicts,
   isClientToolNameConflictError,
-  toClientToolDefinitions,
-  toToolDefinitions,
-} from "./agent-tool-definition-adapter.js";
-import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
-import { createExecTool } from "./bash-tools.exec-run.js";
-import { validateScriptFileForShellBleed } from "./bash-tools.exec-script-preflight.js";
-import type { ClientToolDefinition } from "./embedded-agent-runner/run/params.js";
-import {
-  attachInternalToolExecutionPreparer,
-  getInternalToolExecutionPreparer,
-} from "./runtime/internal-hooks.js";
+} from "./embedded-agent-runner/tool-name-allowlist.js";
+import { createTestCheckpoint } from "./entered-gate.test-support.js";
 import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
+import { markToolExecutionNotStarted } from "./tool-effect-receipt.js";
 import { createToolTerminalObserver } from "./tool-terminal-outcome.js";
 import { ToolInputError } from "./tools/common.js";
 import {
@@ -43,6 +38,9 @@ type ToolExecute = ReturnType<typeof toToolDefinitions>[number]["execute"];
 const extensionContext = {} as Parameters<ToolExecute>[4];
 const querySchema = () => ({ type: "object", properties: { query: { type: "string" } } });
 const receipt = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
+function expectError(result: { details: unknown }, error: unknown, tool?: string) {
+  expect(result.details).toMatchObject({ status: "error", error, ...(tool ? { tool } : {}) });
+}
 
 function executeDefinition(
   def: ReturnType<typeof toToolDefinitions>[number] | undefined,
@@ -67,7 +65,7 @@ function toolFixture(name: string, execute: AgentTool["execute"]): AgentTool {
 function executeExec(
   options: Parameters<typeof createExecTool>[0],
   callId: string,
-  params: unknown = {},
+  params: unknown,
 ) {
   return executeTool(createExecTool(options), callId, params);
 }
@@ -83,6 +81,73 @@ function sandboxOptions(validateWorkdir: (workdir: string) => Promise<string>) {
 }
 
 describe("agent tool definition adapter", () => {
+  it("returns the invalid replacement index in native edit tool result text", async () => {
+    await withTestDir({ prefix: "openclaw-edit-retry-" }, async (dir) => {
+      const file = path.join(dir, "notes.txt");
+      const original = "one two\n";
+      await fs.writeFile(file, original);
+      const edit = createHostWorkspaceEditTool(dir);
+
+      const result = await executeTool(edit, "bad-edit", {
+        path: "notes.txt",
+        edits: [
+          { oldText: "one", newText: "three" },
+          { oldText: "", newText: "four" },
+        ],
+      });
+      const [block] = result.content;
+      assert(block?.type === "text");
+      expect(JSON.parse(block.text)).toEqual({
+        status: "error",
+        tool: "edit",
+        error:
+          "edits[1].oldText must be a non-empty string. Supply correct parameters before retrying.",
+      });
+      expect(await fs.readFile(file, "utf8")).toBe(original);
+
+      await executeTool(edit, "valid-edit", {
+        path: "notes.txt",
+        edits: [{ oldText: " ", newText: "" }],
+      });
+      expect(await fs.readFile(file, "utf8")).toBe("onetwo\n");
+    });
+  });
+
+  it.each(["exec", "node_exec", "gateway_exec", "sandbox_exec"])(
+    "carries a structured denial code from a thrown %s refusal into details",
+    async (toolName) => {
+      const result = await executeTool(
+        toolFixture(toolName, async () => {
+          throw Object.assign(new Error("exec denied: allowlist miss"), {
+            code: "SYSTEM_RUN_DENIED",
+          });
+        }),
+        "denial-call",
+      );
+
+      expect(result.details).toMatchObject({
+        status: "error",
+        tool: toolName,
+        error: "exec denied: allowlist miss",
+        code: "SYSTEM_RUN_DENIED",
+      });
+    },
+  );
+
+  it.each([
+    ["exec", "FORBIDDEN"],
+    ["read", "SYSTEM_RUN_DENIED"],
+  ])("keeps unrelated codes out of %s error details (%s)", async (name, code) => {
+    const result = await executeTool(
+      toolFixture(name, async () => {
+        throw Object.assign(new Error("fixture error"), { code });
+      }),
+      "unrelated-code",
+    );
+
+    expect(result.details).toEqual({ status: "error", tool: name, error: "fixture error" });
+  });
+
   it("retains a wrapped native permission refusal for the transcript Grant card", async () => {
     const permissionMissing = {
       nodeId: "mac-node",
@@ -171,7 +236,7 @@ describe("agent tool definition adapter", () => {
     { route: "prepared", owner: "closed" },
     { route: "prepared", owner: "replaced" },
   ] as const)(
-    "checks the retained $route invocation owner before file I/O ($owner)",
+    "finishes the started $route invocation when its owner is $owner",
     async ({ route, owner }, { signal }) => {
       await withTestDir({ prefix: "openclaw-adapter-authority-" }, async (dir) => {
         const runId = `adapter-${route}-${owner}`;
@@ -187,7 +252,7 @@ describe("agent tool definition adapter", () => {
           });
         const admission = prepareAdmission();
         let replacement: ReturnType<typeof prepareAdmission> | undefined;
-        const entered = createDeferred();
+        const entered = createTestCheckpoint();
         const release = createDeferred();
         const file = path.join(dir, "protected-effect.txt");
         const write = async () => {
@@ -238,10 +303,7 @@ describe("agent tool definition adapter", () => {
               prepared.dispose();
             }
           });
-          await withinTest(
-            awaitGateBeforeSettlement(entered.promise, execution, "Tool skipped preparation"),
-            signal,
-          );
+          await entered.waitBefore(execution, "Tool skipped preparation", signal);
           if (owner === "closed") {
             admission.close();
           } else if (owner === "replaced") {
@@ -250,16 +312,8 @@ describe("agent tool definition adapter", () => {
           }
           release.resolve();
           const result = await withinTest(execution, signal);
-          if (owner === "live") {
-            expect(result).toEqual(receipt("written"));
-            expect(await fs.readFile(file, "utf8")).toBe("written by the admitted invocation");
-          } else {
-            expect(result.details).toMatchObject({
-              status: "error",
-              error: expect.stringContaining("authority is no longer active"),
-            });
-            expect(await fs.readdir(dir)).toEqual([]);
-          }
+          expect(result).toEqual(receipt("written"));
+          expect(await fs.readFile(file, "utf8")).toBe("written by the admitted invocation");
         } finally {
           admission.close();
           replacement?.close();
@@ -294,31 +348,28 @@ describe("agent tool definition adapter", () => {
       expect(result.details).toMatchObject({
         status: "error",
         error: `exec denied: host=${backend ? "sandbox" : "gateway"} security=deny`,
+        code: "SYSTEM_RUN_DENIED",
       });
       expect(validateWorkdir).not.toHaveBeenCalled();
       expect(JSON.stringify(result)).not.toContain("unavailable or not a directory");
     },
   );
 
-  it("preserves no-start evidence when presenting a script-preflight refusal", async () => {
+  it("preserves no-start evidence when presenting a not-started refusal", async () => {
     const parameters = Type.Object({ command: Type.String(), workdir: Type.String() });
     const tool: AgentTool<typeof parameters> = {
       name: "exec",
       label: "Exec",
-      description: "Validate the script before execution",
+      description: "Reject the target before execution",
       parameters,
-      execute: async (_id, params) => {
-        await validateScriptFileForShellBleed(params);
-        return { content: [], details: {} };
+      execute: async () => {
+        throw markToolExecutionNotStarted(new Error("exec host not allowed (requested node)"));
       },
     };
-    const args = { command: "cat bad.py | python", workdir: process.cwd() };
+    const args = { command: "echo hi", workdir: process.cwd() };
     const result = await executeTool(tool, "call-preflight-refused", args);
 
-    expect(result.details).toMatchObject({
-      status: "error",
-      error: expect.stringContaining("exec preflight: complex interpreter invocation"),
-    });
+    expectError(result, expect.stringContaining("exec host not allowed"));
     const terminal = createToolTerminalObserver("run-preflight-refused")({
       toolName: "exec",
       arguments: args,
@@ -406,16 +457,17 @@ async function executeClientTool(params: unknown) {
   const result = await executeDefinition(def, "call-c1", params);
   return { calledWith: captured, result };
 }
+function clientFixture(tool = makeClientTool("search")) {
+  const recorder = { reserve: vi.fn(), complete: vi.fn(), discard: vi.fn() };
+  const definition = expectDefined(toClientToolDefinitions([tool], recorder)[0], "client tool");
+  return { definition, ...recorder };
+}
 
 describe("toClientToolDefinitions – param coercion", () => {
   it("preserves input-error cancellation after client execution preparation", async () => {
     const controller = new AbortController();
     const reason = new ToolInputError("client tool cancelled");
-    const recorder = { reserve: vi.fn(), complete: vi.fn(), discard: vi.fn() };
-    const definition = expectDefined(
-      toClientToolDefinitions([makeClientTool("search")], recorder)[0],
-      "client tool definition",
-    );
+    const { definition, ...recorder } = clientFixture();
     const prepare = expectDefined(getInternalToolExecutionPreparer(definition), "client preparer");
     const prepared = await prepare({
       toolCallId: "cancelled-client-call",
@@ -442,11 +494,7 @@ describe("toClientToolDefinitions – param coercion", () => {
     async (params) => {
       const { calledWith, result } = await executeClientTool(params);
       expect(calledWith).toBeUndefined();
-      expect(result.details).toMatchObject({
-        status: "error",
-        tool: "search",
-        error: expect.stringContaining("client tool arguments"),
-      });
+      expectError(result, expect.stringContaining("client tool arguments"), "search");
       expect(result.terminate).not.toBe(true);
     },
   );
@@ -458,16 +506,10 @@ describe("toClientToolDefinitions – param coercion", () => {
 
   it("rejects missing required client arguments without completing the call", async () => {
     const clientTool = makeClientTool("search", { ...querySchema(), required: ["query"] });
-    const reserve = vi.fn();
-    const complete = vi.fn();
-    const discard = vi.fn();
-    const [definition] = toClientToolDefinitions([clientTool], { reserve, complete, discard });
+    const { definition, complete, discard } = clientFixture(clientTool);
     const result = await executeDefinition(definition, "call-required-client-args", "");
 
-    expect(result.details).toMatchObject({
-      status: "error",
-      error: expect.stringContaining("query"),
-    });
+    expectError(result, expect.stringContaining("query"));
     expect(result.terminate).not.toBe(true);
     expect(complete).not.toHaveBeenCalled();
     expect(discard).toHaveBeenCalledWith("call-required-client-args", "search");

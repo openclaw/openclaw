@@ -1,4 +1,3 @@
-/** Shared ACP translator bridge request/event fixtures and assertions. */
 import type {
   LoadSessionRequest,
   NewSessionRequest,
@@ -9,6 +8,7 @@ import type {
 import { createInMemorySessionStore } from "@openclaw/acp-core/session";
 import { expect, vi } from "vitest";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
+import { createRequireRecord } from "../../test/helpers/record.js";
 import type { GatewayClient } from "../gateway/client.js";
 import {
   createAcpConnection,
@@ -29,11 +29,7 @@ export function createPromptRequest(
   text: string,
   meta: Record<string, unknown> = {},
 ): PromptRequest {
-  return {
-    sessionId,
-    prompt: [{ type: "text", text }],
-    _meta: meta,
-  } as unknown as PromptRequest;
+  return { sessionId, prompt: [{ type: "text", text }], _meta: meta } as unknown as PromptRequest;
 }
 
 export function createSetSessionModeRequest(
@@ -62,16 +58,8 @@ export function createToolEvent({
   args?: Record<string, unknown>;
   partialResult?: unknown;
   result?: unknown;
-  isError?: boolean;
 }): EventFrame {
-  return {
-    event: "agent",
-    payload: {
-      sessionKey,
-      stream: "tool",
-      data,
-    },
-  } as unknown as EventFrame;
+  return { event: "agent", payload: { sessionKey, stream: "tool", data } } as unknown as EventFrame;
 }
 
 export function createChatFinalEvent(sessionKey: string): EventFrame {
@@ -91,34 +79,28 @@ export async function expectOversizedPromptRejected(params: { sessionId: string;
     /maximum allowed size/i,
   );
   expect(requestMock.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
-  const session = sessionStore.getSession(params.sessionId);
-  expect(session?.activeRunId).toBeNull();
-  expect(session?.abortController).toBeNull();
+  expect(sessionStore.getSession(params.sessionId)).toMatchObject({
+    activeRunId: null,
+    abortController: null,
+  });
 }
 
 type MockCallSource = { mock: { calls: Array<Array<unknown>> } };
 
-export function requireAcpObject(value: unknown, label: string): Record<string, unknown> {
-  if (!value || typeof value !== "object") {
-    throw new Error(`expected ${label}`);
-  }
-  return value as Record<string, unknown>;
-}
+export const requireAcpObject = createRequireRecord("object", "expected-label");
 
 export function expectConfigOption(options: unknown, id: string, fields: Record<string, unknown>) {
   expect(Array.isArray(options), "config options").toBe(true);
   const option = (options as Array<Record<string, unknown>>).find(
     (candidate) => candidate.id === id,
   );
-  if (!option) {
-    throw new Error(`Expected config option ${id}`);
-  }
+  expect(option, `config option ${id}`).toBeDefined();
   for (const [field, value] of Object.entries(fields)) {
-    expect(option[field]).toEqual(value);
+    expect(option?.[field]).toEqual(value);
   }
 }
 
-export function sessionUpdatePayloads(source: MockCallSource, updateType?: string) {
+function sessionUpdatePayloads(source: MockCallSource, updateType: string) {
   const payloads = source.mock.calls.map((call, index) => {
     const envelope = requireAcpObject(call[0], `session update envelope ${index}`);
     return {
@@ -126,9 +108,7 @@ export function sessionUpdatePayloads(source: MockCallSource, updateType?: strin
       update: requireAcpObject(envelope.update, `session update ${index}`),
     };
   });
-  return updateType
-    ? payloads.filter((payload) => payload.update.sessionUpdate === updateType)
-    : payloads;
+  return payloads.filter((payload) => payload.update.sessionUpdate === updateType);
 }
 
 export function expectSessionUpdate(source: MockCallSource, sessionId: string, updateType: string) {

@@ -29,14 +29,6 @@ type TranscriptArchivePublicationDatabase = Pick<
   "schema_meta" | "session_transcript_archives"
 >;
 
-export type TranscriptArchivePublicationPlan = {
-  archiveName: string;
-  nextBytes: Buffer;
-  nextSha256: string;
-  encoding?: "identity" | "zstd";
-  fingerprint?: string;
-};
-
 export type TranscriptArchiveRecoveryRow = {
   generation: string;
   nextSha256: string;
@@ -171,7 +163,13 @@ export function clearTranscriptArchiveRecoveryJournal(database: DatabaseSync): v
 
 export function repairPublishedTranscriptArchive(params: {
   archiveDirectory: string;
-  planned: TranscriptArchivePublicationPlan;
+  planned: {
+    archiveName: string;
+    nextBytes: Buffer;
+    nextSha256: string;
+    encoding?: "identity" | "zstd";
+    fingerprint?: string;
+  };
   signal?: AbortSignal;
   verifyOnly?: boolean;
 }): boolean {
@@ -205,10 +203,9 @@ export function repairPublishedTranscriptArchive(params: {
   params.signal?.throwIfAborted();
   assertAgentDatabaseMaintenanceAuthority();
   replaceFileAtomicSync({
+    allowDrvfsRenameRecovery: true,
     beforeRename: () => {
       params.signal?.throwIfAborted();
-      // Staging and fsync can outlive the timer-driven lease heartbeat. Recheck
-      // at the atomic publication boundary so an expired owner cannot rename.
       assertAgentDatabaseMaintenanceAuthority();
     },
     content: params.planned.nextBytes,
@@ -224,8 +221,6 @@ export function repairPublishedTranscriptArchive(params: {
   return true;
 }
 
-// Recover the committed pending batch independently of the caller's cursor.
-// Retention or insertion may change which rows fit in a later listed page.
 export async function recoverTranscriptArchivePublication(params: {
   agentId: string;
   archiveDirectory: string;
@@ -259,8 +254,6 @@ export async function recoverTranscriptArchivePublication(params: {
           .where("session_id", "=", recorded.sessionId)
           .where("generation", "=", recorded.generation),
       );
-      // Deleted, replaced, or independently republished rows no longer belong to
-      // this recovery attempt. Never restore an old timestamp to new content.
       if (!row || row.archive_sha256 !== recorded.nextSha256 || row.published_at !== null) {
         continue;
       }

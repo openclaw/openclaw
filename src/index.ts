@@ -8,6 +8,7 @@ import {
   resolveOpenClawCompileCacheDirectory,
   resolveOpenClawCompileCacheRespawnEnv,
 } from "../node-compile-cache.mjs";
+import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";
 import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
 import { resolveCliDatabaseProcessRole } from "./cli/database-process-role.js";
 import { isForegroundGatewayRunArgv } from "./cli/gateway-run-argv.js";
@@ -31,9 +32,11 @@ const isMain = isMainModule({
 if (isMain) {
   installDatabaseProcessRole(resolveCliDatabaseProcessRole(normalizeWindowsArgv(process.argv)));
 }
-const handledAdmission =
-  isMain && (await tryRunUpdateAdmissionBeforeStartup(resolveCliArgvInvocation(process.argv)));
 const packageRootUrl = new URL("../", import.meta.url);
+const handledAdmission =
+  isMain &&
+  ((await forwardToReleaseLauncher(packageRootUrl)) ||
+    (await tryRunUpdateAdmissionBeforeStartup(resolveCliArgvInvocation(process.argv))));
 if (
   !handledAdmission &&
   !existsSync(new URL("entry.ts", import.meta.url)) &&
@@ -62,8 +65,6 @@ type LegacyCliDeps = {
 
 type LibraryExports = typeof import("./library.js");
 
-// These bindings are populated only for library consumers. The CLI entry stays
-// on the lean path and must not read them while running as main.
 export let applyTemplate: LibraryExports["applyTemplate"];
 export let createDefaultDeps: LibraryExports["createDefaultDeps"];
 export let deriveSessionKey: LibraryExports["deriveSessionKey"];
@@ -93,7 +94,6 @@ async function loadLegacyCliDeps(argv: string[]): Promise<LegacyCliDeps> {
   return { runCli };
 }
 
-// Legacy executable bridge, also exported for callers that retain their own process lifecycle.
 export async function runLegacyCliEntry(
   argv: string[] = process.argv,
   deps?: LegacyCliDeps,
@@ -152,7 +152,6 @@ if (compileCacheRespawnEnv) {
   const { command, args } = resolveOpenClawCliInvocation({
     entryPath: fileURLToPath(import.meta.url),
   });
-  // External supervisors require the serving Gateway to retain its listener PID.
   if (process.platform !== "win32" && process.execve && isForegroundGatewayRunArgv(process.argv)) {
     process.execve(command, [command, ...args], compileCacheRespawnEnv);
   }
@@ -170,66 +169,36 @@ if (shouldRunCli && !compileCacheRespawnEnv) {
     foregroundGateway: isForegroundGatewayRunArgv(process.argv),
   });
   const [
-    { formatCliFailureLines, formatCliJsonFailure, isExpectedCliError },
+    {
+      formatCliFailureLines,
+      formatCliJsonFailure,
+      installCliUncaughtExceptionHandler,
+      isExpectedCliError,
+    },
     { isJsonOutputModeActive },
     { runCliWithExitFinalization },
     { withCliProcessScope },
-    { formatUncaughtError },
     { runFatalErrorHooks },
-    {
-      installUnhandledRejectionHandler,
-      isBenignUncaughtExceptionError,
-      isUncaughtExceptionHandled,
-    },
+    { installUnhandledRejectionHandler },
   ] = await Promise.all([
     import("./cli/failure-output.js"),
     import("./cli/json-output-mode.js"),
     import("./cli/one-shot-exit.js"),
     import("./cli/runtime-cleanup-scope.js"),
-    import("./infra/errors.js"),
     import("./infra/fatal-error-hooks.js"),
     import("./infra/unhandled-rejections.js"),
   ]);
 
   const { defaultRuntime, restoreRuntimeTerminalState } = await import("./runtime.js");
-  const { exitAfterSignalExitBarriers } = await import("./cli/signal-exit-barrier.js");
 
-  // Global error handlers to prevent silent crashes from unhandled rejections/exceptions.
   installUnhandledRejectionHandler();
 
-  process.on("uncaughtException", (error) => {
-    if (isUncaughtExceptionHandled(error)) {
-      return;
-    }
-    if (isBenignUncaughtExceptionError(error)) {
-      console.warn(
-        "[openclaw] Non-fatal uncaught exception (continuing):",
-        formatUncaughtError(error),
-      );
-      return;
-    }
-    if (isJsonOutputModeActive(process.argv)) {
-      defaultRuntime.writeJson(formatCliJsonFailure(error));
-    }
-    for (const line of formatCliFailureLines({
-      title: "OpenClaw hit an unexpected runtime error.",
-      error,
-      argv: process.argv,
-    })) {
-      console.error(line);
-    }
-    for (const message of runFatalErrorHooks({ reason: "uncaught_exception", error })) {
-      console.error("[openclaw]", message);
-    }
-    restoreRuntimeTerminalState("uncaught exception");
-    exitAfterSignalExitBarriers(1, "uncaught exception");
-  });
+  installCliUncaughtExceptionHandler();
 
   void runCliWithExitFinalization({
     run: () =>
       withCliProcessScope(() =>
         runLegacyCliEntry(process.argv, undefined, {
-          // Finalizers and process-exit hooks can still emit diagnostics after runCli settles.
           retainConsoleRoutingUntilProcessExit: true,
         }),
       ),

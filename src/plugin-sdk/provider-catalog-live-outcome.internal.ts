@@ -1,4 +1,5 @@
-import type { ProviderCatalogOutcome, ProviderCatalogResult } from "../plugins/types.js";
+import { resolveProviderCatalogFailure } from "../plugins/provider-catalog-outcome.js";
+import type { ProviderCatalogResult } from "../plugins/types.js";
 
 export class LiveModelCatalogHttpError extends Error {
   readonly status: number;
@@ -32,11 +33,10 @@ export async function runLiveProviderCatalog(params: {
     }
     return { ...result, outcomes: [...(result.outcomes ?? []), { ...identity, status: "ready" }] };
   } catch (error) {
-    const rejected =
-      error instanceof LiveModelCatalogHttpError && (error.status === 401 || error.status === 403);
-    const outcome: ProviderCatalogOutcome = rejected
-      ? { ...identity, status: "auth-rejected", rejectionScope: "catalog" }
-      : { ...identity, status: "unavailable" };
+    const outcome = resolveProviderCatalogFailure(
+      identity,
+      error instanceof LiveModelCatalogHttpError ? error.status : undefined,
+    );
     return { providers: {}, outcomes: [outcome] };
   }
 }

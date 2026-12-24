@@ -2,10 +2,6 @@ import type { MarkdownIt, Token } from "markdown-it";
 import { hasMarkdownLinkBoundaries } from "./markdown-link-boundary.ts";
 import { replaceMarkdownTextMatches } from "./markdown-text-replacements.ts";
 
-// Keep item numbers aligned with parseGitHubItemPath; short numbers need a keyword.
-// A trailing `.` or `-` only disqualifies when it continues into a word (`#12.txt`,
-// `#12-rc`), so a reference that ends a sentence still links.
-// An identifier boundary avoids rescanning each suffix of long unqualified words.
 const GITHUB_ITEM_REF_RE =
   /(?<![A-Za-z0-9_.-])(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#([1-9]\d{0,9})(?!\w|[.-]\w)/g;
 const GITHUB_ITEM_KEYWORD_RE = /(PR|pull request|pull|issue|fixes|closes|resolves)\s+$/i;
@@ -21,31 +17,6 @@ function qualifiedRepository(prefix: string) {
   };
 }
 
-function referenceTextContexts(children: readonly Token[]) {
-  const contexts = new Map<
-    Token,
-    { run: { content: string; scannedTo: number }; offset: number }
-  >();
-  let run = { content: "", scannedTo: 0 };
-  let linkDepth = 0;
-  for (const token of children) {
-    if (token.type === "link_open") {
-      linkDepth++;
-    } else if (token.type === "link_close") {
-      linkDepth--;
-    }
-    if (linkDepth === 0 && token.type === "text") {
-      contexts.set(token, { run, offset: run.content.length });
-      run.content += token.content;
-    } else if (!/^(?:em|strong)_(?:open|close)$/.test(token.type)) {
-      // Formatting is transparent to reference semantics, but links, code,
-      // images, and line breaks must not lend their text to a nearby keyword.
-      run = { content: "", scannedTo: 0 };
-    }
-  }
-  return contexts;
-}
-
 export function installMarkdownGitHubRefs(markdownParser: MarkdownIt): void {
   markdownParser.core.ruler.before("web-link-classes", "github-item-refs", (state) => {
     let inHeading = false;
@@ -59,7 +30,25 @@ export function installMarkdownGitHubRefs(markdownParser: MarkdownIt): void {
       if (inHeading || blockToken.type !== "inline" || !children) {
         continue;
       }
-      const contexts = referenceTextContexts(children);
+      const contexts = new Map<
+        Token,
+        { run: { content: string; scannedTo: number }; offset: number }
+      >();
+      let run = { content: "", scannedTo: 0 };
+      let linkDepth = 0;
+      for (const token of children) {
+        if (token.type === "link_open") {
+          linkDepth++;
+        } else if (token.type === "link_close") {
+          linkDepth--;
+        }
+        if (linkDepth === 0 && token.type === "text") {
+          contexts.set(token, { run, offset: run.content.length });
+          run.content += token.content;
+        } else if (!/^(?:em|strong)_(?:open|close)$/.test(token.type)) {
+          run = { content: "", scannedTo: 0 };
+        }
+      }
       for (let index = 0; index < children.length; index++) {
         const token = children[index];
         if (!token) {
@@ -91,7 +80,6 @@ export function installMarkdownGitHubRefs(markdownParser: MarkdownIt): void {
               const prefix = content
                 .slice(context.run.scannedTo, keywordEnd)
                 .match(GITHUB_ITEM_KEYWORD_RE);
-              // A prior number cannot be part of the next adjacent keyword.
               context.run.scannedTo = endInRun;
               const keyword =
                 prefix &&
@@ -118,7 +106,6 @@ export function installMarkdownGitHubRefs(markdownParser: MarkdownIt): void {
                 }
                 const reference = new state.Token("text", "", 0);
                 reference.content = match[0];
-                // Preserve the reference's meaning for later inline decorators.
                 reference.meta = { githubItemReference: true };
                 return [reference];
               }

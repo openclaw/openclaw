@@ -68,20 +68,17 @@ describe.skipIf(process.platform === "win32")("Swift build-cache input metadata"
     const { input, run } = fixture("ios");
     const unchanged = [
       "apps/ios/Sources/Feature.swift",
-      "apps/ios/Tests/FeatureTests.swift",
-      "apps/ios/WatchApp/Sources/Feature.swift",
-      "apps/shared/OpenClawKit/Sources/Shared.swift",
       "apps/shared/OpenClawKit/Plugins/GenerateGatewayProtocol/plugin.swift",
       "apps/macos/Tests/OpenClawIPCTests/AsyncTestGate.swift",
     ].map((relative) => input(relative));
     const changed = input("apps/ios/Sources/Changed.swift", "before\n");
     const version = input("apps/ios/build/Version.xcconfig", "CURRENT_PROJECT_VERSION = 1\n");
     setTime(originalTime, ...unchanged, changed, version);
-    expect(run("record")).toContain("7 verified input timestamps");
+    expect(run("record")).toContain("4 verified input timestamps");
     fs.writeFileSync(changed, "after!\n");
     fs.writeFileSync(version, "CURRENT_PROJECT_VERSION = 2\n");
     setTime(checkoutTime, ...unchanged, changed, version);
-    expect(run("restore")).toContain("6 verified input timestamps");
+    expect(run("restore")).toContain("3 verified input timestamps");
     expectTimes(originalTime, ...unchanged);
     expectTimes(checkoutTime, changed, version);
     expect(fs.readFileSync(version, "utf8")).toContain("= 2");
@@ -89,29 +86,22 @@ describe.skipIf(process.platform === "win32")("Swift build-cache input metadata"
 
   it("restores original nanoseconds only for byte-identical current inputs", () => {
     const { at, input, source, run } = fixture();
-    const sharedFixture =
-      "apps/shared/OpenClawKit/Tests/OpenClawKitTests/GatewayTLSStoreFixture.swift";
+    const sharedFixtures = [
+      "apps/shared/OpenClawKit/Tests/OpenClawKitTests/GatewayTLSStoreFixture.swift",
+      "apps/shared/OpenClawKit/Tests/OpenClawKitTests/NativeGatewayWebSocketFixture.swift",
+    ];
     const unchanged = [
       sourcePath,
-      "apps/macos/Tests/FeatureTests.swift",
-      "apps/shared/OpenClawKit/Sources/Shared.swift",
-      "apps/shared/OpenClawMLXTTSProtocol/Sources/OpenClawMLXTTSProtocol/MLXTTSProtocol.swift",
-      sharedFixture,
-      "apps/swabble/Sources/Voice.swift",
+      ...sharedFixtures,
       "apps/macos/.build/checkouts/dependency/Sources/Library.swift",
-      "apps/macos/Package.swift",
-      "apps/macos/Package.resolved",
-      "apps/shared/OpenClawKit/Package.swift",
-      "apps/shared/OpenClawMLXTTSProtocol/Package.swift",
-      "apps/swabble/Package.swift",
     ];
     setTime(originalTime, ...unchanged.slice(1).map((relative) => input(relative)));
-    const sharedFixtureLink = at("apps/macos/Tests/OpenClawIPCTests/GatewayTLSStoreFixture.swift");
-    fs.mkdirSync(path.dirname(sharedFixtureLink), { recursive: true });
-    fs.symlinkSync(
-      path.relative(path.dirname(sharedFixtureLink), at(sharedFixture)),
-      sharedFixtureLink,
-    );
+    const sharedFixtureLinks = sharedFixtures.map((sharedFixture) => {
+      const link = at(`apps/macos/Tests/OpenClawIPCTests/${path.basename(sharedFixture)}`);
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      fs.symlinkSync(path.relative(path.dirname(link), at(sharedFixture)), link);
+      return link;
+    });
     const changed = input("apps/macos/Sources/Changed.swift", "before\n");
     const modeChanged = input("apps/macos/Sources/ModeChanged.swift");
     fs.chmodSync(modeChanged, 0o644);
@@ -122,7 +112,6 @@ describe.skipIf(process.platform === "win32")("Swift build-cache input metadata"
       const file = at(relative);
       const mode = fs.statSync(file).mode & 0o7777;
       fs.writeFileSync(`${file}.replacement`, fs.readFileSync(file), { mode });
-      // File creation applies umask even when mode is explicit.
       fs.chmodSync(`${file}.replacement`, mode);
       fs.renameSync(`${file}.replacement`, file);
     }
@@ -133,10 +122,12 @@ describe.skipIf(process.platform === "win32")("Swift build-cache input metadata"
     const added = input("apps/macos/Sources/Added.swift");
     setTime(checkoutTime, ...unchanged.map(at), changed, modeChanged, added);
 
-    expect(run("restore")).toContain("12 verified input timestamps");
+    expect(run("restore")).toContain("4 verified input timestamps");
     expectTimes(originalTime, ...unchanged.map(at));
-    expect(fs.lstatSync(sharedFixtureLink).isSymbolicLink()).toBe(true);
-    expectTimes(originalTime, sharedFixtureLink);
+    for (const link of sharedFixtureLinks) {
+      expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+      expectTimes(originalTime, link);
+    }
     expectTimes(checkoutTime, changed, modeChanged, added);
     expect(fs.readFileSync(changed, "utf8")).toBe("after!\n");
     expect(() => fs.statSync(removed)).toThrow();

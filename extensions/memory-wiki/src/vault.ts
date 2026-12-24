@@ -105,28 +105,23 @@ export async function initializeMemoryWikiVault(
   const rootDir = config.vault.path;
   const createdDirectories: string[] = [];
   const createdFiles: string[] = [];
-  const rootCreated = !(await pathExists(rootDir));
-
-  if (rootCreated) {
+  if (await fs.mkdir(rootDir, { recursive: true })) {
     createdDirectories.push(rootDir);
   }
-  await fs.mkdir(rootDir, { recursive: true });
   const hadVaultScaffold = (
     await Promise.all(
       WIKI_VAULT_SCAFFOLD.map((relativePath) => pathExists(path.join(rootDir, relativePath))),
     )
   ).every(Boolean);
   if (!hadVaultScaffold) {
-    // Missing scaffold means a new/recreated vault, even when its parent directory survived.
     await invalidateMemoryWikiCompiledCache(config);
   }
 
   for (const relativeDir of WIKI_VAULT_DIRECTORIES) {
     const fullPath = path.join(rootDir, relativeDir);
-    if (!(await pathExists(fullPath))) {
+    if (await fs.mkdir(fullPath, { recursive: true })) {
       createdDirectories.push(fullPath);
     }
-    await fs.mkdir(fullPath, { recursive: true });
   }
 
   await writeFileIfMissing(rootDir, "AGENTS.md", buildAgentsMarkdown(), createdFiles);
@@ -152,8 +147,6 @@ export async function initializeMemoryWikiVault(
   }
   const vaultGeneration = await ensureMemoryWikiVaultGeneration(rootDir);
   options?.signal?.throwIfAborted();
-  // Ordinary requests reuse the active owner. Cold activation and explicit
-  // lifecycle refresh validate source hashes; scaffold/generation replacement retires it.
   if (!isMemoryWikiCompiledCacheOwnerActive(config, vaultGeneration)) {
     await activateExistingMemoryWikiVault(config, options?.signal);
   }

@@ -4,13 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { makeChatHost } from "../chat-host.test-support.ts";
 import { stubAnimationFrames } from "../chat-view.test-helpers.ts";
-import {
-  handleChatScroll,
-  handleChatScrollTakeover,
-  lockChatScroll,
-  saveChatSessionScrollPosition,
-  scheduleCommittedChatScroll,
-} from "../scroll.ts";
+import { handleChatScroll, handleChatScrollTakeover } from "../scroll.ts";
 import {
   configureNativeKeyTarget,
   nativeControlNavigationCases,
@@ -20,18 +14,17 @@ import {
   mountTestTranscript,
   numberedContentRows,
   render,
+  renderReadyRows,
 } from "../test-helpers/chat-transcript-native.tsx";
 import { createChatTranscript as createTranscript } from "./chat-transcript-controller.ts";
-import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
+import { emitTranscriptResize } from "./chat-transcript-fixture.test-support.tsx";
 import {
   publishTranscriptScroll,
   subscribeTranscriptScroll,
 } from "./chat-transcript-scroll-events.ts";
-import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
-  resizeObservers,
   transcriptDomState,
   transcriptSize,
   type TestContentRow,
@@ -52,21 +45,31 @@ function createPolicyTranscript(paneId: string) {
     canFollowEnd: () => !policy.chatFollowLocked,
     onReaderScroll: (towardEnd) => handleChatScrollTakeover(policy, towardEnd),
   });
-  return { policy, transcript };
+  return {
+    policy,
+    transcript,
+    mount: (rows = numberedContentRows(12)) => mountTestTranscript(paneId, rows, transcript),
+    followEnd: (container: HTMLElement) => {
+      viewport(container, 400, 2000);
+      connectPolicy(policy, transcript, container);
+      transcript.scrollToEnd({ behavior: "auto" });
+      nativeScroll(container, 1600);
+    },
+  };
 }
 
-function resize(element: Element, height: number) {
-  for (const observer of resizeObservers) {
-    observer.emitTarget(element, 800, height);
-  }
-}
-function viewport(element: HTMLElement, height: number, scrollHeight: number | (() => number)) {
+function viewport(
+  element: HTMLElement,
+  height: number | (() => number),
+  scrollHeight: number | (() => number),
+) {
+  const dimension = (value: number | (() => number)) => ({
+    configurable: true,
+    ...(typeof value === "number" ? { value } : { get: value }),
+  });
   Object.defineProperties(element, {
-    clientHeight: { configurable: true, value: height },
-    scrollHeight: {
-      configurable: true,
-      ...(typeof scrollHeight === "number" ? { value: scrollHeight } : { get: scrollHeight }),
-    },
+    clientHeight: dimension(height),
+    scrollHeight: dimension(scrollHeight),
   });
 }
 function expectReader(policy: ReturnType<typeof makeChatHost>, locked: boolean) {
@@ -86,6 +89,16 @@ function recordWrites(container: HTMLElement) {
 function nativeScroll(container: HTMLElement, offset: number) {
   container.scrollTop = offset;
   container.dispatchEvent(new Event("scroll"));
+}
+function measuredRowBeforeReader(container: HTMLElement): HTMLElement {
+  const row = expectDefined(
+    [...container.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])")].find(
+      (element) => Number(element.dataset.index) * 120 < container.scrollTop,
+    ),
+    "measured row beginning above the reader offset",
+  );
+  expect(row.offsetHeight).toBe(120);
+  return row;
 }
 function connectPolicy(
   policy: ReturnType<typeof makeChatHost>,
@@ -125,6 +138,7 @@ async function mountRestoration(paneId: string, height: number) {
 }
 
 beforeEach(installTranscriptDomMocks);
+
 afterEach(() => {
   for (const cleanup of cleanups.splice(0).toReversed()) {
     cleanup();
@@ -133,93 +147,22 @@ afterEach(() => {
   resetTranscriptTestDom();
 });
 
-it("records a changed end edge without an extra pane render", async () => {
-  const paneId = "offset-end-edge";
-  saveChatSessionScrollPosition(paneId, `agent:main:${paneId}`, {
-    scrollTop: 0,
-    anchorToEnd: false,
-  });
-  transcriptDomState.measuredRowHeight = 1000;
-  const invalidate = vi.fn();
-  const transcript = makeTranscript(() => paneId, {
-    canFollowEnd: () => false,
-  });
-  cleanups.push(transcript.subscribe(invalidate));
-  const rows = [contentRow("long-run", "Long transcript run")];
-  const { container, session, renderRows } = await mountTestTranscript(paneId, rows, transcript);
-  if (!(session instanceof ChatSessionVirtualizerHost)) {
-    throw new Error("Expected the session-owned transcript virtualizer");
-  }
-  viewport(container, 400, 1000);
-  resize(container, 400);
-  nativeScroll(container, 300);
-  renderRows(rows);
-  expect(session["endAnchor"].atEnd).toBe(false);
-  const geometry = vi.spyOn(session["virtualizer"].options, "onChange");
-  invalidate.mockClear();
-
-  nativeScroll(container, 600);
-  expect(session["endAnchor"].atEnd).toBe(true);
-  expect(invalidate).toHaveBeenCalledTimes(geometry.mock.calls.length);
-});
-
-it.each([
-  { name: "suspended following", suspended: true, steps: [[1200, 600, true]] },
-  { name: "same-range native movement", steps: [[1000, 592]] },
-  { name: "native movement after growth", steps: [[1100, 592, false]] },
-  { name: "cancelled reader anchor", cancelled: true, steps: [[1200, 600]] },
-  {
-    name: "native end clamp",
-    steps: [
-      [1000, 400],
-      [750, 350, false],
-      [950, 350],
-    ],
-  },
-] satisfies {
-  name: string;
-  suspended?: boolean;
-  cancelled?: boolean;
-  steps: [height: number, offset: number, resizeAnchor?: boolean][];
-}[])("does not reacquire following after $name", ({ suspended, cancelled, steps }) => {
-  const element = document.createElement("div");
-  let scrollHeight = 1000;
-  Object.defineProperties(element, {
-    clientHeight: { value: 400 },
-    scrollHeight: { get: () => scrollHeight },
-  });
-  element.scrollTop = 600;
-  const anchor = new TranscriptEndAnchor();
-  anchor.capture(element);
-  if (cancelled) {
-    anchor.clear();
-  }
-  const follow = vi.fn();
-  for (const [height, offset, resizeAnchor] of steps) {
-    scrollHeight = height;
-    element.scrollTop = offset;
-    if (resizeAnchor !== undefined) {
-      expect(anchor.isResizeAnchor(element)).toBe(resizeAnchor);
-    }
-    anchor.reconcile(element, true, suspended ?? false, follow);
-    expect(follow).not.toHaveBeenCalled();
-    expect(element.scrollTop).toBe(offset);
-  }
+it("renders the first row delivered to an initially empty transcript", async () => {
+  const { mount } = createPolicyTranscript("empty-first-row");
+  const { container, renderRows } = await mount([]);
+  renderRows([contentRow("first", "First reply")]);
+  expect(container.querySelector(".chat-virtual-row")?.textContent).toBe("First reply");
 });
 
 it.each(["resize clamp", "native return"] as const)(
   "distinguishes a %s after same-range reader scrolling before composer layout",
   async (movement) => {
-    // The frame fixture must restore native rAF after the fake clock is uninstalled.
     vi.useFakeTimers({ toNotFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
     const flushFrames = stubAnimationFrames();
     transcriptDomState.measuredRowHeight = 1000;
     const container = document.body.appendChild(document.createElement("div"));
     let viewportHeight = 400;
-    Object.defineProperties(container, {
-      clientHeight: { configurable: true, get: () => viewportHeight },
-      scrollHeight: { configurable: true, value: 1000 },
-    });
+    viewport(container, () => viewportHeight, 1000);
     container.scrollTo = (options?: ScrollToOptions | number, y?: number) => {
       const offset = typeof options === "number" ? (y ?? 0) : (options?.top ?? 0);
       container.scrollTop = Math.min(offset, 1000 - viewportHeight);
@@ -237,25 +180,17 @@ it.each(["resize clamp", "native return"] as const)(
     );
     const rows = [contentRow("long-run", "Long transcript run")];
     const commitRequestedUpdate = async () => {
-      // TanStack queues its host notification behind updateComplete.
       await Promise.resolve();
       if (updateRequested) {
         updateRequested = false;
         render(
-          transcript.renderSession(`agent:main:composer-reader-${movement}`, (session) => {
-            session.setContentReady(true);
-            return session.render(
-              rows,
-              (row) => (row.kind === "content" ? row.content : null),
-              null,
-              false,
-            );
-          }),
+          transcript.renderSession(`agent:main:composer-reader-${movement}`, (session) =>
+            renderReadyRows(session, rows),
+          ),
           container,
         );
         transcript.update();
       }
-      // Connected row refs measure after their two owned microtask checkpoints.
       await Promise.resolve();
       await Promise.resolve();
       flushFrames();
@@ -269,7 +204,6 @@ it.each(["resize clamp", "native return"] as const)(
 
     nativeScroll(container, 200);
     await commitRequestedUpdate();
-    // Both offsets stay in one long row and away from the physical end.
     nativeScroll(container, 550);
     await commitRequestedUpdate();
     onReaderScroll.mockClear();
@@ -279,7 +213,6 @@ it.each(["resize clamp", "native return"] as const)(
       viewportHeight = 500;
       container.scrollTop = 500;
     } else {
-      // Native movement can reach the old end before its scroll event.
       container.scrollTop = 600;
       viewportHeight = 300;
     }
@@ -306,9 +239,8 @@ it.each([
   "preserves $intent ownership through composer $nativeResize and row growth",
   async ({ intent, nativeResize }) => {
     const flushFrames = stubAnimationFrames();
-    const { policy, transcript } = createPolicyTranscript(`footer-${intent}`);
-    const rows: TestContentRow[] = numberedContentRows(12);
-    const { container } = await mountTestTranscript(`footer-${intent}`, rows, transcript);
+    const { policy, transcript, mount } = createPolicyTranscript(`footer-${intent}`);
+    const { container } = await mount();
     viewport(container, 400, 2000);
     container.scrollTop = 1600;
     policy.chatLastScrollTop = 1600;
@@ -325,8 +257,6 @@ it.each([
       }
     });
     if (nativeResize !== "none") {
-      // beforeinput records intent without measuring. The native edit then
-      // changes the viewport before either the overflow or resize observer.
       publishTranscriptScroll(container, { type: "composer-input" });
       Object.defineProperty(container, "clientHeight", {
         configurable: true,
@@ -363,168 +293,213 @@ it.each([
     expectReader(policy, intent !== "following");
   },
 );
+
 it.each([
-  { movement: "intermediate native movement", smooth: true, finalOffset: 1170 },
-  { movement: "upward retarget and no-op", smooth: false, finalOffset: 1240 },
+  ["pointer", {}, false, false],
+  ["touch", {}, false, false],
+  ["horizontal wheel", { deltaX: 120, deltaY: 0 }, false, false],
+  ["horizontal up", { deltaX: 120, deltaY: -1 }, false, false],
+  ["horizontal down", { deltaX: 120, deltaY: 1 }, true, true],
+  ["vertical up", { deltaY: -120 }, false, true],
+  ["vertical down", { deltaY: 120 }, true, false],
+  ["ctrl wheel", { ctrlKey: true }, false, false],
+  ["shift wheel", { shiftKey: true }, false, false],
+  ["alt wheel", { altKey: true }, false, false],
+  ["meta wheel", { metaKey: true }, false, false],
+] as const)("preserves reader ownership for %s", async (input, wheel, reading, expectedReader) => {
+  stubAnimationFrames();
+  const { policy, mount, followEnd } = createPolicyTranscript(`contact-${input}`);
+  const { container } = await mount();
+  followEnd(container);
+  if (reading) {
+    handleChatScrollTakeover(policy, false);
+  }
+
+  if (input === "pointer") {
+    container.dispatchEvent(new PointerEvent("pointerdown"));
+  } else if (input === "touch") {
+    const touches = [contact(1, container)];
+    container.dispatchEvent(new TouchEvent("touchstart", { touches, changedTouches: touches }));
+    container.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: touches }));
+  } else {
+    container.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, ...wheel }));
+  }
+  expectReader(policy, expectedReader);
+  publishTranscriptScroll(container, { type: "composer-input" });
+  nativeScroll(container, 1572);
+  expect(container.scrollTop).toBe(expectedReader ? 1572 : 1600);
+  expectReader(policy, expectedReader);
+});
+
+it.each([
+  { top: 120, overscroll: "auto", follows: true, input: "wheel" },
+  { top: 0, overscroll: "auto", follows: false, input: "wheel" },
+  { top: 0, overscroll: "contain", follows: true, input: "wheel" },
+  { top: 0, overscroll: "contain", follows: true, input: "PageUp" },
 ])(
-  "preserves following through $movement until reader takeover",
-  async ({ smooth, finalOffset }) => {
-    const flushFrames = stubAnimationFrames();
-    const { policy, transcript } = createPolicyTranscript("end-retarget");
-    const { container } = await mountTestTranscript(
-      "end-retarget",
-      numberedContentRows(20),
-      transcript,
+  "respects nested $input ownership at $top with $overscroll chaining",
+  async ({ top, overscroll, follows, input }) => {
+    stubAnimationFrames();
+    const { policy, mount, followEnd } = createPolicyTranscript(`nested-${top}-${overscroll}`);
+    const { container } = await mount();
+    followEnd(container);
+    const nested = container.appendChild(document.createElement("div"));
+    nested.style.overflowY = "auto";
+    nested.style.overscrollBehaviorY = overscroll;
+    viewport(nested, 100, 400);
+    nested.scrollTop = top;
+    nested.dispatchEvent(
+      input === "wheel"
+        ? new WheelEvent("wheel", { deltaY: -120, bubbles: true })
+        : new KeyboardEvent("keydown", { key: input, bubbles: true }),
     );
-    const geometry = { height: 2000 };
-    viewport(container, 600, () => geometry.height);
-    container.scrollTo = (options?: ScrollToOptions | number) => {
-      // Smooth requests deliver native offsets later; they do not jump to the target.
-      if (typeof options === "object" && !(smooth && options.behavior === "smooth")) {
-        container.scrollTop = Math.min(options.top ?? container.scrollTop, geometry.height - 600);
-      }
-    };
-    policy.chatScrollToEnd = (options) => transcript.scrollToEnd(options);
-    connectPolicy(policy, transcript, container);
-    resize(container, 600);
-    if (smooth) {
-      container.scrollTop = 1300;
-      policy.chatLastScrollTop = 1300;
-      transcript.scrollToEnd({ source: "auto", behavior: "smooth" });
-      expect(transcript.isProgrammaticScroll).toBe(true);
-      // Native offsets arrive only after retired rows and new measurements.
-      geometry.height = 1800;
-      container.scrollTop = 1200;
-      geometry.height = 1920;
-      nativeScroll(container, 1250);
-    } else {
-      transcript.scrollToEnd({ source: "auto" });
-      container.dispatchEvent(new Event("scroll"));
-      flushFrames();
-      expect(container.scrollTop).toBe(1400);
-      geometry.height = 1800;
-      transcript.scrollToEnd({ source: "auto" });
-      expect(container.scrollTop).toBe(1200);
-      transcript.scrollToEnd({ source: "auto" });
-      transcript.cancelScroll();
-      geometry.height = 1920;
-      container.dispatchEvent(new Event("scroll"));
-      expect(policy.chatFollowLocked).toBe(false);
-      scheduleCommittedChatScroll(policy);
-      flushFrames();
-      expect(container.scrollTop).toBe(1320);
-      container.dispatchEvent(new Event("scroll"));
-    }
-    expect(policy.chatFollowLocked, "end movement must not take reader control").toBe(false);
-    container.dispatchEvent(new WheelEvent("wheel", { deltaY: -80 }));
-    nativeScroll(container, container.scrollTop - 80);
-    expect(policy.chatFollowLocked).toBe(true);
-    if (smooth) {
-      expect(transcript.isProgrammaticScroll).toBe(false);
-    }
-    geometry.height = 2040;
-    scheduleCommittedChatScroll(policy);
-    flushFrames();
-    expect(container.scrollTop).toBe(finalOffset);
+    expectReader(policy, !follows);
   },
 );
 
-it("cancels the active native target when the reader locks following", async () => {
-  const flushFrames = stubAnimationFrames();
-  const policy = makeChatHost({ chatHasAutoScrolled: true });
-  const transcript = makeTranscript(() => "retired-end-index", {
-    canFollowEnd: () => !policy.chatFollowLocked,
-  });
-  policy.chatCancelScroll = () => transcript.cancelScroll();
-  const content = numberedContentRows(12);
-  const typing = contentRow("presence:typing", "Typing");
-  const { container, renderRows } = await mountTestTranscript(
-    "retired-end-index",
-    [...content, typing],
-    transcript,
-  );
-  viewport(container, 600, () => transcriptSize(container));
-  container.scrollTo = vi.fn((options?: ScrollToOptions | number, y?: number) => {
-    container.scrollTop = typeof options === "number" ? (y ?? 0) : (options?.top ?? 0);
-  });
-  const typingRow = expectDefined(
-    container.querySelector<HTMLElement>('[data-virtual-row-key="presence:typing"]'),
-    "typing row",
-  );
-  Object.defineProperty(typingRow, "offsetHeight", { configurable: true, value: 30 });
-  for (const observer of resizeObservers) {
-    observer.emitTarget(container, 800, 600);
-    observer.emitTarget(typingRow, 800, 30);
-  }
-  renderRows([...content, typing]);
-  flushFrames();
-  transcript.scrollToEnd({ source: "auto", behavior: "auto" });
-  container.dispatchEvent(new Event("scroll"));
-  lockChatScroll(policy);
-  expect(policy.chatFollowLocked).toBe(true);
-  const before = container.scrollTop;
-  transcriptDomState.measuredRowHeight = 120;
-  const next: TestContentRow[] = [...content, contentRow("peer", "Peer"), typing];
-  renderRows(next);
-  await Promise.resolve();
-  renderRows(next);
-  flushFrames();
-  expect(container.scrollTop, "retired index must not follow the peer replacing typing").toBe(
-    before,
-  );
+it("keeps a wheel departure when adjacent composer input precedes its native scroll event", async () => {
+  stubAnimationFrames();
+  const { policy, mount, followEnd } = createPolicyTranscript("wheel-before-composer-input");
+  const { container } = await mount();
+  followEnd(container);
+
+  container.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+  publishTranscriptScroll(container, { type: "composer-input" });
+  nativeScroll(container, 1480);
+
+  expect(container.scrollTop).toBe(1480);
+  expectReader(policy, true);
+  publishTranscriptScroll(container, { type: "composer-layout", changed: true });
+  expect(container.scrollTop).toBe(1480);
 });
 
-it("preserves reader policy when row measurement clamps a positive adjustment to the end", async () => {
-  transcriptDomState.measuredRowHeight = 120;
-  const { policy, transcript } = createPolicyTranscript("measurement-reader");
-  const rows: TestContentRow[] = numberedContentRows(12);
-  const { container, renderRows } = await mountTestTranscript(
-    "measurement-reader",
-    rows,
-    transcript,
+it.each([
+  ["PageUp", () => new KeyboardEvent("keydown", { key: "PageUp" }), true],
+  ["ArrowUp", () => new KeyboardEvent("keydown", { key: "ArrowUp" }), true],
+  ["Home", () => new KeyboardEvent("keydown", { key: "Home" }), true],
+  ["Shift-Space", () => new KeyboardEvent("keydown", { key: " ", shiftKey: true }), true],
+  ["PageDown", () => new KeyboardEvent("keydown", { key: "PageDown" }), false],
+  ["pointer contact", () => new PointerEvent("pointerdown"), false],
+] as const)(
+  "%s establishes reader policy before native movement at the end",
+  async (name, input, away) => {
+    const { policy, transcript, mount } = createPolicyTranscript(`end-input-${name}`);
+    const { container } = await mount();
+    viewport(container, 400, 2000);
+    nativeScroll(container, 1600);
+    connectPolicy(policy, transcript, container);
+    policy.chatLastScrollTop = 1600;
+    container.dispatchEvent(input());
+    expectReader(policy, away);
+    expect(transcript.scrollToEnd({ source: "auto" })).toBe(!away);
+    expect(container.scrollTop).toBe(1600);
+  },
+);
+
+it("keeps native reader movement before a queued message-anchor restoration", async () => {
+  const flushFrames = stubAnimationFrames();
+  transcriptDomState.measuredRowHeight = 3000;
+  const paneId = "reader-before-anchor-restoration";
+  const transcript = makeTranscript(() => paneId, { canFollowEnd: () => false });
+  const refs = transcript.renderSession(
+    `agent:main:${paneId}`,
+    (session) => session.messageElements,
   );
-  const total = transcriptSize(container);
-  let maxScrollTop = total + 84 - 600;
-  viewport(container, 600, () => maxScrollTop + 600);
-  container.scrollTo = (options?: ScrollToOptions | number) => {
-    if (typeof options === "object") {
-      container.scrollTop = Math.min(options.top ?? container.scrollTop, maxScrollTop);
-    }
-  };
-  policy.chatScrollElement = () => container;
-  policy.chatIsProgrammaticScroll = () => transcript.isProgrammaticScroll;
-  container.addEventListener("scroll", (event) => handleChatScroll(policy, event));
-  resize(container, 600);
-  nativeScroll(container, total + 84 - 600);
-  container.scrollTop -= 24;
-  container.dispatchEvent(new Event("scroll"));
-  expect(policy.chatReadingHistory).toBe(true);
-  vi.useFakeTimers();
-  container.dispatchEvent(new Event("scroll"));
-  vi.advanceTimersByTime(150);
+  const rows: TestContentRow[] = [
+    {
+      kind: "content",
+      key: "long-row",
+      content: (
+        <div
+          ref={refs.forKey("reader-message")}
+          class="chat-bubble"
+          data-message-id="reader-message"
+        >
+          Retained message
+        </div>
+      ),
+    },
+  ];
+  const { container, session, renderRows } = await mountTestTranscript(paneId, rows, transcript);
+  session.layout.ready = true;
+  viewport(container, 600, 3000);
+  const bubble = expectDefined(container.querySelector(".chat-bubble"), "retained message");
+  Object.defineProperty(bubble, "getBoundingClientRect", {
+    value: () => new DOMRect(0, 1000 - container.scrollTop, 800, 100),
+  });
+  const messageRows = new Map([["reader-message", "long-row"]]);
+  session.syncMessageRows(messageRows, messageRows);
+  transcript.scrollToOffset(824);
   renderRows(rows);
-  await vi.advanceTimersByTimeAsync(0);
-  const row = expectDefined(
-    container.querySelector<HTMLElement>('[data-index="6"]'),
-    "row above the viewport",
-  );
-  Object.defineProperty(row, "offsetHeight", { configurable: true, value: 160 });
-  resize(row, 160);
-  expect(container.scrollTop).toBe(total + 84 - 600);
-  container.dispatchEvent(new Event("scroll"));
-  expectReader(policy, true);
-  // A partial sizer commit lets TanStack retry the clamped adjustment as an absolute write.
-  maxScrollTop += 16;
+  flushFrames();
+  await Promise.resolve();
+  await Promise.resolve();
+  container.dispatchEvent(new WheelEvent("wheel", { deltaY: -24 }));
+  nativeScroll(container, 800);
+  expect(transcript.isPositionSettled).toBe(true);
+  expect(container.scrollTop).toBe(800);
+  expect(bubble.getBoundingClientRect().top).toBe(200);
   renderRows(rows);
-  expect(container.scrollTop).toBe(maxScrollTop);
-  // The dock can keep shrinking the scroll range before the native read-back arrives.
-  maxScrollTop -= 8;
-  nativeScroll(container, maxScrollTop);
-  expectReader(policy, true);
-  container.dispatchEvent(new WheelEvent("wheel", { deltaY: 1 }));
-  expectReader(policy, false);
-  expect(transcript.isProgrammaticScroll).toBe(false);
+
+  container.scrollTop = 776;
+  expect(bubble.getBoundingClientRect().top).toBe(224);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  expect(container.scrollTop).toBe(776);
+  expect(bubble.getBoundingClientRect().top).toBe(224);
+  container.dispatchEvent(new Event("scroll"));
+  await Promise.resolve();
+  expect(container.scrollTop).toBe(776);
 });
+
+it.each(["native return", "resize clamp"] as const)(
+  "preserves a pending %s before above-reader resize compensation",
+  async (movement) => {
+    const flushFrames = stubAnimationFrames();
+    transcriptDomState.measuredRowHeight = 120;
+    const { policy, transcript, mount } = createPolicyTranscript(`resize-arrival-${movement}`);
+    const rows = numberedContentRows(12);
+    const { container, renderRows } = await mount(rows);
+    let nativeHeight = transcriptSize(container) + 84;
+    viewport(container, 600, () => nativeHeight);
+    container.scrollTo = (options?: ScrollToOptions | number) => {
+      if (typeof options === "object") {
+        container.scrollTop = Math.min(options.top ?? container.scrollTop, nativeHeight - 600);
+      }
+    };
+    connectPolicy(policy, transcript, container);
+    emitTranscriptResize(container, 800, 600);
+    flushFrames();
+    const originalEnd = nativeHeight - 600;
+    nativeScroll(container, originalEnd);
+    container.dispatchEvent(new WheelEvent("wheel", { deltaY: -80 }));
+    nativeScroll(container, originalEnd - 80);
+    expectReader(policy, true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.advanceTimersByTime(150);
+    renderRows(rows);
+    await vi.advanceTimersByTimeAsync(0);
+    const row = measuredRowBeforeReader(container);
+    Object.defineProperty(row, "getBoundingClientRect", {
+      value: () => new DOMRect(0, -200, 800, 120),
+    });
+
+    if (movement === "native return") {
+      container.scrollTop = originalEnd;
+    } else {
+      nativeHeight -= 120;
+      container.scrollTop = nativeHeight - 600;
+    }
+    Object.defineProperty(row, "offsetHeight", { configurable: true, value: 100 });
+    emitTranscriptResize(row, 800, 100);
+    expectReader(policy, movement === "resize clamp");
+    container.dispatchEvent(new Event("scroll"));
+    flushFrames();
+    expectReader(policy, movement === "resize clamp");
+    expect(transcript.scrollToEnd({ source: "auto" })).toBe(movement === "native return");
+  },
+);
 
 it.each([
   ["wheel", null, (): null => null, false],
@@ -561,8 +536,6 @@ it.each([
   ],
   ["transcript text", "PageUp", () => <span>History</span>, false],
   ["readonly content", "End", () => <div contenteditable="false">History</div>, false],
-  // The pane keyboard suite covers native-control/platform variants.
-  // Retain downward nested scrolling and media boundaries in restoration.
   ["native video", "End", () => <video controls />, true],
   ["native audio paging", "PageDown", () => <audio controls />, false],
   ...nativeControlNavigationCases.filter(

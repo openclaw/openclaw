@@ -6,16 +6,10 @@ import Testing
 extension ChatSessionSidebarQueryTests {
     #if os(macOS)
     @Test func `unrelated batch activity does not swallow a single archive`() async throws {
-        let suite = "ChatSessionSidebarQueryTests.ArchiveConcurrency.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let fixture = try SidebarModelFixture("ChatSessionSidebarQueryTests.ArchiveConcurrency")
         let transport = SidebarQueryTransport()
-        let vm = OpenClawChatViewModel(
-            sessionKey: "agent:main:main",
-            transport: transport,
-            activeAgentId: "main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { vm.detachTransport() }
+        let vm = fixture.model(transport, sessionKey: "agent:main:main")
+        defer { fixture.close(vm) }
         vm.enableSidebarData()
         let row = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(self.row("target").utf8))
         let batch = ChatSessionSidebarBatch()
@@ -43,16 +37,10 @@ extension ChatSessionSidebarQueryTests {
     func `archive completion leaves a replacement incarnation selected`(
         batchAction: Bool, replace: Bool) async throws
     {
-        let suite = "ChatSessionSidebarQueryTests.ArchiveIdentity.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let fixture = try SidebarModelFixture("ChatSessionSidebarQueryTests.ArchiveIdentity")
         let transport = SidebarQueryTransport()
-        let vm = OpenClawChatViewModel(
-            sessionKey: "agent:main:target",
-            transport: transport,
-            activeAgentId: "main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { vm.detachTransport() }
+        let vm = fixture.model(transport, sessionKey: "agent:main:target")
+        defer { fixture.close(vm) }
         vm.enableSidebarData()
         vm.healthOK = true
         let owner = try #require(vm.sidebarData)
@@ -89,7 +77,7 @@ extension ChatSessionSidebarQueryTests {
                 Task { await sidebar.archiveSidebarSession(row) }
             }
         }
-        await owner.queryTask?.value
+        await owner.refreshCoordinator.task?.value
         #expect(vm.matchesCurrentSessionKey(incoming: row.key, agentId: "main", current: vm.sessionKey) == replace)
     }
 
@@ -97,16 +85,10 @@ extension ChatSessionSidebarQueryTests {
     func `archive completion refreshes the current query once after navigation`(
         batchAction: Bool, changeQuery: Bool) async throws
     {
-        let suite = "ChatSessionSidebarQueryTests.Archive.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let fixture = try SidebarModelFixture("ChatSessionSidebarQueryTests.Archive")
         let transport = SidebarQueryTransport()
-        let vm = OpenClawChatViewModel(
-            sessionKey: "agent:main:main",
-            transport: transport,
-            activeAgentId: "main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { vm.detachTransport() }
+        let vm = fixture.model(transport, sessionKey: "agent:main:main")
+        defer { fixture.close(vm) }
         vm.enableSidebarData()
         vm.healthOK = true
         let owner = try #require(vm.sidebarData)
@@ -141,7 +123,7 @@ extension ChatSessionSidebarQueryTests {
                 Task { await sidebar.archiveSidebarSession(row) }
             }
         }
-        let refreshed = try #require(owner.queryTask)
+        let refreshed = try #require(owner.refreshCoordinator.task)
         await refreshed.value
         #expect(owner.rows.isEmpty)
         #expect(await transport.requests.count == 1)
@@ -152,16 +134,10 @@ extension ChatSessionSidebarQueryTests {
     }
 
     @Test func `batch archive returns to the current agents main after navigation`() async throws {
-        let suite = "ChatSessionSidebarQueryTests.ArchiveDestination.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let fixture = try SidebarModelFixture("ChatSessionSidebarQueryTests.ArchiveDestination")
         let transport = SidebarQueryTransport()
-        let vm = OpenClawChatViewModel(
-            sessionKey: "agent:main:main",
-            transport: transport,
-            activeAgentId: "main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { vm.detachTransport() }
+        let vm = fixture.model(transport, sessionKey: "agent:main:main")
+        defer { fixture.close(vm) }
         vm.enableSidebarData()
         vm.updateSidebarQuery(agentScope: .all)
         let owner = try #require(vm.sidebarData)
@@ -190,21 +166,15 @@ extension ChatSessionSidebarQueryTests {
         await withCheckedContinuation { completion = $0
             sidebar.runSidebarBatch(.archived(true), rows: [row])
         }
-        await owner.queryTask?.value
+        await owner.refreshCoordinator.task?.value
         #expect(vm.sessionKey == "agent:research:main")
     }
 
     @Test func `queued undo restores the clicked receipt and preserves a newer notification`() async throws {
-        let suite = "ChatSessionSidebarQueryTests.UndoClick.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let fixture = try SidebarModelFixture("ChatSessionSidebarQueryTests.UndoClick")
         let transport = SidebarQueryTransport()
-        let vm = OpenClawChatViewModel(
-            sessionKey: "agent:main:main",
-            transport: transport,
-            activeAgentId: "main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { vm.detachTransport() }
+        let vm = fixture.model(transport, sessionKey: "agent:main:main")
+        defer { fixture.close(vm) }
         let first = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(self.row("first").utf8))
         let second = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(self.row("second").utf8))
         let batch = ChatSessionSidebarBatch()
@@ -243,18 +213,15 @@ extension ChatSessionSidebarQueryTests {
         _ input: (String, String?)) async throws
     {
         let (key, agentID) = input
-        let suite = "ChatSessionSidebarQueryTests.ModelPlaceholder.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let fixture = try SidebarModelFixture("ChatSessionSidebarQueryTests.ModelPlaceholder")
         let transport = SidebarQueryTransport()
         await transport.replyAutomatically(with: self.modelReply())
-        let vm = OpenClawChatViewModel(
+        let vm = fixture.model(
+            transport,
             sessionKey: key,
-            transport: transport,
             activeAgentId: agentID,
-            sessionRoutingContract: agentID == nil ? nil : "global|main|main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { vm.detachTransport() }
+            sessionRoutingContract: agentID == nil ? nil : "global|main|main")
+        defer { fixture.close(vm) }
         vm.enableSidebarData()
         #expect(vm.sessions.isEmpty)
         let target = vm.currentModelPatchTarget()
@@ -288,17 +255,14 @@ extension ChatSessionSidebarQueryTests {
     }
 
     @Test func `late model acknowledgement cannot update a different explicit global owner`() async throws {
-        let suite = "ChatSessionSidebarQueryTests.ModelOwner.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let fixture = try SidebarModelFixture("ChatSessionSidebarQueryTests.ModelOwner")
         let transport = SidebarQueryTransport()
-        let vm = OpenClawChatViewModel(
+        let vm = fixture.model(
+            transport,
             sessionKey: "global",
-            transport: transport,
             activeAgentId: "ops",
-            sessionRoutingContract: "global|main|main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { vm.detachTransport() }
+            sessionRoutingContract: "global|main|main")
+        defer { fixture.close(vm) }
         vm.enableSidebarData()
         let target = vm.currentModelPatchTarget()
         vm.selectModel("fixture/next")
@@ -319,18 +283,15 @@ extension ChatSessionSidebarQueryTests {
     }
 
     @Test func `model acknowledgement retains shared defaults without the sidebar opt in`() async throws {
-        let suite = "ChatSessionSidebarQueryTests.LegacyModel.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let fixture = try SidebarModelFixture("ChatSessionSidebarQueryTests.LegacyModel")
         let transport = SidebarQueryTransport()
         await transport.replyAutomatically(with: self.modelReply())
-        let vm = OpenClawChatViewModel(
+        let vm = fixture.model(
+            transport,
             sessionKey: "global",
-            transport: transport,
             activeAgentId: "ops",
-            sessionRoutingContract: "global|main|main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { vm.detachTransport() }
+            sessionRoutingContract: "global|main|main")
+        defer { fixture.close(vm) }
         let target = vm.currentModelPatchTarget()
         vm.selectModel("fixture/next")
         await vm.waitForPendingSessionSettings(for: target)
@@ -342,16 +303,10 @@ extension ChatSessionSidebarQueryTests {
     #if os(macOS)
     @Test(arguments: [false, true])
     func `person cards include paged roster links and observe their canonical removal`(searching: Bool) async throws {
-        let suite = "ChatSessionSidebarQueryTests.People.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let fixture = try SidebarModelFixture("ChatSessionSidebarQueryTests.People")
         let transport = SidebarQueryTransport()
-        let vm = OpenClawChatViewModel(
-            sessionKey: "agent:main:first",
-            transport: transport,
-            activeAgentId: "main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { vm.detachTransport() }
+        let vm = fixture.model(transport, sessionKey: "agent:main:first")
+        defer { fixture.close(vm) }
         vm.enableSidebarData()
         let owner = try #require(vm.sidebarData)
         let first = self.page([self.row("first")], paging: #""hasMore":true,"nextOffset":200"#)

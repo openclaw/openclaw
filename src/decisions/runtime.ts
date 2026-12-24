@@ -1,12 +1,11 @@
 import { bindOperatorModelExecution } from "../agents/admitted-run-context.js";
 import { resolveDecisionModelSetting } from "../agents/decision-model-setting.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
-import { normalizeModelRef } from "../agents/model-ref-shared.js";
+import { normalizeModelRef } from "../agents/model-selection-normalize.js";
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { captureAmbientGatewayOperatorAuthority } from "../gateway/operator-invocation-authority.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
-import { withPluginHostCleanupTimeout } from "../plugins/host-hook-cleanup-timeout.js";
 import {
   capturePluginLifecycleAuthority,
   capturePluginRegistryLifecycleEpoch,
@@ -20,27 +19,36 @@ import {
   assertAllowedCompletionModel,
   resolvePluginLlmPolicy,
 } from "../plugins/runtime/runtime-model-policy.js";
-import { finalizePluginModelUsage } from "../plugins/runtime/runtime-model-usage.js";
 import { modelKey } from "../shared/model-key.js";
+import { completeDecisionEvaluation, type DecisionEvaluation } from "./completion.js";
+import { DecisionContractError } from "./contract-error.js";
 import { logDecisionEvaluation } from "./diagnostics.js";
-import type { DecisionProviderHost, PreparedDecisionBilling } from "./provider-host.js";
-import type { DecisionBatchV2, DecisionEvaluateOptionsV2, DecisionOutcomeV2 } from "./types-v2.js";
-import type { DecisionBatch, DecisionOutcome, DecisionRuntimeV1 } from "./types.js";
-import { validateDecisionBatchV2 } from "./validation-v2.js";
-import { DecisionContractError, validateDecisionBatch } from "./validation.js";
+import type {
+  DecisionEvaluateOptions,
+  DecisionEvaluateOptionsV2,
+  DecisionPreparation,
+} from "./execution-types.js";
+import type { PreparedDecisionBillingFacts } from "./host-billing.js";
+import type { DecisionOutcome, DecisionOutcomeV2 } from "./host-outcomes.js";
+import { validateDecisionBatchV2 } from "./input-validation.js";
+import type { DecisionBatchV2 } from "./types-v2.js";
+import type { DecisionBatch } from "./types.js";
+import { validateDecisionBatch } from "./validation.js";
 
-type Options = Parameters<DecisionRuntimeV1["evaluate"]>[1];
-
-/** Core calls carry their owner's abort signal; plugin callers additionally bind their exact instance. */
 export async function evaluateDecision(
   batch: DecisionBatch,
-  options: Options,
+  options: DecisionEvaluateOptions,
+  preparation?: DecisionPreparation,
 ): Promise<DecisionOutcome> {
   return evaluateDecisionInRegistry(
     batch,
     options,
     getPluginRegistryForContext(),
     getRuntimeConfig(),
+    undefined,
+    undefined,
+    undefined,
+    preparation,
   );
 }
 
@@ -54,29 +62,6 @@ export function evaluateDecisionV2(
     getPluginRegistryForContext(),
     getRuntimeConfig(),
   );
-}
-
-type Outcome = DecisionOutcome | DecisionOutcomeV2;
-export type DecisionEvaluation<T extends Outcome = Outcome> = {
-  outcome: T;
-  usageFacts?: Pick<
-    Parameters<typeof finalizePluginModelUsage>[0],
-    "cfg" | "hostPluginId" | "target" | "preparedBilling"
-  >;
-};
-
-/** Complete only at the caller's successful return, after its late guards and projection. */
-export function completeDecisionEvaluation<T extends Outcome>(
-  evaluation: DecisionEvaluation<T>,
-): T {
-  if (evaluation.outcome.status === "ok" && evaluation.usageFacts) {
-    finalizePluginModelUsage({
-      ...evaluation.usageFacts,
-      rawUsage: evaluation.outcome.result.usage,
-      estimate: "none",
-    });
-  }
-  return evaluation.outcome;
 }
 
 export async function evaluateDecisionInRegistry(
@@ -99,15 +84,15 @@ export async function evaluateDecisionV2InRegistry(
   return completeDecisionEvaluation(evaluation);
 }
 
-/** Internal callers with outer lifecycle checks retain completion until those checks pass. */
 export function evaluateDecisionOperation(
   batch: DecisionBatch,
-  options: Options,
+  options: DecisionEvaluateOptions,
   registry: PluginRegistry | null | undefined,
   config: OpenClawConfig,
   consumerId?: string,
   isAdmissible?: () => boolean,
   canDispatch?: () => boolean,
+  preparation?: DecisionPreparation,
 ): Promise<DecisionEvaluation<DecisionOutcome>> {
   return evaluateVersion(
     batch,
@@ -118,6 +103,7 @@ export function evaluateDecisionOperation(
     consumerId,
     isAdmissible,
     canDispatch,
+    preparation,
   ) as Promise<DecisionEvaluation<DecisionOutcome>>; // SAFETY: V1 dispatch validates and returns the paired V1 outcome.
 }
 
@@ -129,6 +115,7 @@ export function evaluateDecisionV2Operation(
   consumerId?: string,
   isAdmissible?: () => boolean,
   canDispatch?: () => boolean,
+  preparation?: DecisionPreparation,
 ): Promise<DecisionEvaluation<DecisionOutcomeV2>> {
   return evaluateVersion(
     batch,
@@ -139,6 +126,7 @@ export function evaluateDecisionV2Operation(
     consumerId,
     isAdmissible,
     canDispatch,
+    preparation,
   ) as Promise<DecisionEvaluation<DecisionOutcomeV2>>; // SAFETY: V2 dispatch validates and returns the paired V2 outcome.
 }
 
@@ -151,6 +139,7 @@ async function evaluateVersion(
   consumerId?: string,
   isAdmissible?: () => boolean,
   canDispatch?: () => boolean,
+  preparation?: DecisionPreparation,
 ): Promise<DecisionEvaluation> {
   const options = { ...inputOptions };
   if (
@@ -169,11 +158,20 @@ async function evaluateVersion(
     !Number.isFinite(options.timeoutMs) ||
     options.timeoutMs <= 0 ||
     !(options.signal instanceof AbortSignal) ||
+    (options.assertCurrent !== undefined && typeof options.assertCurrent !== "function") ||
     (options.reasoning !== undefined && !["auto", "off", "on"].includes(options.reasoning))
   ) {
     throw new DecisionContractError();
   }
   options.signal.throwIfAborted();
+  const callerAuthority = options.assertCurrent;
+  callerAuthority?.();
+  const admissible = callerAuthority
+    ? () => {
+        callerAuthority();
+        return isAdmissible ? isAdmissible() : true;
+      }
+    : isAdmissible;
   const started = performance.now();
   const skipped = (outcome: DecisionOutcome | DecisionOutcomeV2): DecisionEvaluation => {
     logDecisionEvaluation({ options, facts: { dispatched: false }, started, outcome });
@@ -182,11 +180,7 @@ async function evaluateVersion(
   if (!(version === 1 ? validateDecisionBatch(batch) : validateDecisionBatchV2(batch))) {
     return skipped({ status: "unavailable", reason: "unsupported-input" });
   }
-  // Registration supplies consumer identity; request fields cannot select another plugin's policy.
   const pluginPolicy = resolvePluginLlmPolicy(config, consumerId);
-  // The public Decision contract takes the operation owner explicitly. This runtime
-  // is consumer-bound, not agent-bound; LLM override policy would reject owner calls.
-  // Omission still selects the global role.
   const selected = resolveDecisionModelSetting(config, options.agentId);
   if (!selected) {
     return skipped({ status: "unavailable", reason: "disabled" });
@@ -209,7 +203,6 @@ async function evaluateVersion(
   } catch {
     throw new DecisionContractError();
   }
-  // Credential profiles select auth, not a different model policy identity.
   const model = normalizeModelRef(
     selected.provider,
     splitTrailingAuthProfile(selected.model).model,
@@ -218,7 +211,6 @@ async function evaluateVersion(
       manifestPlugins: getProcessGatewayPluginMetadataSnapshot() ?? [],
     },
   );
-  // Bind the registry lifetime before operator preparation yields.
   const rootCaller =
     getPluginRegistryResourceOwner(registry) === getPluginRegistryState()?.activeRegistry;
   const authority = rootCaller
@@ -241,7 +233,6 @@ async function evaluateVersion(
         new Error("Decision evaluation requires its current Gateway binding."),
     });
     modelExecution = bindOperatorModelExecution(capturedOperator.authority, model);
-    // A configured role is not a caller model override; only all-completion policy applies.
     assertAllowedCompletionModel({
       resolvedModelRef: modelKey(model.provider, model.model),
       pluginPolicyId: consumerId,
@@ -251,13 +242,12 @@ async function evaluateVersion(
       ? AbortSignal.any([options.signal, modelExecution.signal])
       : options.signal;
     const assertCurrent = () => {
+      callerAuthority?.();
       capturedOperator?.assertInvocationCurrent?.();
       modelExecution?.assertCurrent();
       modelSignal.throwIfAborted();
     };
     assertCurrent();
-    // Root callers carry their own work signal: provider replacement may still allow fallback.
-    // Prepared views additionally lose consumer authority when their finite view is released.
     let signal = modelSignal;
     if (!rootCaller) {
       if (!authority?.() || !lifetime) {
@@ -266,43 +256,29 @@ async function evaluateVersion(
       signal = AbortSignal.any([modelSignal, lifetime]);
       signal.throwIfAborted();
     }
-    // Admission-only preferences stop new evaluations after preparation. Do not
-    // pass them to the provider: admitted work retains independent live guards.
-    if ((canDispatch && !canDispatch()) || (isAdmissible && !isAdmissible())) {
+    if ((canDispatch && !canDispatch()) || (admissible && !admissible())) {
       return skipped({ status: "unavailable", reason: "disabled" });
     }
-    // Preparation consumes the caller's budget. The host still owns provider
-    // cancellation and waits for physical settlement after its deadline.
     const timeoutMs = options.timeoutMs - (performance.now() - started);
     if (timeoutMs <= 0) {
       return skipped(entry.host.unavailable("deadline"));
     }
-    let preparedBilling: PreparedDecisionBilling | undefined;
-    const onPreparedBilling = (facts: PreparedDecisionBilling) => {
+    let preparedBilling: PreparedDecisionBillingFacts | undefined;
+    const onPreparedBilling = (facts: PreparedDecisionBillingFacts) => {
       preparedBilling = facts;
     };
-    const result =
-      version === 1
-        ? await entry.host.evaluate(
-            submitted as DecisionBatch, // SAFETY: V1 validation and structuredClone preserve the admitted V1 shape.
-            { ...options, timeoutMs, signal },
-            selected.model,
-            config,
-            registry,
-            consumerId,
-            isAdmissible,
-            onPreparedBilling,
-          )
-        : await entry.host.evaluateV2(
-            submitted as DecisionBatchV2, // SAFETY: V2 validation and structuredClone preserve the admitted V2 shape.
-            { ...options, timeoutMs, signal },
-            selected.model,
-            config,
-            registry,
-            consumerId,
-            isAdmissible,
-            onPreparedBilling,
-          );
+    const result = await entry.host.evaluate(
+      submitted,
+      { ...options, timeoutMs, signal },
+      selected.model,
+      config,
+      registry,
+      version,
+      consumerId,
+      admissible,
+      onPreparedBilling,
+      preparation,
+    );
     if (!rootCaller) {
       signal.throwIfAborted();
     }
@@ -327,43 +303,4 @@ async function evaluateVersion(
     modelExecution?.release();
     capturedOperator?.release?.();
   }
-}
-
-/** Abort before dependent consumers drain. Services subsequently join actual physical settlement. */
-export function prepareDecisionProviderReload(
-  registry: PluginRegistry,
-  changedPluginIds: ReadonlySet<string>,
-) {
-  const paused: ReturnType<DecisionProviderHost["pauseForReload"]>[] = [];
-  for (const entry of registry.decisionProviders) {
-    if (changedPluginIds.has(entry.pluginId)) {
-      paused.push(entry.host.pauseForReload(changedPluginIds));
-    } else {
-      for (const pluginId of changedPluginIds) {
-        entry.host.cancelConsumer(pluginId);
-      }
-    }
-  }
-  return {
-    async rollback(signal: AbortSignal) {
-      // Timeout only observes settlement: no detached continuation may reopen admission.
-      await withPluginHostCleanupTimeout("decision reload rollback", () =>
-        Promise.all(paused.map((pause) => pause.settled)),
-      );
-      signal.throwIfAborted();
-      for (const pause of paused) {
-        pause.assertResumable();
-      }
-      for (const pause of paused) {
-        pause.resume();
-      }
-    },
-  };
-}
-
-export function inspectDecisionProviders(
-  config: OpenClawConfig,
-  registry = getPluginRegistryForContext(),
-) {
-  return registry?.decisionProviders.map((entry) => entry.host.inspect(config)) ?? [];
 }

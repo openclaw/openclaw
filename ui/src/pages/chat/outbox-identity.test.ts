@@ -1,19 +1,25 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { outboxStorageScope } from "../../lib/chat/outbox-payload-store.runtime.ts";
 import {
   captureChatOutboxRecoveryDestination as captureDestination,
-  readChatOutboxRecovery as readRecovery,
   restoreChatOutboxRecovery as restoreRecovery,
-} from "../../lib/chat/outbox-recovery.ts";
+} from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
+import { readChatOutboxRecovery as readRecovery } from "../../lib/chat/outbox-recovery.ts";
+import {
+  normalizeStoredQueueItem,
+  sameQueuedDeliveryVersion,
+} from "../../lib/chat/outbox-store-codec.ts";
 import { listStoredChatOutboxes as listOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import {
   captureChatOutboxAdmission as captureAdmission,
+  readStoredOutboxStore,
   storageTargetForComposer,
   storageTargetForGateway,
   subscribeStoredChatOutboxChanges as subscribeOutbox,
 } from "../../lib/chat/outbox-store.ts";
+import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
@@ -86,6 +92,7 @@ function admittedSubmission(options = { inline: true, isCurrent: () => true }) {
       text: "@Alex review this",
       mentions: [{ profileId: "first-recipient", start: 0, end: 5 }],
       sendRunId: "submitted-run",
+      sessionId: "submitted-session",
       sendAttempts: 0,
       sendState: "waiting-idle",
     }),
@@ -96,6 +103,25 @@ function admittedSubmission(options = { inline: true, isCurrent: () => true }) {
   expect(submission).toBeDefined();
   return { host, stored, owner, submission: submission! };
 }
+
+it("releases an unrelated pane during a pending submission", async () => {
+  const { host, owner, stored, submission } = admittedSubmission();
+  try {
+    const detached = (() => {
+      const pane = { ...state, sessionKey: "agent:default:other", chatQueue: [] };
+      const unsubscribe = owner.subscribe(pane);
+      unsubscribe();
+      return new WeakRef(pane);
+    })();
+    const control = new WeakRef({});
+    await collectGarbageForTest();
+    expect(control.deref()).toBeUndefined();
+    expect(readQueued(host, stored.id)?.sendState).toBe("submitting");
+    expect(detached.deref()).toBeUndefined();
+  } finally {
+    submission.release();
+  }
+});
 
 it("holds foreground rows only while the owner is current", () => {
   let current = true;
@@ -150,7 +176,7 @@ it.each(["recipient", "position"] as const)("shares %s replacements with peers",
       : { orderKey: 2 }),
   };
   const changes = [{ expected: stored, next: replacement }];
-  expect(updateQueueItems(host, host.sessionKey, changes, stored.agentId)).toBe(true);
+  expect(updateQueueItems(host, host.sessionKey, changes, stored.agentId)).toBe("committed");
   expect(readQueued(peer, stored.id)).toEqual(replacement);
   expect(removeQueued(peer, stored.id)).toBe("removed");
   submission.release();
@@ -186,7 +212,7 @@ const queue = Array.from({ length: 60 }, (_, i) => ({
   createdAt: i + 1,
   sendRunId: `attempt-${i}`,
   sendAttempts: i === 0 ? 1 : 0,
-  sendState: i === 0 ? "unconfirmed" : "waiting-reconnect",
+  sendState: "waiting-reconnect",
   attachments: [
     { id: `attachment-${i}`, mimeType: "text/plain", dataUrl: "data:text/plain;base64,YQ==" },
   ],
@@ -197,6 +223,10 @@ const legacy = {
   draftRevision: 42,
   updatedAt: 50,
   queue,
+};
+const recoveredLegacy = {
+  ...legacy,
+  queue: [{ ...queue[0]!, sendState: "held" }, ...queue.slice(1)],
 };
 
 it("preserves v1 global and qualified-main recovery separately", () => {
@@ -210,11 +240,15 @@ it("preserves v1 global and qualified-main recovery separately", () => {
   const scopes = entries.map((entry) => entry.sourceScopeKey).toSorted();
   expect(scopes).toEqual([qualifiedScope, globalScope]);
   expect(entries.find((entry) => entry.sourceScopeKey === globalScope)?.session).toEqual({
-    ...legacy,
-    queue: queue.map((item) => ({ ...item, sessionKey: "global", agentId: "selected" })),
+    ...recoveredLegacy,
+    queue: recoveredLegacy.queue.map((item) => ({
+      ...item,
+      sessionKey: "global",
+      agentId: "selected",
+    })),
   });
   expect(entries.find((entry) => entry.sourceScopeKey === qualifiedScope)?.session.queue).toEqual([
-    { ...queue[0], sessionKey: "agent:selected:main", agentId: "selected" },
+    { ...recoveredLegacy.queue[0], sessionKey: "agent:selected:main", agentId: "selected" },
   ]);
   expect(sessionStorage.getItem(source.key)).toBeNull();
   expect(sessionStorage.getItem(storageTargetForComposer(state).key)).toBeNull();
@@ -225,7 +259,7 @@ it("preserves v1 global and qualified-main recovery separately", () => {
 it("restores collapsed entries unsent into a confirmed empty target", () => {
   const source = seed(2, { [globalScope]: legacy });
   const [entry] = readRecovery(state).entries;
-  expect(entry?.session).toEqual(legacy);
+  expect(entry?.session).toEqual(recoveredLegacy);
   expect(listOutboxes(state)).toEqual([]);
   const destination = destinationFor("agent:selected:review", "selected");
   expect(restoreRecovery(state, entry!, destination)).toBe("restored");
@@ -233,9 +267,8 @@ it("restores collapsed entries unsent into a confirmed empty target", () => {
   const restored = listOutboxes(state)[0]!;
   expect(
     restored.queue.map((item) => [item.id, item.sendRunId, item.sendAttempts, item.attachments]),
-  ).toEqual(queue.map((item) => [item.id, item.sendRunId, item.sendAttempts, item.attachments]));
-  expect(restored.queue[0]?.sendState).toBe("unconfirmed");
-  expect(restored.queue.slice(1).every((item) => item.sendState === "failed")).toBe(true);
+  ).toEqual(queue.map((item) => [item.id, undefined, 0, item.attachments]));
+  expect(restored.queue.every((item) => item.sendState === "failed")).toBe(true);
   expect(loadComposer(state, restored.sessionKey).snapshot?.goalMode).toEqual(legacy.goalMode);
   expect(sessionStorage.getItem(source.key)).toBeNull();
   expect(restoreRecovery(state, entry!, destination)).toBe("conflict");
@@ -321,7 +354,7 @@ it("defers new recovery while full, then resumes after restoration", () => {
   const resumed = readRecovery(state);
   expect(resumed.blocked).toBe(false);
   expect(resumed.entries).toHaveLength(80);
-  expect(resumed.entries.at(-1)?.session).toEqual(legacy);
+  expect(resumed.entries.at(-1)?.session).toEqual(recoveredLegacy);
   expect(loadComposer(state, state.sessionKey).snapshot?.draft).toBe("draft 0");
   expect(sessionStorage.getItem(source.key)).toBeNull();
   expect(recovery.blocked).toBe(true);
@@ -335,7 +368,7 @@ it("recovers targeted legacy rows separately from ambiguous drafts", () => {
     agentId: "other",
     sendAttempts: 1,
     sendRunId: "original",
-    sendState: "unconfirmed",
+    sendState: "waiting-reconnect",
   });
   seed(2, {
     [globalScope]: {
@@ -352,7 +385,7 @@ it("recovers targeted legacy rows separately from ambiguous drafts", () => {
   const entries = readRecovery(state).entries;
   expect(entries).toHaveLength(2);
   const exact = entries.find((entry) => entry.session.queue?.[0]?.id === "exact")!;
-  expect(exact.session.queue).toMatchObject([exactItem]);
+  expect(exact.session.queue).toMatchObject([{ ...exactItem, sendState: "held" }]);
   expect(entries.find((entry) => entry !== exact)?.session).toMatchObject({
     draft: "ambiguous draft",
     queue: [{ id: "ambiguous" }],
@@ -360,7 +393,7 @@ it("recovers targeted legacy rows separately from ambiguous drafts", () => {
   const destination = destinationFor("agent:other:thread", "other");
   expect(restoreRecovery(state, exact, destination!)).toBe("restored");
   expect(listOutboxes(state)[0]).toMatchObject(
-    expectedOutbox(exactItem, "agent:other:thread", "other"),
+    expectedOutbox({ ...exactItem, sendState: "held" }, "agent:other:thread", "other"),
   );
   expect(readRecovery(state).entries).toHaveLength(1);
 });
@@ -405,21 +438,24 @@ it("mutates captured scopes after mainKey changes", () => {
   const item = original.queue[0]!;
   const next = {
     ...item,
-    sendState: "unconfirmed" as const,
+    sendState: "waiting-reconnect" as const,
     sendAttempts: 1,
     sendRunId: "captured-attempt",
+    sessionId: "captured-session",
   };
   const changes = [{ expected: item, next }];
-  expect(updateQueueItems(changed, sessionKey, changes, "other")).toBe(false);
-  updateQueueItems(changed, sessionKey, [{ expected: item, next: null }], "other");
+  expect(updateQueueItems(changed, sessionKey, changes, "other")).toBe("stale");
+  expect(updateQueueItems(changed, sessionKey, [{ expected: item, next: null }], "other")).toBe(
+    "committed",
+  );
   expect(listOutboxes(changed)).toEqual([original]);
-  expect(updateQueueItems(changed, sessionKey, changes, agentId)).toBe(true);
+  expect(updateQueueItems(changed, sessionKey, changes, agentId)).toBe("committed");
   expect(listOutboxes(changed)[0]).toMatchObject({
     sessionKey: initial.sessionKey,
     queue: [next],
   });
   expect(updateQueueItems(changed, sessionKey, [{ expected: next, next: null }], agentId)).toBe(
-    true,
+    "committed",
   );
   expect(listOutboxes(changed)).toEqual([]);
 });
@@ -440,4 +476,127 @@ it.each(["bucket", "item"])("quarantines conflicting %s agents", (conflict) => {
   );
   expect(listOutboxes(state)).toEqual([]);
   expect(readRecovery(state).entries[0]?.session.queue?.[0]).toMatchObject(identity);
+});
+
+it("retains a recorded opaque destination through stored updates and reload", () => {
+  const first = "agent:main:main:thread:$Ab";
+  const host = { ...state, sessionKey: first };
+  const item = { ...queueItem(), routingSessionKey: first };
+  admit(host, item);
+  const stored = listOutboxes(host)[0]!;
+  expect(stored.sessionKey).toBe(first.toLowerCase());
+  expect(stored.queue[0]).toMatchObject({ routingSessionKey: first });
+  const next = {
+    ...stored.queue[0]!,
+    sendRunId: "recorded-attempt",
+    sendAttempts: 1,
+    sessionId: "recorded-session",
+    sendState: "waiting-reconnect" as const,
+  };
+  expect(
+    updateQueueItems(
+      host,
+      stored.sessionKey,
+      [{ expected: stored.queue[0]!, next }],
+      stored.agentId,
+    ),
+  ).toBe("committed");
+  const raw = sessionStorage.getItem(storageTargetForComposer(host).key)!;
+  expect(
+    JSON.parse(raw).sessions[`${first.toLowerCase()}\u0000agent:main`].queue[0].routingSessionKey,
+  ).toBe(first);
+  const freshStorage = createStorageMock();
+  const target = storageTargetForComposer(host);
+  freshStorage.setItem(target.key, raw);
+  const reopened = readStoredOutboxStore(freshStorage, target);
+  expect(Object.values(reopened.sessions).flatMap((session) => session.queue ?? [])).toMatchObject([
+    next,
+  ]);
+});
+
+it("treats destination and physical-session changes as different delivery versions", () => {
+  const item = {
+    ...queueItem(),
+    sessionKey: "agent:main:main:thread:$ab",
+    routingSessionKey: "agent:main:main:thread:$Ab",
+    sessionId: "first-session",
+  };
+  expect(
+    sameQueuedDeliveryVersion(item, { ...item, routingSessionKey: "agent:main:main:thread:$ab" }),
+  ).toBe(false);
+  expect(sameQueuedDeliveryVersion(item, { ...item, sessionId: "second-session" })).toBe(false);
+});
+
+it("holds a conflicting recorded destination instead of converting it to legacy fallback", () => {
+  const item = normalizeStoredQueueItem({
+    ...queueItem(),
+    sessionKey: "agent:main:main:thread:$ab",
+    routingSessionKey: "agent:other:main:thread:$Ab",
+    agentId: "main",
+  });
+  expect(item).toMatchObject({
+    routingSessionKey: "agent:other:main:thread:$Ab",
+    sendState: "held",
+    sendError: expect.any(String),
+  });
+  expect(normalizeStoredQueueItem({ ...item, sendState: "waiting-idle" })).toMatchObject({
+    sendState: "held",
+    routingSessionKey: "agent:other:main:thread:$Ab",
+  });
+});
+
+it("checks a recorded destination against the containing stored bucket", () => {
+  const host = { ...state, sessionKey: "agent:main:main:thread:$ab" };
+  const target = storageTargetForComposer(host);
+  seed(
+    4,
+    {
+      "agent:main:main:thread:$ab\u0000agent:main": {
+        updatedAt: 1,
+        queue: [
+          {
+            ...queueItem(),
+            storageScope: outboxStorageScope(host),
+            sessionKey: "agent:other:main",
+            routingSessionKey: "agent:other:main",
+            agentId: "other",
+          },
+        ],
+      },
+    },
+    target.key,
+    {},
+  );
+  expect(listOutboxes(host)[0]?.queue[0]).toMatchObject({
+    sendState: "held",
+    routingSessionKey: "agent:other:main",
+    sendError: expect.any(String),
+  });
+});
+
+it.each([null, "", 42])(
+  "holds a present malformed target %s without inventing legacy provenance",
+  (routingSessionKey) => {
+    const item = normalizeStoredQueueItem({
+      ...queueItem(),
+      sessionKey: "agent:main:main",
+      routingSessionKey,
+      sendState: "waiting-idle",
+    });
+    expect(item).toMatchObject({ sendState: "held", routingSessionKey: "" });
+    expect(normalizeStoredQueueItem(item)).toMatchObject({
+      sendState: "held",
+      routingSessionKey: "",
+    });
+  },
+);
+
+it("leaves an older missing routing target absent", () => {
+  const item = normalizeStoredQueueItem({
+    ...queueItem(),
+    sessionKey: "agent:main:main",
+    sendState: "waiting-idle",
+  });
+  expect(item).toMatchObject({ sendState: "waiting-idle" });
+  expect(item).not.toHaveProperty("routingSessionKey");
 });

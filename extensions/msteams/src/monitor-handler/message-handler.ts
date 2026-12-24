@@ -1,5 +1,7 @@
 import { resolveAllowlistMatchSimple } from "openclaw/plugin-sdk/allow-from";
 import {
+  joinChannelCommandSources,
+  projectChannelCommandText,
   createChannelInboundEnvelopeBuilderAsync,
   formatMediaPlaceholderText,
   resolveInboundMentionDecision,
@@ -9,9 +11,9 @@ import {
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { resolveBotThreadMentionPolicy } from "openclaw/plugin-sdk/channel-mention-gating";
 import { bindIngressLifecycleToReplyOptions } from "openclaw/plugin-sdk/channel-outbound";
+import { normalizeCommandBody } from "openclaw/plugin-sdk/command-surface";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
-import { createChannelHistoryWindow, type HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveMSTeamsAccountConfig } from "../accounts.js";
 import { formatUnknownError } from "../errors.js";
@@ -25,21 +27,25 @@ import type { MSTeamsIngressLifecycle } from "../msteams-ingress.js";
 import { resolveMSTeamsReplyPolicy, resolveMSTeamsRouteConfig } from "../policy.js";
 import { extractMSTeamsPollVote } from "../polls.js";
 import { createMSTeamsReplyDispatcher } from "../reply-dispatcher.js";
+import type { MSTeamsRequestDeadline } from "../request-timeout.js";
 import { getMSTeamsRuntime } from "../runtime.js";
 import type { MSTeamsTurnContext } from "../sdk-types.js";
 import {
   recordMSTeamsSentMessage,
   wasMSTeamsMessageSentWithPersistence,
 } from "../sent-message-cache.js";
+import { resolveTeamGroupId } from "../team-identity.js";
 import { admitMSTeamsMessage, resolveMSTeamsSenderAccess } from "./access.js";
 import { createMSTeamsHandlerConfigReader } from "./config.js";
+import { createMSTeamsGroupHistory } from "./group-history.js";
 import { prepareMSTeamsInboundContent } from "./inbound-content.js";
 import {
   assembleMSTeamsInboundFacts,
   prepareMSTeamsDebounceEntry,
   type MSTeamsDebounceEntry,
 } from "./inbound-facts.js";
-import { prepareMSTeamsThreadRouting, resolveMSTeamsThreadContext } from "./thread-context.js";
+import { resolveMSTeamsThreadContext } from "./thread-context.js";
+import { resolveMSTeamsRouteSessionKey } from "./thread-session.js";
 
 export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
   const {
@@ -73,18 +79,20 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
   const historyLimit = resolvePromptHistoryLimit(
     msteamsCfg?.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
   );
-  const conversationHistories = new Map<string, HistoryEntry[]>();
+  const groupHistory = createMSTeamsGroupHistory(historyLimit);
+  const { history, histories: conversationHistories } = groupHistory;
   const readFullConfig = createRuntimeConfigReader(accountPolicyCfg);
   const readConfig = deps.readConfig ?? createMSTeamsHandlerConfigReader(deps);
   const resolveDebounceMs = () =>
     core.channel.debounce.resolveInboundDebounceMs({ cfg: readConfig(), channel: "msteams" });
 
-  const handleTeamsMessageNow = async (params: MSTeamsDebounceEntry) => {
+  const handleTeamsMessageNow = async (params: MSTeamsDebounceEntry & { combined?: true }) => {
     const facts = assembleMSTeamsInboundFacts(params);
     const {
       context,
       activity,
       text,
+      commandSource,
       advertisedMedia,
       rawBody,
       quoteInfo,
@@ -106,9 +114,15 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       return;
     }
 
+    const timestamp = parseMSTeamsActivityTimestamp(activity.timestamp);
     let currentCfg = readConfig();
     let isBotOwnedThread = false;
-    if (isChannel && facts.threadId && activity.recipient?.id) {
+    if (
+      activity.type !== "messageUpdate" &&
+      isChannel &&
+      facts.threadId &&
+      activity.recipient?.id
+    ) {
       const channelConfig = currentCfg.channels?.msteams;
       const routeConfig = resolveMSTeamsRouteConfig({
         cfg: channelConfig,
@@ -141,11 +155,36 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       return;
     }
 
+    if (activity.type === "messageUpdate") {
+      const id = activity.id;
+      if (!id || !historyLimit || typeof activity.text !== "string") {
+        return;
+      }
+      const { senderId, senderAccess, channelGate, isDirectMessage } =
+        await resolveMSTeamsSenderAccess({ cfg: currentCfg, accountId, activity });
+      if (
+        isDirectMessage ||
+        !senderAccess.allowed ||
+        (channelGate.allowlistConfigured && !channelGate.allowed)
+      ) {
+        return;
+      }
+      const body = activity.text.trim() ? text : "";
+      const keys =
+        isChannel && (!facts.threadId || facts.threadId === id)
+          ? [conversationId, `${conversationId}:thread:${id}`]
+          : [facts.historyKey];
+      for (const key of keys) {
+        groupHistory.edit(key, id, senderId, conversationRef.tenantId, body, timestamp?.getTime());
+      }
+      return;
+    }
+
     const admission = await admitMSTeamsMessage({
       cfg: currentCfg,
       accountId,
       activity,
-      text,
+      text: projectChannelCommandText(commandSource),
       conversationId,
       conversationRef,
       isChannel,
@@ -192,19 +231,51 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       return;
     }
 
-    const threadRouting = prepareMSTeamsThreadRouting({
+    const routingCore = getMSTeamsRuntime();
+    const route = routingCore.channel.routing.resolveAgentRoute({
       cfg: currentCfg,
+      channel: "msteams",
       accountId,
-      context,
-      isDirectMessage,
-      isChannel,
-      senderId,
-      conversationId,
-      conversationMessageId,
       teamId,
-      log,
+      peer: {
+        kind: isDirectMessage ? "direct" : isChannel ? "channel" : "group",
+        id: isDirectMessage ? senderId : conversationId,
+      },
     });
-    const { route } = threadRouting;
+    route.sessionKey = resolveMSTeamsRouteSessionKey({
+      baseSessionKey: route.sessionKey,
+      isChannel,
+      conversationMessageId,
+      replyToId: context.activity.replyToId,
+    });
+
+    let resolvedTeamAadGroupId =
+      context.activity.channelData?.team?.aadGroupId?.trim() || undefined;
+    const conversationTeamId = isChannel ? teamId : undefined;
+    let teamGroupIdPromise: Promise<string | undefined> | undefined;
+    const resolveTeamAadGroupId = async (
+      deadline: MSTeamsRequestDeadline,
+    ): Promise<string | undefined> => {
+      if (!conversationTeamId) {
+        return undefined;
+      }
+      teamGroupIdPromise ??= resolveTeamGroupId({
+        conversationTeamId,
+        aadGroupId: resolvedTeamAadGroupId,
+        getTeamDetails: context.getTeamDetails,
+        deadline,
+      }).catch((err: unknown) => {
+        log.debug?.("failed to resolve Teams AAD group ID", {
+          teamId: conversationTeamId,
+          error: formatUnknownError(err),
+        });
+        return undefined;
+      });
+      resolvedTeamAadGroupId = await teamGroupIdPromise;
+      return resolvedTeamAadGroupId;
+    };
+
+    const threadRootId = conversationMessageId ?? context.activity.replyToId;
 
     const inboundLabel = isDirectMessage
       ? `Teams DM from ${senderName}`
@@ -231,7 +302,6 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       implicitMentionKinds: params.implicitMentionKinds,
     });
     const { replyStyle } = replyPolicy;
-    const timestamp = parseMSTeamsActivityTimestamp(activity.timestamp);
     const mentionDecision = resolveInboundMentionDecision({
       facts: {
         canDetectMention: true,
@@ -247,6 +317,9 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       },
     });
 
+    if (isChannel && facts.threadId && conversationHistories.has(conversationId)) {
+      groupHistory.moveRoot(conversationId, facts.historyKey, facts.threadId);
+    }
     if (!isDirectMessage) {
       const mentioned = mentionDecision.effectiveWasMentioned;
       if (requireMention && mentionDecision.shouldSkip) {
@@ -258,7 +331,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
         });
         if (historyBody) {
           enqueuePrimaryMessageSystemEvent();
-          createChannelHistoryWindow({ historyMap: conversationHistories }).record({
+          history.record({
             historyKey: facts.historyKey,
             limit: historyLimit,
             entry: {
@@ -266,6 +339,10 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
               body: historyBody,
               timestamp: timestamp?.getTime(),
               messageId: activity.id,
+              source:
+                params.combined || advertisedMedia.length > 0
+                  ? undefined
+                  : { senderId, tenantId: conversationRef.tenantId },
             },
           });
         }
@@ -280,8 +357,8 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       conversationType,
       conversationId,
       conversationMessageId,
-      teamAadGroupId: threadRouting.getTeamAadGroupId(),
-      resolveTeamAadGroupId: threadRouting.resolveTeamAadGroupId,
+      teamAadGroupId: resolvedTeamAadGroupId,
+      resolveTeamAadGroupId,
       mediaMaxBytes,
       tokenProvider,
       mediaAllowHosts: currentMSTeamsCfg?.mediaAllowHosts,
@@ -295,7 +372,10 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     enqueuePrimaryMessageSystemEvent();
 
     const thread = await resolveMSTeamsThreadContext({
-      routing: threadRouting,
+      route,
+      localHistory: conversationHistories.get(facts.historyKey),
+      threadRootId,
+      resolveTeamAadGroupId,
       context,
       tokenProvider,
       quoteInfo,
@@ -333,9 +413,15 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     let combinedBody = body;
     const isRoomish = !isDirectMessage;
     const historyKey = isRoomish ? facts.historyKey : undefined;
+    const capturedHistory =
+      isRoomish && historyKey && historyLimit > 0
+        ? history.capture({
+            historyKey,
+            limit: historyLimit,
+          })
+        : [];
     if (isRoomish && historyKey) {
-      const channelHistory = createChannelHistoryWindow({ historyMap: conversationHistories });
-      combinedBody = channelHistory.buildPendingContext({
+      combinedBody = history.buildPendingContext({
         historyKey,
         limit: historyLimit,
         currentMessage: combinedBody,
@@ -352,12 +438,17 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
 
     const inboundHistory =
       isRoomish && historyKey && historyLimit > 0
-        ? createChannelHistoryWindow({ historyMap: conversationHistories }).buildInboundHistory({
+        ? history.buildInboundHistory({
             historyKey,
             limit: historyLimit,
           })
         : undefined;
-    const commandBody = text.trim();
+    const pendingGroupHistory = historyKey
+      ? groupHistory.pending(historyKey, inboundHistory)
+      : undefined;
+    const commandBody = normalizeCommandBody(projectChannelCommandText(commandSource), {
+      preserveArguments: true,
+    });
     const quoteSenderAllowed =
       quoteInfo && quoteInfo.sender
         ? resolveInboundSupplementalSenderAllowed({
@@ -373,13 +464,9 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
               }).allowed,
           })
         : true;
-    // Teams channel actions need both the AAD group and Graph channel ids.
     const nativeChannelId =
       isChannel && teamAadGroupId ? `${teamAadGroupId}/${graphChannelId}` : undefined;
-    // The listener config is intentionally account-scoped. If routing ever crosses
-    // accounts, re-read policy from the full config or sibling authorization can leak.
     const senderAccessCfg = route.accountId === accountId ? readConfig() : dispatchAccountPolicyCfg;
-    // Thread routing owns the final session key, so mint the bound result at dispatch preparation.
     const boundIngress = await resolveMSTeamsSenderAccess({
       cfg: senderAccessCfg,
       accountId: route.accountId,
@@ -408,8 +495,6 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       channel: "msteams",
       contextVisibility: contextVisibilityMode,
       supplemental: {
-        // The capped Graph thread slice supplements the pending channel backlog;
-        // it cannot claim to replace that history or become sender command text.
         channelStructuredContext: threadContext.length
           ? [
               {
@@ -454,11 +539,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       },
       reply: {
         to: teamsTo,
-        // A user target is a mutable lookup alias; the conversation id is the
-        // authoritative route for message-tool reply suppression.
         originatingTo: `conversation:${conversationId}`,
-        // Channel-only thread root (facts.threadId) so messaging-tool evidence matches
-        // session/origin thread ids; keep replyToId as parent. Undefined for DM/group.
         messageThreadId: facts.threadId,
         replyToId: activity.replyToId,
         nativeChannelId,
@@ -470,6 +551,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
         rawBody,
         commandBody,
       },
+      channelContext: { chat: { commandSource, commandInvocationText: text } },
       sessionTranscript: { historyLimit: isRoomish ? historyLimit : 0 },
       access: {
         mentions: {
@@ -481,6 +563,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
         },
       },
       extra: {
+        SenderTimeZone: isDirectMessage ? undefined : conversationRef.timezone,
         GroupSubject: !isDirectMessage ? conversationType : undefined,
         ReplyToIsQuote: quoteInfo ? true : undefined,
       },
@@ -506,17 +589,6 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       sharePointSiteId: admittedMSTeamsCfg?.sharePointSiteId,
     });
 
-    const senderTimezone = conversationRef.timezone;
-    const turnConfig =
-      senderTimezone && !currentCfg.agents?.defaults?.userTimezone
-        ? {
-            ...currentCfg,
-            agents: {
-              ...currentCfg.agents,
-              defaults: { ...currentCfg.agents?.defaults, userTimezone: senderTimezone },
-            },
-          }
-        : currentCfg;
     try {
       await dispatchCore.channel.inbound.run({
         channel: "msteams",
@@ -532,7 +604,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
             raw: activity,
           }),
           resolveTurn: () => ({
-            cfg: turnConfig,
+            cfg: currentCfg,
             channel: "msteams",
             accountId: route.accountId,
             route: { agentId: route.agentId, sessionKey: route.sessionKey },
@@ -548,12 +620,14 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
               isGroup: isRoomish,
               historyKey,
               historyMap: conversationHistories,
+              capturedEntries: capturedHistory,
               limit: historyLimit,
             },
             dispatcherOptions,
             delivery,
             replyOptions: {
               ...replyOptions,
+              pendingGroupHistory,
               ...(facts.turnAdoptionLifecycle
                 ? bindIngressLifecycleToReplyOptions(facts.turnAdoptionLifecycle)
                 : {}),
@@ -568,9 +642,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       }
       try {
         await context.sendActivity("⚠️ Something went wrong. Please try again.");
-      } catch {
-        // Best effort.
-      }
+      } catch {}
     }
   };
 
@@ -599,7 +671,10 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       if (entry.attachments.length > 0) {
         return false;
       }
-      return !core.channel.commands.isControlCommandMessage(entry.text, cfg);
+      return !core.channel.commands.isControlCommandMessage(
+        projectChannelCommandText(entry.commandSource),
+        cfg,
+      );
     },
     onFlush: (entries, createFlush) => {
       const last = entries.at(-1);
@@ -616,10 +691,11 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
             if (entries.length === 1) {
               await handleTeamsMessageNow({ ...last, turnAdoptionLifecycle: admissionLifecycle });
             } else {
-              const combinedText = entries
-                .map((entry) => entry.text)
-                .filter(Boolean)
-                .join("\n");
+              const combinedCommandSource = joinChannelCommandSources(
+                entries.map((entry) => entry.commandSource).filter((source) => source.text),
+                "\n",
+              );
+              const combinedText = combinedCommandSource.text;
               if (combinedText.trim()) {
                 const combinedRawText = entries
                   .map((entry) => entry.rawText)
@@ -629,8 +705,10 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
                 const implicitMentionKinds = entries.flatMap((entry) => entry.implicitMentionKinds);
                 await handleTeamsMessageNow({
                   context: last.context,
+                  combined: true,
                   rawText: combinedRawText,
                   text: combinedText,
+                  commandSource: combinedCommandSource,
                   attachments: [],
                   wasMentioned,
                   implicitMentionKinds,
@@ -660,10 +738,11 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       accountId,
       turnAdoptionLifecycle,
     });
+    if (context.activity.type === "messageUpdate") {
+      return handleTeamsMessageNow(entry);
+    }
     await inboundDebouncer.enqueue(entry);
     if (turnAdoptionLifecycle) {
-      // Keep the durable claim held across the debounce window. The merged
-      // flush completes it only when the reply lane adopts (or terminally skips).
       return { kind: "deferred" } as const;
     }
     return undefined;

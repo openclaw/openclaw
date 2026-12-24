@@ -6,6 +6,7 @@ import {
   assertSandboxRegistryGenerationCurrent,
   rowToBrowserEntry,
   rowToContainerEntry,
+  sameSandboxRegistryGeneration,
 } from "./registry.kernel.js";
 import type { SandboxBrowserRegistryEntry, SandboxRegistryEntry } from "./registry.types.js";
 
@@ -35,7 +36,6 @@ sandboxRegistryPublication.subscribeFacts((change) => {
     }
     return;
   }
-  // No-op settlement carries no row change to supersede an in-flight read.
   if (change.facts.size === 0) {
     return;
   }
@@ -63,7 +63,6 @@ registerOpenClawStateDatabaseAsyncResource({
   },
 });
 
-/** Retain read facts for synchronous checks at provider and workspace effects. */
 export function captureSandboxRegistryFacts(context: OpenClawStateWorkerContext) {
   const facts = factsFor(context.admission.identity.key);
   const revision = facts.revision;
@@ -71,7 +70,6 @@ export function captureSandboxRegistryFacts(context: OpenClawStateWorkerContext)
     const current = factsFor(context.admission.identity.key);
     for (const entry of entries) {
       const key = keyFor(kind, entry.containerName);
-      // A committed receipt wins over a read that was already in flight.
       if (current === facts && facts.revision === revision) {
         current.entries.set(key, structuredClone(entry));
       }
@@ -80,12 +78,29 @@ export function captureSandboxRegistryFacts(context: OpenClawStateWorkerContext)
   };
 }
 
-export function assertSandboxRegistryFactsCurrent(entry: Entry, kind: Kind): void {
-  const { admission } = captureOpenClawStateReadWorkerContext();
+function currentFact(
+  entry: Entry,
+  kind: Kind,
+  options: { path?: string; env?: NodeJS.ProcessEnv } = {},
+) {
+  const { admission } = captureOpenClawStateReadWorkerContext(options);
   admission.assertCurrent();
-  const current = databases
-    .get(admission.identity.key)
-    ?.entries.get(keyFor(kind, entry.containerName));
+  return databases.get(admission.identity.key)?.entries.get(keyFor(kind, entry.containerName));
+}
+
+export function assertSandboxRegistryRetirementCurrent(
+  kind: Kind,
+  entry: Entry,
+  options: { path?: string; env?: NodeJS.ProcessEnv } = {},
+): void {
+  const current = currentFact(entry, kind, options);
+  if (!current || !sameSandboxRegistryGeneration(current, entry)) {
+    throw new Error("Sandbox runtime generation changed during retirement");
+  }
+}
+
+export function assertSandboxRegistryFactsCurrent(entry: Entry, kind: Kind): void {
+  const current = currentFact(entry, kind);
   if (kind === "container") {
     assertSandboxRegistryGenerationCurrent(current ?? null, entry);
     return;

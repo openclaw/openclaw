@@ -20,7 +20,6 @@ it.each([false, true])(
   (failed) =>
     withOpenClawTestState({ label: "setup-discovery-lifetime" }, async (state) => {
       const id = "discovery-lifetime-fixture";
-      const pluginDir = state.statePath("extensions", id);
       const nativeEvent = `${id}-${path.basename(state.root)}`;
       const observationEvent = `${nativeEvent}-observation`;
       const releaseEvent = `${nativeEvent}-release`;
@@ -71,7 +70,7 @@ it.each([false, true])(
         gateway: { mode: "local" },
         plugins: {
           allow: [id],
-          load: { paths: [pluginDir] },
+          load: { paths: [state.statePath("extensions", id)] },
           entries: { [id]: { enabled: true } },
           slots: { memory: "none" },
         },
@@ -92,7 +91,6 @@ it.each([false, true])(
             await Promise.race([started.promise, work]);
             expect(phases).toEqual(["detect"]);
             expect(process.listenerCount(nativeEvent)).toBe(nativeBefore + 1);
-            // This caller has no inherited provider lease; a pending probe cannot hold installs.
             await withPluginLifecycleLease({ env: state.env, waitMs: 0 }, async (lease) =>
               lease.assertOwned(),
             );
@@ -122,7 +120,6 @@ it.each([false, true])(
         expect(process.listenerCount(nativeEvent)).toBe(nativeBefore);
       } finally {
         backend.mockRestore();
-        // Restore only this fixture's events when running the regression against its leaking predecessor.
         process.removeAllListeners(nativeEvent);
         process.removeAllListeners(releaseEvent);
         process.removeAllListeners(observationEvent);

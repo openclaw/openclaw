@@ -4,12 +4,16 @@ import {
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
-import { parseGatewayPortOption } from "../cli/gateway-port-option.js";
+import { formatCliCommand } from "../cli/command-format.js";
+import { parseGatewayClientPortOption } from "../cli/gateway-port-option.js";
 import { parseTimeoutMsWithFallback } from "../cli/parse-timeout.js";
 import { withProgress } from "../cli/progress.js";
-import { readBestEffortConfig } from "../config/config.js";
+import { readBestEffortConfig, resolveGatewayPort } from "../config/config.js";
 import { ensureExplicitGatewayAuth, resolveExplicitGatewayAuth } from "../gateway/call.js";
-import { resolveGatewaySshRemotePort } from "../gateway/connection-details.js";
+import {
+  resolveGatewayDeviceAuthRoute,
+  resolveGatewaySshRemotePort,
+} from "../gateway/connection-details.js";
 import { isLoopbackHost } from "../gateway/net.js";
 import { probeGateway } from "../gateway/probe.js";
 import { isAbortError } from "../infra/abort-signal.js";
@@ -19,12 +23,15 @@ import {
   buildGatewayDiscoveryTarget,
   serializeGatewayDiscoveryBeacon,
 } from "../infra/gateway-discovery-targets.js";
+import { formatHostForUrl } from "../infra/net/hostname.js";
+import { pickBestEffortPrimaryTailnetIPv4 } from "../infra/network-discovery-display.js";
 import type { SshTunnel } from "../infra/ssh-tunnel.js";
 import { resolveWideAreaDiscoveryDomain } from "../infra/widearea-dns.js";
 import { writeRuntimeJson, type RuntimeEnv } from "../runtime.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
+import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { pickGatewaySelfPresence } from "./gateway-presence.js";
 import {
-  buildNetworkHints,
   extractConfigSummary,
   resolveAuthForTarget,
   resolveProbeBudgetMs,
@@ -37,7 +44,6 @@ import {
   isScopeLimitedProbeFailure,
   summarizeGatewayProbeCapability,
   renderProbeSummaryLine,
-  renderTargetHeader,
 } from "./gateway-status/helpers.js";
 type GatewayStatusProbedTarget = {
   target: GatewayStatusTarget;
@@ -53,31 +59,7 @@ function buildSshTarget(input: { user?: string; host?: string; port?: number }):
     return null;
   }
   const user = normalizeOptionalString(input.user) ?? "";
-  const base = user ? `${user}@${host}` : host;
-  const port = input.port ?? 22;
-  if (input.port !== undefined && port) {
-    return `${base}:${port}`;
-  }
-  return base;
-}
-
-function gatewaySelfIdentityKey(entry: GatewayStatusProbedTarget): string | null {
-  if (!entry.self) {
-    return null;
-  }
-  const host = normalizeLowercaseStringOrEmpty(entry.self.host);
-  const ip = normalizeLowercaseStringOrEmpty(entry.self.ip);
-  const instanceId = normalizeLowercaseStringOrEmpty(entry.self.instanceId);
-  const deviceId = normalizeLowercaseStringOrEmpty(entry.self.deviceId);
-  const discriminator = instanceId
-    ? `instance:${instanceId}`
-    : deviceId
-      ? `device:${deviceId}`
-      : "";
-  if ((!host && !ip) || !discriminator) {
-    return null;
-  }
-  return `${host}\0${ip}\0${discriminator}`;
+  return `${user ? `${user}@` : ""}${formatHostForUrl(host)}${input.port ? `:${input.port}` : ""}`;
 }
 
 export async function gatewayStatusCommand(
@@ -100,19 +82,26 @@ export async function gatewayStatusCommand(
     explicitAuth: resolveExplicitGatewayAuth(opts),
     errorHint: "Fix: pass --token or --password with --url.",
   });
-  const startedAt = Date.now();
+  const startedAt = monotonicNow();
   const cfg = await readBestEffortConfig();
   const rich = isRich() && opts.json !== true;
   const defaultTimeoutMs = 3000;
   const overallTimeoutMs = parseTimeoutMsWithFallback(opts.timeout, defaultTimeoutMs, {
     invalidType: "error",
   });
-  const portOverride = parseGatewayPortOption(opts.port);
+  const portOverride = parseGatewayClientPortOption(opts.port);
   const wideAreaDomain = resolveWideAreaDiscoveryDomain({
     configDomain: cfg.discovery?.wideArea?.domain,
   });
   const baseTargets = resolveTargets(cfg, opts.url, portOverride);
-  const network = buildNetworkHints(cfg, portOverride);
+  const tailnetIPv4 = pickBestEffortPrimaryTailnetIPv4();
+  const port = portOverride ?? resolveGatewayPort(cfg);
+  const localScheme = cfg.gateway?.tls?.enabled === true ? "wss" : "ws";
+  const network = {
+    localLoopbackUrl: `${localScheme}://127.0.0.1:${port}`,
+    localTailnetUrl: tailnetIPv4 ? `${localScheme}://${tailnetIPv4}:${port}` : null,
+    tailnetIPv4: tailnetIPv4 ?? null,
+  };
   const remotePort = portOverride ?? resolveGatewaySshRemotePort(cfg);
   const discoveryTimeoutMs = Math.min(1200, overallTimeoutMs);
   const hasExplicitUrl = typeof opts.url === "string" && opts.url.trim().length > 0;
@@ -126,14 +115,25 @@ export async function gatewayStatusCommand(
     (useConfiguredRemoteTargets ? sanitizeSshTarget(cfg.gateway?.remote?.sshIdentity) : null);
 
   if (!sshTarget && useConfiguredRemoteTargets) {
-    // Remote URL inference gives users a useful SSH default without requiring
-    // gateway.remote.sshTarget when the host already appears in config.
     const remoteUrl = normalizeOptionalString(cfg.gateway?.remote?.url);
     const host = remoteUrl ? URL.parse(remoteUrl)?.hostname : undefined;
     sshTarget = host ? buildSshTarget({ user: process.env.USER, host }) : null;
   }
 
   const sshRouteTarget = sshTarget;
+  const configuredTarget = baseTargets.find((target) => target.kind === "configRemote");
+  const configuredRoute = resolveGatewayDeviceAuthRoute({
+    config: cfg,
+    url: configuredTarget?.url ?? "",
+    remote: true,
+    configuredRemote: true,
+  }).sshTunnel;
+  const sshTlsUrl =
+    configuredTarget?.url.startsWith("wss://") &&
+    sanitizeSshTarget(configuredRoute?.target) === sshRouteTarget &&
+    configuredRoute?.remotePort === remotePort
+      ? configuredTarget.url
+      : undefined;
 
   const localCertificate =
     cfg.gateway?.tls?.enabled === true
@@ -146,10 +146,14 @@ export async function gatewayStatusCommand(
   const deadlineMs = performance.now() + overallTimeoutMs;
   const remainingMs = () => Math.max(0, Math.ceil(deadlineMs - performance.now()));
   let timedOut = false;
-  const deadlineTimer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, overallTimeoutMs);
+  const cancelDeadline = scheduleAbsoluteDeadline(
+    deadlineMs,
+    () => {
+      timedOut = true;
+      controller.abort();
+    },
+    () => performance.now(),
+  );
   let abortSignal: "SIGINT" | "SIGTERM" | undefined;
   const onSignal = (signal: "SIGINT" | "SIGTERM") => {
     if (!abortSignal) {
@@ -195,12 +199,9 @@ export async function gatewayStatusCommand(
               url: target.url,
               config: cfg,
               configuredRemote: target.kind === "configRemote",
-              // The same selected route owns both token lookup and the live tunnel.
-              // Transfer that lifetime to the client; the finally block also covers
-              // failures before client construction.
+              originScopedDeviceAuth: target.kind !== "localLoopback" || undefined,
               ...(target.kind === "sshTunnel"
                 ? {
-                    originScopedDeviceAuth: true,
                     sshTunnel: {
                       target: sshRouteTarget ?? sshTarget ?? "",
                       remotePort,
@@ -208,18 +209,14 @@ export async function gatewayStatusCommand(
                     },
                     preparedSshTunnel: tunnel ?? undefined,
                   }
-                : target.kind !== "localLoopback"
-                  ? { originScopedDeviceAuth: true }
-                  : {}),
+                : {}),
               auth: {
                 token: authResolution.token,
                 password: authResolution.password,
               },
               tlsFingerprint:
-                target.kind === "localLoopback" && target.url.startsWith("wss://")
-                  ? localCertificate?.ok
-                    ? localCertificate.value.fingerprintSha256
-                    : undefined
+                target.kind === "localLoopback" && localCertificate?.ok
+                  ? localCertificate.value.fingerprintSha256
                   : undefined,
               timeoutMs: Math.max(1, resolveProbeBudgetMs(remainingMs(), target)),
               signal: controller.signal,
@@ -268,7 +265,7 @@ export async function gatewayStatusCommand(
                 const parsed = parseSshTarget(sshRouteTarget);
                 if (parsed) {
                   const config = await resolveSshConfig(parsed, {
-                    explicitPort: /:\d+$/.test(sshRouteTarget.trim()),
+                    explicitPort: parsed.explicitPort,
                     identity: sshIdentity ?? undefined,
                     timeoutMs: Math.min(800, remainingMs()),
                     signal: controller.signal,
@@ -290,8 +287,6 @@ export async function gatewayStatusCommand(
                   }
                 }
               }
-              // Finish direct checks on this port before a tunnel can bind it;
-              // otherwise local credentials could reach the remote gateway.
               await Promise.all(
                 directChecks
                   .filter(({ target }) => {
@@ -332,7 +327,7 @@ export async function gatewayStatusCommand(
                 {
                   id: "sshTunnel",
                   kind: "sshTunnel",
-                  url: `ws://127.0.0.1:${tunnel.localPort}`,
+                  url: sshTlsUrl ?? `ws://127.0.0.1:${tunnel.localPort}`,
                   active: true,
                   tunnel: {
                     kind: "ssh",
@@ -347,9 +342,7 @@ export async function gatewayStatusCommand(
             } finally {
               try {
                 await tunnel.stop();
-              } catch {
-                // Status output must not fail just because tunnel cleanup races process exit.
-              }
+              } catch {}
             }
           };
           const [discovery, directResults, tunnelResult] = await Promise.all([
@@ -359,12 +352,10 @@ export async function gatewayStatusCommand(
           ]);
           return {
             discovery,
-            probed: tunnelResult
-              ? [
-                  tunnelResult,
-                  ...directResults.filter((entry) => entry.target.url !== tunnelResult.target.url),
-                ]
-              : directResults,
+            probed: [
+              ...(tunnelResult ? [tunnelResult] : []),
+              ...directResults.filter((entry) => entry.target.url !== tunnelResult?.target.url),
+            ],
             sshTarget,
             sshTunnelStarted,
             sshTunnelError,
@@ -372,7 +363,7 @@ export async function gatewayStatusCommand(
         },
       );
     } finally {
-      clearTimeout(deadlineTimer);
+      cancelDeadline();
       process.off("SIGINT", onSigInt);
       process.off("SIGTERM", onSigTerm);
     }
@@ -406,20 +397,39 @@ export async function gatewayStatusCommand(
     });
   }
   if (reachable.length === 0 && probePass.discovery.length === 0) {
+    const portFlag = portOverride === undefined ? "" : ` --port ${portOverride}`;
+    const statusCommand = formatCliCommand(
+      `openclaw gateway status --deep --require-rpc${portFlag}`,
+    );
+    const portNote = portOverride === undefined ? " for the configured port" : "";
     warnings.push({
       code: "no_gateway_reachable",
-      message:
-        "No gateway answered any check and Bonjour discovery returned no local gateways. Run `openclaw gateway status --deep --require-rpc` to inspect service state, config paths, listener owners, and logs; include `ss -ltnp` or `lsof -nP -iTCP:<port> -sTCP:LISTEN` for the configured port when filing a report.",
+      message: `No gateway answered any check and Bonjour discovery returned no local gateways. Run \`${statusCommand}\` to inspect service state, config paths, listener owners, and logs; include \`ss -ltnp\` or \`lsof -nP -iTCP:${portOverride ?? "<port>"} -sTCP:LISTEN\`${portNote} when filing a report.`,
       targetIds: probePass.probed.map((entry) => entry.target.id),
     });
   }
-  const identityKeys = reachable.map(gatewaySelfIdentityKey);
+  const identityKeys = reachable.map((entry) => {
+    if (!entry.self) {
+      return null;
+    }
+    const host = normalizeLowercaseStringOrEmpty(entry.self.host);
+    const ip = normalizeLowercaseStringOrEmpty(entry.self.ip);
+    const instanceId = normalizeLowercaseStringOrEmpty(entry.self.instanceId);
+    const deviceId = normalizeLowercaseStringOrEmpty(entry.self.deviceId);
+    const discriminator = instanceId
+      ? `instance:${instanceId}`
+      : deviceId
+        ? `device:${deviceId}`
+        : "";
+    if ((!host && !ip) || !discriminator) {
+      return null;
+    }
+    return `${host}\0${ip}\0${discriminator}`;
+  });
   if (
     reachable.length > 1 &&
     (identityKeys.some((key) => key === null) || new Set(identityKeys).size > 1)
   ) {
-    // Multiple reachable gateways are valid for isolated profiles but surprising
-    // enough to call out before users debug against the wrong process.
     warnings.push({
       code: "multiple_gateways",
       message:
@@ -468,7 +478,7 @@ export async function gatewayStatusCommand(
       degraded,
       capability,
       ts: Date.now(),
-      durationMs: Date.now() - startedAt,
+      durationMs: Math.round(monotonicNow() - startedAt),
       timeoutMs: overallTimeoutMs,
       primaryTargetId: primary?.target.id ?? null,
       warnings,
@@ -544,7 +554,20 @@ export async function gatewayStatusCommand(
   runtime.log("");
   runtime.log(colorize(rich, theme.heading, "Targets"));
   for (const result of probePass.probed) {
-    runtime.log(renderTargetHeader(result.target, rich));
+    const target = result.target;
+    const kindLabel =
+      target.kind === "localLoopback"
+        ? "Local loopback"
+        : target.kind === "sshTunnel"
+          ? "Remote over SSH"
+          : target.kind === "configRemote"
+            ? target.active
+              ? "Remote (configured)"
+              : "Remote (configured, inactive)"
+            : "URL (explicit)";
+    runtime.log(
+      `${colorize(rich, theme.heading, kindLabel)} ${colorize(rich, theme.muted, target.url)}`,
+    );
     runtime.log(`  ${renderProbeSummaryLine(result.probe, rich)}`);
     if (result.target.tunnel?.kind === "ssh") {
       runtime.log(

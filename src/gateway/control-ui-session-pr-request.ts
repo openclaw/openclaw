@@ -1,3 +1,4 @@
+import { recordSessionPrDiagnostic } from "./control-ui-session-pr-diagnostics.js";
 import { gitHubPublicApi } from "./github-public-api.js";
 
 export type SessionPullRequestReadCredential = {
@@ -6,7 +7,6 @@ export type SessionPullRequestReadCredential = {
   assertCurrent: () => void;
 };
 
-/** Shared I/O survives one reader's retirement while each reader owns its delivery. */
 export function createGitHubReadGroup() {
   const readers = new Set<() => void>();
   const abort = new AbortController();
@@ -45,9 +45,7 @@ export function createGitHubReadGroup() {
         release();
         try {
           assertCurrent();
-        } catch {
-          // The assertion aborts shared transport when no admitted reader remains.
-        }
+        } catch {}
       };
       signal?.addEventListener("abort", onAbort, { once: true });
       return release;
@@ -55,7 +53,6 @@ export function createGitHubReadGroup() {
   };
 }
 
-/** Session reads pin the admitted host, endpoint and credential across every auxiliary request. */
 export function prepareSessionPullRequestGitHubRead(
   host: string,
   assertAccess: () => void,
@@ -108,25 +105,24 @@ export function prepareSessionPullRequestGitHubRead(
       );
       const requestSignal =
         sourceSignals.length > 1 ? AbortSignal.any(sourceSignals) : sourceSignals[0];
-      const readJson = async (token: string | undefined) =>
-        gitHubPublicApi.readGitHubJsonResponse(
-          await gitHubPublicApi.fetchGitHubApi(
-            url,
-            fetchRequest,
-            token,
-            beforeRedirect,
-            identity,
-            undefined,
-            requestSignal,
-            undefined,
-            selected.apiBaseUrl,
-          ),
+      const readJson = async (token: string | undefined) => {
+        recordSessionPrDiagnostic("github-fetch-started");
+        const { value } = await gitHubPublicApi.fetchGitHubJsonPage(url, fetchRequest, token, {
+          beforeRedirect,
+          identity,
+          signal: requestSignal,
+          apiBaseUrl: selected.apiBaseUrl,
           maxBytes,
-        );
+        });
+        recordSessionPrDiagnostic("github-fetch-returned");
+        recordSessionPrDiagnostic("github-json-returned");
+        return value;
+      };
       const value = optionalAuth
         ? await gitHubPublicApi.withOptionalGitHubAuth(selected.token, readJson)
         : await readJson(selected.token);
       assertCurrent();
+      recordSessionPrDiagnostic("github-request-returned");
       return value;
     },
   };

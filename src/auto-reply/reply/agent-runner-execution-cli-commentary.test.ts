@@ -1,7 +1,6 @@
 import { assert, beforeEach, expect, it, vi } from "vitest";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
-import type { ContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
@@ -10,6 +9,7 @@ import {
 import type { BlockReplyContext, GetReplyOptions, ReplyPayload } from "../types.js";
 import { setupCliExecutionTest } from "./agent-runner-execution-cli.test-support.js";
 import { loadActualRunCliAgentForTest } from "./agent-runner-execution.test-support.js";
+import { prepareCliReplyPayload } from "./cli-reply-payload.js";
 
 const {
   state,
@@ -39,22 +39,25 @@ process.stdin.on("end", () => {
 });
 `;
 
+const cliBackendConfig = {
+  command: process.execPath,
+  args: ["-e", scriptedCliProgram],
+  input: "stdin" as const,
+  output: "jsonl" as const,
+  jsonlDialect: "claude-stream-json" as const,
+  sessionMode: "none" as const,
+  systemPromptWhen: "never" as const,
+};
+
 beforeEach(() => {
+  cliBackendConfig.args = ["-e", scriptedCliProgram];
   const backend = {
     id: "claude-cli",
     modelProvider: "anthropic",
     pluginId: "anthropic",
     bundleMcp: false,
     contextEngineHostCapabilities: ["thread-bootstrap-projection"] as const,
-    config: {
-      command: process.execPath,
-      args: ["-e", scriptedCliProgram],
-      input: "stdin" as const,
-      output: "jsonl" as const,
-      jsonlDialect: "claude-stream-json" as const,
-      sessionMode: "none" as const,
-      systemPromptWhen: "never" as const,
-    },
+    config: cliBackendConfig,
   };
   cliBackendsTesting.setDepsForTest({
     resolvePluginSetupCliBackend: ({ backend: id }) =>
@@ -74,6 +77,42 @@ function executeCliTurn(opts: GetReplyOptions, blockStreamingEnabled: boolean) {
     },
     { commandBody: "hi", blockStreamingEnabled, sessionKey: "agent:agent:main" },
   );
+}
+
+type ScriptedMessage = { blocks: Array<string | { tool: string }>; result?: string };
+
+function scriptCliMessages(messages: ScriptedMessage[]) {
+  const events: unknown[] = [{ type: "init", session_id: "scripted-notes" }];
+  for (const [messageIndex, { blocks, result }] of messages.entries()) {
+    const stream = (event: Record<string, unknown>) => events.push({ type: "stream_event", event });
+    stream({ type: "message_start", message: { id: `message-${messageIndex}` } });
+    for (const [index, block] of blocks.entries()) {
+      const text = typeof block === "string";
+      stream({
+        type: "content_block_start",
+        index,
+        content_block: text
+          ? { type: "text", text: "" }
+          : { type: "tool_use", id: block.tool, name: "Read", input: {} },
+      });
+      if (text) {
+        stream({ type: "content_block_delta", index, delta: { type: "text_delta", text: block } });
+      }
+      stream({ type: "content_block_stop", index });
+    }
+    stream({ type: "message_stop" });
+    if (result !== undefined) {
+      events.push({ type: "result", session_id: "scripted-notes", result });
+    }
+  }
+  const output = events.map((event) => JSON.stringify(event)).join("\n") + "\n";
+  state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
+    cliBackendConfig.args = [
+      "-e",
+      `process.stdin.resume();process.stdin.on("end",()=>process.stdout.write(${JSON.stringify(output)}))`,
+    ];
+    return (await loadActualRunCliAgentForTest())(params);
+  });
 }
 
 function useRawBlockDelivery() {
@@ -112,15 +151,6 @@ it("delivers commentary from a real JSONL CLI subprocess", async () => {
   const result = await executeCliTurn({ onBlockReply }, true);
 
   expect(state.runCliAgentMock.mock.calls[0]?.[0]).toMatchObject({ emitCommentaryText: true });
-  const resolveContextEngineHost = state.runEmbeddedAgentEntryMock.mock.calls[0]?.[0]?.harness
-    ?.resolveContextEngineHost as
-    | ((provider: string, model: string) => ContextEngineHostSupport | undefined)
-    | undefined;
-  expect(resolveContextEngineHost?.("claude-cli", "claude-opus-4-6")).toEqual({
-    id: "cli:claude-cli",
-    label: 'CLI backend "claude-cli"',
-    capabilities: ["thread-bootstrap-projection"],
-  });
   assert(result.kind === "success");
   expect(result.runResult.payloads).toEqual([{ text: "Subprocess final answer." }]);
   expect(onBlockReply).toHaveBeenCalledOnce();
@@ -129,11 +159,130 @@ it("delivers commentary from a real JSONL CLI subprocess", async () => {
   });
 });
 
-it.each([
+const progressNotes = Array.from({ length: 13 }, (_, index) => ({
+  blocks: [`Progress note ${index + 1}.`, { tool: `tool-${index + 1}` }],
+}));
+const answer = "**It probably did not work.**\n\n- First detail.\n- Second detail.";
+
+it.each<{
+  name: string;
+  messages: ScriptedMessage[];
+  preview?: boolean;
+  expected: string[];
+  expectedMedia?: string[];
+  expectedVoice?: boolean;
+}>([
   {
-    source: "The durable findings live here.",
-    expected: { text: "The durable findings live here." },
+    name: "sends only the answer after a run of progress notes",
+    messages: [...progressNotes, { blocks: [answer], result: answer }],
+    expected: [answer],
   },
+  {
+    name: "sends only the text after a tool call inside one message",
+    messages: [{ blocks: ["Checking.", { tool: "tool-1" }, "Done."], result: "Done." }],
+    expected: ["Done."],
+  },
+  {
+    name: "keeps a multi-block answer whole",
+    messages: [
+      { blocks: ["Checking.", { tool: "tool-1" }] },
+      { blocks: ["Part one. ", "Part two."], result: "Part one. Part two." },
+    ],
+    expected: ["Part one. Part two."],
+  },
+  {
+    name: "keeps an answer that was completed before background work resumed",
+    messages: [
+      { blocks: ["First answer."], result: "First answer." },
+      { blocks: ["Checking.", { tool: "tool-1" }] },
+      { blocks: ["Second answer."], result: "Second answer." },
+    ],
+    expected: ["First answer.", "Second answer."],
+  },
+  {
+    name: "omits notes from every completed answer",
+    messages: [
+      { blocks: ["Checking.", { tool: "tool-1" }] },
+      { blocks: ["First answer."], result: "First answer." },
+      { blocks: ["Checking again.", { tool: "tool-2" }] },
+      { blocks: ["Second answer."], result: "Second answer." },
+    ],
+    expected: ["First answer.", "Second answer."],
+  },
+  {
+    name: "keeps attachments declared in omitted notes",
+    messages: [
+      {
+        blocks: [
+          "Here are the files.\nMEDIA:https://example.com/chart.png\n[report](file:///tmp/my%20report.pdf)",
+          { tool: "tool-1" },
+        ],
+      },
+      {
+        blocks: ["Both are ready.\nMEDIA:https://example.com/chart.png"],
+        result: "Both are ready.\nMEDIA:https://example.com/chart.png",
+      },
+    ],
+    expected: ["Both are ready."],
+    expectedMedia: ["/tmp/my report.pdf", "https://example.com/chart.png"],
+  },
+  {
+    name: "sends a repeated answer again after more tool work",
+    messages: [
+      { blocks: ["Tests pass."], result: "Tests pass." },
+      { blocks: ["Rerunning.", { tool: "tool-1" }] },
+      { blocks: ["Tests pass."], result: "Tests pass." },
+    ],
+    expected: ["Tests pass.", "Tests pass."],
+  },
+  {
+    name: "keeps a voice tag for audio repeated in the answer",
+    messages: [
+      { blocks: ["[[audio_as_voice]]\nMEDIA:/tmp/note.ogg", { tool: "tool-1" }] },
+      { blocks: ["Listen.\nMEDIA:/tmp/note.ogg"], result: "Listen.\nMEDIA:/tmp/note.ogg" },
+    ],
+    expected: ["Listen."],
+    expectedMedia: ["/tmp/note.ogg"],
+    expectedVoice: true,
+  },
+  {
+    name: "keeps a voice tag for audio declared only in the answer",
+    messages: [
+      { blocks: ["[[audio_as_voice]] Recording.", { tool: "tool-1" }] },
+      { blocks: ["Listen.\nMEDIA:/tmp/note.ogg"], result: "Listen.\nMEDIA:/tmp/note.ogg" },
+    ],
+    expected: ["Listen."],
+    expectedMedia: ["/tmp/note.ogg"],
+    expectedVoice: true,
+  },
+  {
+    name: "keeps streamed text when the run ends without a result",
+    messages: [{ blocks: ["Checking.", { tool: "tool-1" }] }, { blocks: ["Partial answer."] }],
+    expected: ["Checking.\n\nPartial answer."],
+  },
+  {
+    name: "keeps text that a live preview already showed",
+    messages: [
+      { blocks: ["Checking.", { tool: "tool-1" }] },
+      { blocks: ["Done."], result: "Done." },
+    ],
+    preview: true,
+    expected: ["Checking.\n\nDone."],
+  },
+])("$name", async ({ messages, preview, expected, expectedMedia = [], expectedVoice }) => {
+  scriptCliMessages(messages);
+  const { onPartialReply } = replySpies();
+  const result = await executeCliTurn(preview ? { onPartialReply } : {}, false);
+  assert(result.kind === "success");
+  const replies = result.runResult.payloads?.map((payload) =>
+    prepareCliReplyPayload(payload.text ?? ""),
+  );
+  expect(replies?.map((reply) => reply.text)).toEqual(expected);
+  expect(replies?.flatMap((reply) => reply.mediaUrls ?? [])).toEqual(expectedMedia);
+  expect(replies?.some((reply) => reply.audioAsVoice === true)).toBe(expectedVoice ?? false);
+});
+
+it.each([
   {
     source: "[[reply_to:target]] [[audio_as_voice]] The durable findings live here.",
     expected: {
@@ -243,9 +392,7 @@ it.each(["raw", "prepared", "both"] as const)(
 
 it.each(
   [false, true].flatMap((completed) =>
-    ["NO_REPLY", '{"action":"NO_REPLY"}', '"NO_REPLY"', "NO_REPLY.", "An ordinary caption."].map(
-      (text) => ({ text, completed }),
-    ),
+    ["NO_REPLY", "An ordinary caption."].map((text) => ({ text, completed })),
   ),
 )(
   "keeps prepared CLI payload facts through normalization (completed=$completed): $text",

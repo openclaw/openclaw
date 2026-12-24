@@ -19,7 +19,7 @@ import type {
   MattermostChatTypeKey,
   MattermostReplyToMode,
 } from "../types.js";
-import { normalizeMattermostBaseUrl } from "./client.js";
+import { createMattermostClient, normalizeMattermostBaseUrl } from "./client.js";
 import type { OpenClawConfig } from "./runtime-api.js";
 
 type MattermostTokenSource = "env" | "config" | "none";
@@ -50,7 +50,7 @@ const {
   resolveAccountConfig: mergeMattermostAccountConfig,
 } = createAccountListHelpers<MattermostAccountConfig>("mattermost", {
   omitKeys: ["defaultAccount"],
-  nestedObjectKeys: ["commands"],
+  nestedObjectKeys: ["commands", "botLoopProtection"],
   hasImplicitDefaultAccount: (cfg) => {
     const mattermost = cfg.channels?.mattermost;
     return Boolean(
@@ -134,6 +134,36 @@ export function resolveMattermostAccount(params: {
   return resolveMattermostAccountWithMode({ ...params, mode: "strict" });
 }
 
+export function createMattermostAccountClient(
+  account: ResolvedMattermostAccount,
+  overrides: { botToken?: string; baseUrl?: string },
+  assertRequestCurrent?: () => void,
+) {
+  const botToken =
+    normalizeOptionalString(overrides.botToken) ?? normalizeOptionalString(account.botToken);
+  if (!botToken) {
+    throw new Error(
+      `Mattermost bot token missing for account "${account.accountId}" (set channels.mattermost.accounts.${account.accountId}.botToken or MATTERMOST_BOT_TOKEN for default).`,
+    );
+  }
+  const baseUrl = normalizeMattermostBaseUrl(overrides.baseUrl ?? account.baseUrl);
+  if (!baseUrl) {
+    throw new Error(
+      `Mattermost baseUrl missing for account "${account.accountId}" (set channels.mattermost.accounts.${account.accountId}.baseUrl or MATTERMOST_URL for default).`,
+    );
+  }
+  return {
+    baseUrl,
+    botToken,
+    client: createMattermostClient({
+      baseUrl,
+      botToken,
+      allowPrivateNetwork: account.config.network?.dangerouslyAllowPrivateNetwork === true,
+      assertRequestCurrent,
+    }),
+  };
+}
+
 export function inspectMattermostAccount(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;
@@ -153,10 +183,6 @@ export function isMattermostConfigured(account: ResolvedMattermostAccount): bool
   return tokenConfigured && Boolean(account.baseUrl);
 }
 
-/**
- * Resolve the effective replyToMode for a given chat type.
- * Direct messages stay flat unless explicitly opted into a per-chat-type mode.
- */
 export function resolveMattermostReplyToMode(
   account: ResolvedMattermostAccount,
   kind: MattermostChatTypeKey,

@@ -13,8 +13,7 @@ import {
 import { responsesProducerFixtureFiles } from "./non-isolated-runner.responses-fixtures.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
-// Cold compilation is preparation, outside the Responses settlement deadline.
-const workers = createVitestWorkerRun(createRunnerFixtureEnv());
+const workers = createVitestWorkerRun(createRunnerFixtureEnv(), undefined, "runtime");
 afterAll(() => workers.dispose());
 try {
   await workers.prepare();
@@ -40,6 +39,7 @@ export default defineConfig({
   plugins: sharedVitestConfig.plugins,
   resolve: sharedVitestConfig.resolve,
   test: {
+    execArgv: sharedVitestConfig.test.execArgv,
     testTimeout: sharedVitestConfig.test.testTimeout,
     isolate: false,
     fileParallelism: false,

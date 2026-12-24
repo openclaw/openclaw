@@ -4,13 +4,14 @@ import {
   DASHSCOPE_WAN_VIDEO_MODELS,
   DEFAULT_DASHSCOPE_WAN_VIDEO_MODEL,
   DEFAULT_VIDEO_GENERATION_TIMEOUT_MS,
+  resolveDashscopeWanVideoModelCapabilities,
   runDashscopeVideoGenerationTask,
 } from "../video-generation/dashscope-compatible.js";
 import type {
   VideoGenerationProvider,
   VideoGenerationProviderConfiguredContext,
-  VideoGenerationResult,
-} from "../video-generation/types.js";
+} from "../video-generation/provider-types.js";
+import type { VideoGenerationResult } from "../video-generation/types.js";
 import { resolveApiKeyForProvider } from "./provider-auth-runtime.js";
 import { isProviderApiKeyConfigured, isProviderApiKeyConfiguredAsync } from "./provider-auth.js";
 import {
@@ -18,24 +19,28 @@ import {
   sanitizeConfiguredModelProviderRequest,
 } from "./provider-http.js";
 
+export { formatUnsupportedVideoReferenceInputError } from "../video-generation/capabilities.js";
+
 export {
   normalizeVideoGenerationDuration,
   selectSupportedVideoDuration,
 } from "../video-generation/duration-support.js";
 
 export type {
+  VideoGenerationProviderConfiguredContext,
+  VideoGenerationModelCapabilitiesContext,
+  VideoGenerationRequest,
+  VideoGenerationProvider,
+} from "../video-generation/provider-types.js";
+export type {
   GeneratedVideoAsset,
   VideoGenerationResolution,
   VideoGenerationAssetRole,
   VideoGenerationSourceAsset,
-  VideoGenerationProviderConfiguredContext,
-  VideoGenerationModelCapabilitiesContext,
-  VideoGenerationRequest,
   VideoGenerationResult,
   VideoGenerationModeCapabilities,
   VideoGenerationProviderCapabilities,
   VideoGenerationCatalogModelEntry,
-  VideoGenerationProvider,
 } from "../video-generation/types.js";
 
 export type DashscopeVideoGenerationProviderOptions = {
@@ -53,7 +58,6 @@ export type DashscopeVideoGenerationProviderOptions = {
   };
 };
 
-/** Builds one provider descriptor for the shared DashScope async video task protocol. */
 export function buildDashscopeVideoGenerationProvider(
   options: DashscopeVideoGenerationProviderOptions,
 ): VideoGenerationProvider {
@@ -83,8 +87,8 @@ export function buildDashscopeVideoGenerationProvider(
     defaultModel: DEFAULT_DASHSCOPE_WAN_VIDEO_MODEL,
     models: [...DASHSCOPE_WAN_VIDEO_MODELS],
     catalogByModel: DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL,
-    resolveModelCapabilities: ({ model }) =>
-      DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL[model]?.capabilities,
+    resolveModelCapabilities: ({ model, inputImageRoles }) =>
+      resolveDashscopeWanVideoModelCapabilities(model, inputImageRoles?.length),
     isConfigured: (ctx) => {
       const authConfig = resolveAuthConfig(ctx);
       return authConfig ? isProviderApiKeyConfigured(authConfig) : false;

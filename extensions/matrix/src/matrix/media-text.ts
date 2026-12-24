@@ -22,12 +22,11 @@ const MATRIX_MEDIA_KINDS: Record<string, MatrixMessageAttachmentKind> = {
 function resolveMatrixMediaKind(
   msgtype: string | undefined,
 ): MatrixMessageAttachmentKind | undefined {
-  // Remote message types must match a declared key, never an inherited property.
   const key = msgtype ?? "";
   return Object.hasOwn(MATRIX_MEDIA_KINDS, key) ? MATRIX_MEDIA_KINDS[key] : undefined;
 }
 
-export function isLikelyBareFilename(text: string): boolean {
+function isLikelyBareFilename(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed || trimmed.includes("\n") || /\s/.test(trimmed)) {
     return false;
@@ -93,8 +92,6 @@ export function resolveMatrixReplacement(
   ) {
     return undefined;
   }
-  // Ciphertext cannot establish its effective type or m.new_content. Keep that
-  // uncertainty separate from a decrypted replacement known to be invalid.
   if (unreadable) {
     return { kind: "unreadable" };
   }

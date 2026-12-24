@@ -12,7 +12,7 @@ import { onSessionLifecycleEvent } from "../../sessions/session-lifecycle-events
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as sessions from "./session-accessor.js";
-import { appendTranscriptMessageSync } from "./session-accessor.sqlite-transcript-write.js";
+import { appendTranscriptMessageSync } from "./session-accessor.sqlite-transcript-write.kernel.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 
 it.each([
@@ -95,7 +95,6 @@ it.each([
     } finally {
       unsubscribe();
     }
-    // A fresh read-only connection proves this is durable state, not client/cache invalidation.
     {
       using reader = new DatabaseSync(database.path, { readOnly: true });
       expect(readSessionProgressCard(reader, sessionKey)).toEqual(cleared ? null : before);

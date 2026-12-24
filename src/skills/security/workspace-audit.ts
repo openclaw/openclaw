@@ -23,9 +23,9 @@ async function listWorkspaceSkillMarkdownFiles(
   workspaceDir: string,
 ): Promise<{ skillFilePaths: string[]; truncated: boolean }> {
   const skillsRoot = path.join(workspaceDir, "skills");
-  let rootStat: Awaited<ReturnType<typeof fs.lstat>>;
+  let rootStat: Awaited<ReturnType<typeof fs.stat>>;
   try {
-    rootStat = await fs.lstat(skillsRoot);
+    rootStat = await fs.stat(skillsRoot);
   } catch (error) {
     return { skillFilePaths: [], truncated: !isNotFoundPathError(error) };
   }
@@ -82,8 +82,6 @@ export async function collectWorkspaceSkillSymlinkEscapeFindings(params: {
       workspaceDirs.add(workspaceDir);
     }
   } catch {
-    // Raw audit input can precede roster migration or be malformed. Keep the
-    // entry-authored workspaces scannable even when default resolution is unavailable.
     for (const workspaceDir of listExplicitAgentWorkspaceDirs(params.cfg)) {
       workspaceDirs.add(workspaceDir);
     }

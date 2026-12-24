@@ -2,15 +2,21 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import {
+  describeGatewayNodeVersionRepair,
+  isNodeVersionChangeIssue,
+} from "../daemon/node-version-prefix.js";
 import { SERVICE_AUDIT_CODES } from "../daemon/service-audit.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import { sanitizeServiceInspectionError } from "../daemon/service-inspection-error.js";
+import { resolveServiceEntrypoint } from "../daemon/service-layout.js";
 import { withGatewayServiceOperationLock } from "../daemon/service-operation-lock.js";
 import type { GatewayServiceDefinitionTransactionHooks } from "../daemon/service-stage.js";
-import type {
-  GatewayServiceCommandConfig,
-  GatewayServiceEnv,
-  GatewayServiceInstallArgs,
+import {
+  hasGatewayServiceLauncherOverride,
+  type GatewayServiceCommandConfig,
+  type GatewayServiceEnv,
+  type GatewayServiceInstallArgs,
 } from "../daemon/service-types.js";
 import { GatewayServiceAuthorityError } from "../daemon/service-update-authority.js";
 import { readGatewayServiceState, type GatewayService } from "../daemon/service.js";
@@ -23,8 +29,10 @@ import { reportGatewayServiceFailure } from "./doctor-service-audit.js";
 
 export type DoctorGatewayInstallationMaintenance = {
   managerUid?: number;
+  windowsTaskAutoStartSuspended?: boolean;
   assertCurrent: () => void;
   assertReadCurrent: () => void;
+  beforeMutation?: () => Promise<void>;
 };
 
 type GatewayServiceInstallationRepair = {
@@ -52,7 +60,6 @@ export async function canRepairRunningGatewayDefinition(params: {
   return false;
 }
 
-/** One native writer retains Doctor custody through publication and recovery. */
 export async function installDoctorGatewayService(
   params: Omit<GatewayServiceInstallationRepair, "activeRoot"> & {
     repair:
@@ -79,7 +86,12 @@ export async function installDoctorGatewayService(
             );
           }
         }
-        await params.service.install({ ...params.args, assertCurrent, definitionTransaction });
+        await params.service.install({
+          ...params.args,
+          assertCurrent,
+          definitionTransaction,
+          beforeMutation: params.maintenance?.beforeMutation ?? params.args.beforeMutation,
+        });
       };
       if (params.repair.kind !== "installation" && params.repair.root) {
         const { reconcileGatewayServiceDefinition } =
@@ -112,7 +124,6 @@ export async function installDoctorGatewayService(
         await assertGatewayServiceInstallationRepairAllowed(repair);
         assertCurrent();
         await install(assertCurrent);
-        // Standalone Windows reinstall can leave the old process alive after /Run.
         if (process.platform === "win32" && !repair.maintenance) {
           await repair.service.restart({
             env: repair.env,
@@ -140,7 +151,6 @@ export async function installDoctorGatewayService(
   }
 }
 
-/** Doctor consumes the updater's verified ownership; a recorded path alone grants no repair. */
 export async function assertGatewayServiceInstallationRepairAllowed(
   params: GatewayServiceInstallationRepair,
 ): Promise<void> {
@@ -192,6 +202,8 @@ export async function assertGatewayServiceInstallationRepairAllowed(
 const EXECSTART_REPAIR_CODES = new Set<string>([
   SERVICE_AUDIT_CODES.gatewayCommandMissing,
   SERVICE_AUDIT_CODES.gatewayEntrypointMismatch,
+  SERVICE_AUDIT_CODES.gatewayNodePrefixSkew,
+  SERVICE_AUDIT_CODES.gatewayNodeVersionMissing,
 ]);
 export function isExecStartRepairIssue(issue: { code: string }): boolean {
   return EXECSTART_REPAIR_CODES.has(issue.code);
@@ -215,7 +227,8 @@ export function resolveSystemdUnitNameFromServicePath(sourcePath: string | undef
 
 export async function resolveSystemdServiceRewriteBlock(
   command: GatewayServiceCommandConfig,
-  issues: { code: string }[],
+  issues: { code: string; message?: string }[],
+  repairPlan?: { entrypointPath?: string; plannedNodePath?: string; pinnedRuntimePath?: string },
 ): Promise<string | undefined> {
   if (process.platform !== "linux" || !issues.some(isExecStartRepairIssue)) {
     return undefined;
@@ -229,6 +242,29 @@ export async function resolveSystemdServiceRewriteBlock(
   if (!active.value) {
     return undefined;
   }
-  issues.splice(0, issues.length, ...issues.filter((issue) => !isExecStartRepairIssue(issue)));
+  const nodeVersionChange = issues.find(isNodeVersionChangeIssue);
+  issues.splice(
+    0,
+    issues.length,
+    ...issues.filter((issue) => !isExecStartRepairIssue(issue) || isNodeVersionChangeIssue(issue)),
+  );
+  if (nodeVersionChange) {
+    const inspectCommand = `systemctl${scope === "user" ? " --user" : ""} cat ${unitName}`;
+    const intro = `Gateway service ${unitName} is running, and its Node version does not own the installed package. ${nodeVersionChange.message ?? "The service Node and install are split across versions."}`;
+    const repair = describeGatewayNodeVersionRepair({
+      code: nodeVersionChange.code,
+      entrypointPath: repairPlan?.entrypointPath ?? resolveServiceEntrypoint(command),
+      plannedNodePath: repairPlan?.plannedNodePath,
+      recordedNodePath: command.programArguments[0],
+      pinnedRuntimePath: repairPlan?.pinnedRuntimePath,
+    });
+    if (hasGatewayServiceLauncherOverride(command)) {
+      const kept = repair.remains ? ` ${repair.remains}` : "";
+      const select = repair.resolvesSplit ? "" : ` ${repair.action}`;
+      return `${intro} The effective ExecStart comes from an operator-owned systemd drop-in, so rewriting the managed unit does not change it. Inspect with \`${inspectCommand}\` and point that drop-in at the Node that owns this install.${kept}${select}`;
+    }
+    const kept = repair.remains ? `${repair.remains} ` : "";
+    return `${intro} OpenClaw left the running launcher unchanged. ${kept}${repair.action}`;
+  }
   return `Gateway service ${unitName} is running; skipped command/entrypoint rewrites and leaving supervisor metadata unchanged. Stop the service first or use \`${formatCliCommand("openclaw gateway install --force")}\` when you want to replace the active launcher.`;
 }

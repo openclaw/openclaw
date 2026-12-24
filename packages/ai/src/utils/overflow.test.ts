@@ -38,6 +38,33 @@ function successfulMessage(contextUsage?: ContextUsage): AssistantMessage {
 
 describe("provider overflow messages", () => {
   it.each([
+    ["1048576 bytes", false],
+    ["1,048,576 bytes", false],
+    ["8192 tokens", true],
+    ["8192", true],
+  ] as const)("distinguishes a request limit of %s from a byte cap", (limit, overflow) => {
+    expect(isContextOverflow(errorMessage(`Request exceeds the limit of ${limit}`))).toBe(overflow);
+  });
+
+  it.each(
+    [400, 413].flatMap((status) =>
+      ["", "status code"].flatMap((label) =>
+        [" ", "  ", "\t"].flatMap((separator) =>
+          [false, true].map((uppercase) => {
+            const text = [status, label, "(no body)"].filter(Boolean).join(separator);
+            return { text: uppercase ? text.toUpperCase() : text, overflow: status === 413 };
+          }),
+        ),
+      ),
+    ),
+  )(
+    "classifies bodyless HTTP status without inventing context evidence: $text",
+    ({ text, overflow }) => {
+      expect(isContextOverflow(errorMessage(text), 262_144)).toBe(overflow);
+    },
+  );
+
+  it.each([
     { type: "provider_refusal", overflow: false },
     { type: "provider_fallback", overflow: true },
   ])("preserves $type when the error text mentions overflow", ({ type, overflow }) => {
@@ -52,12 +79,25 @@ describe("provider overflow messages", () => {
     "Input validation error: `inputs` must have less than 32768 tokens. Given: 40000",
     "Trying to keep the first 15857 tokens when context the overflows. However, the model is loaded with context length of only 4096 tokens, which is not enough. Try to load the model with a larger context length, or provide a shorter input.",
     "400 <400> InternalError.Algo.InvalidParameter: Range of input length should be [1, 202745]",
+    '400 {"code":20015,"message":"length of prompt_tokens (51353) must be less than max_seq_len (32768).","data":null}',
+    "400 The decoder prompt (length 40000) is longer than the maximum model length of 32768. Make sure that `max_model_len` is no smaller than the number of text tokens.",
+    "400 The decoder prompt (length 32768) plus the number of requested output tokens (at least 1) is longer than the maximum model length of 32768.",
+    "400 The engine prompt length 40000 exceeds the max_model_len 32768. Please reduce prompt.",
   ])("detects %s", (text) => {
     expect(isContextOverflow(errorMessage(text), 262_144)).toBe(true);
   });
 
   it("does not compact an output-only TGI validation error", () => {
     const text = "Input validation error: `max_new_tokens` must be <= 4096. Given: 8192";
+    expect(isContextOverflow(errorMessage(text))).toBe(false);
+  });
+  it("does not compact an output-only SiliconFlow parameter error", () => {
+    const text =
+      '400 {"code":20015,"message":"max_tokens must be less than or equal to 16384.","data":null}';
+    expect(isContextOverflow(errorMessage(text))).toBe(false);
+  });
+  it("does not compact a vLLM output-only max_tokens validation error", () => {
+    const text = "400 max_tokens must be at least 1, got -5.";
     expect(isContextOverflow(errorMessage(text))).toBe(false);
   });
   it("recognizes the provider input-length wording in the strict failover scope", () => {
@@ -67,7 +107,6 @@ describe("provider overflow messages", () => {
   it.each<[ContextUsage, number, boolean]>([
     [{ state: "available", promptTokens: 148_874, totalTokens: 163_978 }, 1_000_000, false],
     [{ state: "unavailable" }, 1_000_000, false],
-    // input + cacheRead is below this window; cacheWrite must also count.
     [undefined, 1_150_000, true],
   ])("uses context %j before billing usage", (context, window, overflow) => {
     expect(isContextOverflow(successfulMessage(context), window)).toBe(overflow);

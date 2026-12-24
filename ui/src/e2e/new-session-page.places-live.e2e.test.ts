@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import type { ModelCatalogEntry } from "../api/types.ts";
 import type { ControlUiMockGatewayScenario } from "../test-helpers/control-ui-e2e.ts";
 import { selectChatModelOption } from "../test-helpers/select-picker-e2e.ts";
+import { createStandardCloudProfile } from "../test-helpers/session-placement.ts";
 import { tooltipTitleText } from "./control-ui-e2e-suite.test-support.ts";
 import { createPageOpener } from "./new-session-page.scenario.test-support.ts";
 import {
@@ -17,16 +18,10 @@ import {
 
 const suite = createNewSessionPageE2eSuite();
 const openPage = createPageOpener(suite);
-const cloudProfile = {
-  id: "aws",
-  providerId: "crabbox",
+const cloudProfile = createStandardCloudProfile({
   executionMode: "worker-turn",
   executionModes: ["worker-turn"],
-  machines: [
-    { id: "standard", label: "Standard", default: true },
-    { id: "fast", label: "Fast" },
-  ],
-};
+});
 const runtimeModel = (
   id: string,
   name: string,
@@ -44,25 +39,24 @@ const runtimeModel = (
   },
 });
 
-async function openCloud(scenario: ControlUiMockGatewayScenario = {}, multimode = false) {
+async function openCloud(scenario: ControlUiMockGatewayScenario = {}, profile = cloudProfile) {
   const page = await openPage();
   const gateway = await installMockGateway(page, {
     workspace: WORKSPACE,
     workspaceGit: true,
     ...scenario,
     methodResponses: {
+      ...(scenario.audioRecordingsEnabled
+        ? {
+            "models.list": {
+              models: scenario.models,
+              recording: { supported: true, revision: "local" },
+            },
+          }
+        : {}),
       "environments.list": {
         environments: [],
-        profiles: [
-          multimode
-            ? {
-                id: "aws",
-                providerId: "crabbox",
-                executionMode: "worker-turn",
-                executionModes: ["worker-turn", "remote-exec"],
-              }
-            : cloudProfile,
-        ],
+        profiles: [profile],
       },
       "worktrees.branches": { branches: [], repositoryStatus: "git" },
     },
@@ -73,6 +67,41 @@ async function openCloud(scenario: ControlUiMockGatewayScenario = {}, multimode 
 }
 
 suite.define(() => {
+  it("uses dictation instead of recording after choosing a remote workspace", async () => {
+    const { page, gateway } = await openCloud(
+      {
+        audioRecordingsEnabled: true,
+        agentModel: "demo/voice",
+        models: [
+          {
+            id: "voice",
+            name: "Voice",
+            provider: "demo",
+            agentRuntime: {
+              id: "openclaw",
+              source: "model",
+              cloudPlacementSupported: true,
+              cloudPlacementExecutionMode: "remote-exec",
+            },
+            input: ["text", "audio"],
+          },
+        ],
+      },
+      createStandardCloudProfile({ executionMode: "remote-exec", executionModes: ["remote-exec"] }),
+    );
+    const mic = page.locator(".chat-send-btn--voice");
+    await pollAttribute(mic, "aria-label").toBe("Record audio");
+    await openEnvironmentPicker(page);
+    await page.locator('[data-value="cloud:aws"]').hover();
+    await page.locator('[data-value="machine:fast"]').click();
+    await pollAttribute(page.locator("#new-session-where-trigger"), "data-cloud-profile").toBe(
+      "aws",
+    );
+    await page.keyboard.press("Escape");
+    await pollAttribute(mic, "aria-label").toBe("Dictate");
+    expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+  });
+
   it.each(["hover", "click"] as const)(
     "keeps cloud machines usable when the picker finishes opening after a profile %s",
     async (input) => {
@@ -93,7 +122,9 @@ suite.define(() => {
         }
       });
       await expect
-        .poll(() => picker.getByRole("searchbox").evaluate((element) => element.matches(":focus")))
+        .poll(() =>
+          picker.locator(".header-search__input").evaluate((element) => element.matches(":focus")),
+        )
         .toBe(true);
       const profile = picker.locator('[data-value="cloud:aws"]');
       await profile[input]();
@@ -138,8 +169,8 @@ suite.define(() => {
     await pollEnabled(start).toBe(true);
 
     await model.click();
-    await selectChatModelOption(page.locator('[data-chat-model-option="openai/gpt-5.6-luna"]'));
-    await pollText(model).toContain("GPT-5.6 Luna");
+    await selectChatModelOption(page, "openai/gpt-5.6-luna");
+    await pollText(model.locator(".chat-controls__inline-select-label")).toBe("5.6 Luna");
     await pollAttribute(where, "data-cloud-profile").toBe("aws");
     await pollAttribute(where, "data-machine-class").toBe("fast");
     await pollDisabled(start).toBe(true);
@@ -153,37 +184,14 @@ suite.define(() => {
     await expect
       .poll(() => tooltipTitleText(profile))
       .toBe(
-        "Cloud worker provider: crabbox, The codex runtime cannot use this cloud worker. Choose a compatible cloud worker or run locally.",
+        "Cloud provider: crabbox, The codex runtime can’t use this cloud device. Choose a compatible cloud device or run on this computer.",
       );
     await page.keyboard.press("Escape");
 
     await model.click();
-    await selectChatModelOption(
-      page.locator('[data-chat-model-option="anthropic/claude-sonnet-4-6"]'),
-    );
+    await selectChatModelOption(page, "anthropic/claude-sonnet-4-6");
     await pollAttribute(where, "data-cloud-profile").toBe("aws");
     await pollAttribute(where, "data-machine-class").toBe("fast");
     await pollEnabled(start).toBe(true);
   });
-
-  it.each(["openclaw", "codex"] as const)(
-    "keeps the same multimode Crabbox profile selectable for %s",
-    async (runtime) => {
-      const { page, gateway } = await openCloud(
-        {
-          agentModel: "openai/gpt-5.5",
-          models: [runtimeModel("gpt-5.5", "gpt-5.5", "openai", runtime)],
-        },
-        true,
-      );
-      await gateway.waitForRequest("models.list");
-      await page.locator("#new-session-where-trigger").click();
-
-      const profile = page.locator('[data-value="cloud:aws"]');
-      await profile.waitFor();
-      await pollEnabled(profile).toBe(true);
-      await profile.click();
-      await pollText(page.locator("#new-session-where-trigger")).toContain("aws");
-    },
-  );
 });

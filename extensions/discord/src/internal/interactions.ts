@@ -1,6 +1,7 @@
 import {
   InteractionResponseType,
   InteractionType,
+  MessageFlags,
   Routes,
   type APIApplicationCommandAutocompleteInteraction,
   type APIApplicationCommandInteraction,
@@ -13,7 +14,6 @@ import {
   type APIUser,
 } from "discord-api-types/v10";
 import { OptionsHandler } from "./interaction-options.js";
-import { needsComponentsV2Query, type InteractionResponseState } from "./interaction-response.js";
 import { extractModalFields, ModalFields } from "./modal-fields.js";
 import { serializePayload, type MessagePayload } from "./payload.js";
 import { assertDiscordInteractionPayload } from "./schemas.js";
@@ -25,6 +25,12 @@ import {
   type DiscordChannel,
   type StructureClient,
 } from "./structures.js";
+
+type InteractionResponseState = "unacknowledged" | "deferred" | "deferred-update" | "replied";
+
+function needsComponentsV2Query(body: ReturnType<typeof serializePayload>): boolean {
+  return "flags" in body && ((body.flags ?? 0) & MessageFlags.IsComponentsV2) !== 0;
+}
 
 type InteractionClient = StructureClient & {
   options: { clientId: string };
@@ -103,14 +109,12 @@ class BaseInteraction {
     return this.responseState !== "unacknowledged";
   }
 
-  // Follow-ups produce visible output without advancing responseState.
   get hasSentFollowUp(): boolean {
     return this.sentFollowUp;
   }
 
   private enqueueResponse<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.pendingResponse.then(operation);
-    // Keep the per-interaction queue live after provider rejection without swallowing it for callers.
     this.pendingResponse = result.then(
       () => undefined,
       () => undefined,
@@ -168,8 +172,6 @@ class BaseInteraction {
     return await this.enqueueResponse(() => this.performReplyEdit(payload));
   }
 
-  // Recheck inside the queue: an in-flight follow-up may answer the spinner
-  // before this edit runs.
   async editDeferredPlaceholderIfUnanswered(payload: MessagePayload): Promise<boolean> {
     return await this.enqueueResponse(async () => {
       if (this.responseState !== "deferred" || this.sentFollowUp) {

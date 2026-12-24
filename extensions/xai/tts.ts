@@ -7,11 +7,12 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { XAI_BASE_URL } from "./model-definitions.js";
+import { XAI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import {
   normalizeXaiLanguageCode,
   normalizeXaiTtsBaseUrl,
   type XaiSpeechResponseFormat,
-} from "./speech-provider-metadata.js";
+} from "./speech-provider-metadata-factory.js";
 import { xaiUserAgentHeaderFor } from "./src/xai-user-agent.js";
 import { WebSocket } from "./ws-runtime.js";
 
@@ -75,16 +76,21 @@ type XaiTtsRequest = {
   speed?: number;
   responseFormat?: XaiSpeechResponseFormat;
   timeoutMs: number;
+  signal?: AbortSignal;
   maxBytes?: number;
 };
 
 function prepareXaiTtsRequest({
   language: rawLanguage,
-  responseFormat = "mp3",
+  responseFormat = XAI_SPEECH_DEFAULTS.outputFormat,
   maxBytes = DEFAULT_TTS_MAX_BYTES,
   ...request
 }: XaiTtsRequest) {
-  const language = normalizeXaiLanguageCode(rawLanguage) ?? "en";
+  const language =
+    normalizeXaiLanguageCode(rawLanguage) ?? normalizeXaiLanguageCode(XAI_SPEECH_DEFAULTS.language);
+  if (!language) {
+    throw new Error("Missing xAI speech profile language");
+  }
   return { ...request, language, responseFormat, maxBytes };
 }
 
@@ -96,30 +102,14 @@ type XaiTtsStreamServerEvent = {
   message?: string;
 };
 
-function toXaiTtsWsUrl(params: {
-  baseUrl: string;
-  voiceId: string;
-  language: string;
-  responseFormat: XaiSpeechResponseFormat;
-  speed?: number;
-}): string {
-  const url = resolveXaiNativeTtsStreamEndpoint(params.baseUrl);
-  url.protocol = "wss:";
-  const basePath = url.pathname.replace(/\/+$/, "");
-  url.pathname = `${basePath}/tts`;
-  url.searchParams.set("language", params.language);
-  url.searchParams.set("voice", params.voiceId);
-  url.searchParams.set("codec", params.responseFormat);
-  if (params.speed != null) {
-    url.searchParams.set("speed", String(params.speed));
-  }
-  return url.toString();
-}
-
-function resolveXaiNativeTtsStreamEndpoint(baseUrl: string): URL {
-  const url = URL.parse(normalizeXaiTtsBaseUrl(baseUrl));
+export async function xaiTTSStream(request: XaiTtsRequest): Promise<{
+  audioStream: ReadableStream<Uint8Array>;
+  release: () => Promise<void>;
+}> {
+  const params = prepareXaiTtsRequest(request);
+  const url = URL.parse(normalizeXaiTtsBaseUrl(params.baseUrl));
   if (!url) {
-    throw new Error(`Invalid xAI TTS stream baseUrl: ${baseUrl}`);
+    throw new Error(`Invalid xAI TTS stream baseUrl: ${params.baseUrl}`);
   }
   if (url.protocol !== "https:") {
     throw new Error(
@@ -136,20 +126,18 @@ function resolveXaiNativeTtsStreamEndpoint(baseUrl: string): URL {
   if (url.username || url.password || url.port || pathname !== "/v1" || url.search || url.hash) {
     throw new Error(`xAI streaming TTS requires the supported ${XAI_BASE_URL} base URL`);
   }
-  return url;
-}
-
-export async function xaiTTSStream(request: XaiTtsRequest): Promise<{
-  audioStream: ReadableStream<Uint8Array>;
-  release: () => Promise<void>;
-}> {
-  const params = prepareXaiTtsRequest(request);
-  const wsUrl = toXaiTtsWsUrl(params);
-  // Bound the encoded JSON frame before ws buffers it. Base64 expands audio by
-  // roughly 4/3; the fixed allowance covers the event envelope and metadata.
+  url.protocol = "wss:";
+  const basePath = url.pathname.replace(/\/+$/, "");
+  url.pathname = `${basePath}/tts`;
+  url.searchParams.set("language", params.language);
+  url.searchParams.set("voice", params.voiceId);
+  url.searchParams.set("codec", params.responseFormat);
+  if (params.speed != null) {
+    url.searchParams.set("speed", String(params.speed));
+  }
+  const wsUrl = url.toString();
   const maxPayload = Math.ceil(params.maxBytes / 3) * 4 + 1024;
 
-  // Wire the socket before the first yield; deferred imports can miss immediate transport events.
   return await new Promise((resolve, reject) => {
     let connectSettled = false;
     let released = false;
@@ -208,7 +196,6 @@ export async function xaiTTSStream(request: XaiTtsRequest): Promise<{
       void release();
     };
 
-    // Refresh the watchdog while xAI is sending audio so it measures idle time.
     const refreshSynthesisTimer = () => {
       if (synthesisTimer) {
         clearTimeout(synthesisTimer);
@@ -401,6 +388,7 @@ export async function xaiTTS(request: XaiTtsRequest): Promise<Buffer> {
       ...(params.speed != null && { speed: params.speed }),
     },
     timeoutMs: params.timeoutMs,
+    signal: params.signal,
     fetchFn: fetch,
     ssrfPolicy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(ttsBaseUrl),
     auditContext: "xai tts",

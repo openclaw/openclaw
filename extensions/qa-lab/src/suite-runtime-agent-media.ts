@@ -24,19 +24,6 @@ function extractMediaPathFromText(text: string | undefined): string | undefined 
   return isRecord(media) ? readFirstMediaPath(media) || undefined : undefined;
 }
 
-function readPluginAllow(config: Record<string, unknown>) {
-  const plugins = config.plugins;
-  if (!isRecord(plugins)) {
-    return [];
-  }
-  const allow = plugins.allow;
-  return Array.isArray(allow)
-    ? allow.filter(
-        (pluginId): pluginId is string => typeof pluginId === "string" && pluginId.length > 0,
-      )
-    : [];
-}
-
 async function resolveGeneratedImagePath(params: {
   env: Pick<QaSuiteRuntimeEnv, "mock" | "gateway">;
   promptSnippet: string;
@@ -58,19 +45,14 @@ async function resolveGeneratedImagePath(params: {
           const mediaPath = extractMediaPathFromText(request.toolOutput);
           if (mediaPath) {
             const stat = await fs.stat(mediaPath).catch(() => null);
-            // Request snapshots include previous runs; only fresh, nonempty files prove this run.
             if (stat?.isFile() && stat.size > 0 && stat.mtimeMs >= params.startedAtMs - 1_000) {
               return mediaPath;
             }
           }
         }
-      } catch {
-        // The mock debug endpoint is best-effort; generated media files are the durable fallback.
-      }
+      } catch {}
     }
 
-    // Generated media may deliver directly from tool storage or be staged outbound;
-    // either fresh owner artifact proves this run without depending on one delivery path.
     const mediaDirs = ["outbound", "tool-image-generation"].map((subdir) =>
       path.join(params.env.gateway.tempRoot, "state", "media", subdir),
     );
@@ -112,15 +94,21 @@ async function resolveGeneratedImagePath(params: {
 
 async function ensureImageGenerationConfigured(env: QaSuiteRuntimeEnv) {
   const snapshot = await readConfigSnapshot(env);
+  const plugins = snapshot.config.plugins;
+  const allow = isRecord(plugins) ? plugins.allow : undefined;
+  const existingPluginIds = Array.isArray(allow)
+    ? allow.filter(
+        (pluginId): pluginId is string => typeof pluginId === "string" && pluginId.length > 0,
+      )
+    : [];
   await patchConfig({
     env,
     patch: buildQaImageGenerationConfigPatch({
       providerMode: env.providerMode,
       providerBaseUrl: env.mock ? `${env.mock.baseUrl}/v1` : undefined,
       requiredPluginIds: env.transport.requiredPluginIds,
-      existingPluginIds: readPluginAllow(snapshot.config),
-      forcedRuntime:
-        env.gateway.runtimeEnv.OPENCLAW_QA_FORCE_RUNTIME === "codex" ? "codex" : undefined,
+      existingPluginIds,
+      forcedRuntime: env.runtimeId,
     }),
   });
   await waitForGatewayHealthy(env);

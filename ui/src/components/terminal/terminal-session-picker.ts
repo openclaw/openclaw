@@ -1,14 +1,23 @@
 import { createMemo, createSignal, isPending, onSettled } from "solid-js";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { TerminalGatewayClient, TerminalSessionInfo } from "./terminal-connection.ts";
-import type { TerminalSessionListOptions } from "./terminal-panel-session-types.ts";
+import type {
+  TerminalPanelSessionTab,
+  TerminalSessionListOptions,
+} from "./terminal-panel-session-types.ts";
+import {
+  observeTerminalRestoreInput,
+  type TerminalRestoreInput,
+} from "./terminal-restore-input.ts";
 
-type PickerDependencies = {
+export function createTerminalSessionPicker(deps: {
   client: () => TerminalGatewayClient | null;
   available: () => boolean;
   hosted: () => boolean;
   connected: () => boolean;
   initialOpen: () => boolean;
+  openingInput: () => TerminalRestoreInput | undefined;
+  soleChatShell: () => TerminalPanelSessionTab | undefined;
   standalone: () => boolean;
   presented: () => boolean;
   tabCount: () => number;
@@ -16,10 +25,13 @@ type PickerDependencies = {
   list: (options?: TerminalSessionListOptions) => Promise<TerminalSessionInfo[] | null>;
   showError: (error: unknown) => void;
   attach: (sessionId: string, agentOwned: boolean) => Promise<void>;
-};
-
-export function createTerminalSessionPicker(deps: PickerDependencies) {
-  const [open, setOpen] = createSignal(deps.initialOpen());
+}) {
+  const [open, setOpenState] = createSignal<false | "initial" | "explicit">(false);
+  let initialInput: TerminalRestoreInput | undefined;
+  function setOpen(next: false | "explicit") {
+    initialInput?.stop();
+    setOpenState(next);
+  }
   let acceptedSessions: TerminalSessionInfo[] = [];
   const [request, setRequest] = createSignal<{
     key: number;
@@ -28,7 +40,8 @@ export function createTerminalSessionPicker(deps: PickerDependencies) {
   const sessions = createMemo<TerminalSessionInfo[]>(() => request().value);
   const loading = () => isPending(sessions);
   let generation = 0;
-  let discoveredTabCount: number | undefined;
+  let reading = false;
+  let discoveredSessionCount: number | undefined;
   let inlineTrigger: HTMLButtonElement | undefined;
   let hostedTrigger: HTMLButtonElement | undefined;
   const trigger = () => (deps.hosted() ? hostedTrigger : inlineTrigger);
@@ -39,21 +52,44 @@ export function createTerminalSessionPicker(deps: PickerDependencies) {
     const key = ++generation;
     const client = deps.client();
     if (!client || !deps.available()) {
+      reading = false;
       setRequest({ key, value: acceptedSessions });
       return;
     }
     const isCurrent = () => key === generation && client === deps.client() && deps.available();
+    reading = true;
+    const initialShell = open() === "initial" ? deps.soleChatShell() : undefined;
     let restoreFocus = false;
     const value = (async () => {
       try {
         const result = await deps.list(options);
         if (isCurrent() && result !== null) {
           acceptedSessions = result;
+          if (initialShell && open() === "initial") {
+            const [only] = result;
+            const reveal =
+              result.length === 1 &&
+              only?.attached &&
+              only.sessionId === initialShell.gatewaySessionId &&
+              deps.soleChatShell() === initialShell;
+            setOpen(reveal ? false : "explicit");
+            if (reveal && !initialInput?.interacted) {
+              onSettled(() => {
+                if (
+                  isCurrent() &&
+                  !open() &&
+                  deps.presented() &&
+                  deps.soleChatShell() === initialShell
+                ) {
+                  initialShell.controller.terminal.focus();
+                }
+              });
+            }
+          }
           reconcileVisibility(result);
         }
       } catch (error) {
         if (isCurrent()) {
-          // Background discovery must leave focus in the terminal or composer.
           if (open()) {
             dismiss(false);
             restoreFocus = true;
@@ -61,13 +97,17 @@ export function createTerminalSessionPicker(deps: PickerDependencies) {
           deps.showError(error);
         }
       }
-      // The panel owner routes failures; null and retired reads preserve the accepted list.
       return acceptedSessions;
     })();
-    setRequest({ key, value });
+    if (acceptedSessions.length === 0) {
+      setRequest({ key, value });
+    }
     await value;
+    if (key === generation) {
+      reading = false;
+      setRequest({ key, value: acceptedSessions });
+    }
     if (restoreFocus && isCurrent()) {
-      // Focus-triggered discovery must see the completed read, not its pending frame.
       onSettled(() => trigger()?.focus());
     }
   }
@@ -92,7 +132,6 @@ export function createTerminalSessionPicker(deps: PickerDependencies) {
 
   function reconcileVisibility(current = acceptedSessions) {
     if (hiddenFor(current)) {
-      // The trigger is being removed; focus must remain in the terminal.
       dismiss(false);
     }
   }
@@ -102,6 +141,12 @@ export function createTerminalSessionPicker(deps: PickerDependencies) {
   }
 
   onSettled(() => {
+    if (deps.initialOpen()) {
+      initialInput = deps.openingInput() ?? observeTerminalRestoreInput(document);
+      setOpenState("initial");
+    } else {
+      deps.openingInput()?.stop();
+    }
     const stop = listen(
       document,
       "pointerdown",
@@ -118,6 +163,7 @@ export function createTerminalSessionPicker(deps: PickerDependencies) {
     );
     return () => {
       generation += 1;
+      initialInput?.stop();
       stop();
     };
   });
@@ -132,18 +178,18 @@ export function createTerminalSessionPicker(deps: PickerDependencies) {
     get currentSessionIds() {
       return deps.currentSessionIds();
     },
-    open,
+    open: () => Boolean(open()),
     sessions,
     requestKey: () => request().key,
     hidden: () => {
-      // Track read settlement without holding the surrounding chrome on its async value.
       loading();
       return hiddenFor(acceptedSessions);
     },
     syncPresentation() {
-      const count = deps.presented() && deps.standalone() ? deps.tabCount() : 0;
-      const changed = count !== discoveredTabCount;
-      discoveredTabCount = count;
+      const count =
+        deps.presented() && (deps.standalone() || open()) ? deps.currentSessionIds().size : 0;
+      const changed = count !== discoveredSessionCount;
+      discoveredSessionCount = count;
       if (changed && count > 0) {
         void load({ preserveError: true });
       }
@@ -165,7 +211,7 @@ export function createTerminalSessionPicker(deps: PickerDependencies) {
       if (open()) {
         return dismiss(true);
       }
-      setOpen(true);
+      setOpen("explicit");
       void load();
       onSettled(() => {
         if (open()) {
@@ -187,11 +233,13 @@ export function createTerminalSessionPicker(deps: PickerDependencies) {
         }
       });
     },
-    onRefresh: (options?: TerminalSessionListOptions) => void load(options),
+    refresh: load,
+    onRefresh() {
+      setOpen("explicit");
+      void load();
+    },
     onDiscover() {
-      // Activation can arrive through both pointer and focus. An open menu
-      // already exposes Refresh; background discovery must not interrupt it.
-      if (!loading() && !open()) {
+      if (!reading && !open()) {
         void load({ preserveError: true });
       }
     },
@@ -201,7 +249,8 @@ export function createTerminalSessionPicker(deps: PickerDependencies) {
     },
     reset() {
       generation += 1;
-      discoveredTabCount = undefined;
+      reading = false;
+      discoveredSessionCount = undefined;
       setOpen(false);
       acceptedSessions = [];
       setRequest({ key: generation, value: acceptedSessions });

@@ -1,13 +1,43 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { main } from "../../scripts/check-database-dialect-ratchet.mts";
 import { changedProductionFiles, inventory } from "../../scripts/database-dialect-inventory.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => vi.stubEnv("GITHUB_ACTIONS", ""));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+function expectConstructs(root: string, expected: Record<string, string>) {
+  const rows = inventory(root);
+  expect(rows.map(({ file }) => file)).toEqual(Object.keys(expected).toSorted());
+  expect(
+    Object.fromEntries(
+      rows.map(({ file, matches }) => [file, matches.map(({ construct }) => construct).join(" ")]),
+    ),
+  ).toEqual(expected);
+}
+function ownerCases(
+  file: string,
+  cases: readonly (readonly [sql: string, construct: string, result: number])[],
+  alwaysOwner = false,
+) {
+  return cases.map(([sql, construct, result]) => ({
+    file,
+    sql,
+    construct,
+    result,
+    owner: alwaysOwner || result === 0,
+  }));
+}
+const nonMaintenance = [
+  ["INSERT OR IGNORE INTO t VALUES (1)", "insert-conflict", 1],
+  ["SELECT json_extract(value, '$') FROM t", "json-projection", 1],
+] as const;
 
 function fixture() {
   const root = tempDirs.make("openclaw-dialect-ratchet-");
@@ -77,48 +107,19 @@ it("counts SQL-looking static text and conflict methods while ignoring prose and
   ]) {
     write(file, 'const sql = "VACUUM";');
   }
-  const rows = inventory(root);
-  expect(rows).toMatchObject([
-    { file: "extensions/store/read.mts", matches: [{ construct: "sqlite-catalog" }] },
-    {
-      file: "packages/store/schema.sql",
-      matches: [
-        { construct: "transaction-mode", line: 3 },
-        { construct: "printf", line: 3 },
-      ],
-    },
-    {
-      file: "src/infra/kysely-sync.ts",
-      matches: [{ construct: "json-string-set", owner: true }],
-    },
-    {
-      file: "src/runtime.ts",
-      matches: [
-        { construct: "pragma", line: 4 },
-        { construct: "user-version", line: 4 },
-        { construct: "pragma", line: 4 },
-        { construct: "schema-version", line: 4 },
-        { construct: "data-version", line: 4 },
-        { construct: "pragma", line: 4 },
-        { construct: "json-string-set", line: 5 },
-        { construct: "randomblob", line: 5 },
-        { construct: "json-projection", line: 5 },
-        { construct: "transaction-mode", line: 6 },
-        { construct: "json-string-set", line: 6 },
-        { construct: "json-string-set", line: 8 },
-        { construct: "insert-conflict", line: 9 },
-        { construct: "insert-conflict", line: 9 },
-        { construct: "insert-conflict", line: 9 },
-        { construct: "insert-conflict", line: 9 },
-        { construct: "insert-conflict", line: 9 },
-        { construct: "json-string-set", line: 11 },
-        { construct: "json-string-set", line: 11 },
-        { construct: "randomblob", line: 11 },
-        { construct: "fts5", line: 12 },
-      ],
-    },
-  ]);
-  expect(inventory(root)).toEqual(rows);
+  expectConstructs(root, {
+    "extensions/store/read.mts": "sqlite-catalog",
+    "packages/store/schema.sql": "transaction-mode printf",
+    "src/infra/kysely-sync.ts": "json-string-set",
+    "src/runtime.ts":
+      "pragma user-version pragma schema-version data-version pragma json-string-set randomblob json-projection transaction-mode json-string-set json-string-set insert-conflict insert-conflict insert-conflict insert-conflict insert-conflict json-string-set json-string-set randomblob fts5",
+  });
+  expect(
+    inventory(root).find(({ file }) => file === "src/infra/kysely-sync.ts")?.matches[0]?.owner,
+  ).toBe(true);
+  expect(
+    inventory(root).find(({ file }) => file === "packages/store/schema.sql")?.matches,
+  ).toMatchObject([{ line: 3 }, { line: 3 }]);
 });
 
 it("preserves SQL quotation state across substitutions and reports the original span", () => {
@@ -150,17 +151,7 @@ it("counts only SQLite-specific transaction modes across owners", () => {
   write("packages/store/transaction.sql", standardSql);
   write("src/infra/postgres-sync/transaction.ts", `db.exec(${JSON.stringify(standardSql)});`);
   write("src/other.ts", 'db.exec("BEGIN IMMEDIATE; BEGIN DEFERRED; BEGIN EXCLUSIVE;");');
-  expect(inventory(root)).toMatchObject([
-    {
-      file: "src/other.ts",
-      matches: [
-        { construct: "transaction-mode" },
-        { construct: "transaction-mode" },
-        { construct: "transaction-mode" },
-      ],
-    },
-  ]);
-  expect(inventory(root).map((row) => row.matches.length)).toEqual([3]);
+  expectConstructs(root, { "src/other.ts": "transaction-mode transaction-mode transaction-mode" });
 });
 
 it("retains SQLite JSONB debt without counting PostgreSQL catalog constructors", () => {
@@ -179,13 +170,9 @@ it("retains SQLite JSONB debt without counting PostgreSQL catalog constructors",
       'const sql = "SELECT openclaw_vector(embedding, 3)";',
     );
   }
-  expect(inventory(root)).toMatchObject([
-    {
-      file: "src/sqlite.ts",
-      matches: Array.from({ length: 4 }, () => ({ construct: "json-projection" })),
-    },
-  ]);
-  expect(inventory(root).map((row) => row.matches.length)).toEqual([4]);
+  expectConstructs(root, {
+    "src/sqlite.ts": "json-projection json-projection json-projection json-projection",
+  });
 });
 
 it("excludes overlapping JSON only in native PostgreSQL branches", () => {
@@ -213,27 +200,11 @@ it("excludes overlapping JSON only in native PostgreSQL branches", () => {
       "if (isPostgresSqlConnection(db)) sql`SELECT jsonb_set(body, path, value) FROM json_each(body)`;",
     ].join("\n"),
   );
-  expect(inventory(root)).toMatchObject([
-    {
-      file: "src/runtime.ts",
-      matches: [
-        { construct: "json-string-set", line: 4 },
-        { construct: "json-string-set", line: 6 },
-        { construct: "json-projection", line: 6 },
-        { construct: "json-projection", line: 6 },
-        { construct: "json-projection", line: 6 },
-        { construct: "rowid", line: 6 },
-        { construct: "json-projection", line: 7 },
-        { construct: "json-projection", line: 9 },
-        { construct: "json-projection", line: 11 },
-        { construct: "json-string-set", line: 11 },
-      ],
-    },
-    {
-      file: "src/unrelated.ts",
-      matches: [{ construct: "json-projection" }, { construct: "json-string-set" }],
-    },
-  ]);
+  expectConstructs(root, {
+    "src/runtime.ts":
+      "json-string-set json-string-set json-projection json-projection json-projection rowid json-projection json-projection json-projection json-string-set",
+    "src/unrelated.ts": "json-projection json-string-set",
+  });
 });
 
 it("classifies native context projections without hiding SQLite SQL in the same helpers", () => {
@@ -257,14 +228,21 @@ it("distinguishes PostgreSQL staging from SQLite temporary schemas", () => {
     'db.exec("CREATE TEMP TABLE memory_stage (ordinal BIGINT)"); db.exec("SELECT rowid FROM t");',
   );
   write("src/sqlite.ts", 'db.exec("CREATE TEMP TABLE stage (id INTEGER)");');
-  expect(inventory(root)).toMatchObject([
-    {
-      file: "extensions/memory-core/src/memory/manager-publication-postgres.ts",
-      matches: [{ construct: "rowid" }],
-    },
-    { file: "src/sqlite.ts", matches: [{ construct: "temp-schema" }] },
+  expectConstructs(root, {
+    "extensions/memory-core/src/memory/manager-publication-postgres.ts": "rowid",
+    "src/sqlite.ts": "temp-schema",
+  });
+});
+
+it("limits transcript maintenance to TEMP pager settings in the index worker", () => {
+  const { root, write } = fixture();
+  const sql = 'db.exec("PRAGMA temp.cache_size = -16384; PRAGMA main.journal_mode = MEMORY;");';
+  write("src/config/sessions/session-transcript-index-status.worker.ts", sql);
+  write("src/consumer.ts", sql);
+  expect(inventory(root).map((row) => row.matches.map((match) => match.owner))).toEqual([
+    [true, true, false],
+    [false, false, false],
   ]);
-  expect(inventory(root).map((row) => row.matches.length)).toEqual([1, 1]);
 });
 
 it("excludes generated PostgreSQL SQL and captured catalogs while retaining SQLite JSON debt", () => {
@@ -309,16 +287,7 @@ it("distinguishes table column lists from custom function calls", () => {
       "SELECT exists(openclaw_check(id)) FROM openclaw_items;",
     ].join("\n"),
   );
-  expect(inventory(root)).toMatchObject([
-    {
-      file: "packages/store/schema.sql",
-      matches: [
-        { construct: "custom-function", line: 6 },
-        { construct: "custom-function", line: 7 },
-      ],
-    },
-  ]);
-  expect(inventory(root).map((row) => row.matches.length)).toEqual([2]);
+  expectConstructs(root, { "packages/store/schema.sql": "custom-function custom-function" });
 });
 
 it("compares base to working tree or index using only changed files, and permits shrinkage and moves", () => {
@@ -342,6 +311,10 @@ it("compares base to working tree or index using only changed files, and permits
     "extensions/plugin/store.mts",
     "src/store.ts",
   ]);
+  vi.stubEnv("GITHUB_ACTIONS", "true");
+  vi.stubEnv("GITHUB_EVENT_NAME", "pull_request");
+  vi.stubEnv("GITHUB_BASE_REF", "main");
+  vi.stubEnv("GITHUB_STEP_SUMMARY", undefined);
   expect(check()).toBe(1);
   expect(errors).toHaveBeenCalledWith(
     expect.stringContaining("mechanical total grew by 1: 1 -> 2 in changed files"),
@@ -374,116 +347,45 @@ it("compares base to working tree or index using only changed files, and permits
 });
 
 it.each([
-  {
-    file: "src/infra/sqlite-strict.ts",
-    sql: "PRAGMA foreign_keys = OFF",
-    result: 0,
-    owner: true,
-    construct: "pragma",
-  },
-  {
-    file: "src/consumer.ts",
-    sql: "PRAGMA foreign_keys = OFF",
-    result: 1,
-    owner: false,
-    construct: "pragma",
-  },
-  {
-    file: "src/infra/sqlite-snapshot.ts",
-    sql: "PRAGMA auto_vacuum",
-    result: 0,
-    owner: true,
-    construct: "pragma",
-  },
-  {
-    file: "src/consumer.ts",
-    sql: "PRAGMA auto_vacuum",
-    result: 1,
-    owner: false,
-    construct: "pragma",
-  },
-  {
-    file: "src/infra/sqlite-snapshot.ts",
-    sql: "INSERT OR IGNORE INTO t VALUES (1)",
-    result: 1,
-    owner: true,
-    construct: "insert-conflict",
-  },
-  {
-    file: "src/infra/sqlite-snapshot.ts",
-    sql: "SELECT json_extract(value, '$') FROM t",
-    result: 1,
-    owner: true,
-    construct: "json-projection",
-  },
-  {
-    file: "src/infra/sqlite-strict.ts",
-    sql: "INSERT OR IGNORE INTO t VALUES (1)",
-    result: 1,
-    owner: true,
-    construct: "insert-conflict",
-  },
-  {
-    file: "src/infra/sqlite-strict.ts",
-    sql: "SELECT json_extract(value, '$') FROM t",
-    result: 1,
-    owner: true,
-    construct: "json-projection",
-  },
-  ...(
-    [
-      ["BEGIN EXCLUSIVE", "transaction-mode", 0],
-      ["PRAGMA locking_mode=EXCLUSIVE", "pragma", 0],
-      ["PRAGMA schema_version", "schema-version", 0],
-      ["VACUUM", "vacuum", 1],
-      ["INSERT OR IGNORE INTO t VALUES (1)", "insert-conflict", 1],
-      ["SELECT json_extract(value, '$') FROM t", "json-projection", 1],
-    ] as const
-  ).map(([sql, construct, result]) => ({
-    file: "src/infra/update-doctor-migration-attribution.ts",
-    sql,
-    construct,
-    result,
-    owner: result === 0,
-  })),
-  ...(
-    [
-      ["SELECT * FROM archive ORDER BY rowid", "rowid", 0],
-      ["INSERT OR IGNORE INTO t VALUES (1)", "insert-conflict", 1],
-      ["SELECT json_extract(value, '$') FROM t", "json-projection", 1],
-    ] as const
-  ).map(([sql, construct, result]) => ({
-    file: "src/infra/sqlite-migration-scoped-snapshot.ts",
-    sql,
-    construct,
-    result,
-    owner: true,
-  })),
-  ...(
-    [
-      ["SELECT rowid FROM previous", "rowid", 0],
-      ["INSERT OR IGNORE INTO t VALUES (1)", "insert-conflict", 1],
-      ["SELECT json_extract(value, '$') FROM t", "json-projection", 1],
-    ] as const
-  ).map(([sql, construct, result]) => ({
-    file: "src/state/openclaw-state-db-schema-v31-workspace-manifests.ts",
-    sql,
-    construct,
-    result,
-    owner: result === 0,
-  })),
-  ...(
-    [
-      ["BEGIN EXCLUSIVE", "transaction-mode"],
-      ["SELECT * FROM archive ORDER BY rowid", "rowid"],
-    ] as const
-  ).map(([sql, construct]) => ({
-    file: "src/consumer.ts",
-    sql,
-    construct,
-    result: 1,
-    owner: false,
-  })),
+  ...ownerCases(
+    "src/infra/sqlite-strict.ts",
+    [["PRAGMA foreign_keys = OFF", "pragma", 0], ...nonMaintenance],
+    true,
+  ),
+  ...ownerCases(
+    "src/infra/sqlite-snapshot.ts",
+    [["PRAGMA auto_vacuum", "pragma", 0], ...nonMaintenance],
+    true,
+  ),
+  ...ownerCases("extensions/knowledge/src/retrieval.ts", [
+    ["CREATE VIRTUAL TABLE corpus USING fts5(id UNINDEXED, body)", "fts5", 0],
+    ["CREATE TEMP TABLE subset (id TEXT)", "temp-schema", 0],
+    ["DELETE FROM corpus WHERE rowid = 1", "rowid", 0],
+    ...nonMaintenance,
+  ]),
+  ...ownerCases("src/consumer.ts", [
+    ["PRAGMA foreign_keys = OFF", "pragma", 1],
+    ["PRAGMA auto_vacuum", "pragma", 1],
+    ["BEGIN EXCLUSIVE", "transaction-mode", 1],
+    ["SELECT * FROM archive ORDER BY rowid", "rowid", 1],
+    ["CREATE VIRTUAL TABLE corpus USING fts5(id UNINDEXED, body)", "fts5", 1],
+  ]),
+  ...ownerCases("src/infra/update-doctor-migration-attribution.ts", [
+    ["BEGIN EXCLUSIVE", "transaction-mode", 0],
+    ["PRAGMA locking_mode=EXCLUSIVE", "pragma", 0],
+    ["PRAGMA schema_version", "schema-version", 0],
+    ["VACUUM", "vacuum", 1],
+    ...nonMaintenance,
+  ]),
+  ...ownerCases(
+    "src/infra/sqlite-migration-scoped-snapshot.ts",
+    [["SELECT * FROM archive ORDER BY rowid", "rowid", 0], ...nonMaintenance],
+    true,
+  ),
+  ...ownerCases("src/state/openclaw-state-db-schema-v31-workspace-manifests.ts", [
+    ["SELECT rowid FROM previous", "rowid", 0],
+    ...nonMaintenance,
+  ]),
 ])(
   "ratchets $sql in $file with only primitive maintenance excluded",
   ({ file, sql, result, owner, construct }) => {

@@ -11,9 +11,10 @@ import {
   type WorkerTurnExecutionIdentityCapability,
 } from "./placement-turn-claim-events.js";
 import {
-  findPendingWorkerWorkspaceResult,
   isCurrentWorkerWorkspacePendingResultOwner,
-} from "./placement-workspace-result.js";
+  isRepositoryDiskGatewayMoveResult,
+} from "./placement-workspace-result-owner.js";
+import { findPendingWorkerWorkspaceResult } from "./placement-workspace-result.js";
 import type { WorkerWorkspacePendingResult } from "./placement-workspace-result.types.js";
 
 type WorkerPlacementBinding = Readonly<{
@@ -24,14 +25,12 @@ type WorkerPlacementBinding = Readonly<{
 
 export type WorkerSessionPlacementGate = {
   fenceWorkerTurnForRecovery: (claim: WorkerSessionTurnClaim) => void;
-  /** Refresh runtime bytes without changing the retained workspace's owner epoch. */
   prepareWorkerRuntimeRefresh(binding: WorkerPlacementBinding): Promise<{
     generation: number;
     reclaimResult?: WorkerWorkspacePendingResult;
     assertCurrent: () => void;
     release: () => void;
   }>;
-  /** Credential verification only; this does not grant operational worker authority. */
   readWorkerTurnClaim(binding: WorkerPlacementBinding): WorkerSessionTurnClaim | undefined;
   getExecutionIdentityCapability?(
     claim: WorkerSessionTurnClaim,
@@ -79,7 +78,6 @@ export function createWorkerSessionPlacementGate(
   );
   const validateWorkerTurn = (claim: WorkerSessionTurnClaim) =>
     !recoveryOnlyClaims.has(serializeWorkerSessionTurnClaim(claim)) &&
-    // Credential issuance precedes owner binding; attached turns already hold live authority.
     (getWorkerTurnExecutionIdentityCapability(store, claim) !== undefined ||
       store.validateTurnClaim(claim));
 
@@ -97,12 +95,14 @@ export function createWorkerSessionPlacementGate(
       const release = () => prepared.release();
       const readRefreshOwner = () => {
         const { placement, pendingResult } = prepared;
+        const diskMove = isRepositoryDiskGatewayMoveResult(placement, pendingResult, prepared.move);
         const reclaimResult =
           placement?.state === "draining" &&
           pendingResult &&
           pendingResult.claimId === pendingResult.runId &&
           pendingResult.claimId.startsWith("reclaim-") &&
-          (pendingResult.gatewayInstanceId !== store.workspaceResultInstanceId() ||
+          (diskMove ||
+            pendingResult.gatewayInstanceId !== store.workspaceResultInstanceId() ||
             pendingResult.recoveryRequestedAtMs !== null) &&
           isCurrentWorkerWorkspacePendingResultOwner(placement, pendingResult)
             ? pendingResult
@@ -112,7 +112,7 @@ export function createWorkerSessionPlacementGate(
           !placement ||
           placement.environmentId !== binding.environmentId ||
           placement.activeOwnerEpoch !== binding.ownerEpoch ||
-          prepared.move
+          (prepared.move && !diskMove)
         ) {
           throw new Error("Worker runtime refresh lost its placement recovery owner");
         }
@@ -136,7 +136,6 @@ export function createWorkerSessionPlacementGate(
           owner.pendingResult.recoveryRequestedAtMs === null &&
           isCurrentWorkerWorkspacePendingResultOwner(owner.placement, owner.pendingResult)
         ) {
-          // The writer checks the claim and generation at the handoff effect.
           prepared.release();
           await store.handoffRuntimeRefreshResult({
             claim: owner.claim,

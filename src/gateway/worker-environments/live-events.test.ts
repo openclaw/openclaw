@@ -1,11 +1,13 @@
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { validateWorkerLiveEventParams } from "../../../packages/gateway-protocol/src/index.js";
 import type {
   WorkerLiveEventErrorDetails as ErrorDetails,
   WorkerLiveEventParams as Params,
 } from "../../../packages/gateway-protocol/src/schema.js";
 import { drainStoreWriterQueuesForTest } from "../../../test/helpers/promise.js";
+import { collectToolAuditEvents } from "../../agents/tool-attempt-events.test-support.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
 import * as sessions from "../../config/sessions/session-accessor.js";
 import {
@@ -48,11 +50,43 @@ import {
   farmIdentity,
   farmEvent,
   captureWorkerTranscriptSource,
-  holdWorkerTranscriptWriter,
+  holdWorkerTrajectoryWriter,
   seedWorkerLiveSession,
   type WireEvent,
 } from "./live-events.test-support.js";
 import * as workerRunOwner from "./worker-turn-run-owner.js";
+
+it("projects tool phases without cloning discarded payloads", () => {
+  const args = { paths: ["proof.txt"] };
+  const details = { status: "completed", paths: ["proof.txt"] };
+  const result = { content: [{ type: "text", text: "written" }], details };
+  const variants = [
+    tool({ phase: "start", name: " WRITE ", toolCallId: "call", args }),
+    tool({ phase: "update", name: " WRITE ", toolCallId: "call", partialResult: result }),
+    tool({ phase: "result", name: " WRITE ", toolCallId: "call", isError: false, result }),
+  ];
+  const clone = vi.spyOn(globalThis, "structuredClone");
+  try {
+    const projected = variants.map(liveProjection.prepareWorkerLiveEventData);
+    expect(clone).not.toHaveBeenCalled();
+    expect(projected).toEqual([
+      { phase: "start", name: "write", toolCallId: "call", args },
+      { phase: "update", name: "write", toolCallId: "call", partialResult: result },
+      { phase: "result", name: "write", toolCallId: "call", isError: false, result },
+    ]);
+    expect(projected[0]?.args).toBe(args);
+    expect(projected[1]?.partialResult).not.toBe(result);
+    expect(projected[2]?.result).not.toBe(result);
+    for (const [index, payload] of projected.entries()) {
+      expect(payload).not.toBe(variants[index]?.payload);
+      payload.name = "consumer-change";
+      expect(variants[index]?.payload).toMatchObject({ name: " WRITE " });
+    }
+    expect(result).toEqual({ content: [{ type: "text", text: "written" }], details });
+  } finally {
+    clone.mockRestore();
+  }
+});
 
 describe("worker live events", () => {
   const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-worker-live-");
@@ -148,6 +182,35 @@ describe("worker live events", () => {
     clearRuntimeConfigSnapshot();
     await drainStoreWriterQueuesForTest(SQLITE_SESSION_WRITER_QUEUES, "live receiver test cleanup");
     closeOpenClawAgentDatabasesForTest();
+  });
+
+  it("binds a worker attempt to its admitted Gateway session", async () => {
+    using audit = collectToolAuditEvents();
+    const record = vi.fn();
+    using owner = vi.spyOn(workerRunOwner, "captureWorkerTurnLiveEventOwner");
+    owner.mockReturnValue({
+      beginApprovalWait: () => undefined,
+      record,
+      isCancelled: () => false,
+      isCancelledFinishing: () => false,
+    });
+    await ack(live(1, lifecycle({ phase: "start", startedAt: 100 })));
+    const context = getAgentRunContext(RUN)!;
+    const lastActiveAt = Date.now() + 10_000;
+    context.lastActiveAt = lastActiveAt;
+    const payload = {
+      phase: "attempt_started" as const,
+      toolCallId: "call-1",
+      name: "read",
+      attemptId: "attempt-1",
+    };
+    const request = live(2, { kind: "exec_audit", payload });
+    expect(validateWorkerLiveEventParams(request)).toBe(true);
+    await ack(request);
+    expect(audit.events[0]).toMatchObject({ runId: RUN, sessionId: SID, data: payload });
+    expect(events.map((event) => event.stream)).toEqual(["lifecycle"]);
+    expect(context.lastActiveAt).toBe(lastActiveAt);
+    expect(record.mock.calls).toEqual([[lifecycle({ phase: "start", startedAt: 100 })]]);
   });
 
   it("persists cloud-worker progress for sessions tail", async () => {
@@ -335,7 +398,7 @@ describe("worker live events", () => {
       isCancelled: () => false,
       isCancelledFinishing: () => false,
     });
-    const writer = holdWorkerTranscriptWriter(store);
+    const writer = holdWorkerTrajectoryWriter(store);
     await writer.entered;
     let settled = false;
     const result = rx
@@ -379,7 +442,7 @@ describe("worker live events", () => {
 
   it("ACKs an accepted event after its source closes during trajectory settlement", async () => {
     const source = sourceFor();
-    const writer = holdWorkerTranscriptWriter(store);
+    const writer = holdWorkerTrajectoryWriter(store);
     await writer.entered;
     let settled = false;
     const result = rx
@@ -808,10 +871,6 @@ describe("worker live events", () => {
 
   it("joins a visible dispatch-owned run context without blocking its terminal", async () => {
     const lifecycleGeneration = getAgentEventLifecycleGeneration();
-    // A worker-routed turn keeps its dispatch-owned Control UI visibility. The
-    // gateway claims the run context (isControlUiVisible: true for a visible
-    // turn) before handing the turn to the remote worker; joining live events
-    // must inherit that visibility without excluding the outer terminal.
     claimAgentRunContext(RUN, {
       ...LOCAL,
       isControlUiVisible: true,
@@ -900,7 +959,7 @@ describe("worker live events", () => {
         writes.push(write);
         return write;
       });
-    const writer = holdWorkerTranscriptWriter(store);
+    const writer = holdWorkerTrajectoryWriter(store, "session-farm-1");
     await writer.entered;
     const terminal = rx.apply({
       readAckedSeq,
@@ -922,8 +981,6 @@ describe("worker live events", () => {
       if (!write) {
         throw new Error("expected an accepted terminal trajectory write");
       }
-      // Registered after apply's Promise.all reaction, this runs after the
-      // write settles but before apply resumes ACK validation.
       competing = write.then(() =>
         rx.apply({
           identity: farmIdentity(2),
@@ -992,7 +1049,6 @@ describe("worker live events", () => {
   it("keeps a claimed run id exclusive against a later untracked local claim", async () => {
     const worker = "run-worker-first";
     await ack(msg(1, "worker", 0, worker));
-    // A same-identity untracked claim cannot hijack a run live events already own.
     claimAgentRunContext(worker, LOCAL);
     clearAgentRunContext(worker);
     emitAgentEvent({

@@ -14,25 +14,7 @@ export function createSessionsRosterReadiness(state: {
     settledError = null;
     pending = createDeferredCore<null>();
     state.roster = pending.promise;
-    // The owner can publish before the native error boundary starts observing.
     void state.roster.catch(() => undefined);
-  }
-
-  function settle(error: string | null) {
-    if (pending) {
-      const completion = pending;
-      pending = undefined;
-      settledError = error;
-      if (error) {
-        completion.reject(new Error(error));
-      } else {
-        completion.resolve(null);
-      }
-    } else if (error !== settledError) {
-      settledError = error;
-      state.roster = error ? Promise.reject(new Error(error)) : null;
-      void state.roster?.catch(() => undefined);
-    }
   }
 
   function dispose() {
@@ -57,8 +39,19 @@ export function createSessionsRosterReadiness(state: {
       state.loading = loading;
       if (loading) {
         begin();
-      } else {
-        settle(error);
+      } else if (pending) {
+        const completion = pending;
+        pending = undefined;
+        settledError = error;
+        if (error) {
+          completion.reject(new Error(error));
+        } else {
+          completion.resolve(null);
+        }
+      } else if (error !== settledError) {
+        settledError = error;
+        state.roster = error ? Promise.reject(new Error(error)) : null;
+        void state.roster?.catch(() => undefined);
       }
     },
     retire,

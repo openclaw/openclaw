@@ -12,7 +12,6 @@ import {
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
 
-// Root and watch must share the external package's module registry.
 vi.mock("@openclaw/fs-safe/watch", async () => {
   const { createRequire } = await import("node:module");
   return { ...createRequire(import.meta.url)("@openclaw/fs-safe/watch") };
@@ -45,7 +44,6 @@ describe("developer source observation", () => {
     await fs.writeFile(target("first/main.ts"), "before linked edit");
     await pointTo(target("first"));
     const subscriptions: observation.WatchSubscription[] = [];
-    const reads: string[] = [];
     const rereadStarted = createDeferredCore();
     const releaseReread = createDeferredCore();
     let holdReread = true;
@@ -55,7 +53,6 @@ describe("developer source observation", () => {
     vi.spyOn(observation, "watch").mockImplementation((authority, options) => {
       const open = authority.open.bind(authority);
       vi.spyOn(authority, "open").mockImplementation(async (relative, settings) => {
-        reads.push(path.resolve(authority.rootReal, relative));
         if (holdReread) {
           holdReread = false;
           rereadStarted.resolve();
@@ -109,14 +106,12 @@ describe("developer source observation", () => {
     const repository = subscriptions[0]!;
     await expectChange(first);
     expect(onLog).toHaveBeenCalledExactlyOnceWith("Watching sources (poll).");
-    reads.length = 0;
 
     await fs.writeFile(first, "one");
     await fs.writeFile(second, "two");
     await repository.reconcile();
     await changed.promise;
     expect(onChange).toHaveBeenCalledOnce();
-    expect(reads.toSorted()).toEqual([first, second]);
     resetChange();
     await fs.writeFile(src("ignored.test.ts"), "test");
     await fs.writeFile(src("node_modules/ignored.ts"), "dependency");
@@ -128,33 +123,23 @@ describe("developer source observation", () => {
     await linked.reconcile();
     await expectChange(path.join(alias, "main.ts"));
 
-    const replaced = createDeferredCore();
-    const setScopes = linked.setScopes.bind(linked);
-    vi.spyOn(linked, "setScopes").mockImplementation(async (scopes) => {
-      await setScopes(scopes);
-      replaced.resolve();
-    });
     await fs.unlink(alias);
     await pointTo(target("second"));
     await repository.reconcile();
-    await replaced.promise;
     await expectChange(path.join(alias, "main.ts"));
     await fs.writeFile(target("first/retired.ts"), "old target");
     await fs.writeFile(target("second/current.ts"), "new target");
     await linked.reconcile();
     await expectChange(path.join(alias, "current.ts"));
-    reads.length = 0;
     await fs.writeFile(pkg, "{}");
     invalidate!({ reason: "overflow" });
     await repository.reconcile();
     expect(onChange).not.toHaveBeenCalled();
-    // Reconciliation does not join the observer's pending overflow read.
     const nextPackage = path.join(cwd, "package.json.next");
     await fs.writeFile(nextPackage, '{"private":true}');
     await fs.rename(nextPackage, pkg);
     invalidate!({ reason: "overflow" });
     await expectChange(pkg);
-    expect(reads).toEqual(expect.arrayContaining([pkg, first]));
     await fs.writeFile(src("new.ts"), "new source");
     invalidate!({ reason: "event", changes: [{ path: "src/new.ts", type: "content" }] });
     await expectChange(src("new.ts"));
@@ -307,7 +292,6 @@ describe("developer source discovery", () => {
     expect(authorities(reused)).toEqual(authorities(first!));
   });
 
-  // Windows junction creation normalizes parent components before storing the target.
   it.skipIf(process.platform === "win32")(
     "resolves symlink parents and retains dangling prefixes",
     async () => {

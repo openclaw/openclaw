@@ -11,7 +11,6 @@ import type { CronStoredJob } from "./types.js";
 export const CRON_STREAM_EXEC_AUTHORITY_ERROR =
   "automation stream commands require the creator turn to have Gateway exec authority or admitted Docker sandbox exec authority, and either unattended execution or explicit user approval; denied and node-only execution cannot create a stream.";
 
-/** The configuration owner rejected the capability, rather than malformed input. */
 export class CronStreamPolicyDeniedError extends TypeError {}
 
 export type CronStreamExecMutation = {
@@ -21,14 +20,15 @@ export type CronStreamExecMutation = {
 };
 
 export function cronStreamExecApprovalBinding(mutation: CronStreamExecMutation): string {
+  const { operatorSource, ...job } = mutation.job;
   return JSON.stringify([
     mutation.method,
-    resolveCronJobConfigRevision({ ...mutation.job, createdAtMs: 0 }),
+    resolveCronJobConfigRevision({ ...job, createdAtMs: 0 }),
+    operatorSource?.source ?? null,
     mutation.previousJob ? resolveCronJobConfigRevision(mutation.previousJob) : null,
   ]);
 }
 
-/** Only a confirmed rolled-back mutation supplies a proposal for the approval owner. */
 export class CronStreamExecApprovalRequiredError extends TypeError {
   mutation?: CronStreamExecMutation;
 
@@ -42,24 +42,22 @@ export class CronStreamExecApprovalRequiredError extends TypeError {
 }
 
 export type CronStreamExecApproval = {
+  createdAtMs: number;
   policyKey: string;
   binding: string;
   consumption: ExecApprovalPreparedConsumption;
+  revalidateExecution?: () => Promise<void>;
 };
 
-/** Historical confirmation of the native approval consumed by this stream mutation. */
 export type CronStreamExecApprovalReceipt = {
   approvalId: string;
   decision: "allow-once";
   source: "operator";
 };
 
-/** Prepared run policy; only the host-floor branch reads approvals at the write boundary. */
 export type CronStreamExecPolicy = {
   sandboxContext?: SandboxContext;
-  /** Rechecks cancellation and the creator’s captured policy at the mutation boundary. */
   assertCurrentSource?: () => void;
-  /** Per-invocation result projection only; never grants execution authority. */
   onApprovalCommitted?: (receipt: CronStreamExecApprovalReceipt) => void;
 } & (
   | { kind: "resolved"; assertCurrent: (approvedPolicyKey?: string) => void }
@@ -108,9 +106,6 @@ export function cronMutationRequiresStreamExecAuthority(value: unknown): boolean
   if (scheduleKind !== undefined && scheduleKind !== "stream") {
     return false;
   }
-  // command/cwd may arrive without kind on an update and inherit a stored
-  // stream schedule. Treat them as stream-authoring until current state proves
-  // otherwise; create inputs use the kind-specific classifier above.
   return (
     scheduleKind === "stream" ||
     Object.hasOwn(schedule, "command") ||
@@ -133,7 +128,6 @@ export function cronUpdateNeedsCurrentJobForStreamAuthority(
   );
 }
 
-/** Whether this update authors or activates a stream source relative to stored state. */
 export function cronUpdateRequiresStreamExecAuthority(
   patch: Record<string, unknown>,
   currentJob: Record<string, unknown>,
@@ -151,9 +145,6 @@ export function cronUpdateRequiresStreamExecAuthority(
   const targetsStream =
     proposedScheduleKind === "stream" ||
     (proposedScheduleKind === undefined && currentScheduleKind === "stream");
-  // Any explicit enable can clear exhaustion at commit time. Runtime state is
-  // not part of configRevision, so authorize this independent of the earlier
-  // state read to close the read/commit exhaustion race.
   const activatesStoredStream = patch.enabled === true && targetsStream;
   const recoversStoredStream = cronPatchClearsStreamRestartExhaustion(patch) && targetsStream;
   const replacementChangesStreamSource = (() => {

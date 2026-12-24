@@ -21,16 +21,14 @@ import {
 import { createDiscordQaScenarioEnvironment } from "./scenario-environment.js";
 
 type AdapterFactory = NonNullable<QaRunnerCliRegistration["adapterFactory"]>;
-type FactoryContext = Parameters<AdapterFactory["create"]>[0];
 type AdapterDefinition = Awaited<ReturnType<AdapterFactory["create"]>>;
 
 function discordSnowflakeForTimestamp(timestampMs: number) {
-  // Seed the cursor at adapter startup so old channel history is not replayed into the QA bus.
   return (BigInt(timestampMs - 1_420_070_400_000) << 22n).toString();
 }
 
 export async function createDiscordQaTransportAdapter(
-  context: FactoryContext,
+  context: Parameters<AdapterFactory["create"]>[0],
 ): Promise<AdapterDefinition> {
   const options = context.adapterOptions ?? {};
   const lease = await acquireQaCredentialLease({

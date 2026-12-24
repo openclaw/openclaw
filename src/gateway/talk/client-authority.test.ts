@@ -1,5 +1,5 @@
 import { afterEach, assert, expect, it, vi } from "vitest";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
   registerTestEmbeddedRun as setActiveEmbeddedRun,
@@ -16,12 +16,12 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { createPluginRuntime } from "../../plugins/runtime/index.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { updateRpcSourceSessionId } from "../../sessions/session-controller.rpc-sources.js";
-import { controlRealtimeVoiceAgentRun } from "../../talk/agent-run-control.js";
+import { controlTalkAgentRun } from "../../talk/agent-run-control.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { prepareTalkClientControlAuthority } from "./client-agent-consult.js";
-import { resolveTalkAgentConsultAuthority } from "./client-gateway-control.js";
+import { resolveTalkAgentConsultAuthority } from "./client-tool-authority.js";
 import { resolveOwnedActiveTalkRunTarget } from "./run-ownership.js";
 import { prepareTalkSessionTarget } from "./session-target.js";
 
@@ -38,16 +38,14 @@ afterEach(() => {
 
 function clientAuthority(client: ReturnType<typeof sharingPolicyClient>) {
   return {
-    ...resolveTalkAgentConsultAuthority(client.connect.scopes, client),
-    operatorAuthority: createAdmittedRunOperatorAuthority({
+    ...resolveTalkAgentConsultAuthority(client),
+    operatorAuthority: createTestOperatorAuthority({
       profileId: "talk-requester",
       scopes: client.connect.scopes ?? [],
-      assertCurrent: () => {},
     }),
   };
 }
 
-// Normal reply preparation, not a fabricated FollowupRun/hash, supplies this baseline.
 it.each([true, false])(
   "steers a GA chat-owned Talk run captured before backend publication=%s",
   async (beforePublication) => {
@@ -148,12 +146,12 @@ it.each([true, false])(
             const runTarget = beforePublication ? queuedTarget : captureTarget();
             expect(runTarget?.isCurrent(params.sessionId)).toBe(true);
             const steer = (source: "reply" | "attempt" | undefined, current = authority) =>
-              controlRealtimeVoiceAgentRun({
+              controlTalkAgentRun({
                 sessionKey: sessionTarget.canonicalKey,
                 runTarget,
                 text: "use the release branch",
-                getToolAuthorityOverlay: () => {
-                  const overlay = prepareTalkClientControlAuthority({
+                getToolAuthorityOverlayAsync: async () => {
+                  const overlay = await prepareTalkClientControlAuthority({
                     config,
                     sessionTarget,
                     authority: current,
@@ -167,7 +165,6 @@ it.each([true, false])(
                 },
               });
             try {
-              // This is the old direct-voice overlay; it truthfully lacks GA trace/reviewer/client facts.
               await expect(steer("attempt")).resolves.toMatchObject({
                 queued: false,
                 reason: "tool_authority_mismatch",
@@ -214,7 +211,6 @@ it.each([true, false])(
         },
         config,
       ).finally(registration.cleanup);
-      // Reply recovery may consume backend failures; still surface every assertion above.
       await vi.mocked(runEmbeddedAgent).mock.results[0]?.value;
       expect([result].flat()).toContainEqual(expect.objectContaining(reply));
       expect(runEmbeddedAgent).toHaveBeenCalledOnce();

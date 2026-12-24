@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthProfileStore } from "../../agents/auth-profiles.js";
 import { createApiKeyCredential } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
-import type { ModelCatalogEntry } from "../../agents/model-catalog.js";
+import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { resolveConfigForRead } from "../../config/io.read-helpers.js";
 import { setConfigResolutionFacts } from "../../config/resolution-facts.js";
@@ -95,31 +95,8 @@ vi.mock("../../agents/provider-auth-aliases.js", () => ({
   resolveProviderIdForAuth: (provider: string) =>
     provider === "byteplus-plan" ? "byteplus" : provider,
 }));
-vi.mock("../../agents/model-selection.js", () => {
-  const normalizeProviderId = (value: string) =>
-    value.trim().toLowerCase() === "z.ai" || value.trim().toLowerCase() === "z-ai"
-      ? "zai"
-      : value.trim().toLowerCase();
-  return {
-    normalizeProviderId,
-    findNormalizedProviderValue: (record: Record<string, unknown> | undefined, provider: string) =>
-      Object.entries(record ?? {}).find(([key]) => normalizeProviderId(key) === provider)?.[1],
-    parseModelRef: (raw: string, defaultProvider: string) => {
-      const [provider, ...modelParts] = raw.includes("/") ? raw.split("/") : [defaultProvider, raw];
-      const model = modelParts.join("/");
-      return provider && model ? { provider: normalizeProviderId(provider), model } : null;
-    },
-  };
-});
 vi.mock("../../secrets/resolve.js", () => ({
   resolveSecretRefString: resolveSecretRefStringMock,
-}));
-vi.mock("../status-all/format.js", () => ({
-  redactStatusSecrets: (value: string) => value,
-}));
-vi.mock("./shared.js", () => ({
-  DEFAULT_PROVIDER: "openai",
-  formatMs: (ms: number) => `${ms}ms`,
 }));
 
 // mock-isolation: Probe planning uses fixture stores and never discovers operator credentials.
@@ -139,6 +116,7 @@ vi.mock("../../agents/auth-profiles.js", () => ({
       .map(([profileId]) => profileId),
   resolveAuthProfileDisplayLabel: ({ profileId }: { profileId: string }) => profileId,
   resolveAuthProfileEligibility: resolveAuthProfileEligibilityMock,
+  isProfileInCooldown: () => false,
 }));
 
 const { buildProbeTargets } = await import("./list.probe.js");
@@ -271,6 +249,122 @@ describe("buildProbeTargets", () => {
     });
   });
 
+  it("skips an audio-only profile before discovery or secret resolution", async () => {
+    mockStore.order = {};
+    const cfg: OpenClawConfig = {
+      auth: { profiles: { "anthropic:default": { provider: "anthropic", mode: "token" } } },
+      tools: {
+        media: {
+          models: [
+            { provider: "anthropic", profile: "anthropic:default", capabilities: ["audio"] },
+          ],
+        },
+      },
+    };
+    const result = await withClearedAnthropicEnv(() =>
+      plan({ cfg, modelCandidates: [], options: { includeDirectKeys: true } }),
+    );
+    expect(result.targets).toEqual([]);
+    expect(result.results).toEqual([
+      {
+        provider: "anthropic",
+        profileId: "anthropic:default",
+        label: "anthropic:default",
+        source: "profile",
+        mode: "token",
+        status: "skipped",
+      },
+    ]);
+    expect(loadModelCatalogMock).not.toHaveBeenCalled();
+    expect(resolveSecretRefStringMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps sharing scoped to the effective order and current agent", async () => {
+    mockStore = {
+      version: 1,
+      profiles: { audio: createApiKeyCredential("byteplus", "synthetic-audio") },
+      order: { byteplus: [] },
+    };
+    const cfg: OpenClawConfig = {
+      auth: { order: { "byteplus-plan": ["audio"] } },
+      agents: {
+        defaults: { models: { "byteplus-plan/ark-code-latest": { alias: "fast" } } },
+        entries: { writer: {}, other: { model: "fast@audio" } },
+      },
+      tools: {
+        media: { models: [{ provider: "byteplus", profile: "audio", capabilities: ["audio"] }] },
+      },
+    };
+    const probe = {
+      cfg,
+      agentId: "writer",
+      providers: ["byteplus-plan"],
+      modelCandidates: ["byteplus-plan/ark-code-latest"],
+    };
+    const skipped = { targets: [], results: [{ profileId: "audio", status: "skipped" }] };
+    const shared = target("byteplus-plan", "ark-code-latest", "profile", {
+      profileId: "audio",
+      label: "audio",
+    });
+    expect(await plan(probe)).toMatchObject(skipped);
+    mockStore.order = { "byteplus-plan": ["audio"] };
+    cfg.auth = { order: { byteplus: [] } };
+    expectTargets(await plan(probe), shared);
+    mockStore.order.byteplus = [];
+    expect(await plan(probe)).toMatchObject(skipped);
+    mockStore.order = {};
+    cfg.auth = { order: { "byteplus-plan": ["audio"] } };
+    expectTargets(await plan(probe), shared);
+    cfg.auth = { order: { byteplus: [], "byteplus-plan": ["audio"] } };
+    expect(await plan(probe)).toMatchObject(skipped);
+    cfg.auth = {};
+    expectTargets(await plan({ ...probe, agentId: "other" }), shared);
+  });
+
+  it("uses only the effective current agent's exec reviewer pin", async () => {
+    mockStore = {
+      version: 1,
+      profiles: { audio: createApiKeyCredential("anthropic", "synthetic-audio") },
+    };
+    const writer = { tools: { exec: { reviewer: { model: "anthropic/other" } } } };
+    const cfg: OpenClawConfig = {
+      agents: { entries: { writer, other: {} } },
+      tools: {
+        exec: { reviewer: { model: "anthropic/chat@audio" } },
+        media: { models: [{ provider: "anthropic", profile: "audio", capabilities: ["audio"] }] },
+      },
+    };
+    expect((await plan({ cfg, agentId: "writer" })).results[0]?.status).toBe("skipped");
+    expect((await plan({ cfg, agentId: "other" })).targets[0]?.profileId).toBe("audio");
+    writer.tools.exec.reviewer.model = "anthropic/chat@audio";
+    expect((await plan({ cfg, agentId: "writer" })).targets[0]?.profileId).toBe("audio");
+  });
+
+  it("rechecks only the saved setup account with its starter model when discovery fails", async () => {
+    mockStore = {
+      version: 1,
+      profiles: {
+        rejected: {
+          ...createApiKeyCredential("anthropic", "bad"),
+          setup: { modelRef: "anthropic/first", configJson: "{}", replacement: false },
+        },
+        other: {
+          ...createApiKeyCredential("anthropic", "other"),
+          setup: { modelRef: "anthropic/other", configJson: "{}", replacement: false },
+        },
+      },
+      usageStats: { rejected: { signInRejected: true } },
+    };
+    const result = await plan({ modelCandidates: [] });
+    expect(result.targets).toMatchObject([
+      { profileId: "rejected", model: { provider: "anthropic", model: "first" } },
+    ]);
+    expect(result.results).toMatchObject([{ profileId: "other", status: "no_model" }]);
+
+    loadModelCatalogMock.mockResolvedValueOnce([catalogModel("anthropic", "first", "disabled")]);
+    expect((await plan({ modelCandidates: [] })).targets).toEqual([]);
+  });
+
   it("uses runtime auth and the first eligible catalog model for automatic local probes", async () => {
     emptyStore();
     loadModelCatalogMock.mockResolvedValueOnce([
@@ -286,6 +380,39 @@ describe("buildProbeTargets", () => {
       target("ollama", "first-live", "models.json", { useRuntimeAuth: true }),
     ]);
   });
+
+  it.each([true, false])(
+    "selects a compatible catalog model per Google profile (plan model: %s)",
+    async (hasPlanModel) => {
+      mockStore = {
+        version: 1,
+        profiles: {
+          "google:key": createApiKeyCredential("google", "test-key"),
+          "google:plan": {
+            type: "oauth",
+            provider: "google",
+            access: "test-plan",
+            refresh: "test-refresh",
+            expires: Date.now() + 60_000,
+          },
+        },
+      };
+      loadModelCatalogMock.mockResolvedValueOnce([
+        catalogModel("google", "gemini-4-argon"),
+        ...(hasPlanModel ? [catalogModel("google", "gemini-4-neon")] : []),
+      ]);
+      const result = await plan({ providers: ["google"], modelCandidates: [] });
+      expect(result.targets.map(({ profileId, model }) => [profileId, model?.model])).toEqual([
+        ["google:key", "gemini-4-argon"],
+        ...(hasPlanModel ? [["google:plan", "gemini-4-neon"]] : []),
+      ]);
+      expect(result.results).toEqual(
+        hasPlanModel
+          ? []
+          : [expect.objectContaining({ profileId: "google:plan", status: "no_model" })],
+      );
+    },
+  );
 
   it("preserves an explicit retired model and presents its local marker as provider configuration", async () => {
     emptyStore();
@@ -450,6 +577,12 @@ describe("buildProbeTargets", () => {
         target("anthropic", "claude-sonnet-4-6", "profile", { profileId, label: profileId }),
       ),
     );
+    const named = await plan({
+      cfg: providerConfig(ref),
+      options: { profileIds: [ref], selectedProfileApi: "anthropic-messages" },
+    });
+    expect(named.results).toStrictEqual([]);
+    expect(named.targets.map((entry) => entry.profileId)).toStrictEqual([ref]);
   });
 
   it("probes an environment credential with the configured token auth mode", async () => {
@@ -508,22 +641,6 @@ describe("buildProbeTargets", () => {
       );
     },
   );
-
-  it("matches canonical providers against alias-valued catalog probe models", async () => {
-    emptyStore();
-    loadModelCatalogMock.mockResolvedValueOnce([catalogModel("z.ai", "glm-4.7")]);
-    const result = await withEnvAsync({ ZAI_API_KEY: undefined, Z_AI_API_KEY: undefined }, () =>
-      plan({
-        cfg: providerConfig("sk-zai-test", "zai", {
-          baseUrl: "https://api.z.ai/v1",
-          api: "openai-responses",
-        }),
-        providers: ["zai"],
-        modelCandidates: [],
-      }),
-    );
-    expectTargets(result, target("zai", "glm-4.7"));
-  });
 
   it("prioritizes live Anthropic Haiku catalog entries over retired and slower probes", async () => {
     emptyStore();

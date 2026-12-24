@@ -1,8 +1,10 @@
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
 import { buildAllowedModelSet } from "../agents/model-selection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretInput } from "../config/types.secrets.js";
+import { withEnv } from "../test-utils/env.js";
 import {
   applySystemAgentModelSelection,
   projectSetupInferenceConfig,
@@ -21,6 +23,36 @@ type CredentialCase = [string, Credential, SecretInput, SecretInput?];
 const model = "openai/gpt-5.5";
 
 describe("projectSetupInferenceConfig", () => {
+  it("retains confirmed embedding selections without adopting unrelated provider setup changes", () => {
+    const base: OpenClawConfig = {
+      gateway: { port: 18789 },
+      agents: { entries: { main: { workspace: "/original" } } },
+    };
+    const search = { provider: "local", local: { modelPath: "hf:example/embeddings.gguf" } };
+    const prepared: OpenClawConfig = {
+      gateway: { port: 19999 },
+      memory: { search },
+      agents: {
+        entries: {
+          main: { workspace: "/unrelated", memory: { search } },
+          unselected: { memory: { search } },
+        },
+      },
+    };
+    const projected = projectSetupInferenceConfig({
+      base,
+      prepared,
+      modelRef: "llama-cpp/chat",
+      agentId: "main",
+    });
+    expect(projected).toEqual({
+      gateway: base.gateway,
+      memory: { search },
+      agents: { entries: { main: { workspace: "/original", memory: { search } } } },
+    });
+    expect(base.memory).toBeUndefined();
+  });
+
   const profileId = "omlx:setup-proof";
   const keyRef = { source: "env", provider: "default", id: "OMLX_API_KEY" } as const;
   const referencedCredential = { type: "api_key", provider: "omlx", keyRef } as const;
@@ -63,18 +95,26 @@ describe("projectSetupInferenceConfig", () => {
         ),
       });
 
-      const projected = projectSetupInferenceConfig({
-        base: providers({
-          [provider.toUpperCase()]: providerConfig(8001, "old-alias-key"),
-          [provider]: providerConfig(8002, "old-canonical-key"),
-          sibling: { baseUrl: "http://127.0.0.1:9000/v1", models: [] },
-        }),
-        prepared,
-        modelRef: `${provider}/local-model`,
-        agentId: "main",
-        profileId,
-        credential,
-      });
+      const projected = withEnv(
+        {
+          OPENCLAW_BUNDLED_PLUGINS_DIR: fileURLToPath(
+            new URL("../../extensions/", import.meta.url),
+          ),
+        },
+        () =>
+          projectSetupInferenceConfig({
+            base: providers({
+              [provider.toUpperCase()]: providerConfig(8001, "old-alias-key"),
+              [provider]: providerConfig(8002, "old-canonical-key"),
+              sibling: { baseUrl: "http://127.0.0.1:9000/v1", models: [] },
+            }),
+            prepared,
+            modelRef: `${provider}/local-model`,
+            agentId: "main",
+            profileId,
+            credential,
+          }),
+      );
 
       expect(projected.models?.providers).toEqual({
         sibling: { baseUrl: "http://127.0.0.1:9000/v1", models: [] },
@@ -85,6 +125,37 @@ describe("projectSetupInferenceConfig", () => {
 });
 
 describe("applySystemAgentModelSelection", () => {
+  it("keeps the settings of plain and namespaced Ollama tags separate", async () => {
+    const plain = "ollama/team-vision:latest";
+    const models = {
+      [plain]: { alias: "plain", params: { topP: 0.9 } },
+      [`ollama/${plain}`]: { alias: "namespaced", params: { temperature: 0.27 } },
+    };
+    const result = await select(agentConfig({ models }, { main: {} }), { model: plain });
+    expect(result.agents?.defaults?.models).toEqual(models);
+  });
+
+  it("keeps provider-added first-run model metadata unrestricted", async () => {
+    const previousConfig: OpenClawConfig = { gateway: { mode: "local" } };
+    const cfg = await applySystemAgentModelSelection({
+      config: {
+        ...previousConfig,
+        agents: { defaults: { models: { "openai/gpt-6-astra": { alias: "GPT" } } } },
+      },
+      previousConfig,
+      model: "openai/gpt-6-astra",
+      agentRuntimeId: "openclaw",
+      runtimeInDefaults: true,
+    });
+    const allowed = buildAllowedModelSet({ cfg, catalog: [], defaultProvider: "openai" });
+    expect(allowed.allows({ provider: "openai", model: "gpt-5.4-mini" })).toBe(true);
+    expect(cfg.agents?.defaults?.modelPolicy).toBeUndefined();
+    expect(cfg.agents?.defaults?.models?.["openai/gpt-6-astra"]).toEqual({
+      alias: "GPT",
+      agentRuntime: { id: "openclaw" },
+    });
+  });
+
   it("adds a utility without changing other bindings", async () => {
     const config: OpenClawConfig = {
       agents: {
@@ -170,14 +241,24 @@ describe("applySystemAgentModelSelection", () => {
   );
 
   it("keeps a newly approved model allowed when migrating a first-run legacy model map", async () => {
+    const previousConfig: OpenClawConfig = {
+      agents: { defaults: { models: { "fixture/old": {} } } },
+    };
     const cfg = await select(
-      { agents: { defaults: { models: { "fixture/old": {} } } } },
-      { model: "fixture/new", agentRuntimeId: "openclaw", runtimeInDefaults: true },
+      {
+        agents: {
+          defaults: {
+            models: { "fixture/old": {}, "fixture/unapproved": { alias: "Provider default" } },
+          },
+        },
+      },
+      { previousConfig, model: "fixture/new", agentRuntimeId: "openclaw", runtimeInDefaults: true },
     );
     const allowed = buildAllowedModelSet({ cfg, catalog: [], defaultProvider: "fixture" });
     expect(allowed.allows({ provider: "fixture", model: "new" })).toBe(true);
     expect(allowed.allows({ provider: "fixture", model: "old" })).toBe(true);
     expect(allowed.allows({ provider: "fixture", model: "unapproved" })).toBe(false);
+    expect(previousConfig.agents?.defaults?.models).toEqual({ "fixture/old": {} });
   });
 
   it("rejects an unrepresentable explicit agent instead of updating main", async () => {

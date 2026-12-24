@@ -15,7 +15,6 @@ function isRouteNotFound(result: ChatRouteData | RouteNotFound): result is Route
   return "type" in result && result.type === "notFound";
 }
 
-/** Focus documents share the Chat loader and keep canonicalization inside their URL boundary. */
 export async function loadFocusDashboard(
   context: ApplicationContext,
   target: Extract<ControlUiFocusTarget, { kind: "dashboard" }>,
@@ -45,7 +44,11 @@ export async function loadFocusDashboard(
     if (signal.aborted) {
       return { kind: "loading" };
     }
-    if (isRouteNotFound(result) || result.kind === "missing-session") {
+    if (
+      isRouteNotFound(result) ||
+      result.kind === "missing-session" ||
+      result.kind === "unavailable-home"
+    ) {
       return { kind: "not-found" };
     }
     if (result.kind === "route-error") {

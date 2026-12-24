@@ -7,9 +7,11 @@ import type {
   SessionParticipant,
   SessionParticipantIdentity,
 } from "../../packages/gateway-protocol/src/index.js";
+import { SESSION_PARTICIPANT_LIMIT } from "../../packages/gateway-protocol/src/schema/session-participant.js";
 import { listAgentIds } from "../agents/agent-scope-config.js";
 import { resolveAgentIdentity } from "../agents/identity.js";
 import {
+  MAX_SESSION_PARTICIPANTS,
   resolveSessionCreatorActor,
   sessionCreatorProfileId,
   type SessionActor,
@@ -25,8 +27,8 @@ import { looksLikeAvatarPath } from "../shared/avatar-policy.js";
 import { SESSIONS_LIST_OWNER_LIMIT } from "../shared/session-list-limits.js";
 import type { SessionOwnerFacetIdentity } from "../shared/session-types.js";
 import { sortAndLimitBy } from "../shared/sort-and-limit.js";
-import type { SynchronousWork } from "../shared/synchronous-work.js";
 import { resolveUserProfileReference } from "../state/user-profile-list.js";
+import type { UserProfileIdentity } from "../state/user-profiles.types.js";
 import { buildControlUiResourcePath } from "./control-ui-contract.js";
 import { normalizeControlUiBasePath } from "./control-ui-shared.js";
 import {
@@ -38,10 +40,9 @@ import type { SessionEntryPair } from "./session-list-order.js";
 export type SessionActorProfileIdentity = Extract<CurrentUserProfileDisplay, { kind: "resolved" }>;
 export type SessionIdentityProjection = ReturnType<typeof createSessionIdentityProjection>;
 
-/** The row owner invalidates these facts on profile/config publication; entry replacement is exact. */
 export function createSessionIdentityProjection() {
   let revision = {};
-  let owners = new WeakMap<SessionEntry, ReturnType<typeof projectSessionOwner>>();
+  let owners = new WeakMap<SessionEntry, ReturnType<typeof projectSessionOwner> | null>();
   let participants = new WeakMap<SessionEntry, ReadonlyMap<string, SessionParticipant>>();
   let people = new WeakMap<SessionEntry, readonly SessionPerson[]>();
   let involvement = new WeakMap<SessionEntry, Map<string, SessionProfileInvolvement>>();
@@ -68,16 +69,17 @@ export function createSessionIdentityProjection() {
       }
       return projected;
     },
-    owner(this: void, ...args: Parameters<typeof projectSessionOwner>) {
-      const [entry] = args;
+    owner: ((entry, profiles, cfg, configuredAgentIds) => {
       if (!entry) {
-        return projectSessionOwner(...args);
+        return undefined;
       }
-      if (!owners.has(entry)) {
-        owners.set(entry, projectSessionOwner(...args));
+      let projected = owners.get(entry);
+      if (projected === undefined) {
+        projected = projectSessionOwner(entry, profiles, cfg, configuredAgentIds) ?? null;
+        owners.set(entry, projected);
       }
-      return owners.get(entry);
-    },
+      return projected ?? undefined;
+    }) satisfies typeof projectSessionOwner,
     participants(
       this: void,
       ...args: Parameters<typeof projectSessionParticipants>
@@ -102,6 +104,48 @@ export function createSessionIdentityProjection() {
       }
       return projected;
     },
+  };
+}
+
+export function projectSessionRowProfiles(input: {
+  entry: SessionEntry | undefined;
+  cfg: OpenClawConfig;
+  userProfileIdentityById: Map<string, SessionActorProfileIdentity | undefined>;
+  configuredAgentIds?: ReadonlySet<string>;
+  identityProjection?: SessionIdentityProjection;
+}) {
+  const { entry, cfg, userProfileIdentityById, configuredAgentIds, identityProjection } = input;
+  const owner = (identityProjection?.owner ?? projectSessionOwner)(
+    entry,
+    userProfileIdentityById,
+    cfg,
+    configuredAgentIds,
+  );
+  const projected = (identityProjection?.participants ?? projectSessionParticipants)(
+    entry,
+    userProfileIdentityById,
+    cfg,
+  );
+  const ownerKey = owner?.actor.identity && JSON.stringify(owner.actor.identity);
+  const participants = [...projected].flatMap(([key, participant]) =>
+    key === ownerKey ? [] : [participant],
+  );
+  return {
+    createdActor: projectSessionActor(
+      resolveSessionCreatorActor(entry?.createdActor),
+      userProfileIdentityById,
+      cfg,
+      Boolean(sessionCreatorProfileId(entry?.createdActor)),
+    ),
+    owner,
+    participants: participants.length
+      ? participants.slice(0, SESSION_PARTICIPANT_LIMIT)
+      : undefined,
+    expandedParticipants: participants.length
+      ? participants.slice(0, MAX_SESSION_PARTICIPANTS)
+      : undefined,
+    participantCount: participants.length || undefined,
+    archivedBy: projectSessionActor(entry?.archivedBy, userProfileIdentityById, cfg),
   };
 }
 
@@ -147,11 +191,10 @@ export function projectSessionParticipant(
   return {
     identity: { type: "profile", id },
     ...(profile?.label ? { label: profile.label } : {}),
-    ...(profile?.hasUploadedAvatar ? { avatarUrl: profile.avatarUrl } : {}),
+    ...(profile ? { avatarUrl: profile.avatarUrl } : {}),
   };
 }
 
-/** Resolve merged profiles without rewriting personal choices in other agent stores. */
 export function projectSessionProfileInvolvements(
   entry: SessionEntry,
   profiles: Map<string, SessionActorProfileIdentity | undefined>,
@@ -186,11 +229,9 @@ export function projectSessionActor(
       : actor.type === "human" && profileProvenance
         ? { type: "profile", id }
         : { type: "legacy", actorType: actor.type, source: null, id };
-  // Keep original attribution in the display; authority reads the qualified canonical actor.
   return { type: actor.type, id, ...projectSessionParticipant(identity, profiles, cfg) };
 }
 
-/** Projects an identity only when it can own a session durably. */
 export function projectAssignableSessionOwner(
   actor: SessionActor | undefined,
   userProfileIdentityById: Map<string, SessionActorProfileIdentity | undefined>,
@@ -259,7 +300,74 @@ export function projectSessionParticipants(
   return participants;
 }
 
-/** Participation, creation, and responsibility are associations, never access grants. */
+export function filterSessionEntriesByProfile<T extends { entry: SessionEntry }>(params: {
+  entries: T[];
+  profile: UserProfileIdentity | undefined;
+}): T[] {
+  const profile = params.profile;
+  if (!profile) {
+    return [];
+  }
+  return params.entries.filter(({ entry }) => {
+    const owner = entry.owner?.actor;
+    const ownerId = owner
+      ? owner.type === "human"
+        ? normalizeOptionalString(owner.id)
+        : undefined
+      : sessionCreatorProfileId(entry.createdActor);
+    return (
+      (ownerId !== undefined && profile.aliases.has(ownerId)) ||
+      (entry.participants ?? []).some(
+        ({ identity }) => identity.type === "profile" && profile.aliases.has(identity.id),
+      )
+    );
+  });
+}
+
+export function projectSessionRelatedProfileIds(
+  entry: SessionEntry,
+  identities: Map<string, SessionActorProfileIdentity | undefined>,
+  owner: SessionOwnerFacetIdentity | undefined,
+  states: ReadonlyMap<string, SessionProfileInvolvement> = projectSessionProfileInvolvements(
+    entry,
+    identities,
+  ),
+): Set<string> {
+  const related = new Set<string>();
+  if (owner?.identity?.type === "profile") {
+    related.add(owner.identity.id);
+  }
+  for (const { identity } of entry.participants ?? []) {
+    if (identity.type === "profile") {
+      related.add(resolveSessionProfileId(identity.id, identities));
+    }
+  }
+  for (const [profileId, state] of states) {
+    if (state.lastMention) {
+      related.add(profileId);
+    }
+  }
+  return related;
+}
+
+export function projectSessionPersonalProfileIds(
+  related: ReadonlySet<string>,
+  states: ReadonlyMap<string, SessionProfileInvolvement>,
+): ReadonlySet<string> {
+  let personal: Set<string> | undefined;
+  for (const [profileId, state] of states) {
+    if (state.hidden === (personal ?? related).has(profileId)) {
+      personal ??= new Set(related);
+      if (state.hidden) {
+        personal.delete(profileId);
+      } else {
+        personal.add(profileId);
+      }
+    }
+  }
+  return personal ?? related;
+}
+
 export function projectSessionPeople(
   entry: SessionEntry,
   identities: Map<string, SessionActorProfileIdentity | undefined>,
@@ -290,34 +398,33 @@ export function projectSessionPeople(
   return [...people.values()];
 }
 
-/** Resolve navigation references within the caller-prepared visibility scope. */
-export function* resolveSessionListProfileReference(
+export function sessionProfileReferencePrefix(reference: string): RegExp | undefined {
+  return /^[0-9a-f]{8,32}$/.test(reference)
+    ? new RegExp(`^-*${reference.split("").join("-*")}`, "i")
+    : undefined;
+}
+
+export function resolveSessionListProfileReference(
   reference: string,
-  entries: readonly SessionEntryPair[],
+  entries: Iterable<SessionEntryPair>,
   identities: Map<string, SessionActorProfileIdentity | undefined>,
-  allowedProfileIds: ReadonlySet<string> | undefined,
-  shouldYield?: () => boolean,
-): SynchronousWork<Result<string | undefined, "ambiguous">> {
+  allowedProfileIds: Pick<ReadonlySet<string>, "has"> | undefined,
+): Result<string | undefined, "ambiguous"> {
   const exact = resolveSessionProfileId(reference, identities);
   if (identities.get(reference) && (!allowedProfileIds || allowedProfileIds.has(exact))) {
     return ok(exact);
   }
-  const prefix = /^[0-9a-f]{8,32}$/.test(reference);
+  const prefix = sessionProfileReferencePrefix(reference);
   const matches = new Set<string>();
   const matchesReference = (id: string | undefined) => {
-    if (id && prefix && id.replaceAll("-", "").toLowerCase().startsWith(reference)) {
+    if (id && prefix?.test(id)) {
       matches.add(resolveSessionProfileId(id, identities));
     }
     return id === reference;
   };
   const matchesParticipant = ({ identity }: SessionParticipant) =>
     identity.type === "profile" && matchesReference(identity.id);
-  // Qualified associations outlive profile rows. Resolve over caller-visible identities
-  // before time/search filters so hidden associations cannot affect the result.
   for (const [, entry] of entries) {
-    if (shouldYield?.()) {
-      yield;
-    }
     if (
       matchesReference(sessionCreatorProfileId(entry.createdActor)) ||
       entry.participants?.some(matchesParticipant)
@@ -360,7 +467,6 @@ export function addSessionOwnerFacetIdentity(
   actor: SessionOwnerFacetIdentity,
 ): void {
   const existing = ownerFacet.get(actor.id);
-  // The wire filter is id-only; a configured agent wins an authoritative namespace collision.
   if (!existing || (existing.type === "human" && actor.type === "agent")) {
     ownerFacet.set(actor.id, actor);
   }

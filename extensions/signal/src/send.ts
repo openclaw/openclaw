@@ -41,7 +41,6 @@ export type SignalSendOpts = {
   replyToId?: string | null;
   replyToAuthor?: string | null;
   replyToBody?: string | null;
-  /** Revalidate the originating request before every daemon mutation. */
   assertDirectAdapterHandoff?: () => void;
 };
 
@@ -96,8 +95,6 @@ function assertSignalRecipientDelivery(
       hasSuccessfulRecipient = true;
     }
   }
-  // Group sends fan out per member; retrying an already delivered partial
-  // success would duplicate the post for every successful recipient.
   if (failures.length === 0 || (target.type === "group" && hasSuccessfulRecipient)) {
     return;
   }
@@ -131,13 +128,7 @@ function parseTarget(raw: string): SignalTarget {
   return { type: "recipient", recipient: value };
 }
 
-type SignalTargetParams = {
-  recipient?: string[];
-  groupId?: string;
-  username?: string[];
-};
-
-function buildTargetParams(target: SignalTarget): SignalTargetParams {
+function buildTargetParams(target: SignalTarget) {
   if (target.type === "recipient") {
     return { recipient: [target.recipient] };
   }
@@ -145,6 +136,10 @@ function buildTargetParams(target: SignalTarget): SignalTargetParams {
     return { groupId: target.groupId };
   }
   return { username: [target.username] };
+}
+
+function resolveSignalMediaSendTimeoutMs(maxBytes: number): number {
+  return 30_000 + Math.ceil(maxBytes / (256 * 1024)) * 1000;
 }
 
 export async function sendMessageSignal(
@@ -236,7 +231,9 @@ export async function sendMessageSignal(
       : undefined;
   const sendOpts = {
     baseUrl,
-    timeoutMs: opts.timeoutMs,
+    timeoutMs:
+      opts.timeoutMs ??
+      (attachments?.length ? resolveSignalMediaSendTimeoutMs(maxBytes) : undefined),
     transportKind: opts.transportKind ?? accountInfo.transport.kind,
     maxAttachmentBytes: maxBytes,
     assertDirectAdapterHandoff: opts.assertDirectAdapterHandoff,
@@ -270,6 +267,10 @@ export async function sendMessageSignal(
       body: message,
       media: outboundMedia ? [outboundMedia] : undefined,
       sourceTimestamp: timestamp,
+      sentByOpenClaw:
+        target.type === "group" && asPositiveSafeInteger(timestamp) !== undefined
+          ? true
+          : undefined,
     });
   }
   const receiptMessageId = messageId.trim();

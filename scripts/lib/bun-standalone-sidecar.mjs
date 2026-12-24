@@ -11,9 +11,12 @@ export function isStandalonePrivateDocumentation(name) {
   );
 }
 
-/** Disk resources have owners; compiled modules never become a second code distribution. */
 export function standaloneResourceCategory(name, declaredPluginAssets = new Set()) {
-  if (developmentFile.test(name) || isStandalonePrivateDocumentation(name)) {
+  if (
+    name.split("/").includes(".source-module-urls") ||
+    developmentFile.test(name) ||
+    isStandalonePrivateDocumentation(name)
+  ) {
     return undefined;
   }
   if (name === "LICENSE" || name === "THIRD_PARTY_NOTICES.md") {
@@ -34,8 +37,11 @@ export function standaloneResourceCategory(name, declaredPluginAssets = new Set(
   if (name.startsWith("dist/control-ui/")) {
     return "controlUi";
   }
-  if (name.startsWith("dist/assets/") || name.startsWith("dist/canvas-host/a2ui/")) {
+  if (name.startsWith("dist/assets/")) {
     return "runtimeAssets";
+  }
+  if (/^dist\/worker-artifacts\/[a-f0-9]{64}\.tar\.gz$/.test(name)) {
+    return "workerBundles";
   }
   if (/^dist\/bundled\/[^/]+\/HOOK\.md$/.test(name)) {
     return "hookMetadata";
@@ -52,7 +58,6 @@ export function standaloneResourceCategory(name, declaredPluginAssets = new Set(
   ) {
     return "pluginAssets";
   }
-  // Declared host child scripts stay embedded and use the standalone child dispatcher.
   if (declaredPluginAssets.has(name) && !/\.[cm]?js$/.test(name)) {
     return "pluginAssets";
   }
@@ -65,7 +70,7 @@ export function standaloneResourceCategory(name, declaredPluginAssets = new Set(
   if (
     name === "package.json" ||
     name === "openclaw-install-owner.json" ||
-    /^dist\/(?:build-info\.json|cli-startup-metadata\.json|channel-catalog\.json|runtime-dependency-ownership\.json|\.buildstamp|\.runtime-postbuildstamp)$/.test(
+    /^dist\/(?:build-info\.json|cli-startup-metadata\.json|channel-catalog\.json|runtime-dependency-ownership\.json)$/.test(
       name,
     )
   ) {
@@ -85,7 +90,6 @@ function walk(root, callback, relative = "") {
   }
 }
 
-/** Validate the resource plan while the complete build snapshot is still available. */
 export function planStandaloneRuntime(
   root,
   dependencyResources = [],
@@ -141,7 +145,6 @@ export function planStandaloneRuntime(
     counts.bytes += stat.size;
     retainedBytes += stat.size;
   }
-  // SDK metadata fallback and plugin discovery still inspect these directory boundaries.
   for (const directory of ["scripts", "dist/extensions/node_modules"]) {
     if (!fs.existsSync(path.join(root, directory))) {
       continue;
@@ -152,7 +155,6 @@ export function planStandaloneRuntime(
     }
     directories.add(directory);
   }
-  // Keep discovery's directory shape without embedded modules or pnpm namespaces.
   for (const directory of metadataDirectories) {
     const parts = directory.split("/");
     if (

@@ -1,5 +1,4 @@
 import { aroundEach, expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../../state/openclaw-state-db-cache.js";
@@ -7,6 +6,7 @@ import { withOpenClawStateDatabaseReadSnapshot } from "../../../state/openclaw-s
 import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import {
   createSubagentRunRecord,
   configureMockSubagentRegistryPersistence,
@@ -19,7 +19,7 @@ import {
 } from "./subagent-registry-state.fixture.test-support.js";
 import {
   clearSubagentRunsReadCacheForTest as clearReadCache,
-  prepareSubagentMaintenanceRunsSnapshotForRead as prepareMaintenance,
+  getSubagentRunsSnapshotForRead,
   prepareSubagentRunsSnapshotForRunIds,
   prepareSubagentRunsSnapshotForSessions as prepareSessions,
 } from "./subagent-registry-state.js";
@@ -60,15 +60,21 @@ aroundEach((runTest) =>
   ),
 );
 
-it("captures current committed maintenance protection", async () => {
+it("selects direct and current swarm IDs but not scheduler slots in both snapshots", async () => {
   persist(memory);
-  const prepared = await prepareMaintenance(rows());
-  const completed = { ...entry, cleanupCompletedAt: 100 };
-  const active = { ...entry, runId: "new-child", childSessionKey: "agent:main:subagent:new" };
-  persist(rows(completed, active), [completed.runId, active.runId]);
-  const current = prepared.capture();
-  expect(current.get(entry.runId)).toMatchObject({ cleanupCompletedAt: 100 });
-  expect(current.get(active.runId)).toMatchObject({ childSessionKey: active.childSessionKey });
+  memory.set(entry.runId, { ...entry, swarmRunId: "moved", schedulerSlotId: "slot" });
+
+  for (const [id, expected] of [
+    ["physical", ["physical"]],
+    ["moved", ["physical"]],
+    ["collector", []],
+    ["slot", []],
+  ] as const) {
+    expect([...getSubagentRunsSnapshotForRead(memory, id).keys()], id).toEqual(expected);
+    const prepared = await prepareSubagentRunsSnapshotForRunIds(memory, [id]);
+    const result = prepared.consume((runs) => [...runs.keys()]);
+    expect(result, id).toEqual({ ready: true, value: expected });
+  }
 });
 
 it.each(["live-only delete", "update", "delete"] as const)(
@@ -125,7 +131,7 @@ it.each(["preparing caller", "consuming caller", "database"] as const)(
 
 it("confines private reads to their exact active snapshot", async () => {
   save(memory);
-  const prepared = createDeferredCore<PreparedSubagentRunsRead>();
+  const prepared = createTestCheckpoint<PreparedSubagentRunsRead>();
   const release = createDeferredCore();
   const privateRead = withOpenClawStateDatabaseReadSnapshot(async () => {
     const read = await prepareRun();
@@ -138,8 +144,7 @@ it("confines private reads to their exact active snapshot", async () => {
     await privateRead;
   });
   const consume = vi.fn();
-  const read = await awaitGateBeforeSettlement(
-    prepared.promise,
+  const read = await prepared.waitBefore(
     privateRead,
     "Private snapshot closed before preparing its read",
   );
@@ -164,20 +169,21 @@ it("hydrates live-parent descendants and rejects changed topology", async () => 
   });
   const parent = child("live-parent", root);
   const grandchild = child("persisted-grandchild", parent.childSessionKey);
+  const leaf = child("live-leaf", grandchild.childSessionKey);
   save(rows(grandchild));
-  memory = rows(parent);
+  memory = rows(parent, leaf);
   const prepared = await prepareSessions(memory, [root]);
   expect(
     prepared.consume((runs) => ({
       rawParent: runs.get(parent.runId) === parent,
       grandchild: runs.get(grandchild.runId)?.childSessionKey,
+      leaf: runs.get(leaf.runId)?.childSessionKey,
     })),
-  ).toEqual({ ready: true, value: { rawParent: true, grandchild: grandchild.childSessionKey } });
-  memory.set("new-child", {
-    ...parent,
-    runId: "new-child",
-    childSessionKey: "agent:main:subagent:new",
+  ).toEqual({
+    ready: true,
+    value: { rawParent: true, grandchild: grandchild.childSessionKey, leaf: leaf.childSessionKey },
   });
+  memory.set("new-child", child("new-child", root));
   const consume = vi.fn();
   expect(prepared.consume(consume)).toEqual({ ready: false });
   expect(consume).not.toHaveBeenCalled();
@@ -185,7 +191,6 @@ it("hydrates live-parent descendants and rejects changed topology", async () => 
 
 it("keeps fresh descendants after a refused update", async () => {
   persist(memory);
-  // A foreign commit must beat the old resident snapshot, even after a refused local write.
   const foreign = { ...entry, task: "foreign committed task" };
   save(rows(foreign));
   const prepare = () => prepareSessions(rows(), [entry.requesterSessionKey]);

@@ -54,7 +54,6 @@ const EXAMPLES = [
 ] as const;
 
 export function formatProgramHelpOutput(str: string): string {
-  // Commander emits plain section labels; decorate them after command-specific help renders.
   let output = str;
   const isRootHelp = new RegExp(
     `^Usage:\\s+${CLI_NAME_PATTERN}\\s+\\[options\\]\\s+\\[command\\]\\s*$`,
@@ -129,7 +128,7 @@ export function configureProgramHelp(
     },
     writeErr: (str) => {
       const message = formatProgramHelpOutput(str);
-      process.stderr.write(formatConsoleDiagnosticBlock({ level: "error", message }));
+      process.stderr.write(formatConsoleDiagnosticBlock({ message }));
     },
     outputError: (str, write) => {
       write(

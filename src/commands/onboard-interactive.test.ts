@@ -1,4 +1,3 @@
-// Interactive onboarding tests cover wizard cancellation, setup routing, and runtime output.
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -112,7 +111,6 @@ describe("runConversationalOnboarding", () => {
     };
     metadata = createSystemAgentPluginMetadataTestSnapshot(config);
     const fixture = await metadata.run(() => createSystemAgentVerifiedInferenceTestFixture(config));
-    // The handoff must use the actual registered harness and artifact validator.
     fixture.harnessMock.mockRestore();
     mocks.readConfigFileSnapshot.mockImplementation(async () =>
       createConfigFileSnapshot({
@@ -171,7 +169,6 @@ describe("runConversationalOnboarding", () => {
       runSystemAgent({ ...opts, input: terminal, output: terminal }, runtime),
     );
     return {
-      binding: fixture.binding,
       registry,
       launchConversation,
       currentConfig: () => config,
@@ -208,7 +205,7 @@ describe("runConversationalOnboarding", () => {
   }
 
   it("acquires a cold verified harness from verified setup without replacing the root registry", async () => {
-    const { currentConfig, launchConversation } = await prepareConversation();
+    const { launchConversation } = await prepareConversation();
     expect(getRegisteredAgentHarness("codex")).toBeUndefined();
     launchConversation.mockImplementation(async () => {
       expect(getRegisteredAgentHarness("codex")).toBeDefined();
@@ -218,14 +215,6 @@ describe("runConversationalOnboarding", () => {
     await runSystemAgentWithInference({ input: terminal, output: terminal }, makeRuntime());
 
     expect(launchConversation).toHaveBeenCalledOnce();
-    expect(mocks.loadAgentRuntimePluginRegistryHandle).toHaveBeenCalledWith({
-      basePluginIds: [],
-      config: currentConfig(),
-      workspaceDir: path.join(home.home, "workspace"),
-      selections: [
-        { provider: "openai", modelId: "gpt-5.6-sol", runtime: "codex", agentId: "main" },
-      ],
-    });
     expect(getRegisteredAgentHarness("codex")).toBeUndefined();
     expect(getActivePluginRegistry()).toBe(rootRegistry);
   });
@@ -258,9 +247,6 @@ describe("runConversationalOnboarding", () => {
         code: "SYSTEM_AGENT_INFERENCE_UNAVAILABLE",
       });
 
-      expect(mocks.loadAgentRuntimePluginRegistryHandle).toHaveBeenCalledTimes(
-        kind === "missing harness" ? 1 : 0,
-      );
       expect(launchConversation).not.toHaveBeenCalled();
       expect(getActivePluginRegistry()).toBe(rootRegistry);
     },

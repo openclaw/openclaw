@@ -21,7 +21,7 @@ import {
 import type { HookSessionMode } from "../config/types.hooks.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setGatewayCredentialEnvKeys } from "../infra/host-env-security.js";
-import { readJsonBodyWithLimit } from "../infra/http-body.js";
+import { DEFAULT_WEBHOOK_MAX_BODY_BYTES, readJsonBodyWithLimit } from "../infra/http-body.js";
 import {
   normalizeAgentId,
   normalizeAgentIdStrict,
@@ -39,16 +39,14 @@ import { resolveAllowedAgentIds } from "./hooks-policy.js";
 import type { HookMessageChannel } from "./hooks.types.js";
 
 const DEFAULT_HOOKS_PATH = "/hooks";
-const DEFAULT_HOOKS_MAX_BODY_BYTES = 256 * 1024;
+const DEFAULT_HOOKS_MAX_BODY_BYTES = DEFAULT_WEBHOOK_MAX_BODY_BYTES;
 const MAX_HOOK_IDEMPOTENCY_KEY_LENGTH = 256;
 
 export type HooksConfigResolved = {
   basePath: string;
   token: string;
-  /** Env name `hooks.token` was substituted from; host exec children must not inherit it. */
   tokenEnvKey?: string;
   maxBodyBytes: number;
-  /** Producer-derived per-path body bounds (mapping-owned), keyed by normalized match path. */
   maxBodyBytesByPath: ReadonlyMap<string, number>;
   mappings: HookMappingResolved[];
   agentPolicy: HookAgentPolicyResolved;
@@ -79,7 +77,6 @@ export class UnresolvedHooksTokenError extends Error {
   }
 }
 
-/** Keep the active hook token's env source out of host exec children. */
 export function publishHooksTokenEnvKey(hooksConfig: HooksConfigResolved | null): void {
   setGatewayCredentialEnvKeys(
     "hooks.token",
@@ -95,7 +92,6 @@ export function resolveHooksConfig(cfg: OpenClawConfig): HooksConfigResolved | n
   if (!token) {
     throw new Error("hooks.enabled requires hooks.token");
   }
-  // Loaded literals may resemble references; only authored resolution facts can reject them.
   if (
     hasUnresolvedConfigPath(cfg, "hooks.token") ||
     getAuthoredConfigSecretRef(cfg, "hooks.token")
@@ -110,8 +106,6 @@ export function resolveHooksConfig(cfg: OpenClawConfig): HooksConfigResolved | n
   }
   const mappings = resolveHookMappings(cfg.hooks);
   const defaultAgentId = tryResolveAgentOperationAgentId(cfg);
-  // Global hook runs write a literal shared row, whose durable owner must win
-  // over ambient hook defaults after migration sidecar state is gone.
   const globalSessionStoreOwner =
     cfg.session?.scope === "global"
       ? resolvePersistedSessionStoreOwnerForKey(cfg, "global")
@@ -180,7 +174,6 @@ function resolveHookBodyLimitsByPath(mappings: HookMappingResolved[]): ReadonlyM
   return byPath;
 }
 
-/** Resolve the body byte bound for one hook sub-path (mapping-derived, floored at the default). */
 export function resolveHookPathBodyLimit(
   hooksConfig: Pick<HooksConfigResolved, "maxBodyBytes" | "maxBodyBytesByPath">,
   subPath: string,
@@ -210,7 +203,6 @@ export function isSessionKeyAllowedByPrefix(sessionKey: string, prefixes: string
   return prefixes.some((prefix) => normalized.startsWith(prefix));
 }
 
-/** Extract the hook bearer token from Authorization or x-openclaw-token headers. */
 export function extractHookToken(req: IncomingMessage): string | undefined {
   const auth = normalizeOptionalString(req.headers.authorization) ?? "";
   if (normalizeLowercaseStringOrEmpty(auth).startsWith("bearer ")) {
@@ -268,17 +260,34 @@ function normalizeHookPayloadAgentId(raw: unknown): Result<string | undefined, s
     : { ok: false, error: "agentId must be a non-empty string" };
 }
 
+type HookWakeMode = "now" | "next-heartbeat";
+
+function normalizeHookWakeMode(raw: unknown, field: string): Result<HookWakeMode, string> {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: "now" };
+  }
+  const mode = typeof raw === "string" ? raw.trim().toLowerCase().replaceAll("_", "-") : undefined;
+  if (mode === "" || mode === "now") {
+    return { ok: true, value: "now" };
+  }
+  if (mode === "next-heartbeat") {
+    return { ok: true, value: "next-heartbeat" };
+  }
+  return { ok: false, error: `${field} must be now or next-heartbeat` };
+}
+
 export function normalizeWakePayload(
   payload: Record<string, unknown>,
-): Result<
-  { text: string; mode: "now" | "next-heartbeat"; agentId?: string; sessionKey?: string },
-  string
-> {
+): Result<{ text: string; mode: HookWakeMode; agentId?: string; sessionKey?: string }, string> {
   const normalizedText = normalizeOptionalString(payload.text) ?? "";
   if (!normalizedText) {
     return { ok: false, error: "text required" };
   }
-  const mode = payload.mode === "next-heartbeat" ? "next-heartbeat" : "now";
+  const wakeMode = normalizeHookWakeMode(payload.mode, "mode");
+  if (!wakeMode.ok) {
+    return wakeMode;
+  }
+  const mode = wakeMode.value;
   const agentId = normalizeHookPayloadAgentId(payload.agentId);
   if (!agentId.ok) {
     return agentId;
@@ -306,7 +315,7 @@ type HookAgentPayload = {
   name: string;
   agentId?: string;
   idempotencyKey?: string;
-  wakeMode: "now" | "next-heartbeat";
+  wakeMode: HookWakeMode;
   sessionKey?: string;
   sessionMode: HookSessionMode;
   deliver: boolean;
@@ -326,28 +335,14 @@ type HookAgentPayload = {
   timeoutSeconds?: number;
 };
 
-/** Normalized agent dispatch payload after hook policy/session resolution. */
 export type HookAgentDispatchPayload = Omit<HookAgentPayload, "sessionKey"> & {
   effectiveAgentId: string;
   sessionKey: string;
   sourcePath: string;
   allowUnsafeExternalContent?: boolean;
   externalContentSource?: HookExternalContentSource;
-  /** Configured ingress source attribution; never an authenticated principal. */
   mappingId?: string;
-  /**
-   * "background" admits without the start deadline: the run is never canceled
-   * for admitting slowly, and its eventual result feeds the replay cache.
-   * Fan-out items use it because their producer retries by redelivery — a
-   * fixed admission deadline would cancel every item of a slow cold batch,
-   * cache nothing, and turn each redelivery into the same cold burst forever.
-   */
   admissionMode?: "bounded" | "background";
-  /**
-   * Replay identity from the HTTP handler. A failed admission leaves the item
-   * retryable, so each producer redelivery runs again; the failure notice for
-   * one identity announces once per dedupe window instead of once per retry.
-   */
   replayKey?: string;
 };
 
@@ -355,7 +350,6 @@ const listHookChannelValues = () => ["last", ...listChannelPlugins().map((plugin
 
 export const getHookChannelError = () => `channel must be ${listHookChannelValues().join("|")}`;
 
-/** Resolve a raw hook channel value, defaulting omitted values to `last`. */
 export function resolveHookChannel(raw: unknown): HookMessageChannel | null {
   if (raw === undefined) {
     return "last";
@@ -374,7 +368,6 @@ export function resolveHookDeliver(raw: unknown): boolean {
   return raw !== false;
 }
 
-/** Normalize webhook delivery intent before any isolated cron work is scheduled. */
 function normalizeHookAgentDelivery(params: {
   deliver: unknown;
   channel: unknown;
@@ -487,7 +480,6 @@ export type HookTargetAgentResolution =
     }
   | { ok: false; code: "owner-retired"; ownerAgentId: string; error: string };
 
-/** Resolve request or config-mapped agent selection against durable session ownership. */
 export function resolveEffectiveHookTargetAgentId(
   hooksConfig: HooksConfigResolved,
   agentId: string | undefined,
@@ -616,7 +608,6 @@ function hasEffectiveTemplatedHookSessionKeyMapping(mappings: HookMappingResolve
   return false;
 }
 
-/** Re-scope agent-prefixed hook session keys to the selected target agent. */
 export function normalizeHookDispatchSessionKey(params: {
   sessionKey: string;
   targetAgentId: string | undefined;
@@ -649,7 +640,10 @@ export function normalizeAgentPayload(
     payload.idempotencyKey,
     MAX_HOOK_IDEMPOTENCY_KEY_LENGTH,
   );
-  const wakeMode = payload.wakeMode === "next-heartbeat" ? "next-heartbeat" : "now";
+  const wakeMode = normalizeHookWakeMode(payload.wakeMode, "wakeMode");
+  if (!wakeMode.ok) {
+    return wakeMode;
+  }
   const sessionKey = normalizeOptionalString(payload.sessionKey);
   if (payload.sessionKey !== undefined && !sessionKey) {
     return { ok: false, error: "sessionKey must be a non-empty string" };
@@ -680,7 +674,7 @@ export function normalizeAgentPayload(
   const thinking = normalizeOptionalString(payload.thinking);
   const timeoutRaw = payload.timeoutSeconds;
   const timeoutSeconds =
-    typeof timeoutRaw === "number" && Number.isFinite(timeoutRaw) && timeoutRaw > 0
+    typeof timeoutRaw === "number" && Number.isFinite(timeoutRaw) && timeoutRaw >= 1
       ? Math.floor(timeoutRaw)
       : undefined;
   return {
@@ -690,7 +684,7 @@ export function normalizeAgentPayload(
       name,
       agentId: agentId.value,
       idempotencyKey,
-      wakeMode,
+      wakeMode: wakeMode.value,
       sessionKey,
       sessionMode,
       ...delivery.value,

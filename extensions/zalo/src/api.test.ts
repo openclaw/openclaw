@@ -1,29 +1,16 @@
-// Zalo tests cover api plugin behavior.
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { waitForEffectPreparation } from "../../test-support/effect-preparation.test-support.js";
 
-const effectGate = vi.hoisted(() => ({ prepare: undefined as (() => Promise<void>) | undefined }));
-vi.mock("openclaw/plugin-sdk/fetch-runtime", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/fetch-runtime")>();
-  return {
-    ...actual,
-    captureEffectAuthority: () => {
-      const authority = actual.captureEffectAuthority();
-      const prepare = effectGate.prepare;
-      return prepare
-        ? {
-            ...authority,
-            initiate: async <T>(effect: () => T | Promise<T>) => {
-              await prepare();
-              return authority.initiate(effect);
-            },
-          }
-        : authority;
-    },
-  };
-});
+const effectGate = await vi.hoisted(async () =>
+  (
+    await import("../../test-support/effect-preparation.test-support.js")
+  ).createEffectPreparationGate(),
+);
+// mock-isolation: Share the export-preserving factory, but keep the preparation gate suite-local.
+vi.mock("openclaw/plugin-sdk/fetch-runtime", effectGate.mockRuntime);
 
 const { resolvePinnedHostnameWithPolicyMock } = vi.hoisted(() => ({
   resolvePinnedHostnameWithPolicyMock: vi.fn(),
@@ -95,18 +82,6 @@ function createOkFetcher() {
   return vi.fn<ZaloFetch>(async () => new Response(JSON.stringify({ ok: true, result: {} })));
 }
 
-async function expectPostJsonRequest(run: (token: string, fetcher: ZaloFetch) => Promise<unknown>) {
-  const fetcher = createOkFetcher();
-  await run("test-token", fetcher);
-  expect(fetcher).toHaveBeenCalledTimes(1);
-  const [, init] = expectDefined(fetcher.mock.calls[0], "Zalo request");
-  if (!init) {
-    throw new Error("expected Zalo request init");
-  }
-  expect(init.method).toBe("POST");
-  expect(init.headers).toEqual({ "Content-Type": "application/json" });
-}
-
 describe("Zalo API request methods", () => {
   it.each([false, true])(
     "rechecks the send caller after effect preparation (retired=%s)",
@@ -138,12 +113,7 @@ describe("Zalo API request methods", () => {
         (error: unknown) => ({ error }),
       );
       try {
-        await Promise.race([
-          preparing.promise,
-          dispatched.promise.then(() => {
-            throw new Error("dispatched before preparation");
-          }),
-        ]);
+        await waitForEffectPreparation(preparing.promise, dispatched.promise);
         expect(fetch).not.toHaveBeenCalled();
         if (retired) {
           caller.abort(failure);
@@ -177,42 +147,36 @@ describe("Zalo API request methods", () => {
     });
   });
 
-  it("rejects an empty ZALO_API_URL", async () => {
-    vi.stubEnv("ZALO_API_URL", "   ");
-
-    await expect(
-      callZaloApi("getMe", "test-token", undefined, {
-        fetch: createOkFetcher(),
-      }),
-    ).rejects.toThrow("ZALO_API_URL must not be empty.");
-  });
-
-  it("rejects invalid alternate API URLs", async () => {
-    vi.stubEnv("ZALO_API_URL", "file:///tmp/zalo");
+  it.each([
+    ["rejects an empty ZALO_API_URL", "   ", "ZALO_API_URL must not be empty."],
+    [
+      "rejects invalid alternate API URLs",
+      "file:///tmp/zalo",
+      "ZALO_API_URL must use http:// or https://.",
+    ],
+    [
+      "rejects an API root with URL suffix components: https://proxy.example/zalo#provider",
+      "https://proxy.example/zalo#provider",
+      "ZALO_API_URL must not include a query string or fragment.",
+    ],
+  ] as const)("%s", async (_name, apiUrl, expectedError) => {
+    vi.stubEnv("ZALO_API_URL", apiUrl);
 
     await expect(
       callZaloApi("getMe", "test-token", undefined, { fetch: createOkFetcher() }),
-    ).rejects.toThrow("ZALO_API_URL must use http:// or https://.");
+    ).rejects.toThrow(expectedError);
   });
 
-  it.each(["https://proxy.example/zalo#provider"])(
-    "rejects an API root with URL suffix components: %s",
-    async (apiUrl) => {
-      vi.stubEnv("ZALO_API_URL", apiUrl);
-      await expect(
-        callZaloApi("getMe", "test-token", undefined, {
-          fetch: createOkFetcher(),
-        }),
-      ).rejects.toThrow("ZALO_API_URL must not include a query string or fragment.");
-    },
-  );
-
-  it("uses POST for getWebhookInfo", async () => {
-    await expectPostJsonRequest(getWebhookInfo);
-  });
-
-  it("keeps POST for deleteWebhook", async () => {
-    await expectPostJsonRequest(deleteWebhook);
+  it.each([
+    ["getWebhookInfo", getWebhookInfo],
+    ["deleteWebhook", deleteWebhook],
+  ] as const)("uses POST for %s", async (_method, run) => {
+    const fetcher = createOkFetcher();
+    await run("test-token", fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const init = expectDefined(fetcher.mock.calls[0]?.[1], "Zalo request init");
+    expect(init.method).toBe("POST");
+    expect(init.headers).toEqual({ "Content-Type": "application/json" });
   });
 
   it("keeps the default request deadline active while reading a hanging send response body", async () => {
@@ -254,41 +218,31 @@ describe("Zalo API request methods", () => {
   });
 
   it("caps oversized sendChatAction timeouts before scheduling the timer", async () => {
-    const setTimeoutMock = vi.spyOn(globalThis, "setTimeout");
-    try {
-      const fetcher = vi.fn<ZaloFetch>(
-        async () => new Response(JSON.stringify({ ok: true, result: {} })),
-      );
+    using setTimeoutMock = vi.spyOn(globalThis, "setTimeout");
+    const fetcher = createOkFetcher();
 
-      await sendChatAction(
-        "test-token",
-        {
-          chat_id: "chat-123",
-          action: "typing",
-        },
-        fetcher,
-        MAX_TIMER_TIMEOUT_MS + 1_000_000,
-      );
+    await sendChatAction(
+      "test-token",
+      {
+        chat_id: "chat-123",
+        action: "typing",
+      },
+      fetcher,
+      MAX_TIMER_TIMEOUT_MS + 1_000_000,
+    );
 
-      expect(setTimeoutMock).toHaveBeenCalledWith(expect.any(Function), MAX_TIMER_TIMEOUT_MS);
-    } finally {
-      setTimeoutMock.mockRestore();
-    }
+    expect(setTimeoutMock).toHaveBeenCalledWith(expect.any(Function), MAX_TIMER_TIMEOUT_MS);
   });
 
   it("keeps getUpdates on the long-poll request timeout", async () => {
-    const setTimeoutMock = vi.spyOn(globalThis, "setTimeout");
-    try {
-      const fetcher = createOkFetcher();
+    using setTimeoutMock = vi.spyOn(globalThis, "setTimeout");
+    const fetcher = createOkFetcher();
 
-      await getUpdates("test-token", { timeout: 45 }, fetcher);
+    await getUpdates("test-token", { timeout: 45 }, fetcher);
 
-      expect(setTimeoutMock).toHaveBeenCalledWith(expect.any(Function), 50_000);
-      const [, init] = expectDefined(fetcher.mock.calls[0], "Zalo getUpdates request");
-      expect(init?.body).toBe(JSON.stringify({ timeout: "45" }));
-    } finally {
-      setTimeoutMock.mockRestore();
-    }
+    expect(setTimeoutMock).toHaveBeenCalledWith(expect.any(Function), 50_000);
+    const [, init] = expectDefined(fetcher.mock.calls[0], "Zalo getUpdates request");
+    expect(init?.body).toBe(JSON.stringify({ timeout: "45" }));
   });
 
   it("keeps URL-only photo sends past the default and bounds the media window", async () => {
@@ -347,7 +301,14 @@ describe("Zalo API request methods", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
-  it("rejects non-http photo URLs", async () => {
+  it.each([
+    ["rejects non-http photo URLs", "file:///etc/passwd", "Zalo photo URL must use HTTP or HTTPS"],
+    [
+      "rejects non-URL strings",
+      "not a url",
+      "Zalo photo URL must be an absolute HTTP or HTTPS URL",
+    ],
+  ] as const)("%s", async (_name, photo, expectedError) => {
     const fetcher = createOkFetcher();
 
     await expect(
@@ -355,29 +316,11 @@ describe("Zalo API request methods", () => {
         "test-token",
         {
           chat_id: "chat-123",
-          photo: "file:///etc/passwd",
+          photo,
         },
         fetcher,
       ),
-    ).rejects.toThrow("Zalo photo URL must use HTTP or HTTPS");
-
-    expect(resolvePinnedHostnameWithPolicyMock).not.toHaveBeenCalled();
-    expect(fetcher).not.toHaveBeenCalled();
-  });
-
-  it("rejects non-URL strings", async () => {
-    const fetcher = createOkFetcher();
-
-    await expect(
-      sendPhoto(
-        "test-token",
-        {
-          chat_id: "chat-123",
-          photo: "not a url",
-        },
-        fetcher,
-      ),
-    ).rejects.toThrow("Zalo photo URL must be an absolute HTTP or HTTPS URL");
+    ).rejects.toThrow(expectedError);
 
     expect(resolvePinnedHostnameWithPolicyMock).not.toHaveBeenCalled();
     expect(fetcher).not.toHaveBeenCalled();

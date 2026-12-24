@@ -1,8 +1,9 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { resolveModelRefFromString } from "../../agents/model-selection-shared.js";
 import type { PreparedReplyDispatchRuntime } from "../../agents/prepared-model-runtime.js";
@@ -11,7 +12,11 @@ import { SessionWorkStartInvalidatedError } from "../../config/sessions/lifecycl
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { createSessionDiffBaselineCaptureClaim } from "../../config/sessions/session-diff-baseline-capture.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { registerPluginCommandInRegistry } from "../../plugins/command-registration.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
+import { hasExecutableCommand } from "../command-detection.js";
 import { withFastReplyConfig } from "./get-reply-fast-path.test-support.js";
 import {
   buildGetReplyCtx as buildCtx,
@@ -64,6 +69,12 @@ const resolvedConfig: OpenClawConfig = {
   channels: { telegram: { botToken: "resolved-telegram-token" } },
   agents: { defaults: { userTimezone: "America/New_York" } },
 };
+const baseline = (sessionId: string): Awaited<ReturnType<CaptureSessionDiffBaseline>> => ({
+  version: 1,
+  sessionId,
+  root: "/workspace",
+  files: [],
+});
 
 beforeEach(() => {
   vi.unstubAllEnvs();
@@ -76,10 +87,7 @@ beforeEach(() => {
     defaultModel.mockImplementation(defaultImplementation);
   }
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function seedSession(
   entry: InternalSessionEntry,
@@ -164,31 +172,28 @@ describe("getReplyFromConfig configOverride", () => {
       { snapshot: true },
     );
     mocks.initSessionState.mockResolvedValue(session.fixture);
-    mocks.captureBaseline.mockImplementation(async ({ sessionId }) => ({
-      version: 1,
-      sessionId,
-      root: "/workspace",
-      files: [],
-    }));
+    mocks.captureBaseline.mockImplementation(async ({ sessionId }) => baseline(sessionId));
   });
 
   it("rejects forged operator authority at the public SDK reply entry", async () => {
-    const assertCurrent = vi.fn();
-    const plain = { profileId: "guest", scopes: ["operator.admin"], assertCurrent };
-    const issued = createAdmittedRunOperatorAuthority(plain);
+    const plain = {
+      canonicalIdentity: null,
+      profileId: "guest",
+      scopes: ["operator.admin"],
+    };
+    const issued = createTestOperatorAuthority(plain);
     for (const operatorAuthority of [plain, { ...issued }]) {
       const options = { runId: "forged-operator", operatorAuthority };
       await expect(getReplyFromConfig(buildCtx(), options, {})).rejects.toThrow(
         "operator run authority must be issued by the host",
       );
     }
-    expectCallCounts(0, assertCurrent, loadConfig, mocks.initSessionState, runReply);
+    expectCallCounts(0, loadConfig, mocks.initSessionState, runReply);
   });
   it("pins the issued operator source once through public reply option copies", async () => {
-    const issued = createAdmittedRunOperatorAuthority({
+    const issued = createTestOperatorAuthority({
       profileId: "guest",
       scopes: ["operator.write"],
-      assertCurrent: () => {},
     });
     let reads = 0;
     const options = {
@@ -261,6 +266,56 @@ describe("getReplyFromConfig configOverride", () => {
       }),
     );
   });
+  it("recognizes normalized commands from the published workspace and registry without freezing paths", async () => {
+    const root = tempDirs.make("published-workspace-command-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", root);
+    const workspaceDir = path.join(root, "workspace");
+    const skillDir = path.join(workspaceDir, "skills", "launchskill");
+    await fs.mkdir(skillDir, { recursive: true });
+    await fs.writeFile(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: launchskill\ndescription: Published workspace skill.\nuser-invocable: true\n---\nRead the request.\n",
+    );
+    const session = await seedSession({ sessionId: "published-workspace", updatedAt: Date.now() });
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        defaults: { systemAgent: { agentId: "main" } },
+        entries: { main: {}, other: {} },
+      },
+      commands: { native: false, text: true },
+      session: { store: session.storePath },
+      skills: { allowBundled: [] },
+    };
+    const runtime = await import("../../agents/prepared-model-runtime.js");
+    const inboundPluginRegistry = createEmptyPluginRegistry();
+    const handler = vi.fn(async () => ({ text: "not executed" }));
+    expect(
+      registerPluginCommandInRegistry(inboundPluginRegistry, "published-command", {
+        name: "launchplugin",
+        description: "Published workspace command",
+        handler,
+      }),
+    ).toEqual({ ok: true });
+    vi.spyOn(runtime, "loadPublishedGatewayReplyDispatchRuntime").mockResolvedValue(
+      createPreparedDispatchRuntime({ config: cfg, workspaceDir, inboundPluginRegistry }),
+    );
+    const options = {
+      channel: "telegram",
+      agentId: "main",
+      skillContext: { sessionKey: session.sessionKey, storePath: session.storePath },
+    };
+    await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), async () => {
+      await expect(hasExecutableCommand("/help\\n", cfg, options)).resolves.toBe(true);
+      await expect(hasExecutableCommand("/launchplugin\\n", cfg, options)).resolves.toBe(true);
+      await expect(hasExecutableCommand("/launchskill", cfg, options)).resolves.toBe(true);
+      await expect(
+        hasExecutableCommand("/tmp\\nis the working directory", cfg, options),
+      ).resolves.toBe(false);
+      await expect(hasExecutableCommand("/tmp/cache\\n/status", cfg, options)).resolves.toBe(false);
+    });
+    expect(handler).not.toHaveBeenCalled();
+  });
   it("rejects a prepared dispatch runtime that crosses the admitted session agent", async () => {
     const preparedRuntime = createPreparedDispatchRuntime({
       agentId: "worker",
@@ -272,19 +327,12 @@ describe("getReplyFromConfig configOverride", () => {
   });
 });
 
-function makeReasoningModelConfig(
-  thinking?: false | "high",
-  filterPrimary = false,
-): OpenClawConfig {
+function makeReasoningModelConfig(): OpenClawConfig {
   return withFastReplyConfig({
     agents: {
       defaults: {
         model: "openai/gpt-5.5",
         workspace: "/tmp/workspace",
-        ...(thinking === undefined
-          ? {}
-          : { models: { "openai/gpt-5.5": { params: { thinking } } } }),
-        ...(filterPrimary ? { modelPolicy: { allow: ["anthropic/*"] } } : {}),
       },
     },
     models: {
@@ -326,11 +374,6 @@ async function mockAutoFallbackSession(
 }
 function runParams() {
   return runReply.mock.calls[0]?.[0];
-}
-async function expectPreparedReply(cfg: OpenClawConfig, options?: InternalGetReplyOptions) {
-  await expect(getReplyFromConfig(buildCtx(), options, cfg)).resolves.toEqual({ text: "ok" });
-  expect(runReply).toHaveBeenCalledOnce();
-  return runParams();
 }
 
 describe("getReplyFromConfig auto-fallback primary probes", () => {
@@ -380,6 +423,7 @@ describe("getReplyFromConfig auto-fallback primary probes", () => {
       modelStarted.resolve();
       expect(params.opts?.awaitSessionDiffBaseline).toBeTypeOf("function");
       await params.opts?.awaitSessionDiffBaseline?.();
+      expect(sessionEntryHandle.getCurrent()).toBe(updated);
       events.push("tool");
       return { text: "ok" };
     });
@@ -388,12 +432,7 @@ describe("getReplyFromConfig auto-fallback primary probes", () => {
       await beforeSettlement(modelStarted.promise, reply, signal, "model did not start");
       expect(events).toEqual(["model"]);
     } finally {
-      capture.resolve({
-        version: 1,
-        sessionId: "overlapping-baseline",
-        root: "/workspace",
-        files: [],
-      });
+      capture.resolve(baseline("overlapping-baseline"));
       await reply.catch(() => undefined);
     }
     await expect(reply).resolves.toEqual({ text: "ok" });
@@ -428,30 +467,6 @@ describe("getReplyFromConfig auto-fallback primary probes", () => {
         "configuredProfileId",
         "openai:metered",
       );
-    },
-  );
-  it.each([false, true])(
-    "resolves primary-probe reasoning (policy-filtered: %s)",
-    async (filtered) => {
-      await mockAutoFallbackSession();
-      if (filtered) {
-        const catalogRuntime = await import("../../agents/model-catalog.runtime.js");
-        vi.mocked(catalogRuntime.loadPreparedModelCatalogSnapshot).mockResolvedValueOnce({
-          entries: modelCatalog,
-          routeVariants: modelCatalog,
-          authoritative: true,
-        });
-      }
-      const prepared = await expectPreparedReply(
-        makeReasoningModelConfig(filtered ? "high" : undefined, filtered),
-        filtered ? undefined : { thinkingLevelOverride: "off" },
-      );
-      expect(prepared).toMatchObject({
-        ...(filtered ? { modelState: fallback } : {}),
-        ...primary,
-        resolvedThinkLevel: "off",
-        resolvedReasoningLevel: "off",
-      });
     },
   );
 });

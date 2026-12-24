@@ -82,7 +82,6 @@ const qaScorecardProfileSchema = z.object({
   channelDriver: qaScorecardChannelDriverSchema.default("qa-channel"),
   categoryIds: z.array(qaScorecardIdSchema).default([]),
   coverageIds: z.array(qaCoverageIdSchema).default([]),
-  // Requirements are owner-accepted declarations, never inferred from primary coverage.
   proofRequirements: qaProofRequirementsSchema.optional(),
 });
 
@@ -146,7 +145,6 @@ const qaMaturityScoreBundleSchema = z.strictObject({
   ...qaMaturityScoreBundleShape,
 });
 
-// Only authored scores carry decisions; Coverage and computed rollups keep the plain schema.
 const qaMaturityReviewedScoreSchema = qaMaturityScoreObjectSchema.safeExtend({
   decision: qaMaturityScoreDecisionSchema.optional(),
 });
@@ -634,8 +632,6 @@ export function qaMaturityTaxonomyIdentity(
   const byId = <T extends { id: string }>(values: readonly T[]) =>
     values.toSorted((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
   const refs = (values: readonly string[]) => [...new Set(values)].toSorted();
-  // Evidence binds to capability meaning and proof obligations, not maturity decisions
-  // or YAML layout. Explicit projection keeps unrelated metadata out of the identity.
   const semantics = {
     profiles: byId(taxonomy.profiles).map((profile) =>
       Object.assign(
@@ -899,49 +895,6 @@ export function readQaScorecardProfileOptions(profileId: string | undefined, rep
   };
 }
 
-function collectInventoryRefsForCoverageId(params: {
-  coverageId: string;
-  role: QaCoverageEvidenceRole;
-  refs: readonly ScenarioInventoryRef[];
-  repoRoot?: string;
-  categoryId: string;
-  issues: QaScorecardValidationIssue[];
-  missingInventoryRefs: Set<string>;
-}) {
-  const grouped = new Map<string, QaScorecardInventoryRef>();
-  for (const ref of params.refs) {
-    if (ref.path && !pathExists(params.repoRoot, ref.path)) {
-      params.missingInventoryRefs.add(ref.path);
-      params.issues.push({
-        code: "inventory-ref-not-found",
-        severity: "warning",
-        categoryId: params.categoryId,
-        ref: ref.path,
-        message: `${params.categoryId} references missing ${ref.kind} inventory target ${ref.path}`,
-      });
-      continue;
-    }
-
-    const key = `${ref.kind}\0${ref.path ?? ""}`;
-    const report =
-      grouped.get(key) ??
-      ({
-        coverageId: params.coverageId,
-        kind: ref.kind,
-        path: ref.path,
-        role: params.role,
-        scenarioRefs: [],
-      } satisfies QaScorecardInventoryRef);
-    report.scenarioRefs.push(ref.sourcePath);
-    grouped.set(key, report);
-  }
-
-  return [...grouped.values()].map((report) => {
-    report.scenarioRefs = uniqueSorted(report.scenarioRefs);
-    return report;
-  });
-}
-
 function buildQaScorecardTaxonomyReport(params: {
   taxonomy: QaMaturityTaxonomy | null;
   taxonomyPath?: string | null;
@@ -1087,14 +1040,39 @@ function buildQaScorecardTaxonomyReport(params: {
         ["primary", primaryInventoryRefsByCoverageId],
         ["secondary", secondaryInventoryRefsByCoverageId],
       ] as const) {
-        const refs = collectInventoryRefsForCoverageId({
-          coverageId,
-          role,
-          refs: refsByCoverageId.get(coverageId) ?? [],
-          repoRoot: params.repoRoot,
-          categoryId,
-          issues,
-          missingInventoryRefs,
+        const sourceRefs = refsByCoverageId.get(coverageId) ?? [];
+        const repoRoot = params.repoRoot;
+        const grouped = new Map<string, QaScorecardInventoryRef>();
+        for (const ref of sourceRefs) {
+          if (ref.path && !pathExists(repoRoot, ref.path)) {
+            missingInventoryRefs.add(ref.path);
+            issues.push({
+              code: "inventory-ref-not-found",
+              severity: "warning",
+              categoryId,
+              ref: ref.path,
+              message: `${categoryId} references missing ${ref.kind} inventory target ${ref.path}`,
+            });
+            continue;
+          }
+
+          const key = `${ref.kind}\0${ref.path ?? ""}`;
+          const report =
+            grouped.get(key) ??
+            ({
+              coverageId,
+              kind: ref.kind,
+              path: ref.path,
+              role,
+              scenarioRefs: [],
+            } satisfies QaScorecardInventoryRef);
+          report.scenarioRefs.push(ref.sourcePath);
+          grouped.set(key, report);
+        }
+
+        const refs = [...grouped.values()].map((report) => {
+          report.scenarioRefs = uniqueSorted(report.scenarioRefs);
+          return report;
         });
         if (refs.length === 0) {
           continue;
@@ -1237,4 +1215,3 @@ export function readQaScorecardTaxonomyReport(scenarios: readonly QaSeedScenario
     scenarios,
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

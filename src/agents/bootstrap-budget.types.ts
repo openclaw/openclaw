@@ -11,25 +11,7 @@ export type BootstrapInjectionStat = {
   rawChars: number;
   injectedChars: number;
   truncated: boolean;
-};
-
-type BootstrapAnalyzedFile = BootstrapInjectionStat & {
-  effectiveFileLimit: number;
-  nearLimit: boolean;
-  causes: BootstrapTruncationCause[];
-};
-
-export type BootstrapBudgetAnalysis = {
-  truncatedFiles: BootstrapAnalyzedFile[];
-  nearLimitFiles: BootstrapAnalyzedFile[];
-  totalNearLimit: boolean;
-  hasTruncation: boolean;
-  totals: {
-    rawChars: number;
-    injectedChars: number;
-    bootstrapMaxChars: number;
-    bootstrapTotalMaxChars: number;
-  };
+  profileBudget?: { maxChars: number; remainingChars: number };
 };
 
 export type BootstrapPromptWarning = {

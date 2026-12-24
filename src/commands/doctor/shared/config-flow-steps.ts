@@ -12,7 +12,10 @@ import { formatConfigIssueLines } from "../../../config/issue-format.js";
 import { createMergePatch } from "../../../config/merge-patch.js";
 import { cloneConfigWithResolutionFacts } from "../../../config/resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.openclaw.js";
-import { resolvePluginDoctorProviderRenames } from "../../../plugins/doctor-contract-registry.js";
+import {
+  restoreDoctorConfigEnvRefsWithTransform as restoreConfigEnvRefsWithContracts,
+  type PluginDoctorConfigContracts,
+} from "../../../plugins/doctor-contract-registry.js";
 import { migratePluginConfigId } from "../../../plugins/update-config.js";
 import { protectActiveAuthProfileConfig } from "../../doctor-auth-profile-config.js";
 import { stripUnknownConfigKeys } from "../../doctor-config-analysis.js";
@@ -29,7 +32,30 @@ import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { migrateLegacyConfig } from "./legacy-config-migrate.js";
 import { applyProviderRenames, planProviderRenames } from "./provider-rename.js";
 
+export const restoreDoctorConfigEnvRefs =
+  (restoreConfigEnvRefsWithContracts<DoctorConfigReferenceSource>).bind(
+    undefined,
+    restoreDoctorConfigReferences,
+  );
+
+export async function collectAdditionalPluginIssueLines(
+  snapshot: ConfigFileSnapshot,
+): Promise<string[]> {
+  const { findDoctorLegacyConfigIssues } = await import("./legacy-config-issues.js");
+  const issues = await findDoctorLegacyConfigIssues(snapshot.parsed, snapshot.parsed);
+  const seen = new Set(snapshot.legacyIssues.map((issue) => `${issue.path}:${issue.message}`));
+  return issues.flatMap(({ path, message }) => {
+    const key = `${path}:${message}`;
+    if (seen.has(key)) {
+      return [];
+    }
+    seen.add(key);
+    return [`- ${path}: ${message}`];
+  });
+}
+
 export function applyLegacyCompatibilityStep(params: {
+  contracts: PluginDoctorConfigContracts;
   snapshot: ConfigFileSnapshot;
   state: DoctorConfigMutationState;
   shouldRepair: boolean;
@@ -72,7 +98,6 @@ export function applyLegacyCompatibilityStep(params: {
     };
   }
   const hasAuthoredIncludes = containsAuthoredInclude(params.snapshot.parsed);
-  // State repairs must inspect resolved paths, not literal env templates.
   const {
     config: migrated,
     sourceConfig: migratedSource,
@@ -81,13 +106,13 @@ export function applyLegacyCompatibilityStep(params: {
     partiallyValid,
   } = migrateLegacyConfig(params.snapshot.sourceConfig, {
     sourceConfigBeforeMigrations: params.snapshot.sourceConfigBeforeMigrations,
+    pluginCompatibility: params.contracts,
     context: {
       authoredRaw: params.snapshot.parsed,
       resolvedRaw: params.snapshot.sourceConfig,
     },
   });
   const migrationCandidate = migratedSource ?? migrated;
-  // Read-time normalization still needs persistence; unresolved advice alone does not.
   const hasLegacyChanges =
     changes.length > 0 ||
     !isDeepStrictEqual(
@@ -98,8 +123,6 @@ export function applyLegacyCompatibilityStep(params: {
 
   return {
     state: {
-      // Keep migrated previews in memory; confirmation controls persistence.
-      // Safe partial repairs still commit when unrelated validation issues remain.
       ...params.state,
       ...(migrationCandidate ? { cfg: migrationCandidate, candidate: migrationCandidate } : {}),
       pendingChanges: params.state.pendingChanges || hasLegacyChanges,
@@ -117,50 +140,22 @@ export function applyLegacyCompatibilityStep(params: {
   };
 }
 
-/** Strip unknown config keys while preserving active auth profile settings. */
-function applyUnknownConfigKeyStep(params: {
-  state: DoctorConfigMutationState;
-  shouldRepair: boolean;
-  doctorFixCommand: string;
-  preservedPaths?: readonly (readonly string[])[];
-}): {
-  state: DoctorConfigMutationState;
-  removed: string[];
-  repairs: string[];
-  warnings: string[];
-} {
-  const unknown = stripUnknownConfigKeys(params.state.candidate, params.preservedPaths);
-  if (unknown.removed.length === 0) {
-    return { state: params.state, removed: [], repairs: [], warnings: [] };
-  }
-  const protectedAuth = protectActiveAuthProfileConfig({
-    before: params.state.candidate,
-    after: unknown.config,
-  });
-
-  return {
-    state: applyDoctorConfigMutation({
-      state: params.state,
-      mutation: { config: protectedAuth.config, changes: unknown.removed },
-      shouldRepair: params.shouldRepair,
-      fixHint: `Run "${params.doctorFixCommand}" to remove these keys.`,
-    }),
-    removed: unknown.removed,
-    repairs: protectedAuth.repairs,
-    warnings: protectedAuth.warnings,
-  };
-}
-
-/** Retire heartbeat data before removing unknown configuration keys. */
 export async function applyRetiredConfigStep(params: {
   state: DoctorConfigMutationState;
   shouldRepair: boolean;
   doctorFixCommand: string;
   sourceConfig: OpenClawConfig;
   emitChanges: (changeLines: readonly string[]) => void;
+  preflight?: {
+    heartbeatMigrationDeferred?: true;
+    cronStoreSelectionUnresolved?: true;
+  };
 }): Promise<DoctorConfigMutationState> {
   let state = params.state;
-  if (params.shouldRepair) {
+  if (params.preflight?.heartbeatMigrationDeferred) {
+    return state;
+  }
+  if (params.shouldRepair && !params.preflight?.cronStoreSelectionUnresolved) {
     const { tryProjectRetiredHeartbeatConfig } = await import("../../doctor-heartbeat-legacy.js");
     const { retireHeartbeatWithDoctor } = await import("../../doctor-heartbeat-retirement.js");
     const retiredConfig = tryProjectRetiredHeartbeatConfig(state.candidate)
@@ -169,7 +164,9 @@ export async function applyRetiredConfigStep(params: {
     if (retiredConfig && JSON.stringify(retiredConfig) !== JSON.stringify(state.candidate)) {
       const mutation = {
         config: retiredConfig,
-        changes: ["Retired heartbeat configuration after ordinary automation data was verified."],
+        changes: [
+          "Moved legacy heartbeat settings to Automations after verifying the converted automation data.",
+        ],
       };
       params.emitChanges(mutation.changes);
       state = applyDoctorConfigMutation({
@@ -181,29 +178,38 @@ export async function applyRetiredConfigStep(params: {
     }
   }
 
-  const unknownStep = applyUnknownConfigKeyStep({
-    state,
-    shouldRepair: params.shouldRepair,
-    doctorFixCommand: params.doctorFixCommand,
-    preservedPaths: getDeferredPluginMigrationConfigFacts(params.sourceConfig)?.flatMap((pending) =>
+  const unknown = stripUnknownConfigKeys(
+    state.candidate,
+    getDeferredPluginMigrationConfigFacts(params.sourceConfig)?.flatMap((pending) =>
       (pending.configPaths ?? []).concat(pending.validationExcludedPaths ?? []),
     ),
+  );
+  if (unknown.removed.length === 0) {
+    return state;
+  }
+  const protectedAuth = protectActiveAuthProfileConfig({
+    before: state.candidate,
+    after: unknown.config,
   });
-  if (unknownStep.removed.length > 0 || unknownStep.repairs.length > 0) {
-    const lines = [
-      ...unknownStep.removed.map((pathLocal) => `- ${pathLocal}`),
-      ...unknownStep.repairs.map((change) => `- ${change}`),
-    ];
-    if (params.shouldRepair) {
-      params.emitChanges(lines);
-    } else {
-      note(lines.join("\n"), "Unknown config keys");
-    }
+  state = applyDoctorConfigMutation({
+    state,
+    mutation: { config: protectedAuth.config, changes: unknown.removed },
+    shouldRepair: params.shouldRepair,
+    fixHint: `Run "${params.doctorFixCommand}" to remove these keys.`,
+  });
+  const lines = [
+    ...unknown.removed.map((pathLocal) => `- ${pathLocal}`),
+    ...protectedAuth.repairs.map((change) => `- ${change}`),
+  ];
+  if (params.shouldRepair) {
+    params.emitChanges(lines);
+  } else {
+    note(lines.join("\n"), "Unknown config keys");
   }
-  if (unknownStep.warnings.length > 0) {
-    note(unknownStep.warnings.join("\n"), "Doctor warnings");
+  if (protectedAuth.warnings.length > 0) {
+    note(protectedAuth.warnings.join("\n"), "Doctor warnings");
   }
-  return unknownStep.state;
+  return state;
 }
 
 export type DoctorConfigReferenceSource = {
@@ -213,7 +219,6 @@ export type DoctorConfigReferenceSource = {
   installedPluginIdRecovery?: InstalledPluginIdRecovery;
 };
 
-/** Keep the matched planning read independent of later write receipts and environment changes. */
 export function prepareDoctorConfigReferenceSource(
   snapshot: ConfigFileSnapshot,
 ): DoctorConfigReferenceSource | undefined {
@@ -227,7 +232,6 @@ export function prepareDoctorConfigReferenceSource(
   };
 }
 
-/** A moved template must still have its original read-time value after migration. */
 function retainValuePreservingMigrationRefs(
   template: unknown,
   migratedResolved: unknown,
@@ -252,8 +256,6 @@ function retainValuePreservingMigrationRefs(
   collect(source.authored, source.resolved);
   const retain = (authored: unknown, resolved: unknown): unknown => {
     if (typeof authored === "string" && /\$\{[A-Z_][A-Z0-9_]*\}/.test(authored)) {
-      // Exact template text identifies its read-time substitution, including escapes
-      // and composite strings. Never infer an environment from a resolved substring.
       return values.has(authored) &&
         !ambiguous.has(authored) &&
         isDeepStrictEqual(values.get(authored), resolved)
@@ -278,8 +280,8 @@ function retainValuePreservingMigrationRefs(
   return retain(template, migratedResolved);
 }
 
-/** Restore unchanged and moved references without substituting a later environment. */
-export function restoreDoctorConfigEnvRefs(
+export function restoreDoctorConfigReferences(
+  contracts: PluginDoctorConfigContracts,
   candidate: OpenClawConfig,
   source: DoctorConfigReferenceSource | undefined,
   explicitSetPaths?: readonly (readonly string[])[],
@@ -290,7 +292,6 @@ export function restoreDoctorConfigEnvRefs(
   if (!source) {
     return candidate;
   }
-  // Both views use the original resolved roster identity, including escaped-id facts.
   const projectRoster = (rootAuthoredConfig: OpenClawConfig) =>
     projectAuthoredAgentRosterForWrite({
       rootAuthoredConfig,
@@ -307,12 +308,9 @@ export function restoreDoctorConfigEnvRefs(
   const options = {
     sourceConfigBeforeMigrations: source.resolved,
     context: { authoredRaw: source.parsed, resolvedRaw: source.resolved },
+    pluginCompatibility: contracts,
   };
-  // Replay the resolved routing decision on authored templates before plugin cleanup.
-  const providerRenames = planProviderRenames(
-    canonicalResolved,
-    resolvePluginDoctorProviderRenames({ config: canonicalResolved }),
-  );
+  const providerRenames = planProviderRenames(canonicalResolved, contracts.providerRenames);
   const authoredProviderConfig = applyProviderRenames(canonicalAuthored, providerRenames).config;
   const migratedAuthored = applyLegacyDoctorMigrations(authoredProviderConfig, options);
   const resolvedProviderConfig = applyProviderRenames(canonicalResolved, providerRenames).config;
@@ -322,12 +320,8 @@ export function restoreDoctorConfigEnvRefs(
   if (!isRecord(authoredView) || !isRecord(resolvedView)) {
     throw new Error("Doctor reference migrations must preserve config object roots.");
   }
-  // Snapshot records and roster/legacy projections keep object roots. Use the
-  // reader's structural typing without resolving or validating raw reference leaves.
   const migratedAuthoredConfig = coerceConfig(authoredView);
   const migratedResolvedConfig = coerceConfig(resolvedView);
-  // Only migration-owned destinations participate in the second pass. Unchanged policy
-  // templates must not restore retired IDs after their resolved values were canonicalized.
   const referenceTemplate = createMergePatch(canonicalAuthored, migratedAuthoredConfig);
   const resolvedTemplate = createMergePatch(canonicalResolved, migratedResolvedConfig);
   const restored = restoreEnvVarRefsFromResolved(
@@ -348,8 +342,6 @@ export function restoreDoctorConfigEnvRefs(
     movedAuthored = migratePluginConfigId(movedAuthored, legacyId, pluginId);
     movedResolved = migratePluginConfigId(movedResolved, legacyId, pluginId);
   }
-  // Only moved entry destinations carry templates. Policy IDs are canonical values,
-  // even when the old allow/deny/slot was authored through an environment reference.
   const pluginReferences = createMergePatch(
     migratedAuthoredConfig.plugins?.entries ?? {},
     movedAuthored.plugins?.entries ?? {},

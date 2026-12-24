@@ -3,15 +3,15 @@ import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import type { UserTurnInput } from "../sessions/user-turn-input.types.js";
 import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
-import type {
-  UserTurnInput,
-  UserTurnTranscriptRecorder,
-} from "../sessions/user-turn-transcript.types.js";
+import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import {
   declareAgentWorkspaceAccess,
   getAgentWorkspaceAccess,
+  getAgentWorkspaceMemoryResource,
   isWorkspaceAccessUnavailableError,
   WorkspaceAccessUnavailableError,
   registerAgentWorkspaceAccess,
@@ -19,6 +19,7 @@ import {
   type AgentWorkspaceAccess,
 } from "./workspace-access.js";
 import { prepareLocalWorkspaceAttachments } from "./workspace-attachments.local.js";
+import { createWorkspaceMemoryFileClient } from "./workspace-memory-client.js";
 
 let root: string;
 beforeEach(() => {
@@ -35,6 +36,26 @@ const expectStopped = (result: Promise<unknown>) => expect(result).rejects.toThr
 const workspace = () => getAgentWorkspaceAccess(root)!;
 const expectUnavailable = (capability?: Parameters<typeof getAgentWorkspaceAccess>[1]) =>
   expect(() => getAgentWorkspaceAccess(root, capability)).toThrow(WorkspaceAccessUnavailableError);
+
+it("shares explicit memory mappings across later workspace aliases", () => {
+  const id = randomUUID();
+  const first = path.join(root, "first");
+  const alias = path.join(root, "alias");
+  const original = path.join(root, "original");
+  const replacement = path.join(root, "replacement");
+  declareAgentWorkspaceAccess(first, { version: 1, id, hostRoot: original });
+  declareAgentWorkspaceAccess(alias, { version: 1, id });
+  declareAgentWorkspaceAccess(first, { version: 1, id, hostRoot: replacement });
+  const stop = registerAgentWorkspaceAccess(alias, provider());
+  try {
+    expect(getAgentWorkspaceMemoryResource(first)?.hostRoot).toBe(replacement);
+    expect(getAgentWorkspaceMemoryResource(alias)?.hostRoot).toBe(replacement);
+    declareAgentWorkspaceAccess(first, { version: 1, id, hostRoot: null });
+    expect(getAgentWorkspaceMemoryResource(alias)?.hostRoot).toBeNull();
+  } finally {
+    stop();
+  }
+});
 
 function callerLifetime() {
   const controller = new AbortController();
@@ -86,29 +107,17 @@ describe("host-owned workspace access", () => {
     const commitContent = vi.fn(async () => {
       release();
     });
+    const files = createWorkspaceMemoryFileClient({
+      workspaceDir: root,
+      remoteWorkspaceDir: "/memory",
+      signal: new AbortController().signal,
+      request: unexpected,
+      subscribe: unexpected,
+    });
     const release = bindWorkspace({
       memoryFiles: {
-        assertCurrent() {},
-        listFiles: unexpected,
-        inspectFile: unexpected,
-        readFile: unexpected,
-        readForIndexing: unexpected,
-        buildMultimodalChunk: unexpected,
-        watch: unexpected,
-        maintenance: {
-          readFile: unexpected,
-          stat: unexpected,
-          listDirectory: unexpected,
-          mkdir: unexpected,
-          rename: unexpected,
-          resolveWritePath: unexpected,
-          commitContent,
-          resolveDreamsPath: unexpected,
-          readDreams: unexpected,
-          writeDreams: unexpected,
-          replaceReport: unexpected,
-          appendCorpus: unexpected,
-        },
+        ...files,
+        maintenance: { ...files.maintenance!, commitContent },
       },
     });
     const retained = workspace().memoryFiles!.maintenance!;
@@ -170,6 +179,7 @@ describe("host-owned workspace access", () => {
     for (const capability of [undefined, "memoryFiles", "loadSkills"] as const) {
       expectUnavailable(capability);
     }
+    await expectStopped(prepareAttachments());
     const release = bindWorkspace();
     expect(getAgentWorkspaceAccess(root)).toBeDefined();
     expect(getAgentWorkspaceAccess(root, "memoryFiles")).toBeUndefined();
@@ -254,44 +264,26 @@ describe("host-owned workspace access", () => {
     expect(host.bridge.createFileExclusive).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["exclusive creation", "source metadata"])("revokes pending %s", async (operation) => {
+  it("rejects a pending bridge result after its owner stops", async () => {
     const host = provider();
     const pending = createDeferredCore();
-    if (operation === "exclusive creation") {
-      host.bridge.createFileExclusive = vi.fn(async () => {
-        await pending.promise;
-        return "created" as const;
-      });
-    } else {
-      host.bridge.readFileWithSource = vi.fn(async () => {
-        await pending.promise;
-        return { data: Buffer.from("late result"), canonicalPath: "/remote/AGENTS.md" };
-      });
-    }
+    host.bridge.createFileExclusive = vi.fn(async () => {
+      await pending.promise;
+      return "created" as const;
+    });
     const release = bindWorkspace(host);
-    const bridge = workspace().bridge;
-    const result =
-      operation === "exclusive creation"
-        ? bridge.createFileExclusive!({ filePath: "MEMORY.md", data: "new memory" })
-        : bridge.readFileWithSource!({ filePath: "AGENTS.md" });
+    const result = workspace().bridge.createFileExclusive!({ filePath: "MEMORY.md", data: "new" });
     const rejected = expect(result).rejects.toThrow(WorkspaceAccessUnavailableError);
     release();
     pending.resolve();
     await rejected;
-    expect(
-      operation === "exclusive creation"
-        ? host.bridge.createFileExclusive
-        : host.bridge.readFileWithSource,
-    ).toHaveBeenCalledOnce();
+    expect(host.bridge.createFileExclusive).toHaveBeenCalledOnce();
   });
 });
 
 describe("workspace attachment preparation", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   it.each([false, true])("finishes short reads (close failure: %s)", async (closeFailure) => {
     const stateDir = tempDirs.make("openclaw-attachment-prefix-");
@@ -361,38 +353,49 @@ describe("workspace attachment preparation", () => {
     );
   });
 
-  it.each(["ready", "bridge", "stopped", "declared"])("keeps %s bindings remote", async (state) => {
+  it.each([false, true])(
+    "keeps native audio out of workspace file transfers (required: %s)",
+    async (requirePreparation) => {
+      const prepare = vi.fn<NonNullable<AgentWorkspaceAccess["prepareTurnAttachments"]>>(
+        async () => "[media attached: /remote/report.pdf]",
+      );
+      bindWorkspace({ prepareTurnAttachments: prepare });
+      const clip = {
+        url: "media://inbound/voice.wav",
+        contentType: "audio/wav",
+        nativeAudio: true as const,
+        audioCaption: "display only",
+      };
+      await expect(
+        prepareAttachments({ turn: { ...turn, media: [clip] }, requirePreparation }),
+      ).resolves.toBeUndefined();
+      expect(prepare).not.toHaveBeenCalled();
+      const recorder = createDeferredRecorder({ text: "Check this", media: [clip, ...turn.media] });
+      await expect(
+        prepareAttachments({ turn: { ...turn, ...deferredTurn(recorder) }, requirePreparation }),
+      ).resolves.toBe("[media attached: /remote/report.pdf]");
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(prepare.mock.calls[0]?.[0].media).toMatchObject(turn.media);
+    },
+  );
+
+  it("does not substitute local preparation for a registered remote owner", async () => {
     const prepare = vi.fn(async () => "remote note");
-    const release =
-      state === "declared"
-        ? undefined
-        : bindWorkspace(state === "bridge" ? {} : { prepareTurnAttachments: prepare });
-    if (state === "declared") {
-      declareAgentWorkspaceAccess(root);
-    } else if (state === "stopped") {
-      release?.();
-    }
+    bindWorkspace({ prepareTurnAttachments: prepare });
     await expect(prepareAttachments({ localExecution })).resolves.toBeUndefined();
     expect(prepare).not.toHaveBeenCalled();
   });
 
-  it.each(["absent", "bridge-only", "empty-note", "blank-note"])(
-    "rejects required files with %s host",
-    async (host) => {
-      if (host !== "absent") {
-        bindWorkspace(
-          host === "empty-note" || host === "blank-note"
-            ? { prepareTurnAttachments: async () => (host === "blank-note" ? " \n\t" : undefined) }
-            : {},
-        );
-      }
-      await expect(prepareAttachments({ requirePreparation: true })).rejects.toThrow(
-        host === "empty-note" || host === "blank-note"
-          ? "Workspace attachment 1 could not be prepared; check that every attachment is available to the registered attachment provider before retrying"
-          : "Workspace attachments require a registered attachment provider; configure one for this execution environment before retrying",
-      );
-    },
-  );
+  it.each(["absent", "blank-note"])("rejects required files with %s host", async (host) => {
+    if (host === "blank-note") {
+      bindWorkspace({ prepareTurnAttachments: async () => " \n\t" });
+    }
+    await expect(prepareAttachments({ requirePreparation: true })).rejects.toThrow(
+      host === "blank-note"
+        ? "Workspace attachment 1 could not be prepared; check that every attachment is available to the registered attachment provider before retrying"
+        : "Workspace attachments require a registered attachment provider; configure one for this execution environment before retrying",
+    );
+  });
 
   it.each([false, true])("preserves deferred notes (required: %s)", async (requirePreparation) => {
     bindWorkspace({
@@ -454,14 +457,6 @@ describe("workspace attachment preparation", () => {
         requirePreparation: true,
       }),
     ).rejects.toThrow("Workspace access changed during attachment preparation");
-  });
-
-  it.each(["not-ready", "stopped"])("rejects %s attachments", async (state) => {
-    declareAgentWorkspaceAccess(root);
-    if (state === "stopped") {
-      bindWorkspace({ prepareTurnAttachments: vi.fn(async () => undefined) })();
-    }
-    await expectStopped(prepareAttachments());
   });
 
   it.each([

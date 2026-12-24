@@ -1,4 +1,3 @@
-// Covers cross-store session-key resolution for multi-agent session stores.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
 import { retainLegacyDefaultAgentId } from "../../config/legacy.default-agent-owner.js";
@@ -370,7 +369,7 @@ describe("resolveSessionKeyForRequest", () => {
   });
 
   it.each(["legacy", "explicit"] as const)(
-    "creates a missing session-id target under the %s roster's default owner",
+    "creates a canonical missing session-id target under the %s roster's default owner",
     async (ownership) => {
       hoisted.listAgentIdsMock.mockReturnValue(["ops", "research"]);
       mockSessionStores({});
@@ -387,7 +386,7 @@ describe("resolveSessionKeyForRequest", () => {
         "ops",
       );
 
-      const result = await resolveSessionKeyForRequest({ cfg, sessionId: "new-session" });
+      const result = await resolveSessionKeyForRequest({ cfg, sessionId: "New-Session" });
 
       const expectedAgentId = ownership === "explicit" ? "research" : "ops";
       expect(result.agentId).toBe(expectedAgentId);

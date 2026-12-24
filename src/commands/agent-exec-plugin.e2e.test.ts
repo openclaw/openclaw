@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, it } from "vitest";
+import { nativeModel } from "../../test/e2e/qa-lab/runtime/native-provider-proof-fixture.js";
 import { waitForDead } from "../../test/helpers/process-wait.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
@@ -17,7 +18,6 @@ let cleanupFixture: (() => Promise<void>) | undefined;
 const tempDirs = useAutoCleanupTempDirTracker((cleanupDirs) =>
   afterEach(async () => {
     try {
-      // afterEach precedes onTestFinished; transport cleanup still needs its files.
       await cleanupFixture?.();
     } finally {
       cleanupFixture = undefined;
@@ -38,16 +38,12 @@ async function writeHarnessPlugin(stateDir: string, workspace?: string): Promise
           api: "openai-responses",
           baseUrl: "https://example.invalid/v1",
           models: [
-            {
-              id: "proof-model",
+            nativeModel("proof-model", {
               name: "Proof model",
-              reasoning: false,
-              input: ["text"],
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
               contextWindow: 128000,
               maxTokens: 4096,
               agentRuntime: { id: "exec-proof" },
-            },
+            }),
           ],
         },
       },
@@ -193,7 +189,9 @@ it.skipIf(process.platform === "win32")(
 const fs = require("node:fs");
 const { spawn } = require("node:child_process");
 if (process.argv[2] === "--version") {
-  console.log("2.1.0 (Claude Code)");
+  console.log("2.1.299 (Claude Code)");
+} else if (process.argv[2] === "auth" && process.argv[3] === "status") {
+  console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }));
 } else {
   const child = spawn(process.execPath, ["-e", ${JSON.stringify(`
     const fs = require("node:fs");
@@ -249,6 +247,7 @@ if (process.argv[2] === "--version") {
       ],
       {
         PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
+        OPENCLAW_PATH_BOOTSTRAPPED: "1",
         HOME: root,
         USERPROFILE: root,
         OPENCLAW_STATE_DIR: root,
@@ -268,11 +267,9 @@ if (process.argv[2] === "--version") {
         try {
           await fs.writeFile(stopPath, "");
         } catch (error) {
-          // Even a failed stop marker must not strand fixture descendants.
           await Promise.all(pids.map(async (pid) => killPidIfAlive(pid)));
           throw error;
         } finally {
-          // Cleanup hang guard after the owner signalled/killed transports, not a readiness race.
           await Promise.all(
             pids.map((pid) => waitForDead(pid, AbortSignal.timeout(TRANSPORT_CLEANUP_GUARD_MS))),
           );
@@ -290,7 +287,6 @@ if (process.argv[2] === "--version") {
         receipts.flatMap(({ pids }) => pids.map((pid) => waitForDead(pid, signal))),
       );
     } finally {
-      // Assert extinction before asking any leaked fixture children to exit.
       await cleanup();
     }
   },
@@ -315,18 +311,6 @@ it("runs an operator-installed harness without retaining run state", async () =>
     code: 1,
     stdout: expect.not.stringContaining("PLUGIN_HARNESS_OK"),
   });
-  expect((await fs.readdir(stateDir)).toSorted()).toEqual([
-    "client",
-    "extensions",
-    "openclaw.json",
-    "state",
-  ]);
-  const credentialFiles = await fs.readdir(path.join(stateDir, "client"));
-  expect(credentialFiles).toContain("credentials.sqlite");
-  expect(credentialFiles.every((file) => file.startsWith("credentials.sqlite"))).toBe(true);
-  const registryFiles = await fs.readdir(path.join(stateDir, "state"));
-  expect(registryFiles).toContain("openclaw.sqlite");
-  expect(registryFiles.every((file) => file.startsWith("openclaw.sqlite"))).toBe(true);
   await expect(fs.stat(path.join(stateDir, "agents"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 

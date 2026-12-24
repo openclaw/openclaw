@@ -5,29 +5,38 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { AgentDefaultsConfig } from "../../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SessionEffectRef } from "../../sessions/session-controller.lifecycle.js";
+import {
+  resolveSessionSkillExecutionWorkspace,
+  type ExecutionSkillWorkspace,
+} from "../../skills/loading/workspace-skill-roots.js";
 import { resolveUserPath } from "../../utils.js";
 import {
   CronSessionLifecycleClaimError,
   resolveCronSessionWorkspaceOwnershipError,
 } from "../run-authority.js";
 import { prepareCronSessionWorktree, type CronWorkspaceLease } from "../run-workspace.js";
+import type { ScheduledOccurrence } from "../scheduled-occurrence.js";
 import { resolveCronSessionTargetSessionKey } from "../session-target.js";
 import type { RunCronAgentTurnParams } from "./run-prepare-runtime.js";
 import type { MutableCronSession } from "./run-session-state.js";
 import { ensureAgentWorkspace } from "./run.runtime.js";
 import { resolveCronAgentSessionKey } from "./session-key.js";
 
-/** Keep workspace selection, provisioning, and failed-preparation lease cleanup together. */
+type CronParentWorkspaceBinding = Readonly<{ sessionKey: string; entry: SessionEntry }>;
+
 export async function prepareCronSessionWorkspace(params: {
   cfg: OpenClawConfig;
   input: RunCronAgentTurnParams;
   agentId: string;
   agentCfg: AgentDefaultsConfig;
   sessionKey: string;
+  runSessionKey: string;
   cronSession: MutableCronSession;
   defaultWorkspaceDir: string;
   sessionPreparationEffect: SessionEffectRef;
   isFastTestEnv: boolean;
+  childParent?: ScheduledOccurrence["childParent"];
+  admitRequester: () => Promise<void>;
 }) {
   const { sessionKey } = params;
   const abortSignal = params.input.abortSignal ?? params.input.signal;
@@ -35,6 +44,9 @@ export async function prepareCronSessionWorkspace(params: {
     abortSignal?.throwIfAborted();
     if (!params.sessionPreparationEffect.isActive()) {
       throw new CronSessionLifecycleClaimError(sessionKey);
+    }
+    if (params.childParent?.binding) {
+      params.childParent.assertCurrent();
     }
   };
   const selected = await resolveCronSessionWorkspace({
@@ -44,9 +56,13 @@ export async function prepareCronSessionWorkspace(params: {
     admissionSource: params.input.admissionSource,
     ownerSessionKey: params.input.job.owner?.sessionKey,
     sessionKey: params.sessionKey,
+    runSessionKey: params.runSessionKey,
     entry: params.cronSession.initialSessionEntry,
     defaultWorkspaceDir: params.defaultWorkspaceDir,
+    parentBinding: params.childParent?.binding,
     assertCurrent,
+    admitRequester: params.admitRequester,
+    signal: abortSignal,
   });
   try {
     const provisioning = await (
@@ -75,7 +91,6 @@ export async function prepareCronSessionWorkspace(params: {
   }
 }
 
-/** Resolve only persisted session bindings; the job prompt never supplies filesystem authority. */
 async function resolveCronSessionWorkspace(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -83,13 +98,77 @@ async function resolveCronSessionWorkspace(params: {
   admissionSource: RunCronAgentTurnParams["admissionSource"];
   ownerSessionKey?: string;
   sessionKey: string;
+  runSessionKey: string;
   entry?: SessionEntry;
   defaultWorkspaceDir: string;
+  parentBinding?: CronParentWorkspaceBinding;
   assertCurrent: () => void;
-}): Promise<{ workspaceDir: string; cwd?: string; lease?: CronWorkspaceLease }> {
+  admitRequester: () => Promise<void>;
+  signal?: AbortSignal;
+}): Promise<
+  {
+    workspaceDir: string;
+    cwd?: string;
+    lease?: CronWorkspaceLease;
+    notice?: string;
+  } & ExecutionSkillWorkspace
+> {
+  const bound = params.parentBinding ?? resolveTargetBinding(params);
+  if (!bound) {
+    return { workspaceDir: params.defaultWorkspaceDir };
+  }
+  const { sessionKey: bindingKey, entry } = bound;
+  if (!entry) {
+    return { workspaceDir: params.defaultWorkspaceDir };
+  }
+  const override = resolveIngressWorkspaceOverrideForSessionRun({
+    spawnedBy: entry.spawnedBy,
+    workspaceDir: entry.spawnedWorkspaceDir,
+    cwd: entry.spawnedCwd,
+  });
+  const requestedCwd = normalizeOptionalString(entry.spawnedCwd);
+  const ownershipError = resolveCronSessionWorkspaceOwnershipError({
+    ...params,
+    sessionKey: bindingKey,
+    ownerSessionKey: params.ownerSessionKey,
+    hasWorkspaceBinding: Boolean(override || requestedCwd || entry.worktree),
+  });
+  if (ownershipError) {
+    throw new CronSessionLifecycleClaimError(params.sessionKey, ownershipError);
+  }
+  const resolve = async (dir: string) =>
+    entry.worktree ? dir : await fs.realpath(resolveUserPath(dir));
+  const workspaceDir = override ? await resolve(override) : params.defaultWorkspaceDir;
+  const cwd = requestedCwd ? await resolve(requestedCwd) : undefined;
+  if (entry.worktree) {
+    await params.admitRequester();
+  }
+  params.assertCurrent();
+  const selected = await prepareCronSessionWorktree({
+    sessionKey: bindingKey,
+    runSessionKey: params.runSessionKey,
+    entry,
+    workspaceDir,
+    cwd,
+    assertCurrent: params.assertCurrent,
+    signal: params.signal,
+  });
+  return {
+    ...selected,
+    ...resolveSessionSkillExecutionWorkspace(entry, selected.workspaceDir),
+  };
+}
+
+function resolveTargetBinding(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  sessionTarget: string;
+  sessionKey: string;
+  entry?: SessionEntry;
+}): { sessionKey: string; entry?: SessionEntry } | undefined {
   const target = resolveCronSessionTargetSessionKey(params.sessionTarget);
   if (!target) {
-    return { workspaceDir: params.defaultWorkspaceDir };
+    return undefined;
   }
   const expectedKey = resolveCronAgentSessionKey({
     sessionKey: target,
@@ -103,30 +182,5 @@ async function resolveCronSessionWorkspace(params: {
       "Bound automation session is mismatched.",
     );
   }
-  const entry = params.entry;
-  // A new custom session still starts in the configured agent workspace. Only
-  // existing persisted bindings can select another root.
-  if (!entry) {
-    return { workspaceDir: params.defaultWorkspaceDir };
-  }
-  const override = resolveIngressWorkspaceOverrideForSessionRun({
-    spawnedBy: entry.spawnedBy,
-    workspaceDir: entry.spawnedWorkspaceDir,
-    cwd: entry.spawnedCwd,
-  });
-  const requestedCwd = normalizeOptionalString(entry.spawnedCwd);
-  const ownershipError = resolveCronSessionWorkspaceOwnershipError({
-    ...params,
-    ownerSessionKey: params.ownerSessionKey,
-    hasWorkspaceBinding: Boolean(override || requestedCwd || entry.worktree),
-  });
-  if (ownershipError) {
-    throw new CronSessionLifecycleClaimError(params.sessionKey, ownershipError);
-  }
-  const workspaceDir = override
-    ? await fs.realpath(resolveUserPath(override))
-    : params.defaultWorkspaceDir;
-  const cwd = requestedCwd ? await fs.realpath(resolveUserPath(requestedCwd)) : undefined;
-  params.assertCurrent();
-  return await prepareCronSessionWorktree({ ...params, workspaceDir, cwd });
+  return { sessionKey: params.sessionKey, entry: params.entry };
 }

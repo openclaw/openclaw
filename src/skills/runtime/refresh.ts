@@ -1,16 +1,21 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
+import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { throwSettledAggregate } from "../../infra/error-graph-internal.js";
 import { observeOwnedDirectory } from "../../infra/owned-directory-observation.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
-import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { createOwnedWorkerTaskPool } from "../../infra/worker-task-pool.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { getOrCreatePromise } from "../../shared/lazy-promise.js";
 import type { readWorkspaceSkillStatusFacts } from "../discovery/status-files.js";
+import type { Skill } from "../loading/skill-contract.js";
 import { resolveSkillDiscoveryLimits } from "../loading/skill-root-discovery.js";
 import type { SkillSnapshotProjectionInput } from "../loading/skill-snapshot-projection.js";
 import {
@@ -22,7 +27,8 @@ import type {
   WorkspaceSkillSourceRequest,
   WorkspaceSkillSources,
 } from "../loading/workspace-skill-sources.types.js";
-import type { SkillSnapshot } from "../types.js";
+import { SKILLS_DISCOVERY_KEY, type SkillSnapshot } from "../types.js";
+import { createSkillsFilesystemOperations } from "./discovery-filesystem.js";
 import {
   captureSkillsDiscoveryEnvironment,
   type SkillsDiscoveryEnvironment,
@@ -37,65 +43,119 @@ import {
   type SkillsWatcherParams,
 } from "./discovery-worker-input.js";
 import {
-  closeRemoteSkillsWatchersForAgent,
   closeRemoteSkillsWatchers,
   disposeRemoteSkillsWatcher,
   ensureRemoteSkillsWatcher,
 } from "./refresh-remote.js";
 import {
   bumpSkillsSnapshotVersion,
+  getSkillsResourceVersion,
   markSkillsSupportingFilesChanged,
   notifySkillsWatchAvailable,
   resetSkillsRefreshStateForTest,
 } from "./refresh-state.js";
+import { prepareSkillReadIndex } from "./skill-read-index.js";
 export { registerSkillsChangeListener } from "./refresh-state.js";
 
 const log = createSubsystemLogger("gateway/skills");
 const runInDiscoveryContext = AsyncLocalStorage.snapshot();
 const SAFETY_REFRESH_MS = 30 * 60_000;
 const MAX_SOURCES = 128;
+const STALLED_AFTER_MS = 1_000;
+type Scan = { progress: Promise<void> };
 type Source = {
   selection: SkillsDiscoverySourceSelection;
   workspaceDir: string;
-  agentIds: Set<string>;
-  unowned: boolean;
   environment: SkillsDiscoveryEnvironment;
   watch: boolean;
   dirty: boolean;
+  scan?: Scan;
   sources?: WorkspaceSkillSources;
   fingerprint?: string;
+  syncedContentDigest?: string;
+  syncedContentStamp?: string;
+  syncedContentVersion?: number;
   unavailable?: boolean;
   watchDirectories?: string[];
   observations: Map<string, ReturnType<typeof observeOwnedDirectory>>;
+  retiredBy?: "refresh" | "shutdown";
 };
 type DiscoveryState = {
+  catalog: Map<string, Skill>;
   sources: Map<string, Source>;
   plans: Map<string, Promise<{ plan: WorkspaceSkillSourcePlan; input: SkillsSourcePlanInput }>>;
-  pool?: WorkerTaskPool<SkillsDiscoveryInput, SkillsDiscoveryOutput>;
+  pool?: ReturnType<typeof createOwnedWorkerTaskPool<SkillsDiscoveryInput, SkillsDiscoveryOutput>>;
   refreshTimer?: ReturnType<typeof setTimeout>;
-  pending?: Promise<void>;
+  scan?: Scan;
   closing?: Promise<void>;
 };
 
 const state = resolveGlobalSingleton<DiscoveryState>(
-  Symbol.for("openclaw.skillsDiscovery"),
-  () => ({ sources: new Map(), plans: new Map() }),
+  SKILLS_DISCOVERY_KEY,
+  () => ({ sources: new Map(), plans: new Map(), catalog: new Map() }),
   () => closeSkillsWatchers(),
 );
 
+function shareCatalogSkill(skill: Skill): Skill {
+  const key = JSON.stringify([
+    skill.filePath,
+    skill.sourceInfo,
+    skill.discoveryRoot,
+    skill.fileHost,
+    skill.source,
+  ]);
+  const previous = state.catalog.get(key);
+  if (previous === skill || (previous && isDeepStrictEqual(previous, skill))) {
+    return previous;
+  }
+  Object.freeze(skill.sourceInfo);
+  if (skill.discoveryRoot) {
+    Object.freeze(skill.discoveryRoot);
+  }
+  if (skill.resourceRootIdentity) {
+    Object.freeze(skill.resourceRootIdentity);
+  }
+  state.catalog.set(key, Object.freeze(skill));
+  if (state.catalog.size > 4096) {
+    state.catalog.delete(state.catalog.keys().next().value!);
+  }
+  return skill;
+}
+
 function pool() {
-  return (state.pool ??= runInDiscoveryContext(
-    () =>
-      new WorkerTaskPool({
+  return (state.pool ??= runInDiscoveryContext(() =>
+    createOwnedWorkerTaskPool<SkillsDiscoveryInput, SkillsDiscoveryOutput>(
+      {
         workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.skillsDiscovery),
         workerClass: "singleton",
-        idleTimeoutMs: 0,
-      }),
+        burstIdleTimeoutMs: 5_000,
+      },
+      { stalledTasks: { afterMs: STALLED_AFTER_MS, extraWorkers: 2 } },
+    ),
   ));
 }
 
+export const {
+  prepareSkillResourceRoot,
+  prepareSandboxMounts,
+  prepareSandboxMountSources,
+  runSkillLibraryFilesystemTask,
+  syncSkillsFilesystem,
+  prepareSandboxFsContext,
+  prepareSandboxFsPath,
+} = createSkillsFilesystemOperations(async () => {
+  if (state.closing) {
+    await state.closing;
+  }
+  return pool();
+});
+
 function observeSource(source: Source) {
-  if (!source.watch || !source.watchDirectories) {
+  if (
+    !source.watch ||
+    !source.watchDirectories ||
+    getRuntimeConfigSnapshot()?.skills?.load?.watch === false
+  ) {
     return;
   }
   const directories = new Set(source.watchDirectories);
@@ -107,13 +167,11 @@ function observeSource(source: Source) {
   }
   for (const directory of directories) {
     if (!source.observations.has(directory)) {
-      // Windows cannot rename a workspace while a watch holds a descendant directory.
-      // One recursive workspace handle still reports edits in each selected subtree.
       const watchRoot =
         process.platform === "win32"
-          ? ([source.workspaceDir, source.selection.request.executionWorkspaceDir]
+          ? [source.workspaceDir, source.selection.request.executionWorkspaceDir]
               .filter((root): root is string => Boolean(root && isPathInside(root, directory)))
-              .toSorted((a, b) => a.length - b.length)[0] ?? path.dirname(directory))
+              .toSorted((a, b) => a.length - b.length)[0]
           : undefined;
       source.observations.set(
         directory,
@@ -144,114 +202,230 @@ function closeSource(source: Source) {
   source.observations.clear();
 }
 
-function scanDirtySources(): Promise<void> {
+async function scanDirtySources(): Promise<void> {
   if (state.closing) {
-    return Promise.reject(new Error("Skills discovery is closing"));
+    throw new Error("Skills discovery is closing");
   }
-  state.pending ??= runInDiscoveryContext(async () => {
-    while (!state.closing) {
-      const selected = [...state.sources].filter(([, source]) => source.dirty);
-      if (!selected.length) {
-        return;
-      }
-      for (const [, source] of selected) {
-        source.dirty = false;
-      }
-      let results: SkillsDiscoveryResult[];
-      try {
-        const response = await pool().run(
-          {
-            kind: "scan",
-            requests: selected.map(([key, source]) => ({
-              key,
-              environment: source.environment,
-              selection: source.selection,
-            })),
-            path: process.env.PATH,
-          },
-          { timeoutMs: 120_000 },
-        );
-        if (response.kind !== "scan") {
-          throw new Error("Unexpected Skills discovery response");
-        }
-        results = response.results;
-      } catch (error) {
-        for (const [key, source] of selected) {
-          if (state.sources.get(key) !== source) {
-            continue;
-          }
-          source.dirty = true;
-          if (!state.closing && !source.unavailable) {
-            source.unavailable = true;
-            bumpSkillsSnapshotVersion({
-              workspaceDir: source.workspaceDir,
-              reason: "watch-unavailable",
-            });
-          }
-        }
-        throw error;
-      }
-      if (state.closing) {
-        return;
-      }
-      const changed = new Set<string>();
-      const refreshed = new Set<string>();
-      const recovered: Source[] = [];
-      // Install the completed batch before publishing any revision or listener event.
-      for (const result of results) {
-        const source = state.sources.get(result.key);
-        if (
-          !source ||
-          source !== selected.find(([key]) => key === result.key)?.[1] ||
-          source.dirty
-        ) {
-          continue;
-        }
-        if (source.fingerprint !== undefined && source.fingerprint !== result.fingerprint) {
-          changed.add(source.workspaceDir);
-        }
-        if (source.unavailable) {
-          source.unavailable = false;
-          recovered.push(source);
-        }
-        if (result.plan && source.selection.plan) {
-          const input = source.selection.plan.input;
-          state.plans.set(JSON.stringify(input), Promise.resolve({ plan: result.plan, input }));
-        }
-        source.sources = result.sources;
-        source.fingerprint = result.fingerprint;
-        source.watchDirectories = result.watchDirectories;
-        observeSource(source);
-        refreshed.add(source.workspaceDir);
-      }
-      while (state.plans.size > MAX_SOURCES) {
-        state.plans.delete(state.plans.keys().next().value!);
-      }
-      // A completed bounded pass also invalidates supporting-file copies. This
-      // deliberately conservative revision avoids a second recursive tree scan.
-      for (const workspaceDir of refreshed) {
-        markSkillsSupportingFilesChanged({ workspaceDir });
-      }
-      for (const workspaceDir of changed) {
-        bumpSkillsSnapshotVersion({ workspaceDir, reason: "watch" });
-      }
-      for (const source of recovered) {
-        notifySkillsWatchAvailable({
-          workspaceDir: source.workspaceDir,
-        });
-      }
-    }
-  }).finally(() => {
-    state.pending = undefined;
-  });
-  return state.pending;
+  await Promise.all([...state.sources].map(([key, source]) => settleSource({ key, source })));
 }
 
-async function registerSource(
-  selection: SkillsDiscoverySourceSelection,
-  watch?: boolean,
-  agentId?: string,
-) {
+async function settleSource({ key, source }: { key: string; source: Source }): Promise<void> {
+  while (state.sources.get(key) === source && (source.dirty || source.scan)) {
+    await (findWorkspaceScan(source) ?? state.scan ?? startScan()).progress;
+  }
+}
+
+function findWorkspaceScan({ workspaceDir }: Source): Scan | undefined {
+  return [...state.sources.values()].find(
+    (source) => source.workspaceDir === workspaceDir && source.scan,
+  )?.scan;
+}
+
+function listWaitingSources() {
+  return [...state.sources].filter(([, source]) => source.dirty && !findWorkspaceScan(source));
+}
+
+function startScan(): Scan {
+  const selected = listWaitingSources();
+  let progress = trackProgress();
+  let stallTimer: ReturnType<typeof setTimeout> | undefined;
+  let scanningWorkspace: string | undefined;
+  const scan: Scan = { progress: progress.promise };
+  const releasedRequests = new Int32Array(
+    new SharedArrayBuffer(selected.length * Int32Array.BYTES_PER_ELEMENT),
+  );
+  const work = runInDiscoveryContext(async () => {
+    const resourceVersions = new Map(
+      selected.map(([, source]) => [
+        source.workspaceDir,
+        getSkillsResourceVersion(source.workspaceDir),
+      ]),
+    );
+    for (const [, source] of selected) {
+      source.dirty = false;
+      source.scan = scan;
+    }
+    let results: SkillsDiscoveryResult[];
+    try {
+      const response = await pool().run(
+        {
+          kind: "scan",
+          nativeMode: getFsSafeNativeConfig().mode,
+          requests: selected.map(([key, source]) => ({
+            key,
+            environment: source.environment,
+            selection: source.selection,
+          })),
+          released: releasedRequests,
+          path: process.env.PATH,
+        },
+        {
+          timeoutMs: 120_000,
+          onNotification: (key) => {
+            scanningWorkspace = selected.find(([selectedKey]) => selectedKey === key)?.[1]
+              .workspaceDir;
+            clearTimeout(stallTimer);
+            stallTimer = setTimeout(releaseStalledScan, STALLED_AFTER_MS).unref();
+          },
+        },
+      );
+      if (response.kind !== "scan") {
+        throw new Error("Unexpected Skills discovery response");
+      }
+      results = response.results;
+    } catch (error) {
+      for (const [key, source] of selected) {
+        if (state.sources.get(key) !== source || source.scan !== scan) {
+          continue;
+        }
+        source.dirty = true;
+        if (!state.closing && !source.unavailable) {
+          source.unavailable = true;
+          bumpSkillsSnapshotVersion({
+            workspaceDir: source.workspaceDir,
+            reason: "watch-unavailable",
+          });
+        }
+      }
+      throw error;
+    }
+    if (state.closing) {
+      return;
+    }
+    const changed = new Set<string>();
+    const syncedContentChanged = new Set<string>();
+    const previouslyObserved = [...state.sources.values()].filter(
+      (source) => source.sources || source.unavailable,
+    );
+    const currentObservations: Source[] = [];
+    const recovered: Source[] = [];
+    for (const result of results) {
+      const source = state.sources.get(result.key);
+      if (
+        !source ||
+        source !== selected.find(([key]) => key === result.key)?.[1] ||
+        source.scan !== scan ||
+        source.dirty
+      ) {
+        continue;
+      }
+      if (source.fingerprint !== undefined && source.fingerprint !== result.fingerprint) {
+        changed.add(source.workspaceDir);
+      }
+      const resourceVersion = getSkillsResourceVersion(source.workspaceDir);
+      const current = resourceVersions.get(source.workspaceDir) === resourceVersion;
+      const { syncedContentDigest: digest, syncedContentStamp: stamp } = result;
+      const contentChanged = digest === undefined || source.syncedContentDigest !== digest;
+      if (contentChanged) {
+        const peers =
+          current && stamp !== undefined && !source.sources && !source.unavailable
+            ? previouslyObserved.filter((peer) => peer.workspaceDir === source.workspaceDir)
+            : [];
+        if (
+          peers.length === 0 ||
+          peers.some(
+            (peer) =>
+              peer.unavailable ||
+              peer.syncedContentVersion !== resourceVersion ||
+              peer.syncedContentDigest !== digest ||
+              peer.syncedContentStamp !== stamp ||
+              peer.fingerprint !== result.fingerprint,
+          )
+        ) {
+          syncedContentChanged.add(source.workspaceDir);
+        }
+      }
+      if (
+        current &&
+        stamp !== undefined &&
+        (contentChanged ||
+          (source.syncedContentStamp === stamp && source.syncedContentVersion === resourceVersion))
+      ) {
+        currentObservations.push(source);
+      } else {
+        source.syncedContentVersion = undefined;
+      }
+      source.syncedContentDigest = digest;
+      source.syncedContentStamp = stamp;
+      if (source.unavailable) {
+        source.unavailable = false;
+        recovered.push(source);
+      }
+      if (result.plan && source.selection.plan) {
+        const input = source.selection.plan.input;
+        state.plans.set(JSON.stringify(input), Promise.resolve({ plan: result.plan, input }));
+      }
+      for (const entry of [...result.sources.entries, ...result.sources.executionEntries]) {
+        entry.skill = shareCatalogSkill(entry.skill);
+      }
+      source.sources = result.sources;
+      source.fingerprint = result.fingerprint;
+      source.watchDirectories = result.watchDirectories;
+      observeSource(source);
+    }
+    while (state.plans.size > MAX_SOURCES) {
+      state.plans.delete(state.plans.keys().next().value!);
+    }
+    for (const workspaceDir of syncedContentChanged) {
+      markSkillsSupportingFilesChanged({ workspaceDir });
+    }
+    for (const workspaceDir of changed) {
+      bumpSkillsSnapshotVersion({ workspaceDir, reason: "watch" });
+    }
+    for (const source of currentObservations) {
+      source.syncedContentVersion = getSkillsResourceVersion(source.workspaceDir);
+    }
+    for (const source of recovered) {
+      notifySkillsWatchAvailable({
+        workspaceDir: source.workspaceDir,
+      });
+    }
+    finishScan();
+    if (!state.scan && listWaitingSources().length) {
+      startScan();
+    }
+  }).finally(finishScan);
+  function finishScan() {
+    clearTimeout(stallTimer);
+    for (const [, source] of selected) {
+      if (source.scan === scan) {
+        source.scan = undefined;
+      }
+    }
+    if (state.scan === scan) {
+      state.scan = undefined;
+    }
+  }
+  function releaseStalledScan() {
+    for (const [index, [, source]] of selected.entries()) {
+      if (source.scan === scan && source.workspaceDir !== scanningWorkspace) {
+        Atomics.store(releasedRequests, index, 1);
+        source.scan = undefined;
+        source.dirty = true;
+      }
+    }
+    if (state.scan === scan) {
+      state.scan = undefined;
+    }
+    const released = progress;
+    progress = trackProgress();
+    scan.progress = progress.promise;
+    released.resolve();
+  }
+  function trackProgress() {
+    const next = Promise.withResolvers<void>();
+    next.promise.catch(() => {});
+    return next;
+  }
+  void work.then(
+    () => progress.resolve(),
+    (error: unknown) => progress.reject(error),
+  );
+  state.scan = scan;
+  return scan;
+}
+
+async function registerSource(selection: SkillsDiscoverySourceSelection, watch?: boolean) {
   if (state.closing) {
     await state.closing;
   }
@@ -269,7 +443,6 @@ async function registerSource(
       const oldest = state.sources.get(oldestKey)!;
       closeSource(oldest);
       state.sources.delete(oldestKey);
-      // An evicted source has no retained fingerprint to compare on readmission.
       bumpSkillsSnapshotVersion({
         workspaceDir: oldest.workspaceDir,
         reason: "watch",
@@ -281,8 +454,6 @@ async function registerSource(
         selection.kind === "planned"
           ? selection.plan.input.workspaceDir
           : selection.request.sourcePlan.workspaceDir,
-      agentIds: new Set(agentId ? [agentId] : []),
-      unowned: agentId === undefined,
       environment,
       watch: watch !== false,
       dirty: true,
@@ -290,13 +461,7 @@ async function registerSource(
     };
     state.sources.set(key, source);
   } else {
-    // An opt-out read must not withdraw another consumer's passive observation.
     source.watch ||= watch !== false;
-    if (agentId) {
-      source.agentIds.add(agentId);
-    } else {
-      source.unowned = true;
-    }
     state.sources.delete(key);
     state.sources.set(key, source);
   }
@@ -311,15 +476,24 @@ function readRegisteredSource({ key, source }: Awaited<ReturnType<typeof registe
   return source.sources;
 }
 
-async function publishRegisteredSource(registration: Awaited<ReturnType<typeof registerSource>>) {
+async function publishRegisteredSource(
+  registration: Awaited<ReturnType<typeof registerSource>>,
+  retried = false,
+): Promise<WorkspaceSkillSources> {
   const { source } = registration;
   if (source.dirty || !source.sources) {
-    await scanDirtySources();
+    await settleSource(registration).catch((error: unknown) => {
+      if (source.retiredBy !== "refresh") {
+        throw error;
+      }
+    });
+  }
+  if (!retried && source.retiredBy === "refresh") {
+    return publishRegisteredSource(await registerSource(source.selection, source.watch), true);
   }
   return readRegisteredSource(registration);
 }
 
-/** The only asynchronous local discovery boundary, shared by all Gateway consumers. */
 export async function prepareLocalSkillSources(
   request: WorkspaceSkillSourceRequest,
   options: { watch?: boolean; plan?: SkillsDiscoverySourceSelection["plan"] } = {},
@@ -329,7 +503,6 @@ export async function prepareLocalSkillSources(
   );
 }
 
-/** Compose roots on the same worker, reusing facts until its next completed scan. */
 export async function prepareSkillSourcePlan(
   workspaceDir: string,
   options: WorkspaceSkillSourcePlanOptions = {},
@@ -339,43 +512,68 @@ export async function prepareSkillSourcePlan(
   }
   const input = captureSkillsSourcePlanInput(workspaceDir, options);
   const key = JSON.stringify(input);
-  let pending = state.plans.get(key);
-  if (!pending) {
-    if (state.plans.size >= MAX_SOURCES) {
-      state.plans.delete(state.plans.keys().next().value!);
-    }
-    pending = pool()
-      .run({ kind: "plan", input }, { timeoutMs: 120_000 })
-      .then((result) => {
-        if (result.kind !== "plan") {
-          throw new Error("Unexpected Skills source plan response");
-        }
-        return { plan: result.plan, input };
-      });
-    state.plans.set(key, pending);
-    void pending.catch(() => {
-      if (state.plans.get(key) === pending) {
-        state.plans.delete(key);
+  if (!state.plans.has(key)) {
+    for (const [sourceKey, source] of state.sources) {
+      if (
+        (state.scan || source.scan) &&
+        source.workspaceDir === workspaceDir &&
+        source.selection.plan &&
+        JSON.stringify(source.selection.plan.input) === key
+      ) {
+        await settleSource({ key: sourceKey, source });
+        break;
       }
-    });
+    }
   }
-  return pending;
+  return getOrCreatePromise(
+    state.plans,
+    key,
+    () => {
+      if (state.plans.size >= MAX_SOURCES) {
+        state.plans.delete(state.plans.keys().next().value!);
+      }
+      return pool()
+        .run({ kind: "plan", input }, { timeoutMs: 120_000 })
+        .then((result) => {
+          if (result.kind !== "plan") {
+            throw new Error("Unexpected Skills source plan response");
+          }
+          return { plan: result.plan, input };
+        });
+    },
+    { cacheRejections: false },
+  );
 }
 
 export async function projectSkillSnapshot(
   input: SkillSnapshotProjectionInput,
 ): Promise<SkillSnapshot> {
+  const nativeMode = getFsSafeNativeConfig().mode;
   if (state.closing) {
     await state.closing;
   }
   const result = await pool().run(
-    { kind: "project", input, environment: captureSkillsDiscoveryEnvironment() },
+    {
+      kind: "project",
+      input,
+      environment: captureSkillsDiscoveryEnvironment(),
+      nativeMode,
+    },
     { timeoutMs: 120_000 },
   );
   if (result.kind !== "project") {
     throw new Error("Unexpected Skills projection response");
   }
-  return result.snapshot;
+  const skills = input.eligible.map(({ skill }, index) =>
+    shareCatalogSkill({ ...skill, resourceRootIdentity: result.resourceRoots[index] }),
+  );
+  const snapshot = {
+    ...result.snapshot,
+    resolvedSkills: result.resolvedIndices.map((index) => skills[index]!),
+    discoverySkills: result.discoveryIndices.map((index) => skills[index]!),
+  };
+  prepareSkillReadIndex(snapshot);
+  return snapshot;
 }
 
 export async function prepareSkillStatusFacts(
@@ -406,7 +604,6 @@ async function registerSkillsWatcher(params: SkillsWatcherParams) {
   ]);
   if (!access?.loadSkills && !params.sourcePlan) {
     await disposeRemoteSkillsWatcher(watcherKey);
-    // Local discovery selects roots and reads them in one worker pass.
     return registerSource(
       {
         kind: "planned",
@@ -418,7 +615,6 @@ async function registerSkillsWatcher(params: SkillsWatcherParams) {
         plan: { input: captureSkillsSourcePlanInput(params.workspaceDir, params) },
       },
       params.config?.skills?.load?.watch,
-      params.agentId,
     );
   }
   const prepared = params.sourcePlan
@@ -430,7 +626,6 @@ async function registerSkillsWatcher(params: SkillsWatcherParams) {
     await ensureRemoteSkillsWatcher({
       watcherKey,
       workspaceDir: params.workspaceDir,
-      agentId: params.agentId,
       executionWorkspaceDir: split.workspaceExecutionWorkspaceDir,
       access: access!,
       sourcePlan: split.workspacePlan,
@@ -454,16 +649,13 @@ async function registerSkillsWatcher(params: SkillsWatcherParams) {
         : undefined,
     },
     params.config?.skills?.load?.watch,
-    params.agentId,
   );
 }
 
-/** Keep remote observation on its owning host; await the local source publication. */
 export async function ensureSkillsWatcher(params: SkillsWatcherParams): Promise<void> {
   await publishRegisteredSource(await registerSkillsWatcher(params));
 }
 
-/** Explicit actions await a completed worker publication. */
 export async function refreshSkillsDiscovery(
   params: {
     workspaceDir?: string;
@@ -482,7 +674,6 @@ export async function refreshSkillsDiscovery(
     const { listAgentIds, resolveAgentWorkspaceDir } =
       await import("../../agents/agent-scope-config.js");
     const agentIds = listAgentIds(params.config);
-    // Register each bounded batch before dispatch; roots are selected once per source.
     for (let offset = 0; offset < agentIds.length; offset += MAX_SOURCES) {
       const registrations = await Promise.all(
         agentIds.slice(offset, offset + MAX_SOURCES).map((agentId) =>
@@ -518,39 +709,35 @@ async function resetSkillsDiscoverySources(
 ): Promise<void> {
   if (state.closing) {
     await state.closing;
-    // A concurrent shutdown must still retire the worker a source reset retained.
     if (!retireWorker || !state.pool) {
       return;
     }
   }
   clearTimeout(state.refreshTimer);
   state.refreshTimer = undefined;
-  // Config changes replace plans and subscriptions, not the healthy discovery worker.
-  // Its requests already carry their own environment and freshly selected source plan.
   const activePool = retireWorker ? state.pool : undefined;
   if (retireWorker) {
     state.pool = undefined;
   }
   for (const source of state.sources.values()) {
     closeSource(source);
+    source.retiredBy = retireWorker ? "shutdown" : "refresh";
   }
   state.sources.clear();
   state.plans.clear();
+  if (retireWorker) {
+    state.catalog.clear();
+  }
   state.closing = Promise.allSettled([
-    state.pending?.catch(() => {}),
+    state.scan?.progress.catch(() => {}),
     activePool?.close(),
     closeRemoteSkillsWatchers(),
   ])
     .then((results) => {
-      const failures = results.flatMap((result) =>
-        result.status === "rejected" ? [result.reason] : [],
-      );
       if (resetState) {
         resetSkillsRefreshStateForTest();
       }
-      if (failures.length) {
-        throw new AggregateError(failures, "Skills discovery shutdown failed");
-      }
+      throwSettledAggregate(results, "Skills discovery shutdown failed");
     })
     .finally(() => {
       state.closing = undefined;
@@ -560,19 +747,6 @@ async function resetSkillsDiscoverySources(
 
 export function closeSkillsWatchers(resetState = false): Promise<void> {
   return resetSkillsDiscoverySources(true, resetState);
-}
-
-export async function closeSkillsWatchersForAgent(params: { agentId: string }): Promise<void> {
-  for (const [key, source] of state.sources) {
-    if (!source.agentIds.delete(params.agentId) || source.agentIds.size || source.unowned) {
-      continue;
-    }
-    state.sources.delete(key);
-    closeSource(source);
-    bumpSkillsSnapshotVersion({ workspaceDir: source.workspaceDir, reason: "watch" });
-  }
-  state.plans.clear();
-  await closeRemoteSkillsWatchersForAgent(params);
 }
 
 export const detachSkillsWatchers = closeSkillsWatchers;

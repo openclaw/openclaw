@@ -26,7 +26,6 @@ export type OpenClawStateLeaseWorkerPurpose = "write" | "acquire" | "verify" | "
 export type OpenClawStateLeaseWorkerAuthority = {
   signal?: AbortSignal;
   assertCurrent(this: void): void;
-  /** Live authority for the first write grant, separate from transport preparation. */
   beforeTransaction?(this: void): void;
   beforeCommit?(this: void): void;
 };
@@ -34,7 +33,7 @@ export type OpenClawStateLeaseWorkerAuthority = {
 export type WorkerLeaseScope = {
   identity: OpenClawStateLeaseIdentity;
   assertCurrent(this: void): void;
-  createAdmission: SqliteWorkerAdmissionFactory;
+  createAdmission: ReturnType<typeof createLeaseAdmissionFactory>;
 };
 type WorkerLeasesScope = Omit<WorkerLeaseScope, "identity"> & {
   identities: readonly OpenClawStateLeaseIdentity[];
@@ -42,6 +41,7 @@ type WorkerLeasesScope = Omit<WorkerLeaseScope, "identity"> & {
 type RetainedLeaseScope = {
   identity: OpenClawStateLeaseIdentity;
   databasePath: string;
+  sourceIdentity?: DatabasePathIdentity;
   assertCurrent(this: void): void;
   retainSettlement(settled: Promise<SqliteWorkerOperationSettlement>): void;
   settleNative(
@@ -92,7 +92,6 @@ function captureLeaseWorkerSource(context: OpenClawStateWorkerContext) {
   const assertAdmission = admission.assertCurrent;
   const assertMaintenance = maintenanceScope?.assertAdmission;
   return () => {
-    // Internal callers keep this context immutable; retain the actual authority, not its fields.
     assertMaintenance?.();
     assertAdmission();
   };
@@ -108,19 +107,17 @@ function createLeaseAdmissionFactory(
     expiryObservation?: SharedArrayBuffer;
     beforeTransaction?: () => void;
   } = {},
-): SqliteWorkerAdmissionFactory {
+) {
   const firstScope = scopes[0];
   if (!firstScope) {
     throw new Error("State lease admission requires a retained owner");
   }
-  return (retained) => {
+  return (retained: Parameters<SqliteWorkerAdmissionFactory>[0]) => {
     assertCurrent();
-    // All original owners retain the same native outcome before a port can escape.
     for (const scope of scopes) {
       scope.retainSettlement(retained.settled);
     }
     void retained.settled.then((outcome) => {
-      // Poison every participating owner in one turn before any release can observe settlement.
       for (const scope of scopes) {
         scope.settleNative(retained.settled, outcome);
       }
@@ -129,6 +126,15 @@ function createLeaseAdmissionFactory(
     const expiryRequired = purpose === "write" || purpose === "verify" || purpose === "renew";
     return {
       nativeLocations: [...new Set(scopes.map((scope) => scope.databasePath))],
+      ...(firstScope.sourceIdentity?.key.startsWith("file:")
+        ? {
+            databaseIdentity: {
+              databasePath: firstScope.databasePath,
+              key: firstScope.sourceIdentity.key,
+              birthtime: firstScope.sourceIdentity.birthtime,
+            },
+          }
+        : {}),
       admission: createSqliteWorkerOperationAdmission(
         (request, grant) => {
           assertCurrent();
@@ -171,10 +177,8 @@ function createLeaseAdmissionFactory(
           if (purpose === "write" && request.stage === "commit") {
             assertSynchronousAuthority(beforeCommit);
             assertCurrent();
-            // Synchronous host work can consume the worker's remaining lease lifetime.
             assertFacts();
           }
-          // The native transaction owns ordering; every grant still checks live authority.
           grant();
         },
         options.expiryObservation &&
@@ -212,12 +216,10 @@ function runRetainedLeaseScopes<T>(
       }
     }
   })();
-  // Custody also owns abandoned failures; callers still receive the original rejecting result.
   void result.catch(() => {});
   return result;
 }
 
-/** Registered only by the actual lease owner, never reconstructed from a receipt. */
 export function createOpenClawStateLeaseWorkerOwner(params: {
   lease?: OpenClawStateWorkerLeaseContext;
   identity: OpenClawStateLeaseIdentity;
@@ -230,6 +232,7 @@ export function createOpenClawStateLeaseWorkerOwner(params: {
   const assertSourceCurrent = params.sourceContext
     ? captureLeaseWorkerSource(params.sourceContext)
     : undefined;
+  const sourceIdentity = params.sourceIdentity && Object.freeze({ ...params.sourceIdentity });
   const pending = new Set<Promise<unknown>>();
   const settlements = new Set<Promise<unknown>>();
   let accepting = true;
@@ -280,9 +283,9 @@ export function createOpenClawStateLeaseWorkerOwner(params: {
   };
   const owner: WorkerLeaseOwner = {
     identity: params.identity,
-    sourceIdentity: params.sourceIdentity
-      ? Object.freeze({ ...params.sourceIdentity })
-      : params.sourceContext && Object.freeze({ ...params.sourceContext.admission.identity }),
+    get sourceIdentity() {
+      return sourceIdentity ?? params.sourceContext?.admission.identity;
+    },
     sourceContext: params.sourceContext,
     assertSourceCurrent() {
       if (!assertSourceCurrent) {
@@ -305,6 +308,7 @@ export function createOpenClawStateLeaseWorkerOwner(params: {
       return {
         identity: params.identity,
         databasePath: params.databasePath,
+        sourceIdentity: owner.sourceIdentity,
         assertCurrent() {
           assertCurrent(purpose);
           assertCaller?.();
@@ -362,6 +366,12 @@ export function createOpenClawStateLeaseWorkerOwner(params: {
     await Promise.allSettled(settlements);
   };
   return {
+    assertCurrent(this: void) {
+      assertCurrent("write");
+      if (!accepting) {
+        throw new Error("State lease worker operation differs from its live owner");
+      }
+    },
     bind(lease: OpenClawStateWorkerLeaseContext) {
       if (closed || boundLease) {
         throw new Error("State lease worker owner is already bound or closed");
@@ -413,7 +423,6 @@ export function withOpenClawStateLeaseWorkerAdmission<T>(
   return owner.run(databasePath, operation, "write", authority);
 }
 
-/** A serving-owner reply acknowledges native settlement; a lost reply poisons the original lease. */
 export function withOpenClawStateLeaseRemoteAdmission<T>(
   lease: OpenClawStateWorkerLeaseContext,
   databasePath: string,
@@ -454,7 +463,6 @@ export function withOpenClawStateLeaseRemoteAdmission<T>(
         },
       });
     } catch (error) {
-      // Do not release or compensate while the other host may still hold a native writer.
       settle({ kind: "unknown", error });
       throw error;
     }
@@ -468,7 +476,6 @@ export function withOpenClawStateLeaseRemoteAdmission<T>(
   });
 }
 
-/** Multiple leases authorize one worker operation only from their shared captured source. */
 export function withOpenClawStateLeasesWorkerAdmission<T>(
   leases: readonly OpenClawStateWorkerLeaseContext[],
   context: OpenClawStateWorkerContext,

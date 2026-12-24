@@ -16,7 +16,6 @@ import {
 
 const active = new WeakMap<ApplicationContext, InstantThreadHandoff>();
 
-/** Prepare the key before create, but claim the page only after create starts. */
 export function prepareInstantThreadHandoff(options: {
   context: ApplicationContext;
   params: SessionCreateParams;
@@ -54,10 +53,6 @@ export function prepareInstantThreadHandoff(options: {
   };
 }
 
-/**
- * Retain the original draft element, attachments, selections and startup intent for rollback.
- * Never persist draft bytes, including incognito drafts.
- */
 export class InstantThreadHandoff {
   private readonly creation;
   private readonly client;
@@ -107,23 +102,15 @@ export class InstantThreadHandoff {
       face: "chat",
       sessionKey: key,
       agentId,
-      // A never-admitted preview cannot depend on an expiring short-key lookup.
       exactKey: true,
     }).options;
-    // Do not carry URL hints or focus cleanup that would commit this transient URL.
     const target = { pathname: options.pathname, search: "", hash: "" };
-    // The route renders the provisional key, but saved/global selection stays
-    // on the last admitted session until StartedSessionNavigation adopts it.
-    // A cached preview can notify the shell synchronously on reconnect. Publish
-    // its admission owner first so that navigation cannot select an unadmitted key.
     this.clearPendingCreate = context.chatSubmissions.beginCreate({
       creation: this.creation,
       message,
       composer,
       displayName,
       category,
-      // This transaction owns live identity/navigation authority. The display store
-      // consumes that decision instead of maintaining a second authentication snapshot.
       canDisplay: () => this.canDisplay(),
     });
     this.transition = beginInstantThreadNavigation(context, "chat", target);
@@ -131,7 +118,6 @@ export class InstantThreadHandoff {
       once: true,
       signal: this.lifetime.signal,
     });
-    // Connection receipts retire preview authority and start the retained draft's rollback.
     this.stopGateway = context.gateway.subscribe(() => {
       const snapshot = context.gateway.snapshot;
       if (
@@ -141,8 +127,6 @@ export class InstantThreadHandoff {
         context.gateway.connection.gatewayUrl !== this.gatewayUrl ||
         snapshot.hello?.auth?.recoveryScope !== this.recoveryScope
       ) {
-        // Freeze the existing startup on transport loss. Restore only after the
-        // next authenticated hello decides principal and boot ownership.
         if (
           snapshot.phase !== "connected" &&
           context.gateway.connection.gatewayUrl === this.gatewayUrl
@@ -190,12 +174,9 @@ export class InstantThreadHandoff {
   }
 
   async waitForReady() {
-    // A preview load failure is not a newer navigation. The create can still
-    // succeed and must be handed to the confirmed-session navigation owner.
     await this.transition.ready;
   }
 
-  /** Read live authority synchronously at the publication boundary. */
   isCurrent() {
     return (
       !this.disposed &&
@@ -230,10 +211,8 @@ export class InstantThreadHandoff {
       draft: this.draft,
       search: this.returnLocation.search ?? "",
       owns: () => active.get(this.context) === this && !this.disposed && this.sameIdentity(),
-      // Recheck at render time too: authentication can change while the
-      // rollback route is loading, or while its data remains in router cache.
       canDisplay: () =>
-        this.sameIdentity() && this.context.agentSelection.state.selectedId === restoredAgentId,
+        this.canDisplay() && this.context.agentSelection.state.selectedId === restoredAgentId,
     };
     let clearRestore = () => {};
     if (sameOwner) {
@@ -247,7 +226,6 @@ export class InstantThreadHandoff {
         this.returnLocation,
       );
       await rollback.ready;
-      // Route renderers publish through Lit microtasks after the router settles.
       await new Promise<void>((resolve) => {
         globalThis.setTimeout(resolve, 0);
       });
@@ -259,17 +237,13 @@ export class InstantThreadHandoff {
   }
 
   admitted(key: string, agentId: string) {
-    // Confirmed navigation adopts selection synchronously. If navigation fails,
-    // rollback may retain that admitted session for a navigation-only retry.
     this.admittedSelection = { key, agentId };
-    // A canonical replacement must not activate the never-admitted preview key.
     if (!this.disposed && key === this.key) {
       this.creation.admitted = true;
       this.clearPendingCreate();
     }
   }
 
-  /** Stop navigation tracking before committing the confirmed key. */
   commit() {
     if (
       this.disposed ||

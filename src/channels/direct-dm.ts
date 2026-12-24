@@ -51,17 +51,12 @@ type DispatchInboundDirectDmParams = {
   timestamp?: number;
   commandAuthorized?: boolean;
   turnAdoptionLifecycle?: TurnAdoptionLifecycle;
-  /** Shipped SDK callers may omit provenance; bundled callers must classify it explicitly. */
   channelIngress?: ResolvedChannelMessageIngress | "unsupported";
-  /** Resolve the exact admitted result after this helper owns the final route. */
   resolveChannelIngress?: (
     contextBinding: ChannelIngressContextBinding,
   ) => Promise<ResolvedChannelMessageIngress>;
-  /** Opaque record-scoped runtime injected by a registered native channel. */
   channelRuntime?: { inbound?: { buildContext?: unknown } };
-  /** Set only after the channel's sender/pairing guard admits this event. */
   inboundAccessAuthorized?: boolean;
-  /** Recheck channel-owned live authority after preparation and at effect initiation. */
   assertAuthority?: () => void;
   bodyForAgent?: string;
   commandBody?: string;
@@ -102,7 +97,6 @@ export async function dispatchInboundDirectDm(params: DispatchInboundDirectDmPar
     body: params.rawBody,
     timestamp: params.timestamp,
   });
-  const accountId = route.accountId ?? params.accountId;
   const injectedBuilder = params.channelRuntime?.inbound?.buildContext;
   const buildContext =
     typeof injectedBuilder === "function"
@@ -111,7 +105,7 @@ export async function dispatchInboundDirectDm(params: DispatchInboundDirectDmPar
   const ctxPayload = await Promise.resolve(
     buildContext({
       channel: params.channel,
-      accountId,
+      accountId: route.accountId,
       provider: params.provider,
       surface: params.surface,
       messageId: params.messageId,

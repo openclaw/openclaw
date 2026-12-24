@@ -1,16 +1,12 @@
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import { buildMentionRegexes, matchesMentionPatterns } from "openclaw/plugin-sdk/channel-inbound";
-import {
-  closeOpenClawStateDatabaseForTest,
-  createChannelIngressQueueForTests,
-} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useIngressFixtureCleanup } from "../../test-support/ingress-fixture-cleanup.test-support.js";
 import type { PluginRuntime } from "../runtime-api.js";
 import { createAccount, createRuntimeEnv } from "./inbound-media.test-fixtures.js";
 import { handleNextcloudTalkInbound } from "./inbound.js";
+import { withIngressFixture } from "./ingress.test-support.js";
 import { createFileSharedActivityBody } from "./monitor.test-fixtures.js";
 import { setNextcloudTalkRuntime } from "./runtime.js";
 import type { CoreConfig } from "./types.js";
@@ -22,19 +18,20 @@ vi.mock("./room-info.js", async (importOriginal) => ({
   resolveNextcloudTalkRoomKind: vi.fn(async () => "group"),
 }));
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
+afterEach(() => vi.restoreAllMocks());
 
-it.each([
-  { caption: "{mention-user1} inspect {file}", mentioned: true },
-  { caption: "@bert inspect {file}", mentioned: true },
-  { caption: "inspect {file}", mentioned: false },
-  { caption: "{file}", mentioned: false },
-])(
-  "gates durable caption $caption without treating file metadata as mentions",
-  async ({ caption, mentioned }) => {
-    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "nextcloud-mentions-"));
+type CaptionFixture = {
+  directory: string;
+  core: ReturnType<typeof createPluginRuntimeMock>;
+  runtime: ReturnType<typeof createRuntimeEnv>;
+  spool: ReturnType<typeof createNextcloudTalkWebhookSpool>;
+  deliver: ReturnType<
+    typeof vi.fn<Parameters<typeof createNextcloudTalkWebhookSpool>[0]["deliver"]>
+  >;
+};
+
+async function withCaptionSpool(caption: string, run: (fixture: CaptionFixture) => Promise<void>) {
+  await withIngressFixture("nextcloud-mentions-", async ({ stateDir: directory, spools }) => {
     const core = createPluginRuntimeMock();
     core.channel.mentions.buildMentionRegexes = buildMentionRegexes;
     core.channel.mentions.matchesMentionPatterns = matchesMentionPatterns;
@@ -76,17 +73,29 @@ it.each([
       legacyReplayStore: null,
       pollIntervalMs: 60_000,
     });
-    try {
-      const envelope = JSON.parse(createFileSharedActivityBody());
-      const content = JSON.parse(envelope.object.content);
-      content.message = caption;
-      content.parameters["mention-user1"] = { type: "user", id: "bert", name: "bert" };
-      // These values must not manufacture a mention when absent from the caption.
-      content.parameters.actor.name = "bert";
-      content.parameters.file.name = "bert.pdf";
-      envelope.object.content = JSON.stringify(content);
-      expect(await spool.receive(JSON.stringify(envelope))).toBe("accepted");
-      await spool.waitForIdle();
+    spools.push(spool);
+    const envelope = JSON.parse(createFileSharedActivityBody());
+    const content = JSON.parse(envelope.object.content);
+    content.message = caption;
+    content.parameters["mention-user1"] = { type: "user", id: "bert", name: "bert" };
+    content.parameters.actor.name = "bert";
+    content.parameters.file.name = "bert.pdf";
+    envelope.object.content = JSON.stringify(content);
+    expect(await spool.receive(JSON.stringify(envelope))).toBe("accepted");
+    await spool.waitForIdle();
+    await run({ directory, core, runtime, spool, deliver });
+  });
+}
+
+it.each([
+  { caption: "{mention-user1} inspect {file}", mentioned: true },
+  { caption: "@bert inspect {file}", mentioned: true },
+  { caption: "inspect {file}", mentioned: false },
+  { caption: "{file}", mentioned: false },
+])(
+  "gates durable caption $caption without treating file metadata as mentions",
+  ({ caption, mentioned }) =>
+    withCaptionSpool(caption, async ({ core, runtime, deliver }) => {
       expect(deliver).toHaveBeenCalledTimes(1);
       expect(runtime.error).not.toHaveBeenCalled();
       expect(core.channel.inbound.dispatch).toHaveBeenCalledTimes(mentioned ? 1 : 0);
@@ -96,10 +105,35 @@ it.each([
           access: { mentions: { wasMentioned: true } },
         });
       }
-    } finally {
-      await spool.stop();
-      closeOpenClawStateDatabaseForTest();
-      await fs.rm(directory, { recursive: true, force: true });
-    }
-  },
+    }),
 );
+
+describe("Nextcloud caption fixture cleanup", () => {
+  const observeFixture = useIngressFixtureCleanup();
+
+  async function exerciseFixture(fail: boolean) {
+    const failure = new Error("expected fixture body failure");
+    const task = withCaptionSpool("inspect {file}", async ({ directory, spool }) => {
+      const entry = observeFixture(directory);
+      const stop = spool.stop;
+      spool.stop = async () => {
+        await stop();
+        entry.stopped();
+      };
+      await entry.finish(fail ? failure : undefined);
+    });
+    if (fail) {
+      await expect(task).rejects.toBe(failure);
+    } else {
+      await task;
+    }
+  }
+
+  it("closes its database before removing a successful fixture", async () => {
+    await exerciseFixture(false);
+  });
+
+  it("closes its database before removing a failed fixture", async () => {
+    await exerciseFixture(true);
+  });
+});

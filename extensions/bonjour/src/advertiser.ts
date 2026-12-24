@@ -1,6 +1,9 @@
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
-import type { CiaoService } from "@homebridge/ciao";
+import { format } from "node:util";
+import type { CiaoLogger, CiaoService } from "@homebridge/ciao/native.js";
+import { collectErrorGraphCandidates } from "openclaw/plugin-sdk/error-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import {
   registerUncaughtExceptionHandler,
@@ -8,8 +11,47 @@ import {
 } from "openclaw/plugin-sdk/runtime";
 import { parseBooleanValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
-import { classifyCiaoProcessError } from "./ciao.js";
-import { formatBonjourError } from "./errors.js";
+
+function formatBonjourError(err: unknown): string {
+  if (err instanceof Error) {
+    const trimmedMessage = err.message.trim();
+    const msg = trimmedMessage || err.name || String(err).trim();
+    if (err.name && err.name !== "Error") {
+      return msg === err.name ? err.name : `${err.name}: ${msg}`;
+    }
+    return msg;
+  }
+  return String(err);
+}
+
+const CIAO_NETMASK_ASSERTION_MESSAGE_RE =
+  /IP ADDRESS VERSION MUST MATCH\.\s+NETMASK CANNOT HAVE A VERSION DIFFERENT FROM THE ADDRESS!?/u;
+const CIAO_INTERFACE_ENUMERATION_FAILURE_RE = /\bUV_INTERFACE_ADDRESSES\b/u;
+
+type CiaoProcessErrorClassification =
+  | { kind: "netmask-assertion"; formatted: string }
+  | { kind: "interface-enumeration-failure"; formatted: string };
+
+function classifyCiaoProcessError(reason: unknown): CiaoProcessErrorClassification | null {
+  for (const candidate of collectErrorGraphCandidates(reason, (current) => [
+    current.cause,
+    current.reason,
+    current.original,
+    current.error,
+    current.data,
+    ...(Array.isArray(current.errors) ? current.errors : []),
+  ])) {
+    const formatted = formatBonjourError(candidate);
+    const message = formatted.toUpperCase();
+    if (CIAO_NETMASK_ASSERTION_MESSAGE_RE.test(message)) {
+      return { kind: "netmask-assertion", formatted };
+    }
+    if (CIAO_INTERFACE_ENUMERATION_FAILURE_RE.test(message)) {
+      return { kind: "interface-enumeration-failure", formatted };
+    }
+  }
+  return null;
+}
 
 type GatewayBonjourAdvertiser = {
   stop: () => Promise<void>;
@@ -30,10 +72,6 @@ type GatewayBonjourAdvertiseOpts = {
 const CIAO_SELF_PROBE_RETRY_FRAGMENT =
   "failed probing with reason: Error: Can't probe for a service which is announced already.";
 
-// Ciao already treats EADDRNOTAVAIL / EHOSTDOWN / ENETUNREACH / EHOSTUNREACH /
-// EPERM / EINVAL as transient socket errors and keeps the socket valid, but
-// ENODEV (device gone — a short-lived Docker bridge removed between interface
-// polls) is not in that set, so ciao logs a full warning stack trace per send.
 const CIAO_MDNS_SOCKET_ERROR_FRAGMENT = "Encountered MDNS socket error on socket";
 const CIAO_ENODEV_SOCKET_ERROR_FRAGMENT = "send ENODEV";
 
@@ -89,45 +127,51 @@ function serviceSummary(label: string, svc: CiaoService): string {
   return `${label} fqdn=${svc.getFQDN()} host=${svc.getHostname()} port=${svc.getPort()} state=${svc.serviceState}`;
 }
 
-function installCiaoConsoleNoiseFilter(): () => void {
-  const previousConsoleLog = console.log;
-  const previousConsoleWarn = console.warn;
-  const logWrapper = (...args: unknown[]) => {
-    if (
-      args.some((arg) => typeof arg === "string" && arg.includes(CIAO_SELF_PROBE_RETRY_FRAGMENT))
-    ) {
-      return;
-    }
-    previousConsoleLog(...args);
+function createCiaoLogger(logger: Pick<PluginLogger, "info" | "warn" | "error">): CiaoLogger {
+  return {
+    log(...args) {
+      if (
+        args.some((arg) => typeof arg === "string" && arg.includes(CIAO_SELF_PROBE_RETRY_FRAGMENT))
+      ) {
+        return;
+      }
+      logger.info(`bonjour: ${format(...args)}`);
+    },
+    warn(...args) {
+      if (
+        args.some(
+          (arg) =>
+            typeof arg === "string" &&
+            arg.includes(CIAO_MDNS_SOCKET_ERROR_FRAGMENT) &&
+            arg.includes(CIAO_ENODEV_SOCKET_ERROR_FRAGMENT),
+        )
+      ) {
+        return;
+      }
+      logger.warn(`bonjour: ${format(...args)}`);
+    },
+    error(...args) {
+      logger.error(`bonjour: ${format(...args)}`);
+    },
   };
-  const warnWrapper = (...args: unknown[]) => {
-    if (
-      args.some(
-        (arg) =>
-          typeof arg === "string" &&
-          arg.includes(CIAO_MDNS_SOCKET_ERROR_FRAGMENT) &&
-          arg.includes(CIAO_ENODEV_SOCKET_ERROR_FRAGMENT),
-      )
-    ) {
-      return;
-    }
-    previousConsoleWarn(...args);
-  };
-  console.log = logWrapper;
-  console.warn = warnWrapper;
-  return () => {
-    if (console.log === logWrapper) {
-      console.log = previousConsoleLog;
-    }
-    if (console.warn === warnWrapper) {
-      console.warn = previousConsoleWarn;
-    }
-  };
+}
+
+function acceptsLoopbackConnections(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: "127.0.0.1", port });
+    const settle = (accepted: boolean) => {
+      socket.destroy();
+      resolve(accepted);
+    };
+    socket.setTimeout(1_000, () => settle(false));
+    socket.once("connect", () => settle(true));
+    socket.once("error", () => settle(false));
+  });
 }
 
 export async function startGatewayBonjourAdvertiser(
   opts: GatewayBonjourAdvertiseOpts,
-  logger: Pick<PluginLogger, "info" | "warn">,
+  logger: Pick<PluginLogger, "info" | "warn" | "error">,
 ): Promise<GatewayBonjourAdvertiser> {
   if (
     process.env.NODE_ENV === "test" ||
@@ -136,8 +180,17 @@ export async function startGatewayBonjourAdvertiser(
   ) {
     return { stop: async () => {} };
   }
+  if (
+    opts.minimal &&
+    !opts.gatewayDirectReachable &&
+    !(await acceptsLoopbackConnections(opts.sshPort ?? 22))
+  ) {
+    logger.info(
+      "bonjour: not advertising on the local network because the Gateway only accepts local connections and SSH is off",
+    );
+    return { stop: async () => {} };
+  }
 
-  let restoreConsoleLog: () => void = () => {};
   let cleanupUnhandledRejection: (() => void) | undefined;
   let cleanupUncaughtException: (() => void) | undefined;
 
@@ -147,8 +200,7 @@ export async function startGatewayBonjourAdvertiser(
   }
 
   try {
-    const { getResponder } = await import("@homebridge/ciao");
-    restoreConsoleLog = installCiaoConsoleNoiseFilter();
+    const { getResponder } = await import("@homebridge/ciao/native.js");
     const handleCiaoProcessError = (reason: unknown): boolean => {
       const classification = classifyCiaoProcessError(reason);
       if (!classification) {
@@ -156,9 +208,6 @@ export async function startGatewayBonjourAdvertiser(
       }
 
       if (classification.kind === "interface-enumeration-failure") {
-        // Restricted sandboxes can refuse os.networkInterfaces(); mDNS cannot
-        // function without it, so surface a single warning and skip recovery.
-        // Recovery would just re-enter the same failing syscall.
         logger.warn(
           `bonjour: disabling mDNS — networkInterfaces() unavailable in this environment: ${classification.formatted}`,
         );
@@ -209,7 +258,7 @@ export async function startGatewayBonjourAdvertiser(
       gatewayTxt.sshPort = String(opts.sshPort ?? 22);
     }
 
-    const responder = getResponder();
+    const responder = getResponder({ logger: createCiaoLogger(logger) });
 
     function handleAdvertiseFailure(
       label: string,
@@ -267,22 +316,16 @@ export async function startGatewayBonjourAdvertiser(
         stopPromise ??= (async () => {
           try {
             await gateway.destroy();
-          } catch {
-            /* ignore */
-          }
+          } catch {}
           try {
             await responder.shutdown();
-          } catch {
-            /* ignore */
-          }
-          restoreConsoleLog();
+          } catch {}
           cleanupProcessHandlers();
         })();
         return stopPromise;
       },
     };
   } catch (err) {
-    restoreConsoleLog();
     cleanupProcessHandlers();
     throw err;
   }

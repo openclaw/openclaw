@@ -25,10 +25,11 @@ import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile } from "../../state/user-profiles.js";
 import { useUserProfileCatalogForTest } from "../../test-utils/user-profile-catalog.js";
+import { waitForAgentJob } from "../agent-turn/agent-job.js";
 import { projectChatDisplayMessages } from "../chat-display-projection.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
-import { captureGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { progressCardStore } from "../progress-card-store.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
@@ -65,6 +66,21 @@ function expectNoChat(f: Fixture) {
   expect(
     vi.mocked(f.context.broadcast).mock.calls.filter(([event]) => event === "chat"),
   ).toHaveLength(0);
+}
+function acceptedRunId(respond: Awaited<ReturnType<typeof refreshCard>>) {
+  const payload = respond.mock.calls[0]?.[1];
+  if (!isRecord(payload) || typeof payload.runId !== "string") {
+    throw new Error("Missing refresh run");
+  }
+  return payload.runId;
+}
+function prepareSession(dispatch: Dispatch, f: Fixture) {
+  const prepare = dispatch.replyOptions?.onSessionPrepared;
+  if (!prepare) {
+    throw new Error("Missing real admission preparation callback");
+  }
+  prepare(f.scope);
+  return prepare;
 }
 
 async function claimRefreshOperation(f: Fixture, runId: string) {
@@ -117,6 +133,22 @@ async function refreshCard(
   return respond;
 }
 
+async function refreshBurst(f: Fixture, intents: string[]) {
+  const responses = await Promise.all(intents.map((intent) => refreshCard(f, intent)));
+  return Promise.all(
+    responses.map(async (response, index) => {
+      if (response.mock.calls[0]?.[2]?.retryable !== true) {
+        return response;
+      }
+      expect(response.mock.calls[0]).toMatchObject({
+        0: false,
+        2: { code: "UNAVAILABLE", retryable: true },
+      });
+      return refreshCard(f, intents[index]!);
+    }),
+  );
+}
+
 describe("registered progress refresh admission", () => {
   it.each([false, true])(
     "reconciles a completed retry under current authority (revoke=%s)",
@@ -157,7 +189,6 @@ describe("registered progress refresh admission", () => {
               assertCurrent();
               if (readingTerminalCard) {
                 readingTerminalCard = false;
-                // Revoke after the reader's check, before its caller resumes to publish.
                 queueMicrotask(() => {
                   const { profileId } = caller.authenticatedUserProfile!;
                   setUserProfileRole(profileId, "view");
@@ -183,6 +214,7 @@ describe("registered progress refresh admission", () => {
         );
         expect(receipt).toBeDefined();
         const readCard = progressCardStore.get.bind(progressCardStore);
+        let dispatchSettled = false;
         const get = vi
           .spyOn(progressCardStore, "get")
           .mockImplementationOnce(async (...args) => {
@@ -191,9 +223,9 @@ describe("registered progress refresh admission", () => {
             await releaseRead.promise;
             return card;
           })
-          .mockImplementationOnce(async (...args) => {
+          .mockImplementation(async (...args) => {
             const card = await readCard(...args);
-            readingTerminalCard = revoke;
+            readingTerminalCard = revoke && dispatchSettled;
             return card;
           });
         const retry = vi.fn<RespondFn>();
@@ -202,6 +234,7 @@ describe("registered progress refresh admission", () => {
           await cardRead.promise;
           await putCard(f, "Fresh status");
           await f.finishDispatch();
+          dispatchSettled = true;
           releaseRead.resolve();
           await pending;
           if (revoke) {
@@ -228,6 +261,30 @@ describe("registered progress refresh admission", () => {
       }
     },
   );
+  it.each(["unchanged", "cleared", "replaced"] as const)(
+    "settles the refresh from the saved revision when the model returns prose (%s)",
+    async (result) => {
+      await using f = await createFixture({ active: false, preserveContent: true });
+      await putCard(f, "Previous status");
+      const accepted = await refreshCard(f, "prose-click");
+      const runId = acceptedRunId(accepted);
+      await (await f.dispatchedRecorder).persistApproved();
+      if (result !== "unchanged") {
+        await putCard(f, "Fresh status");
+      }
+      if (result === "cleared") {
+        await progressCardStore.put(f.scope.sessionKey, {}, f.scope.agentId);
+      }
+      const { dispatcher } = dispatchInboundMessageMock.mock.calls[0]![0] as Dispatch;
+      dispatcher.sendFinalReply({ text: "The progress card has been refreshed." });
+      await f.finishDispatch();
+      const status = result === "replaced" ? "ok" : "error";
+      expect(await waitForAgentJob({ runId, source: "chat", timeoutMs: 0 })).toMatchObject({
+        status,
+      });
+      expectNoChat(f);
+    },
+  );
   it("deduplicates concurrent refresh bursts with distinct intents through completion", async () => {
     const intentCount = 2;
     await using f = await createFixture({ active: false, preserveContent: true });
@@ -241,18 +298,15 @@ describe("registered progress refresh admission", () => {
       return result;
     });
     const burst = () =>
-      Promise.all(
-        Array.from({ length: 2 * intentCount }, (_, index) =>
-          refreshCard(f, `burst-${index % intentCount}`),
-        ),
+      refreshBurst(
+        f,
+        Array.from({ length: 2 * intentCount }, (_, index) => `burst-${index % intentCount}`),
       );
     const expectAccepted = (responses: Awaited<ReturnType<typeof burst>>) => {
       const runIds = new Set<unknown>();
       for (const response of responses) {
         expect(response).toHaveBeenCalledExactlyOnceWith(...acceptedResponse());
-        const payload = response.mock.calls[0]?.[1];
-        expect(payload).toHaveProperty("runId", expect.any(String));
-        runIds.add(isRecord(payload) ? payload.runId : undefined);
+        runIds.add(acceptedRunId(response));
       }
       expect(runIds.size).toBe(intentCount);
     };
@@ -261,16 +315,19 @@ describe("registered progress refresh admission", () => {
     await dispatched.promise;
     for (const [params] of dispatchInboundMessageMock.mock.calls) {
       const admitted = params as Dispatch;
-      expect(admitted.toolsAllow).toContain("progress_card");
-      expect(admitted.toolsAllow).not.toContain("exec");
       await admitted.replyOptions?.userTurnTranscriptRecorder?.persistApproved();
     }
     await f.finishDispatch();
-    for (const response of await burst()) {
+    for (const response of await Promise.all([
+      refreshCard(f, "burst-0"),
+      refreshCard(f, "burst-1"),
+    ])) {
       expect(response).toHaveBeenCalledExactlyOnceWith(...terminalResponse());
     }
     await putCard(f, "Current status");
-    expectAccepted(await burst());
+    for (const response of await burst()) {
+      expect(response).toHaveBeenCalledExactlyOnceWith(...terminalResponse());
+    }
     expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(intentCount);
     const messages = transcriptMessages(loadTranscriptEventsSync(f.scope));
     expect(messages.filter((message) => message.display === false)).toHaveLength(intentCount);
@@ -288,34 +345,27 @@ describe("registered progress refresh admission", () => {
         await putCard(f, "Previous status");
         const respond = await refreshCard(f, "refresh-click");
         expect(respond).toHaveBeenCalledWith(...acceptedResponse());
-        const payload = respond.mock.calls[0]?.[1];
-        if (!isRecord(payload) || typeof payload.runId !== "string") {
-          throw new Error("Missing refresh run");
-        }
+        const runId = acceptedRunId(respond);
         const recorder = await f.dispatchedRecorder;
         expect(await recorder.resolveMessage()).toMatchObject({
           display: false,
           provenance: { kind: "internal_system", sourceTool: "progress_card_refresh" },
         });
-        expect(getAgentRunContext(payload.runId)).toMatchObject({
+        expect(getAgentRunContext(runId)).toMatchObject({
           isControlUiVisible: false,
           projectSessionMessages: false,
           projectSessionActive: false,
           projectSessionLifecycle: false,
         });
-        const source = rpcSourceTesting.get(payload.runId);
+        const source = rpcSourceTesting.get(runId);
         expect(source?.adapter).toMatchObject({ controlUiVisible: false });
         const dispatch = dispatchInboundMessageMock.mock.calls[0]?.[0] as Dispatch;
         expect(dispatch.ctx.InternalTurnSource).toBe("progress-card-refresh");
         expect(dispatch.ctx.InputProvenance).toMatchObject({ sourceTool: "progress_card_refresh" });
         expect(dispatch.toolsAllow).toContain("progress_card");
         expect(dispatch.toolsAllow).not.toContain("exec");
-        const prepared = dispatch.replyOptions?.onSessionPrepared;
-        if (!prepared) {
-          throw new Error("Missing real admission preparation callback");
-        }
-        prepared(f.scope);
-        const claimed = await claimRefreshOperation(f, payload.runId);
+        const prepared = prepareSession(dispatch, f);
+        const claimed = await claimRefreshOperation(f, runId);
         releaseRefresh = claimed.release;
         expect(getRpcSourceProjectSessionActive(claimed.source)).toBe(false);
         expect(getRpcSourceIdentity(claimed.source).sessionId).toBe(f.scope.sessionId);
@@ -356,7 +406,8 @@ describe("registered progress refresh admission", () => {
         hasAvatar: false,
         updatedAt: profile.updatedAt,
       };
-      const captured = await captureGatewayOperatorRunAuthority({
+      f.client.connect.caps = ["tool-events", "session-scoped-events"];
+      const captured = await prepareGatewayOperatorRunAuthority({
         client: { ...f.client, connId: "original-owner-connection" },
         context: f.context,
       });
@@ -370,12 +421,14 @@ describe("registered progress refresh admission", () => {
         sessionKey: f.scope.sessionKey,
         messageProvider: "webchat",
         chatType: "direct",
+        clientCaps: ["tool-events"],
         gatewayUiCommandTarget: { connId: "original-owner-connection", profileId: profile.id },
         traceAuthorized: true,
         senderIsOwner: true,
       };
       const cancel = vi.fn();
       const claim = vi.fn(async () => true);
+      const steeringAccepted = createDeferredCore();
       const queueMessage = vi.fn<ReplyBackendMessageInjectionV2["queueMessage"]>(
         async (_text, options, assertCurrent) => {
           assertCurrent();
@@ -386,6 +439,7 @@ describe("registered progress refresh admission", () => {
           await options?.userTurnTranscriptRecorder?.persistApproved();
           assertCurrent();
           options?.onQueueAccepted?.(true);
+          steeringAccepted.resolve();
           if (unconfirmed) {
             return { transcriptCommit: "unconfirmed", errorMessage: "Receipt still pending" };
           }
@@ -416,16 +470,16 @@ describe("registered progress refresh admission", () => {
       try {
         expect(captured).toBeDefined();
         await putCard(f, "Working");
-        const respond = vi.fn<RespondFn>();
-        await Promise.all(
-          Array.from({ length: 2 }, (_, index) =>
-            refreshCard(f, "active-refresh", respond, { id: `refresh-${index}` }),
-          ),
-        );
-        expect(respond.mock.calls).toEqual([acceptedResponse(), acceptedResponse()]);
-        expect(claim).not.toHaveBeenCalled();
+        const responses = await refreshBurst(f, ["active-refresh", "active-refresh"]);
+        for (const response of responses) {
+          expect(response).toHaveBeenCalledExactlyOnceWith(...acceptedResponse());
+        }
+        const runId = acceptedRunId(responses[0]!);
         expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+        await rpcSourceTesting.get(runId)?.input.settlement.promise;
+        expect(claim).not.toHaveBeenCalled();
         expect(getAgentRunContext("original-work")).toMatchObject(visibleProjection);
+        await steeringAccepted.promise;
         await f.finishDispatch();
         const retry = await refreshCard(f, "active-refresh", undefined, { id: "retry-steer" });
         expect(retry).toHaveBeenCalledWith(...acceptedResponse());
@@ -445,18 +499,11 @@ describe("registered progress refresh admission", () => {
     try {
       await putCard(f, "Previous status");
       const respond = await refreshCard(f, "hidden-start", undefined, { id: "hidden-start" });
-      const accepted = respond.mock.calls[0]?.[1];
-      if (!isRecord(accepted) || typeof accepted.runId !== "string") {
-        throw new Error("Missing hidden refresh acceptance");
-      }
+      const runId = acceptedRunId(respond);
       await f.dispatchedRecorder;
       const hiddenDispatch = dispatchInboundMessageMock.mock.calls[0]?.[0] as Dispatch;
-      const prepareHidden = hiddenDispatch.replyOptions?.onSessionPrepared;
-      if (!prepareHidden) {
-        throw new Error("Missing hidden refresh preparation callback");
-      }
-      prepareHidden(f.scope);
-      const hidden = await claimRefreshOperation(f, accepted.runId);
+      prepareSession(hiddenDispatch, f);
+      const hidden = await claimRefreshOperation(f, runId);
       releaseHidden = hidden.release;
       const hiddenOperation = hidden.operation;
       hiddenOperation.bindToolAuthoritySnapshot({
@@ -469,7 +516,7 @@ describe("registered progress refresh admission", () => {
       hiddenOperation.attachBackend({
         kind: "embedded",
         supportsTranscriptCommitWait: true,
-        runId: accepted.runId,
+        runId,
         toolAuthorityFingerprint: "same-authority",
         cancel: vi.fn(),
         messageInjectionV2: {
@@ -498,7 +545,7 @@ describe("registered progress refresh admission", () => {
         await human.replyOptions?.userTurnTranscriptRecorder?.resolveMessage(),
       ).not.toHaveProperty("display", false);
       expect(getAgentRunContext(f.params.idempotencyKey)?.projectSessionMessages).not.toBe(false);
-      expect(getAgentRunContext(accepted.runId)?.projectSessionMessages).toBe(false);
+      expect(getAgentRunContext(runId)?.projectSessionMessages).toBe(false);
     } finally {
       releaseHidden?.();
       await f.cleanup();

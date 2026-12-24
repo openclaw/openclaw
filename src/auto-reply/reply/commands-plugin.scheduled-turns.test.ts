@@ -1,11 +1,17 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { gateAgentToolExecution } from "../../agents/agent-tool-availability.js";
+import * as agentTools from "../../agents/agent-tools.async.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import {
   listSessionChildEntriesReadOnly,
   loadSessionEntry,
 } from "../../config/sessions/session-accessor.js";
-import { requestActiveCronJobCancellation } from "../../cron/active-jobs.js";
+import {
+  requestActiveCronJobCancellation,
+  requestActiveCronJobCancellationsFor,
+} from "../../cron/active-jobs.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -14,6 +20,7 @@ import { addTestHook } from "../../plugins/hooks.test-fixtures.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
 import type { PluginCommandScheduledTurns } from "../../plugins/runtime/types-scheduled-turns.js";
 import type { PluginCommandContext } from "../../plugins/types.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { holdScheduledChildCapacity } from "./commands-plugin.scheduled-capacity.test-support.js";
 import {
   commandInvocation,
@@ -24,9 +31,6 @@ import {
   withCommandPlugin,
 } from "./commands-plugin.scheduled-turns.test-support.js";
 
-// Every test doubles as a no-fallback guard: no scheduled occurrence may reach an ordinary
-// session prompt or the embedded model runner. Model choice is stubbed only for the child
-// lineage case, whose isolated state has no provider catalog; it is not the behavior under test.
 const guards = vi.hoisted(() => ({ embeddedRuns: 0, stubModelChoice: false }));
 vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/embedded-agent.js")>()),
@@ -87,7 +91,6 @@ describe("requester-admitted scheduled commands", () => {
       let accepted: { jobId: string } | undefined;
       let schedulingError: unknown;
       fixture.handler.mockImplementation(async (ctx) => {
-        // Scheduling stays outside the native helpers, which keep their optional list.
         const native = expectDefined(ctx.runtimeContext?.subagents, "native helpers");
         expect(Object.keys(native).toSorted()).toEqual(["collect", "list", "spawn"]);
         await expect(expectDefined(native.list, "native child list")()).resolves.toEqual([]);
@@ -168,6 +171,34 @@ describe("requester-admitted scheduled commands", () => {
       });
     });
   });
+  it("stores only the tools the requester may call as the schedule's ceiling", async () => {
+    const original = agentTools.createOpenClawCodingToolsInternalAsync;
+    const required = new Set(["automations", "sessions_spawn", "agents_wait"]);
+    let refused: string | undefined;
+    using _ = vi
+      .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
+      .mockImplementation(async (...args) => {
+        const surface = await original(...args);
+        refused ??= surface.find((tool) => !required.has(tool.name))?.name;
+        return surface.map((tool) =>
+          tool.name === refused ? gateAgentToolExecution(tool, "refused on this turn") : tool,
+        );
+      });
+    await withCommandPlugin(async (fixture) => {
+      fixture.handler.mockImplementation(async (ctx) => {
+        await expectDefined(ctx.runtimeContext?.scheduledTurns, "schedule capability").schedule(
+          scheduleRequest(),
+        );
+        return { text: "scheduled" };
+      });
+      expect((await commandInvocation(fixture).run())?.reply?.text).toBe("scheduled");
+      const [job] = await fixture.readJobs();
+      const payload = expectDefined(job, "scheduled job").payload;
+      const toolsAllow = payload.kind === "agentTurn" ? payload.toolsAllow : undefined;
+      expect(toolsAllow).toContain("automations");
+      expect(toolsAllow).not.toContain(expectDefined(refused, "a refused listed tool"));
+    });
+  });
   it("does not expose schedules to ordinary commands", async () => {
     await withCommandPlugin(async (fixture) => {
       fixture.handler.mockImplementation((ctx) => ({
@@ -218,7 +249,6 @@ describe("requester-admitted scheduled commands", () => {
         const schedules = expectDefined(ctx.runtimeContext?.scheduledTurns, "schedule capability");
         const request = scheduleRequest();
         await expect(schedules.schedule(request)).rejects.toThrow(/not accepted|denied|blocked/i);
-        // The failed request is not pinned to its rejection; the retry reaches the scheduler.
         const retried = await schedules.schedule(request);
         expect(await schedules.schedule(request)).toEqual(retried);
         for (const requestId of ["second", "third", "fourth"]) {
@@ -234,14 +264,6 @@ describe("requester-admitted scheduled commands", () => {
     });
   });
 });
-
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 
 describe("native scheduled command execution", () => {
   it("runs the final allowed attempt, then retires the schedule instead of rearming it", async () => {
@@ -272,7 +294,6 @@ describe("native scheduled command execution", () => {
     guards.stubModelChoice = true;
     await withCommandPlugin(async (fixture) => {
       const id = await createContinuation(fixture);
-      // Hold swarm capacity so the accepted child stays queued and never reaches a model.
       const capacity = holdScheduledChildCapacity(fixture);
       let childRunId: string | undefined;
       let childSessionKey: string | undefined;
@@ -307,22 +328,26 @@ describe("native scheduled command execution", () => {
         storePath: parent.storePath,
       });
       expect(child?.spawnedBy).toBe(parent.sessionKey);
-      // The child inherits the stored ceiling minus scheduling: no recursive schedules.
-      expect(child?.inheritedToolAllow).toEqual(["read", "sessions_spawn", "agents_wait"]);
+      expect(child?.inheritedToolAllow).toEqual([
+        "read",
+        "automations",
+        "sessions_spawn",
+        "agents_wait",
+      ]);
       expect(subagentRuns.get(expectDefined(childRunId, "accepted child run"))).toMatchObject({
         requesterSessionKey: parent.sessionKey,
         requesterTurnRunId: expectDefined(capacity.occurrenceRunId(), "scheduled occurrence run"),
       });
     });
   });
-  /** Queues one native child from a scheduled occurrence, then releases it after settlement. */
-  async function releaseQueuedScheduledChild(demoteFirst: boolean) {
+  async function releaseQueuedScheduledChild(
+    change: "none" | "demotion" | "identity removal" | "unannounced narrowing",
+  ) {
     guards.stubModelChoice = true;
     let outcome: unknown;
     await withCommandPlugin(async (fixture) => {
       fixture.installAgentTurnFacade();
       const id = await createContinuation(fixture);
-      // Hold swarm capacity so the child is still queued when its occurrence settles.
       const capacity = holdScheduledChildCapacity(fixture);
       let childRunId: string | undefined;
       fixture.handler.mockImplementation(async (ctx) => {
@@ -335,6 +360,10 @@ describe("native scheduled command execution", () => {
         childRunId = child.runId;
         return { text: "child queued" };
       });
+      const terminal = (runId: string) =>
+        vi.waitFor(() => expect(subagentRuns.get(runId)?.execution.status).toBe("terminal"), {
+          timeout: 15_000,
+        });
       try {
         await fixture.cron.run(id, "force");
         expect(fixture.scheduledResults[0]).toMatchObject({
@@ -344,33 +373,67 @@ describe("native scheduled command execution", () => {
         const runId = expectDefined(childRunId, "queued child run");
         expect(subagentRuns.get(runId)?.execution).toMatchObject({ status: "queued" });
         capacity.expectWaiting(runId);
-        if (demoteFirst) {
+        if (change === "demotion") {
           fixture.demoteOwner();
+        } else if (change === "identity removal") {
+          fixture.removeOwner();
+        } else if (change === "unannounced narrowing") {
+          const admin = expectDefined(fixture.cfg.gateway?.roles?.definitions.admin, "admin role");
+          admin.scopes = ["operator.read"];
+          await delay(50);
+          capacity.expectWaiting(runId);
         }
       } finally {
         capacity.release();
       }
       const runId = expectDefined(childRunId, "queued child run");
-      await vi.waitFor(() => expect(subagentRuns.get(runId)?.execution.status).toBe("terminal"), {
-        timeout: 15_000,
-      });
+      await terminal(runId);
       outcome = subagentRuns.get(runId)?.execution.outcome;
     });
     return outcome;
   }
   it("admits a queued scheduled child's agent turn while its requester stays authorized", async () => {
-    // After its occurrence settled, the child passed the real agent turn's admission
-    // revalidation. This harness publishes no reply runtime, so the turn stops at that next
-    // seam, still before the model runner (the fixture's no-embedded-run guard).
-    await expect(releaseQueuedScheduledChild(false)).resolves.toMatchObject({
+    await expect(releaseQueuedScheduledChild("none")).resolves.toMatchObject({
       status: "error",
       error: "published reply runtime missing for main",
     });
   });
-  it("refuses a queued scheduled child's agent turn after its requester is demoted", async () => {
-    await expect(releaseQueuedScheduledChild(true)).resolves.toMatchObject({
-      status: "error",
-      error: "Queued channel operator authority changed; submit a new request.",
+  it.each(["demotion", "identity removal", "unannounced narrowing"] as const)(
+    "releases queued scheduled custody to the normal turn admission after %s",
+    async (change) => {
+      await expect(releaseQueuedScheduledChild(change)).resolves.toMatchObject({
+        status: "error",
+        error: "published reply runtime missing for main",
+      });
+    },
+  );
+  it("finishes an admitted scheduled occurrence after its channel requester is demoted", async () => {
+    await withCommandPlugin(async (fixture) => {
+      const id = await createContinuation(fixture);
+      const entered = createDeferredCore();
+      const release = createDeferredCore();
+      fixture.handler.mockImplementation(async () => {
+        entered.resolve();
+        await release.promise;
+        return { text: "late occurrence output" };
+      });
+      const run = fixture.cron.run(id, "force");
+      try {
+        await entered.promise;
+        fixture.demoteOwner();
+        release.resolve();
+        await run;
+        expect(fixture.scheduledResults[0]).toMatchObject({
+          status: "ok",
+          outputText: "late occurrence output",
+        });
+      } finally {
+        release.resolve();
+        await run;
+      }
+      expect(await fixture.assistantOutputs()).toEqual([
+        [{ type: "text", text: "late occurrence output" }],
+      ]);
     });
   });
   it("refuses a same-metadata plugin reload before command or input acceptance", async () => {
@@ -389,7 +452,6 @@ describe("native scheduled command execution", () => {
       expect(fixture.handler).not.toHaveBeenCalled();
       expect(await fixture.userInputs()).toEqual(before);
       expect(await fixture.assistantOutputs()).toEqual([]);
-      // The first refusal retires it; it never errors on toward generic auto-disable.
       const [retired] = await fixture.readJobs();
       expect(retired).toMatchObject({ enabled: false });
       expect(retired?.state.nextRunAtMs).toBeUndefined();
@@ -443,55 +505,66 @@ describe("native scheduled command execution", () => {
       expect((await fixture.readJobs())[0]?.state.pluginCommandRuns).toBe(1);
     });
   });
-  it("restores the real requester and commits command output only to the exact parent", async () => {
-    await withCommandPlugin(async (fixture) => {
-      const id = await createContinuation(fixture);
-      fixture.handler.mockImplementation(async (ctx) => {
-        expect(ctx.runtimeContext?.subagents).toBeDefined();
-        expect(ctx.runtimeContext?.scheduledTurns).toBeUndefined();
-        await expect(
-          expectDefined(ctx.runtimeContext?.llm, "strict model runtime").complete({
-            messages: [{ role: "user", content: "must never dispatch" }],
-          }),
-        ).rejects.toThrow(/admitted native subagent/);
-        return { text: "continued in original parent" };
-      });
-      await expect(fixture.cron.run(id, "force")).resolves.toMatchObject({ ok: true, ran: true });
-      expect(fixture.scheduledResults).toHaveLength(1);
-      expect(fixture.scheduledResults[0]).toMatchObject({
-        status: "ok",
-        executionStarted: true,
-        sessionId: "command-parent",
-        delivered: false,
-        deliveryAttempted: false,
-        outputText: "continued in original parent",
-      });
-      expect(fixture.handler).toHaveBeenCalledTimes(2);
-      expect((await fixture.readJobs())[0]?.state.pluginCommandRuns).toBe(1);
-      expect(await fixture.userInputs()).toHaveLength(2);
-      expect(await fixture.assistantOutputs()).toEqual([
-        [{ type: "text", text: "continued in original parent" }],
-      ]);
-    });
-  });
-  it.each(["stop", "cancel", "reset", "restricted tools"] as const)(
-    "refuses late effects after %s while a command is pending",
-    async (change) => {
+  it.each(["original", "reset"] as const)(
+    "restores the real requester and commits command output to the %s parent's current transcript",
+    async (parent) => {
       await withCommandPlugin(async (fixture) => {
         const id = await createContinuation(fixture);
-        const entered = deferred();
-        const release = deferred();
-        const settled = deferred();
+        const before = await fixture.userInputs();
+        const sessionId = parent === "reset" ? "replacement-parent" : "command-parent";
+        if (parent === "reset") {
+          await fixture.resetParent();
+        }
+        fixture.handler.mockImplementation(async (ctx) => {
+          expect(ctx.sessionId).toBe(sessionId);
+          expect(ctx.runtimeContext?.subagents).toBeDefined();
+          expect(ctx.runtimeContext?.scheduledTurns).toBeUndefined();
+          await expect(
+            expectDefined(ctx.runtimeContext?.llm, "strict model runtime").complete({
+              messages: [{ role: "user", content: "must never dispatch" }],
+            }),
+          ).rejects.toThrow(/admitted native subagent/);
+          return { text: "continued in current parent" };
+        });
+        await expect(fixture.cron.run(id, "force")).resolves.toMatchObject({ ok: true, ran: true });
+        expect(fixture.scheduledResults).toHaveLength(1);
+        expect(fixture.scheduledResults[0]).toMatchObject({
+          status: "ok",
+          executionStarted: true,
+          sessionId,
+          delivered: false,
+          deliveryAttempted: false,
+          outputText: "continued in current parent",
+        });
+        expect(fixture.handler).toHaveBeenCalledTimes(2);
+        expect((await fixture.readJobs())[0]?.state.pluginCommandRuns).toBe(1);
+        expect(await fixture.userInputs(sessionId)).toHaveLength(parent === "reset" ? 1 : 2);
+        expect(await fixture.assistantOutputs(sessionId)).toEqual([
+          [{ type: "text", text: "continued in current parent" }],
+        ]);
+        if (parent === "reset") {
+          expect(await fixture.userInputs()).toEqual(before);
+          expect(await fixture.assistantOutputs()).toEqual([]);
+        }
+      });
+    },
+  );
+  it.each(["stop", "cancel", "lowered role", "reset", "restricted tools"] as const)(
+    "refuses late effects after %s while a command is pending",
+    async (change) => {
+      const cancelled = change === "cancel" || change === "lowered role";
+      await withCommandPlugin(async (fixture) => {
+        const id = await createContinuation(fixture);
+        const entered = createDeferredCore();
+        const release = createDeferredCore();
+        const settled = createDeferredCore();
+        fixture.onScheduledResult = () => settled.resolve();
         let retained: PluginCommandContext["runtimeContext"];
         fixture.handler.mockImplementation(async (ctx) => {
           retained = ctx.runtimeContext;
           entered.resolve();
-          try {
-            await release.promise;
-            return { text: "must not appear after invalidation" };
-          } finally {
-            settled.resolve();
-          }
+          await release.promise;
+          return { text: "must not appear after invalidation" };
         });
         const running = fixture.cron.run(id, "force");
         try {
@@ -500,6 +573,11 @@ describe("native scheduled command execution", () => {
             fixture.cron.stop();
           } else if (change === "cancel") {
             requestActiveCronJobCancellation(id, "Requester stopped command");
+          } else if (change === "lowered role") {
+            requestActiveCronJobCancellationsFor(
+              fixture.ownerProfileId,
+              "Requester stopped command",
+            );
           } else if (change === "reset") {
             await fixture.resetParent();
           } else {
@@ -515,14 +593,14 @@ describe("native scheduled command execution", () => {
           executionStarted: true,
           delivered: false,
           deliveryAttempted: false,
-          ...(change === "cancel" ? { errorClassification: { kind: "aborted" } } : {}),
+          ...(cancelled ? { errorClassification: { kind: "aborted" } } : {}),
         });
         expect(await fixture.assistantOutputs()).toEqual([]);
         expect((await fixture.readJobs())[0]?.state.pluginCommandRuns).toBe(1);
         await expect(
           expectDefined(retained?.subagents, "invocation runtime").collect({ ids: [] }),
         ).rejects.toThrow(
-          change === "cancel"
+          cancelled
             ? /Requester stopped command/
             : /closed|active|ended|abort|current|changed|reset/i,
         );
@@ -552,26 +630,19 @@ describe("native scheduled command execution", () => {
       });
     },
   );
-  it.each(["reset", "revoked operator"] as const)(
-    "refuses a %s before command or input acceptance",
-    async (change) => {
-      await withCommandPlugin(async (fixture) => {
-        const id = await createContinuation(fixture);
-        const before = await fixture.userInputs();
-        if (change === "reset") {
-          await fixture.resetParent();
-        } else {
-          fixture.revokeOwner();
-        }
-        fixture.handler.mockClear();
-        await fixture.cron.run(id, "force");
-        expect(fixture.scheduledResults[0]).toMatchObject({
-          status: "error",
-          executionStarted: false,
-        });
-        expect(fixture.handler).not.toHaveBeenCalled();
-        expect(await fixture.userInputs()).toEqual(before);
+  it("refuses a revoked operator before command or input acceptance", async () => {
+    await withCommandPlugin(async (fixture) => {
+      const id = await createContinuation(fixture);
+      const before = await fixture.userInputs();
+      fixture.revokeOwner();
+      fixture.handler.mockClear();
+      await fixture.cron.run(id, "force");
+      expect(fixture.scheduledResults[0]).toMatchObject({
+        status: "error",
+        executionStarted: false,
       });
-    },
-  );
+      expect(fixture.handler).not.toHaveBeenCalled();
+      expect(await fixture.userInputs()).toEqual(before);
+    });
+  });
 });

@@ -22,7 +22,6 @@ const terminalReceipts = resolveGlobalSingleton(
     >(),
 );
 
-/** Channel settlement and dispatcher cleanup share the same committed receipt. */
 export async function settleReplyPendingFinalDelivery(
   payload: ReplyPayload,
   state: Parameters<typeof settlePendingFinalDelivery>[1],
@@ -46,7 +45,7 @@ export async function settleReplyPendingFinalDelivery(
     terminal && cleanup
       ? {
           preserveActivity: cleanup.preserveActivity,
-          clearAfterSettled: { recoveryRunId: completion.recoveryRunId },
+          clearAfterSettled: true,
         }
       : undefined,
   );
@@ -71,7 +70,7 @@ export async function suppressPendingFinalDelivery(
       { kind: "pending-final", ...completion },
       "suppressed",
       ["prepared"],
-      { ...options, clearAfterSettled: { recoveryRunId: completion.recoveryRunId } },
+      { ...options, clearAfterSettled: true },
     );
   }
 }
@@ -89,7 +88,6 @@ export async function clearPendingFinalDeliveryAfterSuccess(
       kind: "pending-final-clear",
       sessionId: identity.sessionId,
       intentId: identity.intentId,
-      recoveryRunId: identity.recoveryRunId,
       now: Date.now(),
     },
     {

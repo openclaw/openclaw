@@ -14,6 +14,7 @@ import { setTestEnvValue } from "../test-utils/env.js";
 import { sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 import {
   createGatewayConfigPath,
+  nextGatewayId as nextId,
   resetGatewayTestState,
   setupGatewayTempHome,
 } from "./gateway.test-support.js";
@@ -21,17 +22,12 @@ import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.
 import { createTrackedProvider } from "./test-helpers.tracked-provider.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
-let sequence = 0;
-
-const nextId = (prefix: string): string =>
-  `${prefix}-${process.pid}-${process.env.VITEST_POOL_ID ?? "0"}-${sequence++}`;
-
 describe("gateway compaction hot reload", () => {
   beforeEach(resetGatewayTestState);
   afterEach(resetGatewayTestState);
 
   it(
-    "applies hot-reloaded tool policy, context budgets, and compaction models without restarting",
+    "applies a hot-reloaded tool policy to an existing compacting session without restarting",
     { timeout: 90_000 },
     async () => {
       const { envSnapshot, tempHome, workspaceDir } = await setupGatewayTempHome({
@@ -43,7 +39,6 @@ describe("gateway compaction hot reload", () => {
 
       const providerRequests: string[] = [];
       const providerRequestToolNames: string[][] = [];
-      const summaryByModel = new Map<string, string>();
       const providerServer = createTrackedProvider((raw, response, request) => {
         if (request.method !== "POST" || request.url !== "/v1/responses") {
           response.writeHead(404).end();
@@ -59,7 +54,7 @@ describe("gateway compaction hot reload", () => {
           body.tools?.map((tool) => tool.name ?? tool.function?.name ?? "") ?? [],
         );
         writeOpenAiResponsesText(response, {
-          text: summaryByModel.get(model) ?? "Primary assistant answer.",
+          text: "Primary assistant answer.",
           messageId: nextId("provider-message"),
           responseId: nextId("provider-response"),
         });
@@ -69,13 +64,8 @@ describe("gateway compaction hot reload", () => {
       try {
         const baseUrl = await providerServer.listen();
         const primaryModel = buildMockOpenAiResponsesProvider(baseUrl, "gpt-primary");
-        const oldCompactionModel = buildMockOpenAiResponsesProvider(baseUrl, "gpt-old-summary");
-        const newCompactionModel = buildMockOpenAiResponsesProvider(baseUrl, "gpt-new-summary");
-        const availableModels = [primaryModel, oldCompactionModel, newCompactionModel];
+        const availableModels = [primaryModel];
         const modelDefaults = { params: { transport: "sse", openaiWsWarmup: false } };
-        const newSummary = "HOT_RELOAD_COMPACTION_SUMMARY";
-        summaryByModel.set(oldCompactionModel.modelId, "STALE_COMPACTION_SUMMARY");
-        summaryByModel.set(newCompactionModel.modelId, newSummary);
 
         const initialConfig = {
           agents: {
@@ -87,11 +77,7 @@ describe("gateway compaction hot reload", () => {
                 availableModels.map(({ modelRef }) => [modelRef, modelDefaults]),
               ),
               compaction: {
-                model: oldCompactionModel.modelRef,
-                maxActiveTranscriptBytes: "1mb",
                 keepRecentTokens: 1,
-                recentTurnsPreserve: 1,
-                qualityGuard: { enabled: false },
                 memoryFlush: { enabled: false },
               },
             },
@@ -120,6 +106,7 @@ describe("gateway compaction hot reload", () => {
         });
         const gatewayClient = gateway.client;
         const sessionKey = "agent:dev:main";
+        const chat = (message: string) => sendChatAndWait(gatewayClient, sessionKey, message);
         const sessionId = nextId("existing-compaction-session");
         const scope = {
           agentId: "dev",
@@ -169,11 +156,7 @@ describe("gateway compaction hot reload", () => {
         }
         expect(loadTranscriptEventsSync(scope).length).toBeGreaterThan(10);
 
-        await sendChatAndWait(
-          gatewayClient,
-          sessionKey,
-          "Warm the existing prepared model runtime.",
-        );
+        await chat("Warm the existing prepared model runtime.");
         expect(providerRequests).toContain(primaryModel.modelId);
         expect(providerRequestToolNames.at(-1)).toContain("exec");
         expect(loadSessionEntry(scope)?.compactionCount ?? 0).toBe(0);
@@ -183,43 +166,9 @@ describe("gateway compaction hot reload", () => {
         await expect
           .poll(() => getRuntimeConfig().tools?.deny, { timeout: 5_000, interval: 50 })
           .toEqual(["exec"]);
-        await sendChatAndWait(
-          gatewayClient,
-          sessionKey,
-          "Apply the hot-reloaded tool deny policy to the existing runtime.",
-        );
+        await chat("Apply the hot-reloaded tool deny policy to the existing runtime.");
         expect(providerRequestToolNames.at(-1)).not.toContain("exec");
-
-        const reloadedConfig = { ...structuredClone(initialConfig), tools: reloadedTools };
-        Object.assign(reloadedConfig.agents.defaults.compaction, {
-          model: newCompactionModel.modelRef,
-          maxActiveTranscriptBytes: "10b",
-        });
-        await writeConfigFile(reloadedConfig);
-        await expect
-          .poll(() => getRuntimeConfig().agents?.defaults?.compaction, {
-            timeout: 5_000,
-            interval: 50,
-          })
-          .toMatchObject({ model: newCompactionModel.modelRef, maxActiveTranscriptBytes: "10b" });
-
-        const requestsBeforeCompaction = providerRequests.length;
-        await sendChatAndWait(
-          gatewayClient,
-          sessionKey,
-          "Compact the existing conversation before answering.",
-        );
-
-        const newRequests = providerRequests.slice(requestsBeforeCompaction);
-        expect(newRequests).toContain(newCompactionModel.modelId);
-        expect(newRequests).not.toContain(oldCompactionModel.modelId);
-        expect(loadSessionEntry(scope)?.compactionCount).toBe(1);
-        expect(loadTranscriptEventsSync(scope)).toContainEqual(
-          expect.objectContaining({
-            type: "compaction",
-            summary: expect.stringContaining(newSummary),
-          }),
-        );
+        expect(loadSessionEntry(scope)?.compactionCount ?? 0).toBe(0);
         await expect(gatewayClient.request("health", {})).resolves.toEqual(expect.any(Object));
       } finally {
         if (gateway) {

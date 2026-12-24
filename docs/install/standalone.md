@@ -7,19 +7,20 @@ read_when:
 title: "Standalone builds"
 ---
 
-The standalone builder packages OpenClaw and Bun into one executable, with a
-companion `runtime/` directory for native libraries, plugins, and other resources.
-This is also called a **fat binary** build. It runs without a separate Node or Bun
-installation, but the executable and its sidecar must stay together.
+The standalone builder packages OpenClaw and Bun into one executable with a
+companion `runtime/` directory. The result runs without a separate Node or Bun
+installation. The executable and `runtime/` must stay together.
 
-Use this path to prepare application or deployment artifacts from a source
-checkout. For a normal CLI installation, start with [Install](/install).
+Use this page to build deployment or application artifacts from a source checkout.
+For a normal CLI installation, start with [Install](/install).
+
+Building is supported on macOS and Linux, on x64 and arm64. Windows and FreeBSD
+standalone builds are not supported.
 
 ## Build the default JIT executable
 
-Use the repository's pinned package manager and the production Bun pin in
-`scripts/lib/openclaw-bun.json`. Install dependencies and finish the runtime build
-before compiling the standalone executable:
+Install dependencies and finish the runtime build, then compile. This example
+targets Apple silicon:
 
 ```bash
 pnpm install
@@ -30,24 +31,16 @@ scripts/stage-openclaw-bun.sh ./standalone-compiler darwin arm64
 ./standalone-jit/openclaw --help
 ```
 
-This example targets Apple silicon. The builder supports macOS and Linux hosts;
-Windows standalone builds are not supported. Build on the platform and architecture
-where the result will run; choose a matching pinned Bun artifact. The staging helper
-verifies the download's checksums and Bun identity. Use a fresh output directory
-for each build so an earlier runtime snapshot cannot leak into the result.
+- Build on the platform and architecture where the result will run.
+- Use a fresh output directory for each build.
+- Rerun `pnpm build` after source changes. The builder reads the version and commit from `dist/build-info.json`.
 
-The manifest reads the OpenClaw version and commit from `dist/build-info.json`.
-Rerun `pnpm build` after source changes; changing the checkout alone does not update
-the identity of an existing runtime build.
+On macOS the build includes its own SQLite library, so Homebrew is not required to
+run the artifact. `OPENCLAW_MACOS_DEPLOYMENT_TARGET` defaults to `15.0`. Set
+`OPENCLAW_SQLITE_LIBRARY` to use another library; see
+[SQLite library selection](/install/bun#sqlite-library-selection).
 
-On macOS, the builder uses `scripts/build-mac-sqlite.sh` and the pin in
-`scripts/lib/sqlite-macos.json` to include `runtime/lib/libsqlite3.dylib` for the
-target architecture. It respects `OPENCLAW_MACOS_DEPLOYMENT_TARGET` (default
-`15.0`). Standalone builds prefer this library before host discovery; an explicit
-`OPENCLAW_SQLITE_LIBRARY` remains an override. Homebrew is not required to run
-the artifact. See [SQLite library selection](/install/bun-compatibility#sqlite-library-selection).
-
-The build produces exactly these deliverables:
+The build produces:
 
 ```text
 standalone-jit/
@@ -56,277 +49,253 @@ standalone-jit/
 └── manifest.json
 ```
 
-Move or distribute the complete directory. `runtime/` is resolved relative to
-the executable; moving only `openclaw` leaves required resources behind.
+Move or distribute the complete directory.
 
 ## Choose a compilation mode
 
-| Mode     | Builder option  | Behavior                                                                            |
-| -------- | --------------- | ----------------------------------------------------------------------------------- |
-| JIT      | None            | Default. Embeds JavaScript and lets Bun compile it at runtime.                      |
-| Bytecode | `--bytecode`    | Embeds Bun bytecode to reduce JavaScript parsing at startup. It still uses the JIT. |
-| AOT      | `--compile-aot` | **Experimental.** Requires an AOT-capable Bun build and runs with the JIT disabled. |
+| Mode             | Builder option  | Behavior                                                                                  |
+| ---------------- | --------------- | ----------------------------------------------------------------------------------------- |
+| JIT              | None            | Default. Embeds JavaScript and lets Bun compile it at runtime.                            |
+| Bytecode         | `--bytecode`    | Reduces JavaScript parsing at startup. It still uses the JIT.                             |
+| AOT              | `--compile-aot` | **Experimental.** Compiles the built JavaScript with an AOT-capable Bun, without the JIT. |
+| Typed source AOT | `--aot-source`  | **Experimental.** Compiles the original TypeScript with the same AOT compiler.            |
 
 ```bash
 ./standalone-compiler/bin/bun scripts/build-bun-standalone.mjs ./standalone-bytecode --bytecode
 ```
 
-The production-pinned Bun supports JIT and bytecode. It does not provide the
-experimental AOT compiler. Selecting `--compile-aot` with a Bun that lacks that
-capability stops with a diagnostic; it does not silently fall back to JIT or
-bytecode. An AOT artifact needs its own runtime and signing qualification.
+The Bun version pinned for production cannot build AOT. Download the latest stable
+Bun ([1.5.0](https://github.com/oven-sh/bun/releases/tag/bun-v1.5.0) or newer) for
+the build host and run the builder with it:
+
+```bash
+./bun-darwin-aarch64/bun scripts/build-bun-standalone.mjs ./standalone-aot --compile-aot
+```
+
+A Bun without the AOT compiler stops the build with an error. AOT options can change
+between Bun releases.
+
+In AOT builds, Code Mode with the Node executor and plugins installed after the build
+run interpreted and more slowly. OpenClaw prints one performance notice for each.
+Use a JIT build for full speed.
+
+For a manually started macOS 27 CI artifact, see
+[Experimental AOT Actions builds](https://github.com/openclaw/openclaw/blob/main/contributing/install/standalone-aot-actions.md).
+
+### Original TypeScript and compiler options
+
+`--aot-source` needs a completed `pnpm build`, a supported Node executable on `PATH`,
+and the local package declarations:
+
+```bash
+node --import ./scripts/tsx.mjs scripts/prepare-extension-package-boundary-artifacts.mts
+./aot-compiler/bin/bun scripts/build-bun-standalone.mjs ./standalone-typed --aot-source
+```
+
+Type errors stop the build. Rerun `pnpm build` if the builder reports missing or stale
+metadata.
+
+These options apply to both AOT modes:
+
+| Option                                    | Effect                                                                                                             |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `--trim-allow jit`                        | Keeps the JIT compilers. The manifest still declares no JIT entitlement, so check macOS signing yourself.          |
+| `--trim-locales <locale,...>`             | Keeps only the selected locales.                                                                                   |
+| `--no-compile-function-source`            | Omits function source text.                                                                                        |
+| `--disallow-code-generation-from-strings` | Blocks ordinary string evaluation. `=strict` also blocks VM string execution and breaks Code Mode's Node executor. |
+| `--explain[=<report>]`                    | Writes compiler diagnostics. Repeatable.                                                                           |
+
+<a id="webassembly-in-aot-builds" />
+
+AOT builds also compile the bundled WebAssembly libraries. The manifest lists them in
+`embedded.webAssembly`. Plugins installed later are not included.
+
+## Matched JIT support build
+
+Add `--support-output` to an AOT build to get a JIT companion for debugging, built from
+the same source, compiler, and plugins:
+
+```bash
+./aot-compiler/bin/bun scripts/build-bun-standalone.mjs ./standalone-aot --compile-aot --support-output ./standalone-support --plugins "$EMBEDDED_PLUGIN_IDS"
+```
+
+Both output directories must be fresh and separate. `--support-output` does not work with
+`--aot-source`; build a separate JIT artifact from the same commit instead.
+
+Before you reproduce an issue, check that `build.id`, `openclaw.commit`,
+`build.pluginSetSha256`, and `build.moduleGraphSha256` match in both manifests. A
+matching version string is not enough. For repeatable builds, set the same
+`OPENCLAW_BUILD_TIMESTAMP` when you run `pnpm build`.
+
+To use breakpoints, work on a copy of the state and start the bundled debugger entry:
+
+```bash
+./standalone-support/debug/bin/bun --inspect-brk ./standalone-support/debug/entry.mjs
+```
+
+Keep `debug/` with the companion. If the process restarts itself, attach to the new
+inspector URL. The debugger runs the source runtime, so it can behave differently from
+the AOT artifact.
+
+### Build each target on its matching host
+
+The builder targets the compiler's own OS and architecture and rejects `--target`. Run
+a separate build with matching native dependencies for each of these:
+
+| Compiler host      | Check on this target                                      |
+| ------------------ | --------------------------------------------------------- |
+| macOS arm64        | arm64 addons, SQLite library, and hardened signing        |
+| macOS x64          | x64 addons and SQLite library; some backends may lack x64 |
+| Linux x64, glibc   | x64 addons and the oldest supported runtime libraries     |
+| Linux arm64, glibc | arm64 addons and the oldest supported runtime libraries   |
+| Linux x64, musl    | x64 musl addons; some optional backends may lack musl     |
+| Linux arm64, musl  | arm64 musl addons; some optional backends may lack musl   |
+
+A compiler running as x64 under translation produces an x64 artifact.
 
 ## Select embedded plugins
 
-By default, the builder embeds every plugin in the completed runtime build.
-Use one `--plugins` option with a comma-separated list of plugin manifest IDs to
-embed a selected set:
+The builder embeds every built plugin by default. To choose a set, pass one `--plugins`
+option with comma-separated manifest IDs:
 
 ```bash
 ./standalone-compiler/bin/bun scripts/build-bun-standalone.mjs ./standalone-selected --plugins "$EMBEDDED_PLUGIN_IDS"
 ```
 
-Set `EMBEDDED_PLUGIN_IDS` to the comma-separated IDs for the complete embedded
-set, including required core plugins. The list is
-independent of `--bytecode` or `--compile-aot`. Duplicate IDs are collapsed;
-unknown IDs and empty list elements fail before the runtime snapshot is copied.
-IDs come from `openclaw.plugin.json`, which can differ from the source directory
-name. The selected plugins must already be present in `dist/extensions`; run
-`pnpm build` first.
+- List the complete set, including required core plugins and every plugin named in `requiresPlugins`.
+- Use IDs from `openclaw.plugin.json`, which can differ from the directory name.
+- Run `pnpm build` first, so the plugins exist in `dist/extensions`.
+- Unknown IDs and empty list elements stop the build.
+- You can omit only plugins that are published on npm or ClawHub. The error names any plugin you must add.
 
-An omitted plugin must have an npm or ClawHub installation route in the existing
-official external catalogs. Unpublished core plugins must remain embedded; the
-error names the plugin to add. The repository's source-only dev/QA plugin class
-is exempt. If a selected plugin declares `requiresPlugins`, include each required
-plugin too; the builder reports a missing dependency instead of expanding the
-selection silently. Desktop packaging owns its curated list and passes it through
-this same option.
-
-Omitted plugins contribute no entrypoints, plugin assets, or sidecar metadata.
-Their exclusively owned chunks and dependencies are removed; dependencies needed
-by retained code stay. Discovery sees only the selected set as bundled. Official
-channel and provider catalogs keep offering omitted plugins for installation,
-and configuration references receive the normal `openclaw plugins install`
-guidance. On-demand installs use the normal plugin installer and configured state
-directory; they do not modify the executable or its sidecar. Cached help for the
-full build is discarded so help reflects the selected artifact. The package-manager
-runtime in `runtime/npm/` is retained regardless of the plugin selection.
+Users can still install omitted plugins with `openclaw plugins install`. Those installs
+go to the state directory and do not need a host Node, Bun, or npm.
 
 ## Read the manifest
 
-`manifest.json` describes the output for packaging and verification. Its version
-1 contract is:
+`manifest.json` describes the output for packaging and verification:
 
-| Field           | Contents                                                                                                          |
-| --------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `schemaVersion` | Manifest schema version, `1`.                                                                                     |
-| `mode`          | `jit`, `bytecode`, or `aot`.                                                                                      |
-| `target`        | `platform` and `arch` for the compiled executable.                                                                |
-| `bun`           | Compiler `version`, `revision`, `commit`, and `executableSha256`.                                                 |
-| `openclaw`      | OpenClaw `version` and source `commit`.                                                                           |
-| `executable`    | Relative `path`, `sizeBytes`, and `sha256`.                                                                       |
-| `runtime`       | Relative `path`, `sizeBytes`, `sha256`, `fileCount`, `symlinkCount`, resource `categories`, and `sidecarPlugins`. |
-| `embedded`      | Counts for `workers`, `plugins`, `modules`, and `inlineWorkers`.                                                  |
-| `plugins`       | Sorted plugin ID arrays: `embedded` and `omitted`. The additive fields retain schema version `1`.                 |
-| `pruning`       | Resource `policy`, `removedFiles`, `removedBytes`, and `removedSymlinks`.                                         |
-| `macos`         | macOS only: `hardenedRuntime` and the selected mode's `entitlements` map.                                         |
+| Field           | Contents                                                                                                                             |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `schemaVersion` | Manifest schema version, `1`.                                                                                                        |
+| `build`         | `id`, `flavor` (`standard` or `support`), `pluginSetSha256`, `moduleGraphSha256`, and the support artifact's `debugEntry`.           |
+| `debug`         | Support only: debugger entry, Bun executable, and source-runtime digests.                                                            |
+| `sourceBuild`   | `--aot-source` only: source hashes, compiler roots, and build contexts.                                                              |
+| `nativeModules` | Native package names, versions, paths, and backend scope. All are marked `unverified`; test each backend yourself.                   |
+| `mode`          | `jit`, `bytecode`, or `aot`.                                                                                                         |
+| `target`        | `platform` and `arch`.                                                                                                               |
+| `bun`           | Compiler `version`, `revision`, `commit`, and `executableSha256`.                                                                    |
+| `openclaw`      | OpenClaw `version` and source `commit`.                                                                                              |
+| `executable`    | Relative `path`, `sizeBytes`, and `sha256`.                                                                                          |
+| `runtime`       | Relative `path`, `sizeBytes`, `sha256`, `fileCount`, `symlinkCount`, `categories`, `sidecarPlugins`, `sqlite`, and `packageManager`. |
+| `embedded`      | Counts for `workers`, `plugins`, `modules`, and `inlineWorkers`, plus the `webAssembly` list in AOT builds.                          |
+| `plugins`       | `embedded` and `omitted` plugin IDs, plus the compiled entry `contract`.                                                             |
+| `pruning`       | Resource `policy`, `removedFiles`, `removedBytes`, and `removedSymlinks`.                                                            |
+| `macos`         | macOS only: `hardenedRuntime` and the `entitlements` map for this mode.                                                              |
 
-Keep compiler provenance when signing or packaging the executable. Signing
-changes its bytes: refresh `executable.sizeBytes` and `executable.sha256` after
-signing. If packaging changes the sidecar, refresh its recorded inventory too.
+Signing changes file contents. After signing, update `executable.sizeBytes` and
+`executable.sha256`. If you change or sign files in `runtime/` or `debug/`, update
+their recorded inventory too.
 
-`runtime.categories` records `{ "files": number, "bytes": number }` for each
-resource category. Its totals equal `runtime.fileCount` and `runtime.sizeBytes`.
-`runtime.sidecarPlugins` is empty because bundled plugin code is embedded in the
-executable. Browser scripts served as plugin assets are counted as resources.
+To recompute `runtime.sha256`, sort the files and links by relative POSIX path in UTF-16
+order, then hash these UTF-8 records with SHA-256:
 
-`runtime.sqlite` records the selected SQLite version, compile options, and extension
-loading support. For macOS it also records the bundled library's relative `path`,
-`sha256`, public-domain license, and pinned source archive provenance. Linux uses
-Bun's built-in SQLite after the builder verifies its version and required features.
-
-The sidecar digest covers regular files and symbolic links, sorted by their
-relative POSIX paths in UTF-16 lexical order. Each file contributes
-`path\0file\0content-sha256\n`; each link contributes
-`path\0symlink\0link-target\n`. Hash these UTF-8 records with SHA-256. Directory
-entries and symlink targets are not counted again in `runtime.sizeBytes`.
-Manifest generation rejects absolute symlinks, dangling symlinks, and links whose
-resolved targets are outside `runtime/`, so links remain valid when the artifact moves.
+- File: `path\0file\0content-sha256\n`
+- Link: `path\0symlink\0link-target\n`
 
 ### macOS signing
 
-Sign the executable with hardened runtime and the exact entitlements declared in
-`macos.entitlements`. Derive the entitlement plist from this map instead of
-copying the entitlements for a separate `runtime/bin/bun` executable. The set is
-mode-specific; bytecode is not a reason to disable JIT permissions.
+Sign the executable with hardened runtime and exactly the entitlements in
+`macos.entitlements`. They differ by mode, so do not copy them from another build.
+Bytecode builds still need the JIT entitlements.
 
-Sign native sidecar libraries and addons according to the package's ownership
-and signing policy. Sign `runtime/lib/libsqlite3.dylib` with the app's signing
-identity and update its `runtime.sqlite.sha256` and the sidecar inventory after
-signing. The runtime can load native code from installed plugins,
-including plugins with a different signing identity. Validate the signed output
-through the functional campaign below; a successful `--version` probe does not
-exercise native plugin loading. See [macOS signing](/platforms/mac/signing).
+Sign the native libraries and addons in `runtime/` as well. Sign
+`runtime/lib/libsqlite3.dylib` with the app's identity, then update
+`runtime.sqlite.sha256` and the sidecar inventory. See
+[macOS signing](/platforms/mac/signing).
+
+<a id="artifact-replacement" />
 
 ## Update the complete artifact
 
-The standalone executable is not a package-manager or git installation.
-`openclaw update` refuses to modify it and displays a next step: update the owning
-desktop application, or rebuild and replace the standalone output.
-The generated `runtime/openclaw-install-owner.json` marker uses the existing
-install-owner contract. Gateway/UI update requests follow the same boundary,
-automatic package updates are disabled, and `openclaw update status` can still
-report the host-managed installation.
+`openclaw update` refuses to modify a standalone artifact, and automatic updates are
+disabled. Update the desktop application that contains it, or replace the artifact:
 
-Desktop packaging owns seeding the artifact, signing it, and replacing the
-executable and sidecar together. For a manually managed deployment, build and
-verify a fresh output directory, stop the Gateway through its current supervisor,
-replace the complete artifact, then restart and verify readiness. Never copy a
-new executable over an old sidecar or use npm, pnpm, or git to update the sidecar
-in place. Keep user configuration and state outside the build output. Back up
-state before upgrading; see [Updating](/install/updating).
+1. Back up your state; see [Updating](/install/updating).
+2. Build and verify a fresh output directory.
+3. Stop the Gateway through its supervisor.
+4. Replace the complete artifact.
+5. Restart the Gateway and check that it is ready.
+
+Never copy a new executable over an old `runtime/`, and never update `runtime/` with npm,
+pnpm, or git. Keep configuration and state outside the build output.
+
+If installed plugins fail to load after you switch artifacts, run
+`openclaw doctor --fix` with the new one.
+
+### Desktop app artifacts
+
+The Tauri companion in `apps/linux` can embed a prebuilt AOT artifact on glibc Linux
+x64/arm64 or Apple silicon macOS. `OPENCLAW_DESKTOP_RUNTIME` defaults to `jit`:
+
+```sh
+cd apps/linux/src-tauri
+OPENCLAW_DESKTOP_RUNTIME=aot \
+OPENCLAW_DESKTOP_AOT_ARTIFACT=/absolute/path/to/standalone-aot \
+  pnpm dlx @tauri-apps/cli@2.11.4 build --bundles app \
+  --config '{"bundle":{"createUpdaterArtifacts":false}}'
+```
+
+This command packages a macOS app. Linux builds use `--bundles deb,appimage` with the
+[AppImage preparation steps](https://github.com/openclaw/openclaw/blob/main/apps/linux/README.md#packaging).
+The artifact's OpenClaw version and target must match the app build.
+
+After updating an existing app, use **Use bundled runtime…** to activate the new
+runtime. Until then the service and CLI keep the previous one.
+
+- Linux AOT artifacts must run on glibc 2.35 and GLIBCXX_3.4.30.
+- macOS Tauri builds require macOS 26.2 or later, hardened runtime, and no `allow-jit` or unsigned executable-memory entitlement for AOT.
+- macOS Intel uses JIT.
+- The native macOS app does not use this setting.
+
+### Managed Gateway service
+
+Install a complete artifact as the managed Gateway runtime:
+
+```sh
+./standalone-aot/openclaw gateway install --runtime standalone --runtime-path /absolute/path/to/standalone-aot/openclaw
+```
+
+Keep `manifest.json` and `runtime/` next to the executable. Reinstalling and Doctor keep
+this selection. To switch artifacts, run the command with the new path and `--force`.
+Keep the old directory until neither the Gateway nor the CLI uses it.
 
 ## Runtime contents and limits
 
-The builder embeds the application modules, bundled plugin entrypoints, worker
-programs, and generated metadata needed by the runtime. It preserves lazy module
-boundaries. The sidecar contains the resources read from disk:
-
-- Public documentation Markdown/MDX and its navigation metadata, plus workspace
-  templates, including JSON team presets and workspace instructions.
-- Bundled and Custodian skills, including their supporting files.
-- Plugin manifests, package metadata, and assets such as browser scripts, styles,
-  WebAssembly, SQL templates, browser extensions, and plugin-declared static files.
-- Control UI static files.
-- Canvas A2UI bundles, session-card fonts, HTML export templates, and bundled hook metadata.
-- Native addons, shared libraries, dependency resources, and their package and
-  license metadata.
-- Runtime identity and startup metadata, install-owner metadata, and license notices.
-
-The builder removes embedded application and bundled plugin JavaScript, source
-maps, declarations, development tooling, and package-manager links. Dependencies
-that need disk resources use regular files in versioned `runtime/native/`
-directories; the packaged sidecar has no symlinks or pnpm store. Immutable
-executable metadata supplies bundled plugin source checks and Doctor contract
-hashes. Installed plugins keep their normal filesystem admission and loading
-rules and live in the configured state directory.
-
-Installed TypeScript plugins use the embedded Jiti loader and Babel transformer.
-On-demand plugin installs use the declared npm runtime in `runtime/npm/` through
-the standalone executable's Bun mode. This preserves npm registry authentication,
-configuration, lockfile integrity checks, and the installer's disabled lifecycle
-scripts without requiring a host Node, Bun, or npm installation. The manifest's
-`runtime.packageManager` records the npm version, entrypoint, file count, and bytes;
-the `packageManager` resource category includes its runtime dependencies and licenses.
-Documentation, source maps, and TypeScript declarations are excluded from this closure.
-Installed plugins resolve host SDK imports to the embedded image through the
-existing native plugin resolvers; host SDK JavaScript is not restored on disk.
-
-An installed plugin's `openclaw` peer can point to another copy of the same
-standalone artifact, such as the desktop bundle before its runtime is seeded.
-Peer admission compares the source commit, version, executable digest, and
-sidecar digest from the two manifests. It remains read-only; the running image
-supplies the SDK. Installing or explicitly repairing plugins rebinds their peer
-links to the selected runtime. If the original copy is removed or a new build is
-selected, run `openclaw doctor --fix` with the selected runtime before loading
-those plugins. Loose Node and Bun installations still require the selected host
-package path to match.
-
-The builder captures constant conditional-export resolutions before compilation;
-these modules remain lazy and do not require JavaScript in the sidecar.
-
-Private `docs/internal/` content and the root documentation authoring instructions
-(`docs/AGENTS.md` and `docs/CLAUDE.md`) are excluded from the snapshot and sidecar.
-
-Bundled hook handlers and plugin helper programs use the executable's embedded
-child entrypoints. Browser scripts and HTML export scripts remain physical assets
-because they run in the browser rather than the OpenClaw process.
-
-The resource policy is declarative and derived from the compiled dependency
-graph. Runtime traces verify the exercised paths; they are not a frozen list of
-files to ship. Browser JavaScript and skill scripts remain disk resources even
-though application JavaScript executes from the image.
-
-The builder validates the resource plan before compiling the executable. Hoisted
-copies targeting the same resource path share one file when their content hashes
-match; conflicting copies stop the build and identify both source paths.
-
-Native dependencies must match the target platform and architecture. A
-standalone build does not make an arbitrary plugin portable, provide a signing
-identity, install a service, or migrate user state during compilation.
-
-The executable is an OpenClaw launcher, not a general-purpose Bun CLI. The
-builder embeds known worker and child programs. Plugins that use
-`process.execPath` to run arbitrary scripts or Bun flags need a separate runtime
-or their own standalone integration and qualification.
-
-The shared `cli-invocation.mjs` module owns OpenClaw CLI launch arguments for
-startup respawns, native hook relays, ACP and TUI launches, update helpers, and service launchers. A standalone invocation
-passes CLI arguments directly to the executable, including root options such as
-`--profile`; it does not prepend a script path or interpreter flags. A loose
-Node or Bun invocation retains its runtime flags and entry script. Standalone
-identity comes from the embedded runtime location or the adjacent manifest,
-not the executable's filename. Parent-bound startup respawns retain cancellation
-when their launcher exits: loose runtimes use a self-removing preload, while the
-compiled child consumes a private parent-PID environment marker. Neither signal
-is inherited by later detached update workers.
+- Native dependencies must match the target platform and architecture.
+- The executable launches OpenClaw only; it is not a general Bun CLI. A plugin that runs scripts through `process.execPath` needs its own runtime.
+- Building does not sign the artifact, install a service, or migrate user state.
+- In AOT builds, importing a disk module with a query or fragment does not create a separate instance.
 
 ## Qualify an artifact before packaging
 
-CI covers the builder's inexpensive pure contracts: worker discovery, manifest
-shape, and code generation. Full standalone compilation and runtime campaigns
-are manual because their resource cost is too high for routine PR checks.
+Test the exact signed artifact on each target. `--version` alone does not exercise native
+code. Use an isolated home, state directory, workspace, and `--profile`, then check:
 
-For each production-pinned JIT and bytecode artifact:
+- Config commands, Doctor, Gateway start, stop, and restart, and a real agent turn that uses a tool.
+- The native features you ship, such as terminals, vector search, and installed plugins.
 
-1. Record compiler revision and checksum, OpenClaw commit, output sizes and
-   hashes, and the mode-specific signing entitlements.
-2. Use isolated HOME, configuration, state, workspace, and temporary directories.
-   Pass the same explicit `--profile <isolated-name>` on every CLI launch,
-   including version/help, Doctor, Gateway commands, and agent turns. Keep normal
-   startup respawn and compile-cache behavior enabled.
-   Reserve ports `19995` and `19996`; refuse to run if another process owns them.
-   Sandbox Doctor so it cannot inspect or mutate the operator's live state or
-   services.
-3. Run one strict trace campaign and at least four functional campaigns per
-   mode. Exercise version/help, config set/get/validate, Doctor, Gateway
-   readiness, agent turns, and Gateway stop/restart. Exercise the running
-   Gateway's restart request through its current supervisor and verify the
-   replacement with health and another agent turn. For an external supervisor,
-   consume the exact-PID restart handoff before starting the replacement.
-   The trace must observe every JavaScript VM and worker, reconcile worker
-   creation receipts, and find no disk JavaScript reads, resolutions, or cache
-   entries on the exercised paths.
-   Include a real Codex-backed reply and a tool-using turn. Verify the tool's
-   result and observe the native hook child running `<executable> hooks relay`
-   without a loose entry script. Reuse native Codex login with
-   `appServer.homeScope: "user"`; keep OpenClaw state isolated and do not copy
-   credentials into the artifact or test state.
-4. Run the signed functional campaign with only the declared entitlements.
-   Remove each declared entitlement in a separate negative control and record
-   the concrete failure that makes it necessary. Drop entitlements with no
-   demonstrated requirement. Audit crashes by PID, launch window, executable
-   path, and Mach-O UUID, including a delayed audit after the campaign.
-5. Report three-run medians for elapsed seconds, retired instructions, and RSS
-   for CLI operations, Gateway readiness, and agent turns. Separate peak CLI RSS
-   from settled Gateway RSS and identify which processes each counter covers.
-   Measure fresh-copy first launch separately with `cp -X`; exclude trace runs
-   from performance medians.
+On macOS, this script runs version, Gateway help, and Doctor against a copy of the
+artifact:
 
-Keep the commands, traces, manifests, signed-artifact identity, negative
-controls, and results with the qualification report. A different compiler,
-target, compilation mode, or native dependency set requires new evidence.
+```bash
+node scripts/verify-standalone-doctor.mjs ./standalone-jit
+```
 
-### Sandboxed Doctor on macOS
+<a id="sandboxed-doctor-on-macos" />
 
-SQLite snapshot workers use an authenticated local broker at
-`<TMPDIR>/oc-br-*/resource.sock`. The shared snapshot owner uses this broker to
-retain native cleanup custody independently of the staging worker. Loose and
-standalone runtimes take the same path; embedded worker substitution does not
-introduce this socket. A sandbox's `(deny network*)` also denies Unix-domain IPC,
-even when file writes at the socket's path are allowed.
-
-After the network denial, allow only bind and connect within the isolated root:
+If you run Doctor in a macOS sandbox that denies network access, also allow Unix sockets
+in the isolated root. Use a short root path: macOS limits socket paths to 103 bytes.
 
 ```scheme
 (allow network-bind
@@ -335,31 +304,5 @@ After the network denial, allow only bind and connect within the isolated root:
   (remote unix-socket (subpath (param "ISOLATED_ROOT"))))
 ```
 
-Keep IP networking, the operator's home, Keychain, launchctl, and host SQLite
-libraries denied. Neither operation contacts an IP network service. Bun
-standalone cleanup reads process-group membership through macOS `libproc` without
-executing `/bin/ps`; no process-exec allowance for `ps` is needed.
-
-Doctor reports `SQLite (doctor process): <path> (<version>, extension loading enabled)`
-in its **Database engines** diagnostic, including for isolated profiles and
-host-managed installs. Packaging checks should assert that the path points to the
-artifact's `runtime/lib/libsqlite3.dylib`. This diagnostic describes the library
-selected by the Doctor process; it does not require host-service inspection.
-
-Use a short, canonical temporary root: Darwin limits Unix socket paths to 103
-bytes. The broker's fallback for longer paths is outside the isolated root and
-should remain denied by the verifier.
-
-The manual proof script clones the complete artifact into a fresh root and runs
-version, Gateway help, and Doctor with `--profile standalone-verify` and a
-60-second deadline. It keeps startup respawn enabled, so the checks also cover
-profile arguments crossing a compiled CLI relaunch:
-
-```bash
-node scripts/verify-standalone-doctor.mjs ./standalone-jit
-node scripts/verify-standalone-doctor.mjs ./standalone-jit --deny-local-ipc
-```
-
-The second command intentionally denies the broker socket and requires Doctor
-to exit with an error, without reporting completion or hanging. Run both commands
-for the signed JIT and bytecode artifacts.
+Doctor's **Database engines** section shows the SQLite library in use. On macOS it should
+point to the artifact's `runtime/lib/libsqlite3.dylib`.

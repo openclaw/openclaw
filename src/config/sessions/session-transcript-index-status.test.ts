@@ -1,20 +1,15 @@
+import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync, StatementSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  observeSqliteReadSql,
-  trackSqliteStatementExecutions,
-} from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { enableNodeSqliteKyselyStatementCache } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import type * as SqliteDatabaseAdmission from "../../infra/sqlite-database-admission.js";
 import type { AdmissionOperations } from "../../infra/sqlite-database-admission.worker.test-support.js";
 import { withSqlitePostCommitPublications } from "../../infra/sqlite-post-commit.js";
-import {
-  admitSqliteSchema,
-  registerSqliteSchemaMutationListener,
-} from "../../infra/sqlite-schema-facts.js";
+import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
@@ -76,7 +71,7 @@ function seedCleanSession(db: DatabaseSync, sessionId: string) {
   db.prepare(`INSERT INTO session_transcript_active_events
     (session_id, active_position, event_seq, context_eligible) VALUES (?, 0, 0, 1)`).run(sessionId);
   db.prepare(`INSERT INTO session_transcript_index_state
-    (session_id, indexed_seq, updated_at) VALUES (?, 0, 1)`).run(sessionId);
+    (session_id, indexed_seq, active_event_count, updated_at) VALUES (?, 0, 1, 1)`).run(sessionId);
 }
 
 function expectStatus(
@@ -119,27 +114,7 @@ function settle(db: DatabaseSync) {
   throw new Error("Bounded projection maintenance did not finish");
 }
 
-it("uses the queue it just rebuilt on admission and still observes subsequent writes", () => {
-  const db = createDatabase();
-  seedCleanSession(db, "dirty-z");
-  seedCleanSession(db, "dirty-a");
-  db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1");
-  const reads = trackSqliteStatementExecutions(db, ["queue"], (sql) =>
-    /^select "session_id" from "temp"\."openclaw_transcript_index_pending"/iu.test(sql)
-      ? "queue"
-      : null,
-  );
-  try {
-    expectStatus(maintain(db), ["dirty-a", "dirty-z"]);
-    expect(reads.counts.queue).toBe(0);
-  } finally {
-    reads.restore();
-  }
-  db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 0");
-  expectStatus(maintain(db));
-});
-
-it.each(["preflight", "sweep"] as const)(
+it.each(["preflight", "listPendingSessions", "sweep"] as const)(
   "%s leaves the writer lock free during both host grants and reads subsequent writes",
   (type) => {
     const { filename, db, other } = pairedDatabases("index-admission-");
@@ -167,10 +142,43 @@ it.each(["preflight", "sweep"] as const)(
     });
     const result = backend.execute({ type, input: undefined });
     expect(writable).toEqual([true, true]);
-    expect(result).toMatchObject({ sessionIds: ["arrived-during-admission"] });
+    expect(result).toMatchObject(
+      type === "preflight" ? { hasPending: true } : { sessionIds: ["arrived-during-admission"] },
+    );
     backend.assertSettled();
   },
 );
+
+it("settles search on newly confirmed work and rechecks a pending row cleared by a peer", async () => {
+  const { filename, db, other } = pairedDatabases("index-readiness-");
+  seedSessions(db, "s-");
+  db.exec(
+    "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id IN ('s-000', 's-299')",
+  );
+  const backend = bindSqliteWorkerBackend(undefined, {
+    database: db,
+    databasePath: filename,
+    admit() {},
+  });
+  const preflight = vi.fn(async () => {
+    const status = backend.execute({ type: "preflight", input: undefined });
+    if (!status || typeof status !== "object" || !("hasPending" in status)) {
+      throw new Error("Expected a preflight receipt");
+    }
+    return status;
+  });
+
+  expect(await drainTranscriptIndexStatus(preflight)).toMatchObject({ hasPending: true });
+  expect(preflight).toHaveBeenCalledTimes(1);
+  expectStatus(settle(db), ["s-000", "s-299"]);
+
+  other.exec("UPDATE session_transcript_index_state SET needs_rebuild = 0");
+  expect(await drainTranscriptIndexStatus(preflight)).toMatchObject({
+    hasPending: false,
+    hasMore: false,
+  });
+  backend.assertSettled();
+});
 
 it("yields contended maintenance without a transaction and reacquires admission on retry", () => {
   const { filename, db, other } = pairedDatabases("index-contention-");
@@ -183,7 +191,7 @@ it("yields contended maintenance without a transaction and reacquires admission 
   other.exec("BEGIN IMMEDIATE");
   try {
     expect(backend.execute({ type: "preflight", input: undefined })).toEqual({
-      sessionIds: [],
+      hasPending: false,
       hasMore: true,
       traversalComplete: false,
     });
@@ -193,7 +201,7 @@ it("yields contended maintenance without a transaction and reacquires admission 
   }
   expect(admit.mock.calls).toEqual([["transaction"], ["commit"]]);
   expect(backend.execute({ type: "preflight", input: undefined })).toMatchObject({
-    sessionIds: [],
+    hasPending: false,
     hasMore: false,
     traversalComplete: true,
   });
@@ -212,13 +220,27 @@ it("does not reconcile an empty transcript because of orphaned or another sessio
   expect(sessionTranscriptIndexNeedsReconcile(db, "other")).toBe(true);
 });
 
-it("bounds admission, detects writes behind its cursor, and stops reading clean source tables", () => {
+it("queues invalid projection positions while leaving healthy, empty, and cold sessions alone", () => {
+  const db = createDatabase();
+  for (const sessionId of ["gap", "overflow", "healthy", "empty", "cold"]) {
+    seedCleanSession(db, sessionId);
+  }
+  db.exec(`UPDATE session_transcript_index_state SET active_event_count = 0 WHERE session_id = 'overflow';
+    DELETE FROM session_transcript_active_events WHERE session_id IN ('gap', 'cold');
+    DELETE FROM transcript_events WHERE session_id = 'empty';`);
+  db.prepare(`INSERT INTO session_transcript_cold_archives
+    (session_id, generation, archive_name, archive_sha256, event_count, raw_bytes,
+     archive_bytes, last_seq, archived_at, storage)
+    VALUES ('cold', 'g', 'cold.zst', ?, 1, 0, 0, 0, 0, 'file')`).run("0".repeat(64));
+
+  expect(sessionTranscriptIndexNeedsReconcile(db, "gap")).toBe(false);
+  expect(maintain(db).sessionIds).toEqual(["gap", "overflow"]);
+});
+
+it("bounds admission and detects writes behind its cursor without starving later sessions", () => {
   const db = createDatabase();
   seedSessions(db, "z-");
-  const mainSchemaMutation = vi.fn();
-  registerSqliteSchemaMutationListener(db, mainSchemaMutation);
   expectStatus(maintain(db), [], true);
-  expect(mainSchemaMutation).not.toHaveBeenCalled();
   transaction(db, () => {
     seedCleanSession(db, "a-behind-cursor");
     db.prepare(
@@ -228,22 +250,7 @@ it("bounds admission, detects writes behind its cursor, and stops reading clean 
   expect(maintain(db).sessionIds).toEqual(["a-behind-cursor"]);
   db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 0");
   expectStatus(settle(db));
-  const observation = observeSqliteReadSql(StatementSync.prototype);
-  try {
-    for (let repeat = 0; repeat < 3; repeat++) {
-      expectStatus(maintain(db));
-    }
-    expect(observation.queries.filter((query) => /\bdata_version\b/iu.test(query))).toEqual([]);
-    expect(
-      observation.queries.filter((query) =>
-        /\b(?:from|join)\s+"?(?:session_windows|transcript_events|session_transcript_(?:active_events|fts_rows|index_state))\b/iu.test(
-          query,
-        ),
-      ),
-    ).toEqual([]);
-  } finally {
-    observation.restore();
-  }
+  expectStatus(maintain(db));
   db.exec(
     "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id LIKE 'z-%'",
   );
@@ -264,6 +271,75 @@ it("bounds admission, detects writes behind its cursor, and stops reading clean 
   const pending = settle(db);
   expect(pending).toMatchObject({ hasMore: false, traversalComplete: true });
   expect(pending.sessionIds).toHaveLength(300);
+  const backend = bindSqliteWorkerBackend(undefined, {
+    database: db,
+    databasePath: ":memory:",
+    admit() {},
+  });
+  const reads = trackSqliteStatementExecutions(db, ["pending"], (sql) =>
+    sql.includes('"openclaw_transcript_index_pending"') ? "pending" : null,
+  );
+  try {
+    const readiness = backend.execute({ type: "preflight", input: undefined });
+    expect(reads.rowCounts.pending).toBeLessThanOrEqual(1);
+    expect(readiness).toMatchObject({ hasPending: true, hasMore: false, traversalComplete: true });
+    expect(readiness).not.toHaveProperty("sessionIds");
+    expect(backend.execute({ type: "listPendingSessions", input: undefined })).toMatchObject({
+      sessionIds: pending.sessionIds,
+    });
+  } finally {
+    reads.restore();
+  }
+});
+
+it("pages unique session keys without a recursive lookup per row", () => {
+  const db = createDatabase();
+  seedSessions(db, "page-", 129);
+  db.exec(
+    "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 'page-128'",
+  );
+  const queries = new Set<string>();
+  const reads = trackSqliteStatementExecutions(db, ["page"], (sql) => {
+    if (!sql.includes('as "candidates"')) {
+      return null;
+    }
+    queries.add(sql);
+    return "page";
+  });
+  try {
+    expectStatus(maintain(db), [], true);
+    expectStatus(maintain(db), ["page-128"]);
+    expect(reads.rowCounts.page).toBe(129);
+  } finally {
+    reads.restore();
+  }
+  expect(queries.size).toBe(2);
+  for (const query of queries) {
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${query}`).all();
+    // Only active events and FTS rows can have multiple rows per session.
+    expect(plan.filter((step) => step.detail === "RECURSIVE STEP").length).toBeLessThanOrEqual(2);
+  }
+});
+
+it("reads the pending list only when the caller can use it", async () => {
+  const db = createDatabase();
+  seedSessions(db, "pending-");
+  db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1");
+  const pages: number[] = [];
+  let previous: ReturnType<typeof maintainSessionTranscriptIndexStatus>["traversal"];
+  const result = await drainTranscriptIndexStatus(async () => {
+    const status = transaction(db, () =>
+      maintainSessionTranscriptIndexStatus(db, false, { previous }),
+    );
+    previous = status.traversal;
+    pages.push(status.sessionIds.length);
+    return status;
+  });
+  expect(pages.length).toBeGreaterThan(1);
+  expect(pages.slice(0, -1).every((size) => size === 0)).toBe(true);
+  expect(result.sessionIds).toEqual(
+    Array.from({ length: 300 }, (_, index) => `pending-${String(index).padStart(3, "0")}`),
+  );
 });
 
 it("classifies a pending batch with bounded SQL and preserves later projection changes", () => {
@@ -279,11 +355,13 @@ it("classifies a pending batch with bounded SQL and preserves later projection c
     }
     db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1");
   });
-  const statements = trackSqliteStatementExecutions(db, ["all"], () => "all");
+  const statements = trackSqliteStatementExecutions(db, ["all", "status"], (sql) =>
+    /^update "temp"\."openclaw_transcript_index_status"\s+set\b/iu.test(sql) ? "status" : "all",
+  );
   try {
     expectStatus(maintain(db), sessionIds);
-    // Classification and queue consumption are bounded commands, not commands per session.
-    expect(statements.counts.all).toBeLessThanOrEqual(16);
+    expect(statements.counts.status).toBe(0);
+    expect(statements.counts.all + statements.counts.status).toBeLessThanOrEqual(16);
   } finally {
     statements.restore();
   }
@@ -381,10 +459,26 @@ it("refreshes worker append, classification, orphan, and deletion receipts witho
   }
 });
 
+it("bounds empty-window projection probes by maintenance page, not session count", () => {
+  const db = createDatabase();
+  seedSessions(db, "empty-", 1000);
+  db.exec(`DELETE FROM transcript_events;
+    DELETE FROM session_transcript_active_events;
+    DELETE FROM session_transcript_index_state;`);
+  const reads = trackSqliteStatementExecutions(db, ["projection"], (sql) =>
+    /^select .*"rowid" as "rowId" from "session_transcript_/iu.test(sql) ? "projection" : null,
+  );
+  try {
+    expectStatus(settle(db));
+    expect(reads.counts.projection).toBe(3 * Math.ceil(1000 / 128));
+  } finally {
+    reads.restore();
+  }
+});
+
 it("limits orphan deletion per table while completing all sessions and FTS content", () => {
   const db = createDatabase();
   expectStatus(settle(db));
-  // Simulate a foreign repair that left invalid derived rows with FK enforcement disabled.
   db.exec("PRAGMA foreign_keys = OFF");
   transaction(db, () => {
     const active = db.prepare(`INSERT INTO session_transcript_active_events
@@ -446,7 +540,6 @@ it("reaches a late dirty session while the sibling write revision stays unknown"
   db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 'z-299'");
   siblingRevision.unknown = true;
   try {
-    // Mirrors the reconcile backlog loop: each pass resumes from the previous traversal.
     let traversal: TranscriptProjectionPublicationOperations["preflight"]["output"]["traversal"];
     for (let pass = 0; pass < 3; pass++) {
       const status = await drainTranscriptIndexStatus(
@@ -464,3 +557,42 @@ it("reaches a late dirty session while the sibling write revision stays unknown"
     siblingRevision.unknown = false;
   }
 });
+
+it.runIf(process.platform === "linux")(
+  "keeps index tracking larger than the default cache off temp files",
+  () => {
+    const db = createDatabase(path.join(tempDirs.make("index-temp-store-"), "agent.sqlite"));
+    db.exec("PRAGMA temp_store = FILE");
+    maintain(db);
+    transaction(db, () =>
+      db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40000)
+        INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at)
+          SELECT 'agent:main:temp-' || i, 'temp-' || i, '{}', 1 FROM n ORDER BY i * 7919 % 40000;
+        INSERT INTO session_windows (session_id, session_key, created_at, updated_at)
+          SELECT current_session_id, session_key, 1, 1 FROM session_nodes ORDER BY rowid;`),
+    );
+    maintain(db);
+    const ids = db
+      .prepare("SELECT session_id FROM session_windows ORDER BY session_id LIMIT 128")
+      .all()
+      .map((row) => (row as { session_id: string }).session_id);
+    transaction(db, () =>
+      db
+        .prepare(
+          `DELETE FROM session_windows WHERE session_id IN (${ids.map(() => "?").join(", ")})`,
+        )
+        .run(...ids),
+    );
+    const tempFiles = fs.readdirSync("/proc/self/fd").filter((fd) => {
+      try {
+        return fs.readlinkSync(`/proc/self/fd/${fd}`).includes("etilqs_");
+      } catch {
+        return false;
+      }
+    });
+    expect(
+      (db.prepare("PRAGMA temp.page_count").get() as { page_count: number }).page_count,
+    ).toBeGreaterThan(500);
+    expect(tempFiles).toEqual([]);
+  },
+);

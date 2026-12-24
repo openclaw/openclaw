@@ -44,6 +44,7 @@ import {
   MAX_RECONCILIATION_TOTAL_BYTES,
 } from "./workspace-reconcile.js";
 import { workerWorkspaceTransferPaths } from "./workspace-result-staging.js";
+import { createSshWorkspaceHistoryTransfer } from "./workspace-ssh-history.js";
 import {
   captureRemoteWorkspaceManifest,
   createWorkerWorkspaceRsyncReceiverPathFactory,
@@ -77,14 +78,11 @@ import {
 
 const REMOTE_SETUP_TIMEOUT_MS = 20_000;
 const WORKSPACE_TIMEOUT_MS = 10 * 60_000;
-// Relative to the canonical worker $HOME owned by REMOTE_WORKSPACE_SETUP_SCRIPT;
-// rsync targets must use the returned absolute directory, never this relative path.
 const REMOTE_WORKSPACE_ROOT = ".openclaw-worker/workspaces";
 const REMOTE_GIT_PACK_NAME = ".openclaw-base.pack";
 const GIT_COMMIT_PATTERN = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
 const INBOUND_RSYNC_BW_LIMIT_KIB = 65_536;
 
-/** Binds workspace commands and synchronization to one connected tunnel owner. */
 export function createWorkerWorkspaceActions(
   options: WorkerWorkspaceActionsOptions,
 ): Pick<
@@ -154,8 +152,6 @@ export function createWorkerWorkspaceActions(
     const signal = command.signal
       ? AbortSignal.any([options.ownerSignal, command.signal])
       : options.ownerSignal;
-    // Waiting before first dispatch is safe for every command. `transportRetry` only controls
-    // whether an ambiguous SSH result may be replayed after dispatch.
     const prepared = await waitForPrepared(
       timeoutMs,
       "Worker tunnel did not reconnect within the workspace command timeout",
@@ -174,8 +170,6 @@ export function createWorkerWorkspaceActions(
         ? { ...base, maxOutputBytes: MAX_WORKSPACE_HASH_MEMO_BYTES }
         : base;
     };
-    // Exit 255 does not prove whether the remote command was accepted, so stateful
-    // commands must stay pinned to one transport attempt.
     if (command.transportRetry === "never") {
       const operation = runTask(
         workerSshCommand(prepared, command.argv),
@@ -197,11 +191,6 @@ export function createWorkerWorkspaceActions(
     );
   };
 
-  // Stat-identity keys self-invalidate when files change, so this memo safely
-  // outlives one reconciliation. Owning it here scopes it to the connected
-  // tunnel owner: one placement epoch, dropped with the tunnel entry. Remote
-  // (`worker:`) entries round-trip through each memo-v1 capture; without this
-  // owner every turn re-hashes the full tree on both sides.
   const placementHashMemo: WorkspaceHashMemo = new Map();
 
   const quiesceWorkspace = createWorkerWorkspaceQuiescence({
@@ -234,13 +223,11 @@ export function createWorkerWorkspaceActions(
     if (!success(setup)) {
       throw workspaceSyncError(setup);
     }
-    // The initiating turn may close while remote setup is in flight.
     request.authorize?.();
     const { canonicalHome, remoteWorkspaceDir } = parseRemoteWorkspaceSetup(
       setup.stdout.trim(),
       remoteRelative,
     );
-    // Result refs can make plain workspaces unborn repos; only committed repos use Git sync.
     const { mode, gitRoot, baseCommit } = await probeWorkspaceGitMode({
       localPath: request.localPath,
       commandOptions: workerSshCommandOptions({
@@ -393,7 +380,6 @@ export function createWorkerWorkspaceActions(
                   commandOptions(),
                 );
                 if (!success(reset)) {
-                  // Reset changes remote state, so an ambiguous result must fail closed.
                   throw workspaceSyncError(reset);
                 }
                 if (reset.stdout !== `reset ${resetNonce}\n`) {
@@ -473,7 +459,14 @@ export function createWorkerWorkspaceActions(
     );
     const stagingRoot = path.join(temporaryDirectory, "staging");
     const manifestRoot = path.join(temporaryDirectory, "manifests");
-    // Inbound files stay private until verified; stable names keep live quota scans complete.
+    const historyTransfer = createSshWorkspaceHistoryTransfer({
+      remoteWorkspaceDir: request.remoteWorkspaceDir,
+      temporaryDirectory,
+      scpTarget: prepared.scpTarget,
+      bandwidthLimitKiB: INBOUND_RSYNC_BW_LIMIT_KIB,
+      runWorkspaceCommand,
+      runBoundedInboundRsync: (transfer) => runBoundedInboundRsync({ ...transfer, prepared }),
+    });
     const transferListPath = path.join(temporaryDirectory, "transfer-list");
     const downloadManifest = async (manifestRef: string) => {
       const digest = manifestRef.slice("sha256:".length);
@@ -511,25 +504,24 @@ export function createWorkerWorkspaceActions(
       const downloadedBase = await downloadManifest(request.baseManifestRef);
       const { raw: baseRaw, manifest: base } = downloadedBase;
       await fs.rm(downloadedBase.path);
-      // Recover interrupted publication before measuring; a partial swap is not a planning base.
       await recoverAcceptedWorkspacePublication({
         runWorkspaceCommand,
         remoteWorkspaceDir: request.remoteWorkspaceDir,
       });
+      const gitHistory = await historyTransfer.capture(base.baseCommit);
       const verifyStable = async (expectedRef: string): Promise<void> => {
         const expectedDigest = expectedRef.slice("sha256:".length);
         const observedRef = await captureRemoteWorkspaceManifest({
           runWorkspaceCommand,
           remoteWorkspaceDir: request.remoteWorkspaceDir,
           baseCommit: base.baseCommit,
-          // Seed both manifests so a recreated path under a new ignore rule
-          // still invalidates the late-writer fence.
           priorManifestDigests: base.baseCommit ? [expectedDigest, baseDigest] : [],
           hashMemo,
         });
         if (observedRef !== expectedRef) {
           throw new Error("Cloud workspace changed during final reconciliation");
         }
+        await historyTransfer.verifyStable();
       };
       const currentRef = await captureRemoteWorkspaceManifest({
         runWorkspaceCommand,
@@ -589,22 +581,24 @@ export function createWorkerWorkspaceActions(
         }
         await assertWorkspaceMatchesManifest({
           root: stagingRoot,
-          manifest: current,
           entries: current.entries.filter((entry) => transferPathSet.has(entry.path)),
         });
       }
+      const gitPackPath = await historyTransfer.downloadPack();
       return await acceptLocal({
         stagingRoot,
-        base,
         current,
         baseRaw,
         currentRaw,
         currentManifestRef: currentRef,
+        gitHistory,
+        gitPackPath,
         publishAcceptedManifest,
         manifestRef: expectedRemoteRef,
         verifyStable: async () => await verifyStable(expectedRemoteRef()),
       });
     } finally {
+      await historyTransfer.cleanup();
       await fs.rm(temporaryDirectory, { recursive: true, force: true }).catch(() => undefined);
     }
   };
@@ -632,7 +626,6 @@ export function createWorkerWorkspaceActions(
     quiesceWorkspace,
     reconcileWorkspace: (request) => track(reconcileWorkspaceImpl(request)),
     runWorkspaceCommand,
-    // Keep the outer task registered across local-file phases so tunnel stop drains all owner work.
     syncWorkspace: (request: WorkerWorkspaceSyncRequest) => {
       if (request.source.kind === "device-folder") {
         return Promise.reject(

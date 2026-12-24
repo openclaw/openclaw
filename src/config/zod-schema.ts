@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { listAgentEntries } from "../agents/agent-scope-config.js";
+import { listAgentEntries } from "../agents/agent-roster.js";
 import { DEFAULT_AGENT_ID, normalizeAgentId } from "../routing/session-key.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 import { OpenClawSchemaShape } from "./zod-schema.root-shape.js";
@@ -32,9 +32,6 @@ export const OpenClawSchema = z.strictObject(OpenClawSchemaShape).superRefine((c
     }
   }
 
-  // Bindings referencing a missing agent id silently misroute at gateway
-  // load time. Match routing's normalized id semantics; otherwise valid
-  // configured routes like "Team Ops" -> "team-ops" would fail at load.
   if (agents.length > 0) {
     for (const [idx, { agentId }] of (cfg.bindings ?? []).entries()) {
       if (agentId !== DEFAULT_AGENT_ID && !effectiveAgentIds.has(normalizeAgentId(agentId))) {

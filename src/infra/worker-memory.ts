@@ -1,37 +1,21 @@
 import { getHeapSpaceStatistics, getHeapStatistics } from "node:v8";
 import { MessageChannel, type MessagePort } from "node:worker_threads";
-import type { WorkerGcProfiles } from "../logging/diagnostic-worker-gc-profile.js";
-import type { DiagnosticWorkerRetainedData } from "./diagnostic-process-types.js";
+import type { DiagnosticWorkerRetainedData, WorkerGcStorm } from "./diagnostic-process-types.js";
 import {
   flushGcSamples,
   getOldGenerationAfterGcBytes,
   observeGcSamples,
   type GcSample,
 } from "./gc-observer.js";
-
-export type WorkerGcStorm = {
-  workerId?: string;
-  runId?: string;
-  sessionKeyHash?: string;
-  cellCount: number;
-  activeCellCount: number;
-  bridgeMethods: string[];
-  majorCollections: number;
-  intervalMs: number;
-  heapUsed: number;
-  heapTotal: number;
-  external: number;
-  arrayBuffers: number;
-  heapSizeLimitBytes: number;
-  captureStatus?: "requested" | "complete" | "unavailable";
-  captureReason?: string;
-  profiles?: WorkerGcProfiles;
-};
+import { observeSqliteReaderCounters } from "./sqlite-reader-metrics.js";
+import {
+  getTrackedPostgresBridgeCounters,
+  observeTrackedPostgresBridgeCounters,
+} from "./worker-cpu.js";
 
 let diagnosticPort: MessagePort | undefined;
 let nextGcProfileAt = 0;
 
-/** Isolate-local diagnostics use the memory channel even while a task is parked. */
 export function publishWorkerGcStorm(gcStorm: WorkerGcStorm | { retireWorkerId: string }): void {
   if (!diagnosticPort) {
     return;
@@ -41,7 +25,6 @@ export function publishWorkerGcStorm(gcStorm: WorkerGcStorm | { retireWorkerId: 
     return;
   }
   if (performance.now() >= nextGcProfileAt) {
-    // Reserve before any async admission/import; failures also consume the hourly attempt.
     nextGcProfileAt = performance.now() + 60 * 60_000;
     gcStorm.captureStatus = "requested";
   }
@@ -50,13 +33,18 @@ export function publishWorkerGcStorm(gcStorm: WorkerGcStorm | { retireWorkerId: 
 
 const MAX_PENDING_GC_SAMPLES = 256;
 
-/** Publish isolate-local counters without sharing the task transport or keeping it alive. */
 export function serveWorkerMemorySamples(
   parent: MessagePort,
   retainedData?: () => readonly DiagnosticWorkerRetainedData[],
 ) {
   const { port1, port2 } = new MessageChannel();
   diagnosticPort = port1;
+  const stopReaderCounters = observeSqliteReaderCounters((sqliteReaderCounter) => {
+    port1.postMessage({ sqliteReaderCounter });
+  });
+  const stopBridgeCounters = observeTrackedPostgresBridgeCounters(() => {
+    port1.postMessage({ postgresBridgeCounters: getTrackedPostgresBridgeCounters() });
+  });
   const heapSizeLimitBytes = process.versions.bun ? undefined : getHeapStatistics().heap_size_limit;
   let gc: GcSample[] | undefined;
   let taskMetrics = false;
@@ -92,7 +80,6 @@ export function serveWorkerMemorySamples(
     if (enabled) {
       stopGc ??= observeGcSamples((samples) => {
         (gc ??= []).push(...samples);
-        // Pool workers can retire between heartbeats. Use the existing native sampler's cadence.
         if (taskMetrics || gc.length >= MAX_PENDING_GC_SAMPLES) {
           flushGc();
         }
@@ -111,7 +98,6 @@ export function serveWorkerMemorySamples(
       if (request && "flush" in request) {
         flushGcSamples();
         flushGc();
-        // Only this heap counter survives retirement; RSS, spaces and retained data do not.
         port1.postMessage({ flushed: true, heapUsed: getHeapStatistics().used_heap_size });
         return;
       }
@@ -143,13 +129,18 @@ export function serveWorkerMemorySamples(
   );
   port1.once("close", () => {
     diagnosticPort = undefined;
+    stopBridgeCounters();
+    stopReaderCounters();
     stopGc?.();
     gc = undefined;
   });
   port1.on("messageerror", () => port1.close());
   port1.unref();
   sample();
-  parent.postMessage({ status: "memory", port: port2 }, [port2]);
+  parent.postMessage(
+    { status: "memory", port: port2, postgresBridgeCounters: getTrackedPostgresBridgeCounters() },
+    [port2],
+  );
   return {
     setTaskMetrics(enabled: boolean) {
       taskMetrics = enabled;
@@ -160,6 +151,8 @@ export function serveWorkerMemorySamples(
     },
     close(this: void) {
       diagnosticPort = undefined;
+      stopBridgeCounters();
+      stopReaderCounters();
       stopGc?.();
       stopGc = undefined;
       flushGc();

@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { materializeErrorStack } from "openclaw/plugin-sdk/error-runtime";
 import {
   CodexAppServerRpcError,
   CodexCatalogResponseTooLargeError,
@@ -17,7 +18,6 @@ type SourceState = {
   failure?: { error: unknown; delayMs: number; retryAt: number; probing: boolean };
 };
 
-/** Source health is separate from query-keyed page sharing and cached page delivery. */
 export class CodexCatalogSourceBackoff {
   private readonly sourcesByConfig = new WeakMap<OpenClawConfig, Map<string, SourceState>>();
 
@@ -67,7 +67,6 @@ export class CodexCatalogSourceBackoff {
           }
           return;
         }
-        // Transient failures retain one immediate retry; OS launch refusals are terminal.
         const delayMs = findCodexAppServerSpawnError(error)
           ? Infinity
           : CodexCatalogResponseTooLargeError.fromError(error)
@@ -75,6 +74,7 @@ export class CodexCatalogSourceBackoff {
             : failure
               ? Math.min(failure.delayMs * 2 || INITIAL_BACKOFF_MS, MAX_BACKOFF_MS)
               : 0;
+        materializeErrorStack(error);
         sources.set(key, {
           failure: { error, delayMs, retryAt: this.now() + delayMs, probing: false },
         });

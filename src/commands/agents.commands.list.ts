@@ -4,7 +4,7 @@ import { describeChannelAccount, resolveChannelAccount } from "../channels/accou
 import { hasConfiguredUnavailableCredentialStatus } from "../channels/account-snapshot-fields.js";
 import { isChannelVisibleInConfiguredLists } from "../channels/plugins/exposure.js";
 import { normalizeChannelId } from "../channels/plugins/index.js";
-import { listReadOnlyChannelPluginsForConfig } from "../channels/plugins/read-only.js";
+import { listReadOnlyChannelPluginsForConfigAsync } from "../channels/plugins/read-only.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
 import {
   projectChannelAccountDisplayState,
@@ -34,12 +34,6 @@ import { describeBinding } from "./agents.binding-format.js";
 import type { AgentSummary } from "./agents.config.js";
 import { buildAgentSummaries } from "./agents.config.js";
 import { requireValidConfig } from "./config-validation.js";
-
-type AgentsListOptions = {
-  json?: boolean;
-  bindings?: boolean;
-  tree?: boolean;
-};
 
 function formatSummaryHeader(summary: AgentSummary): string {
   const safe = sanitizeTerminalText;
@@ -113,7 +107,6 @@ type ProviderSummaryMetadata = {
   repairHint?: string;
 };
 
-// Concrete account keys normalize aliases; scope keys must keep "*" distinct from "default".
 function providerAccountKey(provider: ChannelId, accountId?: string) {
   return `${provider}:${normalizeAccountId(accountId)}`;
 }
@@ -123,22 +116,13 @@ function recordProviderAccountStatus(
   entry: ProviderAccountStatus,
 ) {
   const key = providerAccountKey(entry.provider, entry.accountId);
-  // Exact canonical spelling wins; otherwise keep the first listed alias.
   if (!index.has(key) || entry.accountId === normalizeAccountId(entry.accountId)) {
     index.set(key, entry);
   }
 }
 
-function resolveProviderChannelId(
-  rawChannelId: string,
-  metadataByProvider: ReadonlyMap<ChannelId, ProviderSummaryMetadata>,
-): ChannelId | null {
-  const resolved = normalizeChannelId(rawChannelId);
-  if (resolved) {
-    return resolved;
-  }
-  const fallback = normalizeOptionalLowercaseString(rawChannelId);
-  return fallback && metadataByProvider.has(fallback) ? fallback : null;
+function resolveProviderChannelId(rawChannelId: string): ChannelId | undefined {
+  return normalizeChannelId(rawChannelId) ?? normalizeOptionalLowercaseString(rawChannelId);
 }
 
 function formatChannelAccountLabel(
@@ -176,7 +160,11 @@ function formatMissingProviderEntry(params: {
   return `${label}: unknown`;
 }
 
-export async function agentsListCommand(opts: AgentsListOptions) {
+export async function agentsListCommand(opts: {
+  json?: boolean;
+  bindings?: boolean;
+  tree?: boolean;
+}) {
   const cfg = await requireValidConfig(runtime, { adoptPluginMetadata: true });
   if (!cfg) {
     return;
@@ -212,12 +200,11 @@ export async function agentsListCommand(opts: AgentsListOptions) {
     }
   }
 
-  // JSON and tree queries avoid plugin runtime unless --bindings requests provider enrichment.
   const includeProviderDetails = (!opts.json && !opts.tree) || opts.bindings === true;
   if (includeProviderDetails) {
-    const inventory = listReadOnlyChannelPluginsForConfig(cfg, {
-      includeSetupFallbackPlugins: false,
-    }).map((plugin) => ({ plugin, accountIds: plugin.config.listAccountIds(cfg) }));
+    const inventory = (
+      await listReadOnlyChannelPluginsForConfigAsync(cfg, { includeSetupFallbackPlugins: false })
+    ).map((plugin) => ({ plugin, accountIds: plugin.config.listAccountIds(cfg) }));
     const providerStatus = new Map<string, ProviderAccountStatus>();
 
     for (const { plugin, accountIds } of inventory) {
@@ -261,8 +248,6 @@ export async function agentsListCommand(opts: AgentsListOptions) {
           typeof inspectedConfigured === "boolean"
             ? inspectedConfigured
             : snapshot?.configured === true;
-        // Provider inspection owns which credentials are required. Only an account whose owner
-        // reports complete configured intent but no usable runtime credentials is unavailable.
         const configuredUnavailable =
           !resolvedConfigured &&
           configuredIntent &&
@@ -332,7 +317,7 @@ export async function agentsListCommand(opts: AgentsListOptions) {
       const bindings = bindingMap.get(summary.id) ?? [];
       const seen = new Map<string, string>();
       for (const binding of bindings) {
-        const channel = resolveProviderChannelId(binding.match.channel, metadataByProvider);
+        const channel = resolveProviderChannelId(binding.match.channel);
         if (!channel) {
           continue;
         }
@@ -355,10 +340,9 @@ export async function agentsListCommand(opts: AgentsListOptions) {
       }
       const providerLines: string[] = [];
       if (bindings.length > 0) {
-        // Keep first-seen account order; empty wildcard scopes retain the existing diagnostic.
         const linesByAccount = new Map<string, string>();
         for (const binding of bindings) {
-          const channel = resolveProviderChannelId(binding.match.channel, metadataByProvider);
+          const channel = resolveProviderChannelId(binding.match.channel);
           if (!channel) {
             continue;
           }
@@ -425,19 +409,13 @@ export async function agentsListCommand(opts: AgentsListOptions) {
   if (opts.tree) {
     const summaryById = new Map(summaries.map((summary) => [summary.id, summary]));
     const provenanceById = new Map(provenance.map((record) => [record.agentId, record]));
-    const childrenById = new Map<string, AgentSummary[]>();
-    const roots: AgentSummary[] = [];
-
-    for (const summary of summaries) {
+    const childrenById = groupRecords(summaries, (summary) => {
       const creatorAgentId = provenanceById.get(summary.id)?.creatorAgentId;
-      if (creatorAgentId && creatorAgentId !== summary.id && summaryById.has(creatorAgentId)) {
-        const children = childrenById.get(creatorAgentId) ?? [];
-        children.push(summary);
-        childrenById.set(creatorAgentId, children);
-      } else {
-        roots.push(summary);
-      }
-    }
+      return creatorAgentId && creatorAgentId !== summary.id && summaryById.has(creatorAgentId)
+        ? creatorAgentId
+        : undefined;
+    });
+    const roots = childrenById.get(undefined) ?? [];
 
     const lines: string[] = [];
     const visited = new Set<string>();
@@ -458,8 +436,6 @@ export async function agentsListCommand(opts: AgentsListOptions) {
       }
     };
     roots.forEach((summary) => append(summary, 0));
-    // Corrupt or manually rewritten provenance can form a cycle. Keep every
-    // configured agent visible by promoting the first unseen member to a root.
     summaries.forEach((summary) => append(summary, 0));
     runtime.log(["Agents:", ...lines].join("\n"));
     return;

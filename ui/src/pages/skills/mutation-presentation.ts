@@ -4,6 +4,7 @@ import {
   createMemo,
   createOptimistic,
   createOptimisticStore,
+  createSignal,
   onSettled,
   refresh,
 } from "solid-js";
@@ -35,6 +36,10 @@ export function createSkillsMutationPresentation(deps: {
     const [saving, setSaving] = createOptimistic(false);
     return { ...scope, rows, setRows, saving, setSaving };
   });
+  const [toggle, setToggle] = createSignal<{
+    view: ReturnType<typeof presentation>;
+    intent: { skillKey: string; operation: SkillsState["skillOperation"] };
+  } | null>(null);
   const presentMutation = action(function* (
     view: ReturnType<typeof presentation>,
     pending: Promise<void>,
@@ -51,10 +56,8 @@ export function createSkillsMutationPresentation(deps: {
           }
         });
       }
-      // Installs and credentials can also change Gateway-owned eligibility facts.
       affects(view.rows);
     }
-    // Presentation retirement releases the route, never the admitted write.
     yield Promise.race([pending, retired]);
     if (isCurrent(view, retired)) {
       yield refresh(view.rows);
@@ -75,13 +78,19 @@ export function createSkillsMutationPresentation(deps: {
   return {
     rows: () => presentation().rows,
     saving: () => presentation().saving(),
+    toggle: () => {
+      const current = toggle();
+      return current?.view === presentation() ? current.intent : null;
+    },
     retire() {
       lifetime.resolve();
       lifetime = Promise.withResolvers<void>();
+      setToggle(null);
     },
     async run(task: () => Promise<void>, expected?: { skillKey: string; enabled: boolean }) {
       const view = presentation();
       const retired = lifetime.promise;
+      let intent: ReturnType<typeof toggle> = null;
       try {
         const previous = deps.state.skillOperation;
         const pending = task();
@@ -89,8 +98,13 @@ export function createSkillsMutationPresentation(deps: {
           await pending;
           return;
         }
-        // Let owner publication and any just-opened dialog settle before joining.
-        // Retirement can dispose an owned caller before that callback fires.
+        if (expected && isCurrent(view, retired)) {
+          intent = {
+            view,
+            intent: { skillKey: expected.skillKey, operation: deps.state.skillOperation },
+          };
+          setToggle(intent);
+        }
         await Promise.race([
           new Promise<void>((resolve) => {
             onSettled(resolve);
@@ -103,6 +117,8 @@ export function createSkillsMutationPresentation(deps: {
         if (isCurrent(view, retired)) {
           deps.state.skillsError = formatUiError(error);
         }
+      } finally {
+        setToggle((current) => (current === intent ? null : current));
       }
     },
   };

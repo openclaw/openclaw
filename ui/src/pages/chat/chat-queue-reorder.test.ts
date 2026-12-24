@@ -1,9 +1,11 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import { loadSettings } from "../../app/settings.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
@@ -15,22 +17,14 @@ import {
 } from "./composer-queue-persistence.ts";
 
 const SESSION_KEY = "agent:main";
-const agentsList = {
-  defaultId: "main",
-  mainKey: "main",
-  scope: "per-sender" as const,
-  agents: [{ id: "main" }],
-};
+const agentsList = makeBootRoster();
 const queued = (id: string, createdAt = 1_000): ChatQueueItem => ({ id, text: id, createdAt });
 const admission = (host: ReturnType<typeof makeChatHost>, agentId?: string) =>
   captureChatOutboxAdmission(host, host.sessionKey, agentId);
 
 beforeEach(() => vi.stubGlobal("sessionStorage", createStorageMock()));
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 function queueHost(items: readonly Partial<ChatQueueItem>[], sessionKey = SESSION_KEY) {
   const host = makeChatHost({
@@ -119,7 +113,6 @@ it.each(["ordered", "equal-time", "write-failure"] as const)(
     );
     const originalSetItem = sessionStorage.setItem.bind(sessionStorage);
     let writes = 0;
-    // A per-row writer would leave a partial permutation after the first write.
     vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
       if (++writes > 1 || scenario === "write-failure") {
         throw new DOMException("quota exceeded", "QuotaExceededError");
@@ -150,7 +143,9 @@ it.each([
   "keeps the delivery barrier at the $barrier in place",
   ({ count, locked, from, to, next, expected }) => {
     const { host } = queueHost(
-      Array.from({ length: count }, (_, i) => (i === locked ? { sendState: "unconfirmed" } : {})),
+      Array.from({ length: count }, (_, i) =>
+        i === locked ? { sendState: "waiting-reconnect", sendAttempts: 1 } : {},
+      ),
     );
     const result = move(host, from, to);
     move(host, next[0]!, next[1]!);
@@ -166,7 +161,8 @@ it("keeps the equal-time delivery barrier at the tail in place", () => {
     expect(
       admitStoredChatComposerQueueItemResult(host, admission(host), {
         ...queued(id),
-        sendState: id === "locked" ? "unconfirmed" : "waiting-reconnect",
+        sendState: "waiting-reconnect",
+        sendAttempts: id === "locked" ? 1 : 0,
       }),
     ).toBe("admitted");
   }
@@ -175,7 +171,6 @@ it("keeps the equal-time delivery barrier at the tail in place", () => {
 });
 
 it("rejects a two-row batch instead of committing a mixed permutation when one row went stale", () => {
-  // Simulate a second tab writing between the original read and the CAS commit.
   const { host, unsubscribe } = queueHost([{}, {}, {}]);
   unsubscribe();
 
@@ -191,14 +186,14 @@ it("rejects a two-row batch instead of committing a mixed permutation when one r
     updateStoredChatComposerQueueItems(host, SESSION_KEY, [
       update(expectedQueued2, { sendAttempts: (expectedQueued2.sendAttempts ?? 0) + 1 }),
     ]),
-  ).toBe(true);
+  ).toBe("committed");
 
   expect(
     updateStoredChatComposerQueueItems(host, SESSION_KEY, [
       update(expectedQueued3, { orderKey: expectedQueued2.createdAt }),
       update(expectedQueued2, { orderKey: expectedQueued3.createdAt }),
     ]),
-  ).toBe(false);
+  ).toBe("stale");
   expect(storedOrder(host)).toEqual(order(1, 2, 3));
   expect(storedQueue()[2]!.orderKey).toBe(expectedQueued3.orderKey);
   expect(storedQueue()[1]!.sendAttempts).toBe((expectedQueued2.sendAttempts ?? 0) + 1);

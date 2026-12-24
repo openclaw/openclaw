@@ -1,7 +1,7 @@
 import type { ControlUiLinkReaderDetailParams } from "openclaw/plugin-sdk/control-ui-link-reader";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-export type GitHubItemTarget = {
+type GitHubItemTarget = {
   kind: "issue" | "pull";
   owner: string;
   repo: string;
@@ -41,7 +41,6 @@ export function parseGitHubReadTarget(value: unknown): GitHubReadTarget | null {
     : null;
 }
 
-/** Job URLs are model-reader inputs; existing UI descriptors keep opening them externally. */
 export function parseGitHubReadParams(value: unknown): {
   target: GitHubReadTarget;
   refresh: boolean;
@@ -87,8 +86,6 @@ export function isValidRepo(value: string): boolean {
     return false;
   }
   const lower = value.toLowerCase();
-  // GitHub accepts dot/underscore/hyphen edge names, including consecutive
-  // periods; only reject standalone path-confusion segments before visibility.
   if (!/^[a-z\d._-]+$/iu.test(value) || lower === "." || lower === "..") {
     return false;
   }
@@ -129,13 +126,6 @@ export function parseGitHubTarget(value: unknown): GitHubTarget | null {
   return { kind, number, owner, repo };
 }
 
-export function parseGitHubItemTarget(value: unknown): GitHubItemTarget | null {
-  const target = parseGitHubTarget(value);
-  return target && target.kind !== "commit" ? target : null;
-}
-
-// Descriptor matches only supported document pages; source/download/check links
-// remain external. RPC validation below independently validates every segment.
 export const GITHUB_ITEM_PATH_PATTERN =
   "^/[^/]+/[^/]+/(?:issues/[1-9][0-9]{0,9}|pull/[1-9][0-9]{0,9}(?:/files)?)/?$";
 export const GITHUB_COMMIT_PATH_PATTERN = "^/[^/]+/[^/]+/commit/[a-fA-F0-9]{7,40}/?$";

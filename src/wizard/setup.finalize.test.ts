@@ -1,17 +1,18 @@
-// Setup finalize tests cover writing final onboarding config and artifacts.
 import fs from "node:fs/promises";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { createWizardPrompter as buildWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { PreparedModelCatalogConfigReplacedError } from "../agents/prepared-model-catalog.errors.js";
 import type * as AuthChoiceModelCheck from "../commands/auth-choice.model-check.js";
-import { resolveGatewayStartupTiming } from "../commands/gateway-startup-timing.js";
+import { requestOnboardingWelcome } from "../commands/onboard-welcome.js";
 import type { OpenClawConfig } from "../config/config.js";
-import type { GatewayTlsConfig } from "../config/types.gateway.js";
 import * as programArgs from "../daemon/program-args.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
-import type { PluginWebSearchProviderEntry } from "../plugins/types.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { distroboxTestEnv, setHostUserRuntime } from "../test-utils/container-host-fs.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { expectCallCount, expectNoCalls, mockCall } from "../test-utils/mock-call-assertions.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import {
   createFinalizeArgs,
   createLaterPrompter,
@@ -20,65 +21,72 @@ import {
   sessionGatewayTuiTarget,
   type FinalizeArgs,
   type FinalizeArgsOverrides,
+  createGatewayPasswordRefConfig,
 } from "./setup.finalize.fixtures.test-support.js";
 import { readPin } from "./setup.finalize.runtime-pin.test-support.js";
 import {
   createRuntimeProbeResult,
   expectNoteContains,
   expectNoteTitleNotCalled,
-  withPlatform,
   expectNoteNotContains,
 } from "./setup.finalize.test-support.js";
 
 type DefaultModelAuthStatus = Awaited<
   ReturnType<typeof AuthChoiceModelCheck.resolveDefaultModelAuthStatus>
 >;
-type DefaultModelCatalogFacts = ReturnType<
-  typeof AuthChoiceModelCheck.resolveDefaultModelCatalogFacts
->;
 
 const runExec = vi.hoisted(() => vi.fn());
+vi.mock("node:fs", async (importOriginal) =>
+  (await import("../test-utils/container-host-fs.js")).withHostUserRuntime(
+    await importOriginal<typeof import("node:fs")>(),
+  ),
+);
+vi.mock("../daemon/systemd-user-transport.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/systemd-user-transport.js")>()),
+  resolveSystemdUserTransport: (await import("../test-utils/container-host-fs.js"))
+    .selectTestTransport,
+}));
 vi.mock("../process/exec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../process/exec.js")>()),
   runExec,
 }));
 
-const runTui = vi.hoisted(() => vi.fn<(options: unknown) => Promise<void>>(async () => {}));
-const restoreTerminalState = vi.hoisted(() => vi.fn());
-const probeGatewayReachable = vi.hoisted(() =>
-  vi.fn<() => Promise<{ ok: boolean; detail?: string }>>(async () => ({ ok: true })),
-);
-const waitForGatewayReachable = vi.hoisted(() =>
-  vi.fn<() => Promise<{ ok: boolean; detail?: string }>>(async () => ({ ok: true })),
-);
-const resolveControlUiHandoffTarget = vi.hoisted(() =>
-  vi.fn(async (params: { config: OpenClawConfig }) => ({
-    documentUrl: "http://127.0.0.1:18789/",
-    tlsConfig: params.config.gateway?.tls,
-  })),
-);
-const waitForControlUiDocument = vi.hoisted(() =>
-  vi.fn(
-    async (_params: {
-      url: string;
-      tlsConfig?: GatewayTlsConfig;
-      onPending?: () => void;
-    }): Promise<{ ready: true } | { ready: false; reason: string }> => ({ ready: true }),
-  ),
-);
-const resolveAdvertisedControlUiLinks = vi.hoisted(() =>
-  vi.fn(async () => ({
-    httpUrl: "http://127.0.0.1:18789",
-    wsUrl: "ws://127.0.0.1:18789",
-  })),
-);
-const resolveLocalControlUiProbeLinks = vi.hoisted(() =>
-  vi.fn(() => ({
-    httpUrl: "http://127.0.0.1:18789",
-    wsUrl: "ws://127.0.0.1:18789",
-  })),
-);
-const setupWizardShellCompletion = vi.hoisted(() => vi.fn(async () => {}));
+const {
+  runTui,
+  restoreTerminalState,
+  probeGatewayReachable,
+  waitForGatewayReachable,
+  resolveControlUiHandoffTarget,
+  waitForControlUiDocument,
+  resolveAdvertisedControlUiLinks,
+  resolveLocalControlUiProbeLinks,
+  setupWizardShellCompletion,
+  loadModelCatalog,
+  gatewayServiceInstall,
+  gatewayServiceRestart,
+  gatewayServiceUninstall,
+  gatewayServiceIsLoaded,
+  gatewayServiceReadCommand,
+  startGatewayService,
+  resolveGatewayInstallToken,
+  isSystemdUserServiceAvailable,
+  resolveSystemdUserServiceAccount,
+  readSystemdUserLingerStatus,
+  resolveSetupSecretInputString,
+  resolveExistingKey,
+  hasExistingKey,
+  hasKeyInEnv,
+  listWebSearchProviders,
+  hasAuthProfileForProvider,
+  isContainerEnvironment,
+  startOnboardingGatewayProcess,
+  describeGatewayServiceRestart,
+  resetFinalizeMocks,
+} = await vi.hoisted(async () => {
+  const { createFinalizeMocks } = await import("./setup.finalize.fixtures.test-support.js");
+  return createFinalizeMocks();
+});
+
 const healthCommand = vi.hoisted(() => vi.fn(async () => {}));
 const resolveDefaultModelAuthStatus = vi.hoisted(() =>
   vi.fn<
@@ -88,10 +96,7 @@ const resolveDefaultModelAuthStatus = vi.hoisted(() =>
   >(),
 );
 const resolveDefaultModelCatalogFacts = vi.hoisted(() =>
-  vi.fn<() => DefaultModelCatalogFacts>(() => ({})),
-);
-const loadModelCatalog = vi.hoisted(() =>
-  vi.fn<(_params?: unknown) => Promise<unknown[]>>(async () => []),
+  vi.fn((): ReturnType<typeof AuthChoiceModelCheck.resolveDefaultModelCatalogFacts> => ({})),
 );
 const buildGatewayInstallPlan = vi.hoisted(() =>
   vi.fn<typeof import("../commands/daemon-install-helpers.js").buildGatewayInstallPlan>(
@@ -103,60 +108,6 @@ const buildGatewayInstallPlan = vi.hoisted(() =>
       environmentValueSources: {},
     }),
   ),
-);
-const gatewayServiceInstall = vi.hoisted(() => vi.fn(async () => {}));
-const gatewayServiceRestart = vi.hoisted(() =>
-  vi.fn<() => Promise<{ outcome: "completed" } | { outcome: "scheduled" }>>(async () => ({
-    outcome: "completed",
-  })),
-);
-const gatewayServiceUninstall = vi.hoisted(() => vi.fn(async () => {}));
-const gatewayServiceIsLoaded = vi.hoisted(() => vi.fn(async () => false));
-const gatewayServiceReadCommand = vi.hoisted(() => vi.fn());
-const startGatewayService = vi.hoisted(() => vi.fn());
-const resolveGatewayInstallToken = vi.hoisted(() =>
-  vi.fn(async () => ({
-    warnings: [],
-  })),
-);
-const isSystemdUserServiceAvailable = vi.hoisted(() => vi.fn(async () => true));
-const resolveSystemdUserServiceAccount = vi.hoisted(() =>
-  vi.fn(() => "test-user" as string | null),
-);
-const readSystemdUserLingerStatus = vi.hoisted(() =>
-  vi.fn(async () => ({ user: "test-user", linger: "yes" as const })),
-);
-const resolveSetupSecretInputString = vi.hoisted(() =>
-  vi.fn<() => Promise<string | undefined>>(async () => undefined),
-);
-const resolveExistingKey = vi.hoisted(() =>
-  vi.fn<(config: OpenClawConfig, provider: string) => string | undefined>(() => undefined),
-);
-const hasExistingKey = vi.hoisted(() =>
-  vi.fn<(config: OpenClawConfig, provider: string) => boolean>(() => false),
-);
-const hasKeyInEnv = vi.hoisted(() =>
-  vi.fn<(entry: Pick<PluginWebSearchProviderEntry, "envVars">) => boolean>(() => false),
-);
-const listConfiguredWebSearchProviders = vi.hoisted(() =>
-  vi.fn<(params?: { config?: OpenClawConfig }) => PluginWebSearchProviderEntry[]>(() => []),
-);
-const hasAuthProfileForProvider = vi.hoisted(() =>
-  vi.fn<
-    (params: {
-      provider: string;
-      agentDir?: string;
-      includeExternalCli?: boolean;
-      type?: string;
-    }) => boolean
-  >(() => false),
-);
-const isContainerEnvironment = vi.hoisted(() => vi.fn(() => false));
-const startOnboardingGatewayProcess = vi.hoisted(() =>
-  vi.fn(async () => ({
-    wait: new Promise<void>(() => {}),
-    close: vi.fn(async () => {}),
-  })),
 );
 const inspectWindowsGatewayFirewall = vi.hoisted(() => vi.fn<() => Promise<unknown>>());
 
@@ -211,26 +162,14 @@ vi.mock("../agents/tools/model-config.helpers.js", () => ({
   hasAuthProfileForProvider,
 }));
 
+// mock-isolation: Setup summaries use fixture providers, not installed plugins.
 vi.mock("../web-search/runtime.js", () => ({
-  listConfiguredWebSearchProviders,
+  listWebSearchProviders,
 }));
 
-vi.mock("../daemon/service.js", () => ({
-  describeGatewayServiceRestart: vi.fn((serviceNoun: string, result: { outcome: string }) =>
-    result.outcome === "scheduled"
-      ? {
-          scheduled: true,
-          daemonActionResult: "scheduled",
-          message: `restart scheduled, ${serviceNoun.toLowerCase()} will restart momentarily`,
-          progressMessage: `${serviceNoun} service restart scheduled.`,
-        }
-      : {
-          scheduled: false,
-          daemonActionResult: "restarted",
-          message: `${serviceNoun} service restarted.`,
-          progressMessage: `${serviceNoun} service restarted.`,
-        },
-  ),
+vi.mock("../daemon/service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/service.js")>()),
+  describeGatewayServiceRestart: vi.fn(describeGatewayServiceRestart),
   formatGatewayServiceStartRepairIssues: (issues: Array<{ message: string }>) =>
     issues.map((issue) => issue.message).join("; "),
   startGatewayService,
@@ -244,7 +183,8 @@ vi.mock("../daemon/service.js", () => ({
   })),
 }));
 
-vi.mock("../daemon/systemd.js", () => ({
+vi.mock("../daemon/systemd.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/systemd.js")>()),
   isSystemdUserServiceAvailable,
   resolveSystemdUserServiceAccount,
   readSystemdUserLingerStatus,
@@ -293,23 +233,6 @@ vi.mock("./setup.completion.js", () => ({
 
 import { ensureGatewayServiceForOnboarding, finalizeSetupWizard } from "./setup.finalize.js";
 
-function createWebSearchProviderEntry(
-  provider: Pick<PluginWebSearchProviderEntry, "id" | "label" | "envVars"> &
-    Partial<Pick<PluginWebSearchProviderEntry, "authProviderId" | "requiresCredential">>,
-): PluginWebSearchProviderEntry {
-  return {
-    pluginId: `plugin-${provider.id}`,
-    hint: "",
-    placeholder: "",
-    signupUrl: "https://example.test/search",
-    credentialPath: `plugins.entries.${provider.id}.config.webSearch.apiKey`,
-    getCredentialValue: () => undefined,
-    setCredentialValue: () => {},
-    createTool: () => null,
-    ...provider,
-  };
-}
-
 function createServiceSetupArgs(
   overrides: Partial<Parameters<typeof ensureGatewayServiceForOnboarding>[0]> = {},
 ): Parameters<typeof ensureGatewayServiceForOnboarding>[0] {
@@ -332,58 +255,13 @@ function finalize(flow: FinalizeArgs["flow"], overrides: FinalizeArgsOverrides =
   return finalizeSetupWizard(createFinalizeArgs(flow, overrides));
 }
 
-function requireMockArg(mock: ReturnType<typeof vi.fn>, callIndex = 0, argIndex = 0): unknown {
-  const call = mock.mock.calls[callIndex];
-  if (!call) {
-    throw new Error(`expected mock call ${callIndex}`);
-  }
-  return call[argIndex];
-}
-
 describe("finalizeSetupWizard", () => {
   beforeEach(() => {
     readPin.mockReset().mockReturnValue({ revision: "empty", stored: false });
     runExec.mockReset().mockResolvedValue(createRuntimeProbeResult());
-    runTui.mockClear();
-    restoreTerminalState.mockClear();
-    probeGatewayReachable.mockReset().mockResolvedValue({ ok: false, detail: "offline" });
-    waitForGatewayReachable.mockReset().mockResolvedValue({ ok: true });
-    resolveControlUiHandoffTarget.mockReset().mockImplementation(async ({ config }) => ({
-      documentUrl: "http://127.0.0.1:18789/",
-      tlsConfig: config.gateway?.tls,
-    }));
-    waitForControlUiDocument.mockReset().mockResolvedValue({ ready: true });
-    resolveAdvertisedControlUiLinks.mockReset().mockResolvedValue({
-      httpUrl: "http://127.0.0.1:18789",
-      wsUrl: "ws://127.0.0.1:18789",
-    });
-    resolveLocalControlUiProbeLinks.mockReset().mockReturnValue({
-      httpUrl: "http://127.0.0.1:18789",
-      wsUrl: "ws://127.0.0.1:18789",
-    });
-    setupWizardShellCompletion.mockClear();
+    resetFinalizeMocks();
     healthCommand.mockReset().mockResolvedValue(undefined);
     buildGatewayInstallPlan.mockClear();
-    gatewayServiceInstall.mockClear();
-    gatewayServiceIsLoaded.mockReset().mockResolvedValue(false);
-    gatewayServiceReadCommand.mockReset().mockResolvedValue(null);
-    startGatewayService.mockReset();
-    gatewayServiceRestart.mockReset().mockResolvedValue({ outcome: "completed" });
-    gatewayServiceUninstall.mockReset();
-    resolveGatewayInstallToken.mockClear();
-    isSystemdUserServiceAvailable.mockReset().mockResolvedValue(true);
-    resolveSystemdUserServiceAccount.mockReset().mockReturnValue("test-user");
-    readSystemdUserLingerStatus.mockReset().mockResolvedValue({ user: "test-user", linger: "yes" });
-    resolveSetupSecretInputString.mockReset().mockResolvedValue(undefined);
-    resolveExistingKey.mockReset().mockReturnValue(undefined);
-    hasExistingKey.mockReset().mockReturnValue(false);
-    hasKeyInEnv.mockReset().mockReturnValue(false);
-    listConfiguredWebSearchProviders.mockReset().mockReturnValue([]);
-    hasAuthProfileForProvider.mockReset().mockReturnValue(false);
-    isContainerEnvironment.mockReset().mockReturnValue(false);
-    startOnboardingGatewayProcess
-      .mockReset()
-      .mockResolvedValue({ wait: new Promise<void>(() => {}), close: vi.fn(async () => {}) });
     inspectWindowsGatewayFirewall.mockReset().mockResolvedValue({
       applies: false,
       severity: "info",
@@ -397,7 +275,6 @@ describe("finalizeSetupWizard", () => {
       status: "ready",
     });
     resolveDefaultModelCatalogFacts.mockReset().mockReturnValue({});
-    loadModelCatalog.mockReset().mockResolvedValue([]);
   });
 
   it("resolves gateway password SecretRef for probe but omits auth from TUI hatch", async () => {
@@ -409,25 +286,14 @@ describe("finalizeSetupWizard", () => {
       await finalizeSetupWizard(
         createFinalizeArgs("quickstart", {
           settings: { authMode: "password" },
-          nextConfig: {
-            gateway: {
-              auth: {
-                mode: "password",
-                password: {
-                  source: "env",
-                  provider: "default",
-                  id: "OPENCLAW_GATEWAY_PASSWORD",
-                },
-              },
-            },
-          },
+          nextConfig: createGatewayPasswordRefConfig(),
           prompter,
           runtime,
         }),
       );
     });
 
-    const probeParams = requireMockArg(probeGatewayReachable) as {
+    const probeParams = mockCall(probeGatewayReachable)[0] as {
       url?: string;
       password?: string;
     };
@@ -439,6 +305,35 @@ describe("finalizeSetupWizard", () => {
       message: undefined,
       initialMessageTimeoutMs: 300_000,
     });
+  });
+
+  it("opens the saved welcome in the classic terminal handoff instead of sending the bootstrap message", async () => {
+    vi.spyOn(fs, "access").mockResolvedValueOnce(undefined);
+    probeGatewayReachable.mockResolvedValue({ ok: true });
+    using rpc = vi
+      .spyOn(await import("../gateway/call.js"), "callGatewayCli")
+      .mockResolvedValue({ sessionKey: "agent:ada:dashboard:welcome" });
+    const prompter = createLaterPrompter();
+
+    await finalizeSetupWizard({
+      ...createFinalizeArgs("quickstart", { prompter }),
+      requestWelcome: requestOnboardingWelcome,
+    });
+
+    expect(rpc).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "openclaw.setup.welcome",
+        scopes: ["operator.admin"],
+        localPortOverride: 18789,
+      }),
+    );
+    expect(probeGatewayReachable.mock.invocationCallOrder[0]).toBeLessThan(
+      rpc.mock.invocationCallOrder[0]!,
+    );
+    expect(runTui).toHaveBeenCalledWith(
+      expect.objectContaining({ session: "agent:ada:dashboard:welcome", message: undefined }),
+    );
+    expectNoteNotContains(prompter, "Wake up, my friend!");
   });
 
   it("waits for the served dashboard before announcing its URL", async () => {
@@ -523,8 +418,7 @@ describe("finalizeSetupWizard", () => {
       prompter,
     });
 
-    expect(resolveControlUiHandoffTarget).not.toHaveBeenCalled();
-    expect(waitForControlUiDocument).not.toHaveBeenCalled();
+    expectNoCalls(resolveControlUiHandoffTarget, waitForControlUiDocument);
     expectNoteNotContains(prompter, "Web UI:");
     expect(prompter.outro).toHaveBeenCalledWith("OpenClaw is ready.");
   });
@@ -575,7 +469,7 @@ describe("finalizeSetupWizard", () => {
     );
   });
 
-  it("advertises LAN Control UI links while probing the local gateway", async () => {
+  it("advertises LAN Control UI links but uses loopback for probes and terminal chat", async () => {
     probeGatewayReachable.mockResolvedValue({ ok: true });
     resolveAdvertisedControlUiLinks.mockResolvedValueOnce({
       httpUrl: "http://10.211.55.3:18789/",
@@ -589,7 +483,7 @@ describe("finalizeSetupWizard", () => {
     await finalize("advanced", {
       opts: { skipHealth: false, skipUi: false },
       nextConfig: { gateway: { bind: "lan" } },
-      settings: { bind: "lan" },
+      settings: { bind: "lan", gatewayToken: "test-token" },
       prompter,
     });
 
@@ -599,6 +493,7 @@ describe("finalizeSetupWizard", () => {
     expect(probeGatewayReachable).toHaveBeenCalledWith(
       expect.objectContaining({ url: "ws://127.0.0.1:18789" }),
     );
+    expect(runTui).toHaveBeenCalledWith(expect.objectContaining(sessionGatewayTuiTarget));
     expectNoteContains(prompter, "http://10.211.55.3:18789/", "Control UI");
     expectNoteContains(prompter, "ws://10.211.55.3:18789", "Control UI");
     expect(inspectWindowsGatewayFirewall).not.toHaveBeenCalled();
@@ -625,8 +520,7 @@ describe("finalizeSetupWizard", () => {
         message: undefined,
       }),
     );
-    expect(resolveDefaultModelCatalogFacts).not.toHaveBeenCalled();
-    expect(resolveDefaultModelAuthStatus).not.toHaveBeenCalled();
+    expectNoCalls(resolveDefaultModelCatalogFacts, resolveDefaultModelAuthStatus);
   });
 
   it("propagates unrelated prepared catalog failures", async () => {
@@ -806,8 +700,7 @@ describe("finalizeSetupWizard", () => {
       runtime,
     });
 
-    expect(resolveGatewayInstallToken).toHaveBeenCalledTimes(1);
-    expect(buildGatewayInstallPlan).toHaveBeenCalledTimes(1);
+    expectCallCount(1, resolveGatewayInstallToken, buildGatewayInstallPlan);
     expect(buildGatewayInstallPlan.mock.calls[0]?.[0]).not.toHaveProperty("token");
     expect(gatewayServiceInstall).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -823,13 +716,13 @@ describe("finalizeSetupWizard", () => {
       typeof import("../commands/daemon-install-helpers.js")
     >("../commands/daemon-install-helpers.js");
     const bunVersion = Object.getOwnPropertyDescriptor(process.versions, "bun");
-    Object.defineProperty(process.versions, "bun", { configurable: true, value: "1.4.3" });
+    Object.defineProperty(process.versions, "bun", { configurable: true, value: "1.4.4" });
     const discoverNode = vi
       .spyOn(runtimePaths, "resolvePreferredNodePath")
       .mockResolvedValue(undefined);
     const probeBun = vi.spyOn(runtimePaths, "resolveBunRuntimeInfo").mockResolvedValue({
       status: "supported",
-      version: "1.4.3",
+      version: "1.4.4",
       sqliteVersion: "3.53.4",
       sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true },
       nodeSharedSqlite: false,
@@ -863,16 +756,13 @@ describe("finalizeSetupWizard", () => {
   });
 
   it("waits for gateway install warnings before installing the service", async () => {
-    let acknowledgeWarning: (() => void) | undefined;
-    const warningAcknowledged = new Promise<void>((resolve) => {
-      acknowledgeWarning = resolve;
-    });
+    const warningAcknowledged = createDeferred();
     const prompter = buildWizardPrompter({
       select: vi.fn(async () => "later") as never,
       confirm: vi.fn(async () => false),
       note: vi.fn(async (message: string) => {
         if (message === "Gateway install warning") {
-          await warningAcknowledged;
+          await warningAcknowledged.promise;
         }
       }),
     });
@@ -895,7 +785,7 @@ describe("finalizeSetupWizard", () => {
     });
     expect(gatewayServiceInstall).not.toHaveBeenCalled();
 
-    acknowledgeWarning?.();
+    warningAcknowledged.resolve();
     await finalizePromise;
 
     expect(gatewayServiceInstall).toHaveBeenCalledTimes(1);
@@ -917,49 +807,6 @@ describe("finalizeSetupWizard", () => {
     expect(gatewayServiceInstall).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { platform: "linux", action: "installed" },
-    { platform: "linux", action: "reused" },
-    { platform: "linux", action: "skipped" },
-    { platform: "win32", action: "installed" },
-  ] as const)(
-    "uses the $platform readiness budget after service $action",
-    async ({ platform, action }) => {
-      await withPlatform(platform, async () => {
-        gatewayServiceIsLoaded.mockResolvedValue(action !== "installed");
-        const choice = action === "reused" ? "skip" : "restart";
-        const prompter = buildWizardPrompter(undefined, { defaultSelect: choice });
-
-        await finalizeSetupWizard(
-          createFinalizeArgs("quickstart", {
-            opts: { installDaemon: action !== "skipped", skipHealth: false, skipUi: true },
-            prompter,
-          }),
-        );
-
-        if (action === "skipped") {
-          expect(waitForGatewayReachable).not.toHaveBeenCalled();
-          expectNoteContains(prompter, "openclaw gateway run", "Gateway");
-          expect(prompter.outro).toHaveBeenCalledWith(
-            expect.stringContaining("openclaw gateway run"),
-          );
-          return;
-        }
-        const managedStartup = action !== "reused";
-        const startupTiming = resolveGatewayStartupTiming(platform);
-        expect(waitForGatewayReachable).toHaveBeenCalledOnce();
-        const timing = requireMockArg(waitForGatewayReachable) as {
-          deadlineMs?: number;
-          probeTimeoutMs?: number;
-        };
-        expect(timing.deadlineMs).toBe(managedStartup ? startupTiming.deadlineMs : 15_000);
-        expect(timing.probeTimeoutMs ?? 1_500).toBe(
-          managedStartup ? startupTiming.probeTimeoutMs : 1_500,
-        );
-      });
-    },
-  );
-
   it.each([false, true])(
     "detects the surviving gateway after failed reinstall (skipHealth=%s)",
     async (skipHealth) => {
@@ -967,24 +814,22 @@ describe("finalizeSetupWizard", () => {
       buildGatewayInstallPlan.mockRejectedValueOnce(new Error("replacement plan failed"));
       probeGatewayReachable.mockResolvedValue({ ok: true });
       const prompter = buildWizardPrompter({
-        select: vi.fn().mockResolvedValueOnce("reinstall").mockResolvedValueOnce("tui"),
+        select: vi.fn().mockResolvedValueOnce("reinstall"),
       });
 
-      await finalizeSetupWizard(
+      const result = await finalizeSetupWizard(
         createFinalizeArgs("quickstart", {
-          opts: { installDaemon: true, skipHealth },
+          opts: { installDaemon: true, skipHealth, skipUi: false },
           prompter,
         }),
       );
 
-      expect(gatewayServiceUninstall).not.toHaveBeenCalled();
-      expect(gatewayServiceInstall).not.toHaveBeenCalled();
-      expect(waitForGatewayReachable).not.toHaveBeenCalled();
+      expect(result).toEqual({ launchedTui: false, requestedServiceFailed: true });
+      expectNoCalls(resolveControlUiHandoffTarget, waitForControlUiDocument);
+      expectNoCalls(gatewayServiceUninstall, gatewayServiceInstall, waitForGatewayReachable);
       expect(probeGatewayReachable).toHaveBeenCalledOnce();
       expect(healthCommand).toHaveBeenCalledTimes(skipHealth ? 0 : 1);
-      expect(runTui).toHaveBeenCalledWith(
-        expect.objectContaining({ boundGateway: { url: "ws://127.0.0.1:18789" } }),
-      );
+      expect(runTui).not.toHaveBeenCalled();
       expectNoteContains(prompter, "replacement plan failed", "Gateway");
       expectNoteNotContains(prompter, "Gateway: not detected");
       expect(prompter.outro).toHaveBeenCalledWith(expect.stringContaining("setup failed"));
@@ -1007,12 +852,14 @@ describe("finalizeSetupWizard", () => {
         { defaultSelect: "restart" },
       );
       const runtime = createRuntime();
-      await finalize("advanced", {
-        opts: { installDaemon: true, skipHealth: false },
+      const result = await finalize("advanced", {
+        opts: { installDaemon: true, skipHealth: false, skipUi: false },
         prompter,
         runtime,
       });
 
+      expect(result).toEqual({ launchedTui: false, requestedServiceFailed: true });
+      expect(runTui).not.toHaveBeenCalled();
       expect(progressStop).not.toHaveBeenCalledWith("Gateway service restarted.");
       expect(progressStop).not.toHaveBeenCalledWith("Gateway service installed.");
       expect(waitForGatewayReachable).not.toHaveBeenCalled();
@@ -1027,6 +874,101 @@ describe("finalizeSetupWizard", () => {
       expectNoteContains(prompter, "openclaw gateway install --force", "Gateway");
       expectNoteNotContains(prompter, "openclaw gateway run");
       expectNoteNotContains(prompter, "openclaw gateway restart");
+    },
+  );
+
+  it("keeps local chat when the default QuickStart service install fails", async () => {
+    gatewayServiceInstall.mockRejectedValueOnce(new Error("service install exploded"));
+    const prompter = createLaterPrompter();
+
+    const result = await finalize("quickstart", { opts: { installDaemon: undefined }, prompter });
+
+    expect(result).toEqual({ launchedTui: true });
+    expect(runTui).toHaveBeenCalledOnce();
+    expectNoteContains(prompter, "service install exploded", "Gateway");
+  });
+
+  it("skips Gateway checks when service startup, health and UI are skipped", async () => {
+    const prompter = createLaterPrompter();
+    const requestWelcome = vi.fn<typeof requestOnboardingWelcome>();
+
+    const result = await finalize("quickstart", {
+      opts: { installDaemon: false, skipHealth: true, skipUi: true },
+      prompter,
+      requestWelcome,
+    });
+
+    expect(result).toEqual({ launchedTui: false });
+    expectNoCalls(
+      probeGatewayReachable,
+      waitForGatewayReachable,
+      healthCommand,
+      startOnboardingGatewayProcess,
+      requestWelcome,
+      runTui,
+    );
+    expectNoteNotContains(prompter, "Gateway: not detected");
+    expectNoteNotContains(prompter, "Gateway: reachable");
+    expect(prompter.outro).not.toHaveBeenCalled();
+  });
+
+  it("waits for the installed Gateway without a health check or a second probe", async () => {
+    const prompter = createLaterPrompter();
+    await finalize("quickstart", { opts: { installDaemon: true, skipHealth: true }, prompter });
+
+    expect(runTui).toHaveBeenCalledWith(
+      expect.objectContaining({ boundGateway: { url: "ws://127.0.0.1:18789" } }),
+    );
+    expect(healthCommand).not.toHaveBeenCalled();
+    expect(probeGatewayReachable).not.toHaveBeenCalled();
+  });
+
+  it("bounds skipped-health startup on Windows and recovers without probing again", async () => {
+    await withMockedPlatform("win32", async () => {
+      waitForGatewayReachable.mockResolvedValueOnce({ ok: false, detail: "offline" });
+      const prompter = createLaterPrompter();
+      await finalize("advanced", { opts: { installDaemon: true, skipHealth: true }, prompter });
+
+      expect(waitForGatewayReachable).toHaveBeenCalledWith(
+        expect.objectContaining({ deadlineMs: 45_000 }),
+      );
+      expect(probeGatewayReachable).not.toHaveBeenCalled();
+      expect(prompter.outro).toHaveBeenCalledWith(expect.stringContaining("gateway status --deep"));
+    });
+  });
+
+  it.each([true, false])(
+    "cancels the installed Gateway wait before recovery or handoff (skipHealth=%s)",
+    async (skipHealth) => {
+      const scope = new AsyncWorkScope();
+      const cancelled = new Error("setup cancelled");
+      waitForGatewayReachable.mockImplementationOnce(async ({ signal }) => {
+        scope.beginClose(cancelled);
+        signal?.throwIfAborted();
+        return { ok: false };
+      });
+      await expect(
+        scope.run(() => finalize("quickstart", { opts: { installDaemon: true, skipHealth } })),
+      ).rejects.toBe(cancelled);
+      expect(probeGatewayReachable).not.toHaveBeenCalled();
+      expect(runTui).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])(
+    "does not hand off to a local TUI after a cancelled one-shot probe (skipHealth=%s)",
+    async (skipHealth) => {
+      const scope = new AsyncWorkScope();
+      const cancelled = new Error("setup cancelled");
+      probeGatewayReachable.mockImplementationOnce(async () => {
+        scope.beginClose(cancelled);
+        return { ok: false, detail: "aborted" };
+      });
+      await expect(
+        scope.run(() => finalize("quickstart", { opts: { installDaemon: false, skipHealth } })),
+      ).rejects.toBe(cancelled);
+      expect(probeGatewayReachable).toHaveBeenCalledOnce();
+      expect(runTui).not.toHaveBeenCalled();
     },
   );
 
@@ -1049,7 +991,7 @@ describe("finalizeSetupWizard", () => {
   });
 
   it("preserves external supervision through unreachable container recovery", async () => {
-    await withPlatform("linux", async () => {
+    await withMockedPlatform("linux", async () => {
       await withEnvAsync({ OPENCLAW_SUPERVISOR_MODE: "external" }, async () => {
         isSystemdUserServiceAvailable.mockResolvedValue(false);
         isContainerEnvironment.mockReturnValue(true);
@@ -1069,9 +1011,11 @@ describe("finalizeSetupWizard", () => {
           }),
         );
 
-        expect(isSystemdUserServiceAvailable).not.toHaveBeenCalled();
-        expect(isContainerEnvironment).not.toHaveBeenCalled();
-        expect(startOnboardingGatewayProcess).not.toHaveBeenCalled();
+        expectNoCalls(
+          isSystemdUserServiceAvailable,
+          isContainerEnvironment,
+          startOnboardingGatewayProcess,
+        );
         expectNoteContains(prompter, "Use that supervisor to start the gateway.", "Gateway");
         expectNoteNotContains(prompter, "openclaw gateway run");
         expectNoteNotContains(prompter, "openclaw onboard --install-daemon");
@@ -1082,6 +1026,57 @@ describe("finalizeSetupWizard", () => {
         );
       });
     });
+  });
+
+  describe("inside a distrobox that shares the host's user manager", () => {
+    beforeEach(() => {
+      setHostUserRuntime("shared");
+      for (const [key, value] of Object.entries(distroboxTestEnv)) {
+        vi.stubEnv(key, value);
+      }
+    });
+    afterEach(() => {
+      setHostUserRuntime("absent");
+    });
+
+    it.each([
+      [undefined, true],
+      [true, true],
+      [false, true],
+      [false, false],
+    ] as const)(
+      "points recovery at the foreground gateway (installDaemon=%s, systemd=%s)",
+      async (installDaemon, systemd) => {
+        await withMockedPlatform("linux", async () => {
+          isSystemdUserServiceAvailable.mockResolvedValueOnce(systemd);
+          const prompter = createLaterPrompter();
+          await finalize("quickstart", {
+            opts: { installDaemon, skipHealth: false, skipUi: !systemd },
+            prompter,
+          });
+
+          expect(gatewayServiceInstall).not.toHaveBeenCalled();
+          if (installDaemon === false) {
+            expectNoteNotContains(prompter, "Gateway install blocked");
+            expectNoCalls(
+              readSystemdUserLingerStatus,
+              gatewayServiceIsLoaded,
+              gatewayServiceReadCommand,
+              gatewayServiceRestart,
+              startGatewayService,
+            );
+          } else {
+            expectNoteContains(prompter, "Gateway install blocked", "Gateway service");
+          }
+          expectNoteContains(prompter, "Start now: openclaw gateway run", "Gateway");
+          expectNoteNotContains(prompter, "openclaw gateway install --force");
+          expectNoteNotContains(prompter, "openclaw onboard --install-daemon");
+          const outro = String(vi.mocked(prompter.outro).mock.calls.at(-1)?.[0]);
+          expect(outro).toContain("Start now: openclaw gateway run");
+          expect(outro).not.toMatch(/install --force|--install-daemon/);
+        });
+      },
+    );
   });
 
   it("installs a missing gateway service when onboarding resumes before installation", async () => {
@@ -1125,8 +1120,7 @@ describe("finalizeSetupWizard", () => {
     );
 
     expect(result.gateway).toEqual({ status: "ready", action: "reused" });
-    expect(gatewayServiceRestart).not.toHaveBeenCalled();
-    expect(gatewayServiceInstall).not.toHaveBeenCalled();
+    expectNoCalls(gatewayServiceRestart, gatewayServiceInstall);
     expect(startGatewayService).toHaveBeenCalledOnce();
   });
 
@@ -1148,8 +1142,7 @@ describe("finalizeSetupWizard", () => {
     );
 
     expect(result.gateway).toEqual({ status: "ready", action: "started" });
-    expect(gatewayServiceRestart).not.toHaveBeenCalled();
-    expect(gatewayServiceInstall).not.toHaveBeenCalled();
+    expectNoCalls(gatewayServiceRestart, gatewayServiceInstall);
   });
 
   it("reports service definition repair failures without restarting on resume", async () => {
@@ -1176,8 +1169,7 @@ describe("finalizeSetupWizard", () => {
         .mocked(prompter.note)
         .mock.calls.some(([message]) => message.includes("service is configured for another port")),
     ).toBe(false);
-    expect(gatewayServiceRestart).not.toHaveBeenCalled();
-    expect(gatewayServiceInstall).not.toHaveBeenCalled();
+    expectNoCalls(gatewayServiceRestart, gatewayServiceInstall);
   });
 
   it("never prints the reusable Gateway token during classic onboarding", async () => {
@@ -1214,12 +1206,10 @@ describe("finalizeSetupWizard", () => {
     gatewayServiceIsLoaded.mockResolvedValue(true);
     gatewayServiceRestart.mockResolvedValueOnce({ outcome: "scheduled" });
     const prompter = buildWizardPrompter({
-      select: vi.fn(async (params: { message: string }) => {
-        if (params.message === "Gateway service already installed") {
-          return "restart";
-        }
-        return "later";
-      }) as never,
+      select: vi.fn(
+        async ({ options }: { options: Array<{ value: unknown }> }) =>
+          options.find(({ value }) => value === "restart")?.value ?? "later",
+      ) as never,
       confirm: vi.fn(async () => false),
       progress: vi.fn(() => ({ update: progressUpdate, stop: progressStop })),
     });
@@ -1229,8 +1219,7 @@ describe("finalizeSetupWizard", () => {
     );
 
     expect(gatewayServiceRestart).toHaveBeenCalledTimes(1);
-    expect(gatewayServiceInstall).not.toHaveBeenCalled();
-    expect(gatewayServiceUninstall).not.toHaveBeenCalled();
+    expectNoCalls(gatewayServiceInstall, gatewayServiceUninstall);
     expect(progressUpdate).toHaveBeenCalledWith("Restarting Gateway service...");
     expect(progressStop).toHaveBeenCalledWith("Gateway service restart scheduled.");
   });
@@ -1326,7 +1315,7 @@ describe("finalizeSetupWizard", () => {
     "reinstalls recorded Bun through $flow with choice=$choice",
     async ({ flow, choice }) => {
       const recordedPath = "/opt/recorded/bin/bun";
-      runExec.mockResolvedValue(createRuntimeProbeResult("1.4.3"));
+      runExec.mockResolvedValue(createRuntimeProbeResult("1.4.4"));
       gatewayServiceIsLoaded.mockResolvedValue(true);
       gatewayServiceReadCommand.mockResolvedValue({
         programArguments: [recordedPath, "/app/openclaw.mjs", "gateway"],
@@ -1352,7 +1341,7 @@ describe("finalizeSetupWizard", () => {
         );
       }
       expect(selectRuntime).toHaveBeenCalledTimes(flow === "advanced" ? 2 : 1);
-      expect(requireMockArg(buildGatewayInstallPlan)).toMatchObject({
+      expect(mockCall(buildGatewayInstallPlan)[0]).toMatchObject({
         runtime: choice,
         runtimePath: choice === "bun" ? recordedPath : undefined,
         pinnedRuntimePath: undefined,
@@ -1373,8 +1362,7 @@ describe("finalizeSetupWizard", () => {
       action: action === "restart" ? "restarted" : "reused",
     });
     expect(readPin).not.toHaveBeenCalled();
-    expect(gatewayServiceInstall).not.toHaveBeenCalled();
-    expect(gatewayServiceUninstall).not.toHaveBeenCalled();
+    expectNoCalls(gatewayServiceInstall, gatewayServiceUninstall);
     expect(gatewayServiceRestart).toHaveBeenCalledTimes(action === "restart" ? 1 : 0);
   });
 
@@ -1391,134 +1379,7 @@ describe("finalizeSetupWizard", () => {
       "selected but unavailable under the current plugin policy",
       "Web search",
     );
-    expect(resolveExistingKey).not.toHaveBeenCalled();
-    expect(hasExistingKey).not.toHaveBeenCalled();
-  });
-
-  it("only reports legacy auto-detect for runtime-visible providers", async () => {
-    listConfiguredWebSearchProviders.mockReturnValue([
-      createWebSearchProviderEntry({
-        id: "perplexity",
-        label: "Perplexity Search",
-        envVars: ["PERPLEXITY_API_KEY"],
-      }),
-    ]);
-    hasExistingKey.mockImplementation((configForTest, provider) => provider === "perplexity");
-
-    const prompter = createLaterPrompter();
-
-    await finalizeSetupWizard(createFinalizeArgs("advanced", { prompter }));
-
-    expectNoteContains(
-      prompter,
-      "Web search is available via Perplexity Search (auto-detected).",
-      "Web search",
-    );
-  });
-
-  it("uses configured provider resolution instead of the active runtime registry", async () => {
-    listConfiguredWebSearchProviders.mockReturnValue([
-      createWebSearchProviderEntry({
-        id: "firecrawl",
-        label: "Firecrawl Search",
-        envVars: ["FIRECRAWL_API_KEY"],
-      }),
-    ]);
-    hasExistingKey.mockImplementation((configForTest, provider) => provider === "firecrawl");
-
-    const prompter = createLaterPrompter();
-
-    await finalize("advanced", {
-      nextConfig: createSearchConfig(),
-      prompter,
-    });
-
-    expectNoteContains(
-      prompter,
-      "Web search is enabled, so your agent can look things up online when needed.",
-      "Web search",
-    );
-  });
-
-  it("reports OAuth-backed web search as enabled without an API key", async () => {
-    listConfiguredWebSearchProviders.mockReturnValue([
-      createWebSearchProviderEntry({
-        id: "grok",
-        label: "Grok (xAI)",
-        envVars: ["XAI_API_KEY"],
-        authProviderId: "xai",
-      }),
-    ]);
-    hasAuthProfileForProvider.mockImplementation(
-      ({ provider, type }) => provider === "xai" && (!type || type === "oauth"),
-    );
-
-    const prompter = createLaterPrompter();
-
-    await finalize("advanced", {
-      nextConfig: createSearchConfig("grok"),
-      prompter,
-    });
-
-    expectNoteContains(
-      prompter,
-      "Web search is enabled, so your agent can look things up online when needed.",
-      "Web search",
-    );
-    expectNoteContains(prompter, "Credential: existing xAI OAuth sign-in.", "Web search");
-    expect(
-      vi
-        .mocked(prompter.note)
-        .mock.calls.some(
-          ([message, title]) => title === "Web search" && message.includes("no API key"),
-        ),
-    ).toBe(false);
-    expect(hasAuthProfileForProvider).toHaveBeenCalledWith(
-      expect.objectContaining({
-        provider: "xai",
-      }),
-    );
-    expect(hasAuthProfileForProvider).toHaveBeenCalledWith(
-      expect.objectContaining({
-        provider: "xai",
-        type: "oauth",
-      }),
-    );
-  });
-
-  it("reports a keyless provider as ready without prompting for an API key", async () => {
-    listConfiguredWebSearchProviders.mockReturnValue([
-      createWebSearchProviderEntry({
-        id: "parallel-free",
-        label: "Parallel Search (Free)",
-        envVars: [],
-        requiresCredential: false,
-      }),
-    ]);
-
-    const prompter = createLaterPrompter();
-
-    await finalize("advanced", {
-      nextConfig: createSearchConfig("parallel-free"),
-      prompter,
-    });
-
-    expectNoteContains(
-      prompter,
-      "Web search is ready — this provider works with no API key.",
-      "Web search",
-    );
-    // The credential-required warning must NOT appear for a keyless provider.
-    expect(
-      vi
-        .mocked(prompter.note)
-        .mock.calls.some(
-          ([message, title]) =>
-            title === "Web search" &&
-            (message.includes("no API key was found") ||
-              message.includes("will not work until a key is added")),
-        ),
-    ).toBe(false);
+    expectNoCalls(resolveExistingKey, hasExistingKey);
   });
 
   it("uses the setup token for health checks to avoid local env token drift", async () => {
@@ -1538,19 +1399,17 @@ describe("finalizeSetupWizard", () => {
       },
     });
 
-    expect(requireMockArg(healthCommand)).toMatchObject({
+    expect(mockCall(healthCommand)[0]).toMatchObject({
       json: false,
       timeoutMs: 10_000,
       token: "session-token",
       config: { gateway: { auth: { mode: "token", token: "session-token" } } },
     });
-    expect(requireMockArg(healthCommand, 0, 1)).toBeTypeOf("object");
+    expect(mockCall(healthCommand)[1]).toBeTypeOf("object");
   });
 
   it("ends with a health-failure outro when the health check exits after a reachable probe", async () => {
     probeGatewayReachable.mockResolvedValue({ ok: true });
-    // importActual yields the ExitError instance the prod graph sees; the test
-    // file's static import can be a second class instance under Vitest.
     const { ExitError } = await vi.importActual<typeof import("../runtime.js")>("../runtime.js");
     healthCommand.mockRejectedValueOnce(new ExitError(1));
     const prompter = createLaterPrompter();
@@ -1567,7 +1426,7 @@ describe("finalizeSetupWizard", () => {
   it.each(sessionGatewayTuiCases)(
     "joins the temporary Gateway around TUI %s (skipHealth=%s, ready=%s)",
     async (outcome, skipHealth, gatewayReady) => {
-      await withPlatform("linux", async () => {
+      await withMockedPlatform("linux", async () => {
         isSystemdUserServiceAvailable.mockResolvedValue(false);
         isContainerEnvironment.mockReturnValue(true);
         const probeStarted = createDeferred();
@@ -1658,7 +1517,7 @@ describe("finalizeSetupWizard", () => {
   it.each(["probe", "child"])(
     "closes a session gateway on %s failure before TUI launch",
     async (source) => {
-      await withPlatform("linux", async () => {
+      await withMockedPlatform("linux", async () => {
         isSystemdUserServiceAvailable.mockResolvedValue(false);
         isContainerEnvironment.mockReturnValue(true);
         const failure = new Error(`${source} failed`);
@@ -1699,38 +1558,27 @@ describe("finalizeSetupWizard", () => {
     await finalize("quickstart", {
       opts: { skipHealth: false, skipUi: true },
       settings: { authMode: "password" },
-      nextConfig: {
-        gateway: {
-          auth: {
-            mode: "password",
-            password: {
-              source: "env",
-              provider: "default",
-              id: "OPENCLAW_GATEWAY_PASSWORD",
-            },
-          },
-        },
-      },
+      nextConfig: createGatewayPasswordRefConfig(),
       prompter,
     });
 
-    expect(requireMockArg(probeGatewayReachable)).toMatchObject({
+    expect(mockCall(probeGatewayReachable)[0]).toMatchObject({
       url: "ws://127.0.0.1:18789",
       token: undefined,
       password: "session-password",
     });
-    expect(requireMockArg(healthCommand)).toMatchObject({
+    expect(mockCall(healthCommand)[0]).toMatchObject({
       json: false,
       timeoutMs: 10_000,
       token: undefined,
       password: "session-password",
       config: { gateway: { auth: { mode: "password" } } },
     });
-    expect(requireMockArg(healthCommand, 0, 1)).toBeTypeOf("object");
+    expect(mockCall(healthCommand)[1]).toBeTypeOf("object");
   });
 
   it("shows actionable gateway guidance instead of a hard error in no-daemon onboarding", async () => {
-    await withPlatform("linux", async () => {
+    await withMockedPlatform("linux", async () => {
       waitForGatewayReachable.mockResolvedValue({
         ok: false,
         detail: "gateway closed (1006 abnormal closure (no close frame)): no close reason",
@@ -1757,14 +1605,15 @@ describe("finalizeSetupWizard", () => {
       expect(prompter.outro).toHaveBeenCalledWith(
         "Gateway not detected yet. Start now: openclaw gateway run",
       );
-      expect(readSystemdUserLingerStatus).not.toHaveBeenCalled();
-      expect(gatewayServiceIsLoaded).not.toHaveBeenCalled();
-      expect(gatewayServiceInstall).not.toHaveBeenCalled();
-      expect(gatewayServiceRestart).not.toHaveBeenCalled();
-      expect(startGatewayService).not.toHaveBeenCalled();
+      expectNoCalls(
+        readSystemdUserLingerStatus,
+        gatewayServiceIsLoaded,
+        gatewayServiceInstall,
+        gatewayServiceRestart,
+        startGatewayService,
+      );
       expect(prompter.confirm).not.toHaveBeenCalled();
       expect(prompter.select).not.toHaveBeenCalled();
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

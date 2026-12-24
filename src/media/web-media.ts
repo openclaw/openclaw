@@ -36,6 +36,7 @@ import {
   HOST_READ_DECLARED_TEXT_ERROR,
   type HostReadHtmlTrust,
 } from "./host-read-media-policy.js";
+import { readImageMetadataFromHeader } from "./image-header-metadata.js";
 import { ImageOptimizationLimitError } from "./image-optimization-error.js";
 import { MAX_IMAGE_INPUT_PIXELS } from "./image-processor-config.js";
 import { createImageProcessorWithPixelLimits } from "./image-processor.js";
@@ -45,6 +46,7 @@ import {
   getDefaultLocalRootsCore,
   HostReadMediaTypeError,
   LocalMediaAccessError,
+  localMediaNotFoundError,
   readLocalMediaFile,
   type LocalMediaAccessErrorCode,
 } from "./local-media-access.js";
@@ -52,23 +54,21 @@ import { MediaReferenceError, resolveInboundMediaReference } from "./media-refer
 import {
   createImageProcessor,
   isAnimatedWebpBuffer,
-  readImageMetadataFromHeader,
   readImageProbeFromHeader,
   type ImageMetadata,
 } from "./media-services.js";
+import { recordSentMediaDigest } from "./sent-media-digests.js";
 import { extractOriginalFilename, getMediaDir } from "./store.js";
-import { formatMediaSize } from "./store.shared.js";
+import { formatMediaSize, SaveMediaSourceError } from "./store.shared.js";
 
 export { getDefaultLocalRootsCore, LocalMediaAccessError };
 export type { LocalMediaAccessErrorCode };
 
-/** Loaded media bytes plus resolved MIME kind and filename metadata for outbound/plugin callers. */
 export type WebMediaResult = {
   buffer: Buffer;
   contentType?: string;
   kind: MediaKind | undefined;
   fileName?: string;
-  /** Source bytes came from a generated-HTML trust boundary. */
   trustedGeneratedHtmlSource?: boolean;
 };
 
@@ -81,18 +81,15 @@ type WebMediaOptions = {
   fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   requestInit?: RequestInit;
   readIdleTimeoutMs?: number;
+  bodyTimeoutMs?: number;
   trustExplicitProxyDns?: boolean;
   workspaceDir?: string;
-  /** Allowed root directories for local path reads. "any" is deprecated; prefer sandboxValidated + readFile. */
   localRoots?: readonly string[] | "any";
-  /** Channel inbound attachment root patterns checked with inbound path policy semantics. */
   inboundRoots?: readonly string[];
-  /** Caller already validated the local path (sandbox/other guards); requires readFile override. */
+  sourceRoot?: string;
   sandboxValidated?: boolean;
   readFile?: OutboundMediaReadFile;
-  /** Host-local fs-policy read piggyback; rejects plaintext-like document sends. */
   hostReadCapability?: boolean;
-  /** Host-authored send intent; ordinary file access checks still apply. */
   htmlPublication?: "explicit";
 };
 
@@ -146,9 +143,6 @@ function resolveWebMediaOptions(params: {
   };
 }
 
-// Pre-compression fetch headroom for callers with an explicit delivery cap:
-// enough to pull a large phone photo (~20MB+) and compress it under the cap,
-// without letting a tight channel cap buffer up to the 100MB document bound.
 const IMAGE_OPTIMIZE_HEADROOM_FACTOR = 4;
 
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
@@ -177,7 +171,6 @@ async function getTrustedGeneratedHtmlMarker(
     });
     return reply?.type === "generatedHtmlProvenance.read" ? reply.marker : undefined;
   } catch (error) {
-    // State failures must narrow trust, never turn into a permissive fallback.
     logVerbose(
       `trusted-html marker lookup failed (${resolvedFilePath}): ${formatErrorMessage(error)}`,
     );
@@ -195,7 +188,6 @@ async function resolveTrustedGeneratedHostReadHtml(
   try {
     context = captureOpenClawStateWorkerContext();
   } catch (error) {
-    // Refused storage narrows outbound trust without changing the temp-root contract.
     logVerbose(`trusted-html admission failed: ${formatErrorMessage(error)}`);
   }
   const outboundPath = path.join(getMediaDir(), "outbound");
@@ -211,8 +203,6 @@ async function resolveTrustedGeneratedHostReadHtml(
   if (!resolvedFilePath) {
     return undefined;
   }
-  // Outbound staging always requires provenance, even when a custom state dir
-  // places media/outbound underneath the otherwise trusted temp root.
   if (outboundRoot && isPathInside(outboundRoot, resolvedFilePath)) {
     const marker = context
       ? await getTrustedGeneratedHtmlMarker(resolvedFilePath, context)
@@ -224,7 +214,6 @@ async function resolveTrustedGeneratedHostReadHtml(
   return tmpRoot && isPathInside(tmpRoot, resolvedFilePath) ? { source: "temp-root" } : undefined;
 }
 
-/** Records exact-byte provenance for a trusted generated HTML staged outbound. */
 export async function markTrustedGeneratedHtmlPath(
   filePath: string,
   contents: Buffer,
@@ -253,7 +242,6 @@ export async function markTrustedGeneratedHtmlPath(
   });
 }
 
-/** Removes provenance whose staged regular file no longer exists. */
 export async function pruneStaleTrustedGeneratedHtmlMarkers(): Promise<void> {
   await pruneGeneratedHtmlProvenance(captureOpenClawStateWorkerContext());
 }
@@ -266,19 +254,24 @@ function formatCapReduce(label: string, cap: number, size: number): string {
   return `${label} could not be reduced below ${formatMediaSize(cap)} (got ${formatMediaSize(size)})`;
 }
 
-function toImageFileName(fileName: string | undefined, mimeType: string): string | undefined {
+function reconcileImageFileName(media: WebMediaResult): WebMediaResult {
+  if (media.kind !== "image" || !media.fileName) {
+    return media;
+  }
+  const fileName = basenameFromAnyPath(media.fileName.trim());
   if (!fileName) {
-    return undefined;
+    return media;
   }
-  const trimmed = basenameFromAnyPath(fileName.trim());
-  if (!trimmed) {
-    return fileName;
+  const contentType = normalizeMimeType(media.contentType);
+  const extension = extensionForMime(contentType);
+  if (!extension || mimeTypeFromFilePath(fileName) === contentType) {
+    return { ...media, fileName };
   }
-  const parsed = path.parse(trimmed);
-  const ext = extensionForMime(mimeType);
-  return mimeType !== "image/jpeg" && parsed.ext.toLowerCase() === ext
-    ? fileName
-    : path.format({ dir: parsed.dir, name: parsed.name || trimmed, ext });
+  const parsed = path.parse(fileName);
+  return {
+    ...media,
+    fileName: path.format({ name: parsed.name || fileName, ext: extension }),
+  };
 }
 
 const DEFAULT_VISION_MAX_SIDE = 2048;
@@ -434,7 +427,6 @@ function resolveImageCompressionGrid(policy?: ImageCompressionPolicy): {
   };
 }
 
-/** Optimizes image bytes for web-media delivery while preserving accepted original formats when possible. */
 export async function optimizeImageBufferForWebMedia(params: {
   buffer: Buffer;
   contentType?: string;
@@ -485,16 +477,14 @@ export async function optimizeImageBufferForWebMedia(params: {
     })();
   }
   if (originalContentType) {
-    return {
+    return reconcileImageFileName({
       buffer: params.buffer,
       contentType: originalContentType,
       kind: "image",
       fileName: params.fileName,
-    };
+    });
   }
   const grid = resolveImageCompressionGrid(params.imageCompression);
-  // Generic callers keep the shared decode limit. An owner with a bounded downscale path may
-  // widen source admission explicitly, while every encoded result remains under the output cap.
   const processor = createImageProcessorWithPixelLimits({
     inputPixels: params.maxInputPixels ?? MAX_IMAGE_INPUT_PIXELS,
     outputPixels: MAX_IMAGE_INPUT_PIXELS,
@@ -513,12 +503,12 @@ export async function optimizeImageBufferForWebMedia(params: {
       cap,
     );
   }
-  return {
+  return reconcileImageFileName({
     buffer: optimized.data,
     contentType: optimized.mimeType,
     kind: "image",
-    fileName: toImageFileName(params.fileName, optimized.mimeType),
-  };
+    fileName: params.fileName,
+  });
 }
 
 async function loadWebMediaInternal(
@@ -534,10 +524,12 @@ async function loadWebMediaInternal(
     fetchImpl,
     requestInit,
     readIdleTimeoutMs,
+    bodyTimeoutMs,
     trustExplicitProxyDns,
     workspaceDir,
     localRoots,
     inboundRoots,
+    sourceRoot,
     sandboxValidated = false,
     readFile: readFileOverride,
     hostReadCapability = false,
@@ -557,51 +549,37 @@ async function loadWebMediaInternal(
   mediaUrl = stripLegacyMediaDirectivePrefix(mediaUrl);
 
   const clampAndFinalize = async (params: WebMediaResult): Promise<WebMediaResult> => {
-    // If caller explicitly provides maxBytes, trust it (for channels that handle large files).
-    // Otherwise fall back to per-kind defaults.
-    const cap = maxBytes !== undefined ? maxBytes : maxBytesForKind(params.kind ?? "document");
-    if (params.kind === "image") {
-      if (optimizeImages) {
-        return await optimizeImageBufferForWebMedia({
-          buffer: params.buffer,
-          contentType: params.contentType,
-          fileName: params.fileName,
-          maxBytes: cap,
-          imageCompression,
-        });
-      }
-      const imageCap = effectiveImageBytesCap(cap, imageCompression) ?? cap;
-      const isGif = params.contentType === "image/gif";
-      if (params.buffer.length > imageCap) {
-        throw new Error(formatCapLimit(isGif ? "GIF" : "Media", imageCap, params.buffer.length));
-      }
-      assertImageSatisfiesHardDimensionPolicy(params.buffer, imageCompression);
-      return {
+    let cap = maxBytes !== undefined ? maxBytes : maxBytesForKind(params.kind ?? "document");
+    if (params.kind === "image" && optimizeImages) {
+      return await optimizeImageBufferForWebMedia({
         buffer: params.buffer,
         contentType: params.contentType,
-        kind: params.kind,
         fileName: params.fileName,
-      };
+        maxBytes: cap,
+        imageCompression,
+      });
+    }
+    if (params.kind === "image") {
+      cap = effectiveImageBytesCap(cap, imageCompression) ?? cap;
     }
     if (params.buffer.length > cap) {
-      throw new Error(formatCapLimit("Media", cap, params.buffer.length));
+      const label = params.kind === "image" && params.contentType === "image/gif" ? "GIF" : "Media";
+      throw new SaveMediaSourceError("too-large", formatCapLimit(label, cap, params.buffer.length));
+    }
+    if (params.kind === "image") {
+      assertImageSatisfiesHardDimensionPolicy(params.buffer, imageCompression);
     }
     return {
       buffer: params.buffer,
       contentType: params.contentType ?? undefined,
       kind: params.kind,
       fileName: params.fileName,
-      ...(params.trustedGeneratedHtmlSource ? { trustedGeneratedHtmlSource: true } : {}),
+      ...(params.kind !== "image" && params.trustedGeneratedHtmlSource
+        ? { trustedGeneratedHtmlSource: true }
+        : {}),
     };
   };
 
-  // Bound source reads before buffering. Optimized images may exceed their
-  // delivery cap because they are compressed before the final size check, so
-  // an explicit caller cap gets image-compression headroom — sized off the
-  // image cap, not the 100MB document cap, or a tight channel cap would still
-  // permit a 100MB buffer from a hostile URL. Accepted tradeoff: originals
-  // above the headroom fail even when they would have compressed under the
-  // cap; the error names the fetch bound so the user can shrink the source.
   const defaultSourceReadCap = maxBytesForKind("document");
   const imageOptimizeHeadroom = IMAGE_OPTIMIZE_HEADROOM_FACTOR * maxBytesForKind("image");
   const sourceReadCap =
@@ -624,6 +602,10 @@ async function loadWebMediaInternal(
       fetchImpl,
       requestInit,
       readIdleTimeoutMs,
+      // The web-media loader keeps no built-in whole-download bound so channel
+      // sends and SDK plugins preserve their transfer contract; interactive tool
+      // callers opt in by passing bodyTimeoutMs (DEFAULT_MEDIA_TOTAL_TIMEOUT_MS).
+      bodyTimeoutMs,
       maxBytes: sourceReadCap,
       ssrfPolicy,
       dispatcherPolicy,
@@ -655,7 +637,6 @@ async function loadWebMediaInternal(
     );
   }
 
-  // Guard local reads against allowed directory roots to prevent file exfiltration.
   if (readFileOverride && !(sandboxValidated || localRoots === "any")) {
     await assertLocalMediaAllowed(mediaUrl, localRoots, { inboundRoots });
   }
@@ -681,6 +662,7 @@ async function loadWebMediaInternal(
     try {
       data = await readLocalMediaFile(mediaUrl, localRoots, {
         ...(inboundRoots ? { inboundRoots } : {}),
+        ...(sourceRoot ? { sourceRoot } : {}),
         maxBytes: sourceReadCap,
       });
     } catch (err) {
@@ -691,9 +673,7 @@ async function loadWebMediaInternal(
           });
         }
         if (err.code === "not-found") {
-          throw new LocalMediaAccessError("not-found", `Local media file not found: ${mediaUrl}`, {
-            cause: err,
-          });
+          throw localMediaNotFoundError(mediaUrl, err);
         }
         if (err.code === "not-file") {
           throw new LocalMediaAccessError(
@@ -703,8 +683,6 @@ async function loadWebMediaInternal(
           );
         }
         if (err.code === "path-mismatch") {
-          // fs-safe reports pre-open identity drift as path-mismatch; keep the
-          // product-facing classification as an access denial, not a bad path.
           throw new LocalMediaAccessError(
             "path-not-allowed",
             `Local media path is not under an allowed directory: ${mediaUrl}`,
@@ -720,6 +698,7 @@ async function loadWebMediaInternal(
       throw err;
     }
   }
+  recordSentMediaDigest(mediaUrl, data);
   const validateHostReadMedia = hostReadCapability || explicitHtmlPublication;
   const sniffedMime = validateHostReadMedia ? await detectMime({ buffer: data }) : undefined;
   const mime = await detectMime({ buffer: data, filePath: mediaUrl });
@@ -751,19 +730,19 @@ async function loadWebMediaInternal(
   });
 }
 
-/** Loads local, remote, hosted, or media-store media and optimizes images by default. */
 export async function loadWebMedia(
   mediaUrl: string,
   maxBytesOrOptions?: number | WebMediaOptions,
   options?: { ssrfPolicy?: SsrFPolicy; localRoots?: readonly string[] | "any" },
 ): Promise<WebMediaResult> {
-  return await loadWebMediaInternal(
-    mediaUrl,
-    resolveWebMediaOptions({ maxBytesOrOptions, options, optimizeImages: true }),
+  return reconcileImageFileName(
+    await loadWebMediaInternal(
+      mediaUrl,
+      resolveWebMediaOptions({ maxBytesOrOptions, options, optimizeImages: true }),
+    ),
   );
 }
 
-/** Loads local, remote, hosted, or media-store media without image optimization. */
 export async function loadWebMediaRaw(
   mediaUrl: string,
   maxBytesOrOptions?: number | WebMediaOptions,
@@ -775,7 +754,6 @@ export async function loadWebMediaRaw(
   );
 }
 
-/** Optimizes image bytes to JPEG under a target byte cap using the shared compression grid. */
 export async function optimizeImageToJpeg(
   buffer: Buffer,
   maxBytes: number,
@@ -810,4 +788,3 @@ export async function optimizeImageToJpeg(
 }
 
 export { optimizeImageToPng } from "./media-services.js";
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

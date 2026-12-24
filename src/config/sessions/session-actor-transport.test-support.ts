@@ -14,6 +14,7 @@ import {
 } from "../../infra/sqlite-worker-operation-settlement.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
+import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
@@ -29,6 +30,7 @@ import { createSessionCompoundWorkerFixture } from "./session-compound-worker.te
 
 type Fault = {
   reply: "normal" | "lost" | "unknown" | "unknown-result";
+  beforeAdmissionError?: Error;
   replyError?: Error;
   transactionError?: Error;
   settlementLost?: boolean;
@@ -42,7 +44,6 @@ type Fault = {
   disclosureRevoked?: boolean;
 };
 
-/** Real transaction kernels and native receipts with publication and transport faults. */
 function createFixture() {
   const fixture = createSessionCompoundWorkerFixture();
   const { database } = fixture;
@@ -50,6 +51,7 @@ function createFixture() {
   const target = sessionActorFileTarget(database, fixture.scope.sessionKey);
   const options = { agentId: "main", path: database.path };
   const commands: string[] = [];
+  const emptyReducerCommands: string[] = [];
   const admissions: SqliteWorkerAdmissionRequest[] = [];
   const fault: Fault = { reply: "normal" };
   let epoch = 0;
@@ -71,7 +73,7 @@ function createFixture() {
     lifetime,
     currentGeneration: () => `fixture:${epoch}`,
   });
-  let admit: (stage: "transaction" | "commit", publication?: unknown) => void = () => {
+  let admit: AgentWorkerOperationContext["admit"] = () => {
     throw new Error("No active transport admission");
   };
   const createKernel = () =>
@@ -79,8 +81,11 @@ function createFixture() {
       {
         options,
         open: () => database,
-        admit: (stage, publication) => admit(stage, publication),
-        writeTransaction: (_label, _owner, write) => {
+        admit: (stage, publication, transferList) => admit(stage, publication, transferList),
+        writeTransaction: (_label, _owner, write, _diagnostics, singleStatement) => {
+          if (!singleStatement) {
+            admit("transaction");
+          }
           const result = runOpenClawAgentWriteTransaction((db) => {
             const value = write(db);
             if (fault.transactionError) {
@@ -98,6 +103,7 @@ function createFixture() {
     );
   let kernel = createKernel();
   const transport: SessionActorTransport = {
+    agentId: options.agentId,
     run(operation, authorize) {
       return runOpenClawAgentWorkerWrite(options, async () => {
         async function execute<Key extends keyof SessionActorOperations>(command: {
@@ -110,6 +116,12 @@ function createFixture() {
           let admittedOutcomeDataFrames = 0;
           let interruptedOutcomeTransferFrame = false;
           commands.push(command.type);
+          if ("reducers" in command.input && command.input.reducers?.length === 0) {
+            emptyReducerCommands.push(command.type);
+          }
+          if (fault.beforeAdmissionError) {
+            throw fault.beforeAdmissionError;
+          }
           const completion = Promise.withResolvers<SqliteWorkerOperationSettlement>();
           const retained = { settled: completion.promise };
           const admission = createSqliteWorkerOperationAdmission((request, grant) => {
@@ -130,11 +142,10 @@ function createFixture() {
                 return;
               }
               postMessage(message, transferList);
-              // Native admission blocks synchronously; its host runs on this fixture's isolate.
               admission.service();
             });
           const native: SqliteWorkerOperationContext = { port: admission.port };
-          admit = (stage, publication) => {
+          admit = (stage, publication, transferList) => {
             const actorPublication =
               isRecord(publication) && isRecord(publication.publication)
                 ? publication.publication
@@ -153,7 +164,10 @@ function createFixture() {
               }
               admittedOutcomeDataFrames += 1;
             }
-            requestSqliteWorkerOperationAdmission({ stage, facts: { identity, publication } });
+            requestSqliteWorkerOperationAdmission(
+              { stage, facts: { identity, publication } },
+              transferList,
+            );
           };
           try {
             await kernel.prepare(command);
@@ -192,7 +206,7 @@ function createFixture() {
           } finally {
             void completion.promise.then(() => {
               wire.mockRestore();
-              admission.finish();
+              return admission.finish();
             });
           }
         }
@@ -216,8 +230,9 @@ function createFixture() {
       actor,
       admissions,
       commands,
+      emptyReducerCommands,
       fault,
-      seedTransferEntry: () => seedSessionActorOutcomeTransferEntry(fixture),
+      seedTransferEntry: (bytes?: number) => seedSessionActorOutcomeTransferEntry(fixture, bytes),
       readEntry: fixture.read,
       retireGeneration(this: void) {
         epoch += 1;

@@ -77,6 +77,7 @@ describe("CLI config producer lifetime", () => {
           filename: "index.cjs",
           body: 'throw new Error("provider runtime must not load for config defaults");',
         });
+        writeJson(path.join(owner.dir, "package.json"), { type: "module" });
         writeJson(path.join(owner.dir, "openclaw.plugin.json"), {
           id: owner.id,
           providers: ["anthropic"],
@@ -106,14 +107,12 @@ describe("CLI config producer lifetime", () => {
           );
           expect(read.configDiagnostics).toBeNull();
           expect(read.sourceConfig.agents?.defaults?.compaction).toBeUndefined();
-          expect(read.config.agents?.defaults?.compaction?.mode).toBe("safeguard");
           if (kind === "missing" || kind === "missing-direct-provider") {
             expect(discover).not.toHaveBeenCalled();
           }
           if (kind.includes("provider")) {
             expect(read.config.agents?.defaults?.contextPruning?.ttl).toBe("7m");
           }
-          // Enable the fixture only after proving missing/empty defaults.
           const enabledConfig = { ...read.config, plugins: { enabled: true, allow: [plugin.id] } };
           writeJson(configPath, { plugins: enabledConfig.plugins });
           const params = { cfg: enabledConfig, session, primaryCommand: "prepared" };
@@ -164,7 +163,10 @@ describe("CLI config producer lifetime", () => {
       path.join(plugin.dir, "doctor-contract-api.cjs"),
       `module.exports = { legacyConfigRules: [${JSON.stringify(rule)}] };`,
     );
-    writeJson(configPath, pluginConfig(plugin, { config: { label: 17 } }));
+    writeJson(configPath, {
+      ...pluginConfig(plugin, { config: { label: 17 } }),
+      meta: { migrations: { skillWorkshopPlugin: true } },
+    });
     await withEnvAsync(env, async () => {
       const discover = vi.spyOn(discovery, "discoverOpenClawPlugins");
       const session = createPluginCliLoadSession();

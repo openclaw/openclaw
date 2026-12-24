@@ -42,7 +42,6 @@ export type SystemAgentOverview = {
   agents: SystemAgentSummary[];
   defaultAgentId: string;
   defaultModel?: string;
-  /** Explicit utility route available to setup while the regular model is unconfigured. */
   setupModel?: string;
   utilityModel?: string;
   tools: {
@@ -82,7 +81,6 @@ function buildAgentSummaries(cfg: OpenClawConfig, defaultAgentId: string): Syste
     ];
   }
   const summaries: SystemAgentSummary[] = [];
-  // Agent ids are normalized and deduped so config aliases do not produce duplicate setup choices.
   for (const [id, entry] of indexFirstByKey(entries, (candidate) =>
     normalizeAgentId(candidate.id),
   )) {
@@ -135,7 +133,6 @@ export async function loadSystemAgentOverview(
     gatewayError = err instanceof Error ? err.message : String(err);
   }
   const [codex, claude, gemini, gateway, references] = await Promise.all([
-    // Probes run in parallel; each individual probe is timeout-bounded in probes.ts.
     probeLocalCommand("codex"),
     probeLocalCommand("claude"),
     probeLocalCommand("gemini"),
@@ -217,7 +214,7 @@ export function formatSystemAgentOverview(overview: SystemAgentOverview): string
       ? ["Config issues:", ...overview.config.issues.map((issue) => `  - ${issue}`)]
       : [];
   return [
-    "OpenClaw online. Little claws, typed tools.",
+    "OpenClaw online. Little templates, typed tools.",
     "",
     `Config: ${configStatus}`,
     `Path: ${overview.config.path}`,
@@ -282,10 +279,6 @@ function formatStartupAction(overview: SystemAgentOverview): string | undefined 
   return undefined;
 }
 
-/**
- * Welcome shown right after inference activation. OpenClaw owns the
- * remaining workspace, Gateway, channel, and agent setup.
- */
 export function formatSystemAgentOnboardingWelcome(
   overview: SystemAgentOverview,
   translate: SetupTranslator = createSetupTranslator({ keyPrefix: "wizard.onboardingWelcome" }),
@@ -316,8 +309,6 @@ export function formatSystemAgentStartupMessage(overview: SystemAgentOverview): 
       : "invalid";
   return [
     "Hi, I'm OpenClaw — caretaker of this gateway, config, channels, and agents.",
-    // Inference status stays independent of the recovery action line: with an
-    // invalid config AND no model, both problems must be visible.
     overview.defaultModel
       ? `Model: ${overview.defaultModel}.`
       : overview.setupModel
@@ -326,7 +317,7 @@ export function formatSystemAgentStartupMessage(overview: SystemAgentOverview): 
     `Config: ${configStatus}. Default agent: ${agentLabel}.`,
     overview.gateway.reachable
       ? `Gateway: reachable at ${overview.gateway.url}.`
-      : `Gateway: not reachable at ${overview.gateway.url}; I already did the first check.`,
+      : `Gateway: not reachable at ${overview.gateway.url}.`,
     formatStartupAction(overview),
   ]
     .filter((line): line is string => line !== undefined)

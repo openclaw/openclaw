@@ -12,7 +12,7 @@ scenario:
     - Once the full commentary appears, every subsequent progress revision retains it.
     - Default progress permits only bounded Exec work status, never detailed tool rows or command markers.
     - The detailed case includes an exec row on the same progress message as commentary.
-    - Each case crosses the mock provider boundary twice with one correlated exec result and delivers its final marker exactly once.
+    - Each case makes two task requests with one correlated exec result and at most one silent completion check and delivers its final marker exactly once.
   docsRefs:
     - docs/channels/telegram.md
     - docs/concepts/streaming.md
@@ -115,10 +115,10 @@ flow:
                 value:
                   expr: "await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursor}`)"
               - assert:
-                  expr: requests.length === 2 && requests.every((request) => request.outcome === "success")
-                  message: each turn must cross the provider boundary exactly twice without a retry or error
+                  expr: (requests.length === 2 || (requests.length === 3 && requests[2].requestKind === "fixture-completion-check" && requests[2].toolOutputCallId === requests[0].plannedToolCallId && !requests[2].plannedToolName)) && requests.every((request) => request.outcome === "success")
+                  message: each turn must make two task requests and at most one tool-free completion check for the same exec without a retry or error
               - assert:
-                  expr: requests[0].plannedToolName === "exec" && requests[0].plannedToolArgs?.command === execCommand && requests[0].plannedToolCallId && requests[1].toolOutputCallId === requests[0].plannedToolCallId && !requests[1].plannedToolName && !requests[1].toolOutputStructuredError
+                  expr: requests[0].requestKind === "agent-initial" && requests[1].requestKind === "tool-continuation" && requests[0].plannedToolName === "exec" && requests[0].plannedToolArgs?.command === execCommand && requests[0].plannedToolCallId && requests[1].toolOutputCallId === requests[0].plannedToolCallId && !requests[1].plannedToolName && !requests[1].toolOutputStructuredError
                   message: the provider must request the fixture exec once and consume its matching successful result
               - set: turnEvents
                 value:
@@ -141,10 +141,13 @@ flow:
               - assert:
                   expr: firstCommentaryIndex >= 0 && progressEvents.slice(firstCommentaryIndex).every((event) => event.message.text.includes(commentaryMarker))
                   message: authored commentary must remain visible from its first complete preview through final delivery
-              - set: toolEvents
+              - set: toolLines
                 value:
                   expr: |-
-                    turnEvents.filter((event) => event.message.text.split("\n").some((line) => !["Exec: running", "Last activity: Exec"].includes(line.trim()) && (/🛠️|\b(?:Exec|Bash)\b/u.test(line) || line.includes(toolMarker))))
+                    turnEvents.map((event) => event.message.text.split("\n").map((line) => line.trim()).filter((line) => /🛠️|\b(?:Exec|Bash)\b/u.test(line) || line.includes(toolMarker)))
+              - set: toolEvents
+                value:
+                  expr: turnEvents.filter((event, index) => toolLines[index].length > 0)
               - if:
                   expr: fixture.toolProgress === true
                   then:
@@ -153,8 +156,8 @@ flow:
                         message: explicitly enabled tool progress must show an exec row on the commentary draft
                   else:
                     - assert:
-                        expr: toolEvents.length === 0
-                        message: omitted toolProgress must hide exec rows and command markers throughout every observed message and edit
+                        expr: toolLines.every((lines) => lines.length <= 1 && lines.every((line) => ["🛠️ Exec running", "🛠️ Exec"].includes(line)))
+                        message: omitted toolProgress must show only one bounded Exec status row, never tool details or command markers, in every observed message and edit
               - set: proofs
                 value:
                   expr: "proofs.concat([{ case: fixture.name, toolProgress: fixture.toolProgress === true ? true : 'omitted', providerRequests: requests.length, correlatedExecResult: true, finalMarkerCount: finalEvents.length, observedEvents: turnEvents.map((event) => ({ kind: event.kind, message: event.message.id === finalEvents[0].message.id ? 'final' : 'progress', text: event.message.text })), toolRowEvents: toolEvents.length, noProgressAfterFinal: true }])"

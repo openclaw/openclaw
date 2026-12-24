@@ -77,6 +77,7 @@ export async function resolveMatrixInboundContext(config: {
     locationPayload,
     media,
     preflightAudioTranscript,
+    rawBody,
     hasExplicitSessionBinding,
   } = ingress;
   const contextVisibilityMode = resolveChannelContextVisibilityMode({
@@ -105,22 +106,16 @@ export async function resolveMatrixInboundContext(config: {
     }
     return true;
   };
-  const shouldIncludeRoomContextSender = (
-    kind: "thread" | "quote" | "history",
-    contextSenderId?: string,
-  ): boolean =>
+  const shouldIncludeRoomContextSender = (contextSenderId?: string): boolean =>
     evaluateSupplementalContextVisibility({
       mode: contextVisibilityMode,
-      kind,
+      kind: "thread",
       senderAllowed: isRoomContextSenderAllowed(contextSenderId),
     }).include;
   let threadContext =
     ingress.threadContext ??
     (threadRootId ? await resolveThreadContext({ roomId, eventId: threadRootId }) : undefined);
-  if (
-    threadContext?.senderId &&
-    !shouldIncludeRoomContextSender("thread", threadContext.senderId)
-  ) {
+  if (threadContext?.senderId && !shouldIncludeRoomContextSender(threadContext.senderId)) {
     logVerboseMessage(`matrix: drop thread root context (mode=${contextVisibilityMode})`);
     threadContext = undefined;
   }
@@ -177,7 +172,6 @@ export async function resolveMatrixInboundContext(config: {
       senderAllowed: replySenderAllowed,
     }).include,
   );
-  // Thread and conversation bindings finalize the Matrix session after the access preflight.
   const channelIngress = await resolveMessageIngress(
     {
       agentId: _route.agentId,
@@ -241,7 +235,8 @@ export async function resolveMatrixInboundContext(config: {
     route: {
       ..._route,
       routeSessionKey: _route.sessionKey,
-      parentSessionKey:
+      parentSessionKey: undefined,
+      modelParentSessionKey:
         threadTarget && _route.matchedBy !== "binding.channel" ? _route.mainSessionKey : undefined,
     },
     reply: {
@@ -252,7 +247,7 @@ export async function resolveMatrixInboundContext(config: {
     },
     message: {
       body,
-      rawBody: bodyText,
+      rawBody,
       commandBody: commandBodyText,
       bodyForAgent: bodyText,
       inboundHistory: inboundHistory && inboundHistory.length > 0 ? inboundHistory : undefined,
@@ -274,6 +269,7 @@ export async function resolveMatrixInboundContext(config: {
       },
     },
     extra: {
+      Transcript: preflightAudioTranscript,
       GroupSubject: isRoom ? (roomName ?? roomId) : undefined,
       GroupChannel: isRoom ? roomId : undefined,
       GroupId: isRoom ? roomId : undefined,

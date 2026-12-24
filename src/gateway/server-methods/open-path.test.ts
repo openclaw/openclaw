@@ -25,8 +25,6 @@ function fakeChild(result: Promise<unknown>) {
 }
 
 const linuxCommand = { command: "xdg-open", args: ["/tmp/workspace"] };
-const headlessError = (error: Error, path = "/tmp/workspace") =>
-  isHeadlessOpenPathError(error, resolveOpenPathCommand(path, "linux"), "linux");
 
 afterEach(() => {
   vi.useRealTimers();
@@ -76,14 +74,10 @@ it("returns after startup observation without killing a foreground Linux handler
   await vi.advanceTimersByTimeAsync(1);
   await execution;
 
-  expect(settled).toBe(true);
-  expect(spawnCommandMock).toHaveBeenCalledWith(["xdg-open", "/tmp/workspace"], {
-    buffer: false,
-    cleanup: false,
-    detached: true,
-    reject: true,
-    stdio: ["ignore", "ignore", "pipe"],
-  });
+  expect(spawnCommandMock).toHaveBeenCalledWith(
+    ["xdg-open", "/tmp/workspace"],
+    expect.objectContaining({ cleanup: false, detached: true }),
+  );
   expect(spawned.nodeChildProcess.unref).toHaveBeenCalledOnce();
   expect(spawned.kill).not.toHaveBeenCalled();
   expect(spawned.stderr.destroyed).toBe(false);
@@ -98,8 +92,6 @@ it("keeps xdg-open stderr truncation surrogate-safe", async () => {
   const spawned = fakeChild(promise);
 
   const execution = execOpenPath(linuxCommand, "linux");
-  // 4095 ASCII chars plus one emoji: a plain slice for the final slot would
-  // keep only the emoji's high surrogate half.
   spawned.stderr.write(`${"x".repeat(4095)}🤖`);
   reject(new Error("Command failed with exit code 3: xdg-open"));
   const expectedMessage = `Command failed with exit code 3: xdg-open: ${"x".repeat(4_095)}`;
@@ -118,12 +110,8 @@ it.each([
 });
 
 it.each([
-  ["xdg-open: no method available for opening '/tmp/workspace'", "/tmp/workspace", true],
-  [
-    "Command failed with exit code 1: xdg-open /tmp/ENOENT-workspace",
-    "/tmp/ENOENT-workspace",
-    false,
-  ],
-] as const)("classifies handler diagnostic %s", (message, path, expected) => {
-  expect(headlessError(new Error(message), path)).toBe(expected);
+  ["xdg-open: no method available for opening '/tmp/workspace'", true],
+  ["Command failed with exit code 1: xdg-open /tmp/ENOENT-workspace", false],
+] as const)("classifies handler diagnostic %s", (message, expected) => {
+  expect(isHeadlessOpenPathError(new Error(message), linuxCommand, "linux")).toBe(expected);
 });

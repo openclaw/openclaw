@@ -1,7 +1,5 @@
-/** Stable code that survives channel and framework error wrappers. */
 export const SESSION_WORK_START_INVALIDATED_ERROR_CODE = "SESSION_WORK_START_INVALIDATED";
-const SESSION_WORK_START_CHANGED_ERROR_CODE = "SESSION_WORK_START_CHANGED";
-export const SESSION_RESTART_RECOVERY_TOMBSTONE_ERROR_CODE = "SESSION_RESTART_RECOVERY_TOMBSTONE";
+export const SESSION_WORK_START_CHANGED_ERROR_CODE = "SESSION_WORK_START_CHANGED";
 
 export class SessionWorkStartInvalidatedError extends Error {
   readonly code = SESSION_WORK_START_INVALIDATED_ERROR_CODE;
@@ -15,12 +13,38 @@ export class SessionWorkStartChangedError extends Error {
   override name = "SessionWorkStartChangedError";
 }
 
+export class SessionReplayAdmissionConflictError extends SessionWorkStartChangedError {
+  constructor() {
+    super("Persisted user turn changed before replay admission. Retry the turn.");
+  }
+}
+
+/** Why a turn's session stopped matching what it was admitted against. Logged in the message. */
+export type SessionWorkStartChange =
+  | "session replaced"
+  | "session removed"
+  | "session replaced or removed"
+  | "session state changed"
+  | "session created"
+  | "session source changed"
+  | "turn interrupted"
+  | "reply operation changed"
+  | "entry not saved"
+  | "cron claim lost"
+  | "cron run state changed";
+
+export function formatSessionWorkStartChange(
+  sessionKey: string,
+  change: SessionWorkStartChange,
+): string {
+  return `Session "${sessionKey}" changed while starting work (${change}). Retry.`;
+}
+
 export function createSessionWorkStartChangedError(
   sessionKey: string,
+  change: SessionWorkStartChange,
 ): SessionWorkStartChangedError {
-  return new SessionWorkStartChangedError(
-    `Session "${sessionKey}" changed while starting work. Retry.`,
-  );
+  return new SessionWorkStartChangedError(formatSessionWorkStartChange(sessionKey, change));
 }
 
 export function isSessionWorkStartInvalidatedError(
@@ -35,10 +59,4 @@ export function isSessionWorkStartInvalidatedError(
       (error.code === SESSION_WORK_START_INVALIDATED_ERROR_CODE ||
         error.code === SESSION_WORK_START_CHANGED_ERROR_CODE))
   );
-}
-
-export class SessionRestartRecoveryTombstoneError extends Error {
-  readonly code = SESSION_RESTART_RECOVERY_TOMBSTONE_ERROR_CODE;
-
-  override name = "SessionRestartRecoveryTombstoneError";
 }

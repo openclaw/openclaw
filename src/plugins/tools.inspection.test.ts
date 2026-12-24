@@ -3,17 +3,23 @@ import path from "node:path";
 import { afterEach, assert, expect, it } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createOpenClawCodingToolsAsync } from "../agents/agent-tools.js";
-import { resolveConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
+import { upsertAuthProfile } from "../agents/auth-profiles/profiles.js";
 import { createAdmittedHostCapabilityTestFixture } from "../agents/harness/host-capability.test-support.js";
 import { resolveOpenClawPluginToolsForOptions } from "../agents/openclaw-plugin-tools.js";
 import { createOpenClawToolsAsync } from "../agents/openclaw-tools.js";
 import { runWithAgentWorkspaceReadiness } from "../agents/workspace-readiness.js";
-import { applyLocalSetupWorkspaceConfig } from "../commands/onboard-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { clearSecretsRuntimeSnapshotState } from "../secrets/runtime-state.js";
+import {
+  activateSecretsRuntimeSnapshot,
+  prepareSecretsRuntimeSnapshot,
+} from "../secrets/runtime.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { loadGatewayStartupPluginPlan } from "./gateway-startup-plugin-loader.js";
+import { loadOpenClawPluginsAsync } from "./loader-runtime-load.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { resetPluginRuntimeStateForTest } from "./runtime.js";
@@ -22,9 +28,10 @@ import { withPluginRuntimeGenerationRegistryScope } from "./runtime/generation-s
 import { resolvePluginRuntimeLoadContext } from "./runtime/load-context.resolve.js";
 import { acquirePluginToolInspectionRegistry, resolvePluginTools } from "./tools.js";
 import { readToolTestEvents } from "./tools.test-support.js";
-import { resolveRuntimeWebSearchProviders } from "./web-search-providers.runtime.js";
+import { resolvePluginWebSearchProviders } from "./web-search-providers.runtime.js";
 
 afterEach(() => {
+  clearSecretsRuntimeSnapshotState();
   clearPluginMetadataLifecycleCaches();
   resetPluginRuntimeStateForTest();
 });
@@ -37,12 +44,10 @@ function writeToolPlugin(params: {
   workspaceAccess?: boolean | "execute";
   factoryReadsWorkspace?: boolean;
   webSearchProviderId?: string;
-  toolName?: string;
-  optional?: boolean;
+  authSignalProvider?: string;
 }): string {
-  const toolName = params.toolName ?? `${params.id}_tool`;
-  const webSearchProviderId =
-    params.webSearchProviderId ?? (params.id === "shared" ? "inspection-search" : undefined);
+  const toolName = `${params.id}_tool`;
+  const { webSearchProviderId, authSignalProvider } = params;
   fs.mkdirSync(params.root, { recursive: true });
   const writeJson = (name: string, value: unknown) =>
     fs.writeFileSync(path.join(params.root, name), JSON.stringify(value));
@@ -57,8 +62,16 @@ function writeToolPlugin(params: {
       tools: [toolName],
       ...(webSearchProviderId ? { webSearchProviders: [webSearchProviderId.trim()] } : {}),
     },
+    ...(authSignalProvider
+      ? {
+          toolMetadata: {
+            [toolName]: {
+              authSignals: [{ provider: authSignalProvider }],
+            },
+          },
+        }
+      : {}),
     configSchema: { type: "object", additionalProperties: false },
-    ...(params.optional ? { toolMetadata: { [toolName]: { optional: true } } } : {}),
   });
   fs.writeFileSync(
     path.join(params.root, "index.cjs"),
@@ -87,7 +100,7 @@ module.exports = { id: ${JSON.stringify(params.id)}, register(api) {
       parameters: { type: "object", properties: {} },
       execute: async () => { event("execute"); return { content: [{ type: "text", text: JSON.stringify(details) }], details }; },
     };
-  }, { name: ${JSON.stringify(toolName)}, ...${JSON.stringify({ ...(params.workspaceAccess === undefined ? {} : { workspaceAccess: params.workspaceAccess }), ...(params.optional ? { optional: true } : {}) })} });
+  }, { name: ${JSON.stringify(toolName)}, ...${JSON.stringify(params.workspaceAccess === undefined ? {} : { workspaceAccess: params.workspaceAccess })} });
 } };
 `,
   );
@@ -119,50 +132,19 @@ function pluginConfig(paths: string[], allow: string[]): OpenClawConfig["plugins
   return { allow, load: { paths }, slots: { memory: "none" } };
 }
 
+function toolScope(
+  config: OpenClawConfig,
+  workspaceDir: string,
+  toolAllowlist: string[],
+  agentId?: string,
+) {
+  return { context: { config, workspaceDir, agentId }, toolAllowlist };
+}
+
 async function inspectionLease(params: Parameters<typeof acquirePluginToolInspectionRegistry>[0]) {
   const inspection = await acquirePluginToolInspectionRegistry(params);
   return { ...inspection, [Symbol.asyncDispose]: () => inspection.release() };
 }
-
-it.each([
-  { deny: [], expected: ["optional_tool"] },
-  { deny: ["optional_tool"], expected: [] },
-])("honors optional-tool deny=$deny after local onboarding", async ({ deny, expected }) => {
-  await withInspectionState(async (state) => {
-    const plugin = writeToolPlugin({
-      root: state.path("optional-plugin"),
-      id: "optional-demo",
-      toolName: "optional_tool",
-      optional: true,
-      events: state.path("onboarding-events.jsonl"),
-    });
-    const config = applyLocalSetupWorkspaceConfig(
-      {
-        plugins: pluginConfig([plugin], ["optional-demo"]),
-        tools: { deny },
-      },
-      state.workspaceDir,
-    );
-    const loadContext = resolvePluginRuntimeLoadContext({ config, env: process.env });
-    await using inspection = await inspectionLease({
-      loadContext,
-      scopes: [
-        { context: { config, workspaceDir: state.workspaceDir }, toolAllowlist: ["optional_tool"] },
-      ],
-    });
-    assert(inspection.registry);
-    expect(inspection.registry.diagnostics).toEqual([]);
-    expect(inspection.registry.tools).toHaveLength(1);
-    const { policy } = resolveConversationCapabilityProfile({ config });
-    const tools = resolvePluginTools({
-      context: { config, workspaceDir: state.workspaceDir },
-      runtimeRegistry: inspection.registry,
-      toolAllowlist: policy.explicitToolAllowlist,
-      toolDenylist: policy.explicitToolDenylist,
-    });
-    expect(tools.map((selected) => selected.name)).toEqual(expected);
-  });
-});
 
 it.each(
   ([undefined, true, false, "execute"] as const).flatMap((workspaceAccess) =>
@@ -201,14 +183,10 @@ it.each(
         ready.resolve();
       };
       const sessionKey = "agent:main:readiness";
-      const scope = {
-        context: { config, agentId: "main", workspaceDir: state.workspaceDir },
-        toolAllowlist: ["project_tool"],
-      };
       const loadContext = resolvePluginRuntimeLoadContext({ config, env: process.env });
       await using inspection = await inspectionLease({
         loadContext,
-        scopes: [scope],
+        scopes: [toolScope(config, state.workspaceDir, ["project_tool"], "main")],
       });
       let host: Awaited<ReturnType<typeof createAdmittedHostCapabilityTestFixture>> | undefined;
       try {
@@ -340,36 +318,18 @@ it("registers the selected fleet once, preserves agent factories, and settles fa
       );
     const alphaTools = resolve(scopes[0]!);
     const betaTools = resolve(scopes[1]!);
-    const registry = inspection.registry;
-    assert(registry, "Expected the selected inspection registry");
-    const resolveProviders = () =>
-      resolveRuntimeWebSearchProviders({
-        config,
-        onlyPluginIds: ["shared"],
-        manifestRecords: loadContext.manifestRegistry?.plugins,
-      });
-    const resolveSearch = (generation: boolean) =>
-      withPluginRuntimeRegistryScope(inspection.registry, () =>
-        generation
-          ? withPluginRuntimeGenerationRegistryScope(registry, resolveProviders)
-          : resolveProviders(),
-      );
-    for (const generation of [false, true]) {
-      expect(resolveSearch(generation).map((provider) => provider.id)).toEqual([
-        "inspection-search",
-      ]);
-    }
     expect(alphaTools.map((tool) => tool.name)).toEqual(["shared_tool"]);
     expect(betaTools.map((tool) => tool.name).toSorted()).toEqual(["shared_tool", "worker_tool"]);
     for (const [scope, tools] of [
       [scopes[0]!, alphaTools],
       [scopes[1]!, betaTools],
     ] as const) {
-      const shared = tools.find((tool) => tool.name === "shared_tool")!;
-      expect((await shared.execute("inspection", {})).details).toEqual({
-        agentId: scope.context.agentId,
-        workspaceDir: scope.context.workspaceDir,
-      });
+      for (const tool of tools) {
+        expect((await tool.execute("inspection", {})).details).toEqual({
+          agentId: scope.context.agentId,
+          workspaceDir: scope.context.workspaceDir,
+        });
+      }
     }
     expect(
       readEvents(events, "register").toSorted((a, b) => a.plugin.localeCompare(b.plugin)),
@@ -381,17 +341,6 @@ it("registers the selected fleet once, preserves agent factories, and settles fa
       })),
     );
     expect(readEvents(events).some((event) => event.plugin === "excluded")).toBe(false);
-    const factoryEvent = (plugin: string, agentId: string) => ({
-      plugin,
-      kind: "factory",
-      agentId,
-      workspaceDir: state.path(agentId),
-    });
-    expect(readEvents(events, "factory")).toEqual([
-      factoryEvent("shared", "alpha"),
-      factoryEvent("shared", "beta"),
-      factoryEvent("worker", "beta"),
-    ]);
     await inspection.release();
     await inspection.release();
     expect(
@@ -400,9 +349,6 @@ it("registers the selected fleet once, preserves agent factories, and settles fa
         .toSorted(),
     ).toEqual(["broken", "shared", "worker"]);
     expect(() => resolve(scopes[0]!)).toThrow("Plugin tool inspection has been released");
-    for (const generation of [false, true]) {
-      expect(() => resolveSearch(generation)).toThrow("Plugin tool inspection has been released");
-    }
   });
 });
 
@@ -451,31 +397,129 @@ it.each(["a-first", "z-second"])(
       expect(loadContext.manifestRegistry?.plugins.map((record) => record.id)).toEqual(ids);
       await using inspection = await inspectionLease({
         loadContext,
-        scopes: [
-          {
-            context: { config, agentId: "main", workspaceDir: state.workspaceDir },
-            toolAllowlist: [`${selected}_tool`],
-          },
-        ],
+        scopes: [toolScope(config, state.workspaceDir, [`${selected}_tool`], "main")],
       });
       const registry = inspection.registry;
       assert(registry, "Expected the selected inspection registry");
       expect(registry.webSearchProviders.map(({ provider }) => provider.id)).toEqual([providerId]);
-      const providers = withPluginRuntimeRegistryScope(registry, () =>
-        resolveRuntimeWebSearchProviders({
+      const resolveProviders = () =>
+        resolvePluginWebSearchProviders({
           config,
           onlyPluginIds: ids,
           manifestRecords: loadContext.manifestRegistry?.plugins,
-        }),
-      );
-      expect(providers.map(({ pluginId, id }) => ({ pluginId, id }))).toEqual([
-        { pluginId: "a-first", id: providerId },
-      ]);
+        });
+      const resolve = (generation: boolean) =>
+        withPluginRuntimeRegistryScope(registry, () =>
+          generation
+            ? withPluginRuntimeGenerationRegistryScope(registry, resolveProviders)
+            : resolveProviders(),
+        );
+      for (const generation of [false, true]) {
+        expect(resolve(generation).map(({ pluginId, id }) => ({ pluginId, id }))).toEqual([
+          { pluginId: "a-first", id: providerId },
+        ]);
+      }
       expect(
         readEvents(events, "register")
           .map(({ plugin }) => plugin)
           .toSorted(),
       ).toEqual(ids);
+      await inspection.release();
+      for (const generation of [false, true]) {
+        expect(() => resolve(generation)).toThrow("Plugin tool inspection has been released");
+      }
     });
   },
 );
+
+it("preloads stored-auth-only tool owners at Gateway startup without a synchronous first-turn registry load", async () => {
+  await withInspectionState(async (state) => {
+    const events = state.path("lazy-tool-events.jsonl");
+    const pluginPath = writeToolPlugin({
+      root: state.path("plugins", "lazy-tool"),
+      id: "lazy-tool",
+      events,
+      authSignalProvider: "lazy-provider",
+    });
+    const config: OpenClawConfig = {
+      plugins: {
+        ...pluginConfig([pluginPath], ["lazy-tool"]),
+        entries: { "lazy-tool": { enabled: true } },
+      },
+    };
+
+    const unresolvedPlan = loadGatewayStartupPluginPlan({
+      config,
+      workspaceDir: state.workspaceDir,
+      env: process.env,
+    });
+    expect(unresolvedPlan.pluginIds).toContain("lazy-tool");
+
+    const emptySecrets = await prepareSecretsRuntimeSnapshot({ config, env: process.env });
+    activateSecretsRuntimeSnapshot(emptySecrets);
+    const emptyPlan = loadGatewayStartupPluginPlan({
+      config,
+      workspaceDir: state.workspaceDir,
+      env: process.env,
+    });
+    expect(emptyPlan.pluginIds).not.toContain("lazy-tool");
+    const deferredSecondaryConfig: OpenClawConfig = {
+      ...config,
+      agents: { entries: { main: {}, secondary: {} } },
+    };
+    expect(
+      loadGatewayStartupPluginPlan({
+        config: deferredSecondaryConfig,
+        workspaceDir: state.workspaceDir,
+        env: process.env,
+      }).pluginIds,
+    ).toContain("lazy-tool");
+    expect(
+      resolvePluginTools({
+        context: { config, workspaceDir: state.workspaceDir },
+        env: process.env,
+      }),
+    ).toEqual([]);
+    expect(readEvents(events)).toEqual([]);
+
+    upsertAuthProfile({
+      profileId: "lazy-provider:default",
+      credential: {
+        type: "api_key",
+        provider: "lazy-provider",
+        key: "synthetic-stored-only-key",
+      },
+      agentDir: state.agentDir(),
+    });
+    const storedAuthSecrets = await prepareSecretsRuntimeSnapshot({ config, env: process.env });
+    activateSecretsRuntimeSnapshot(storedAuthSecrets);
+
+    const startupPlan = loadGatewayStartupPluginPlan({
+      config,
+      workspaceDir: state.workspaceDir,
+      env: process.env,
+    });
+    expect(startupPlan.pluginIds).toContain("lazy-tool");
+
+    const runtimeRegistry = await loadOpenClawPluginsAsync({
+      config,
+      workspaceDir: state.workspaceDir,
+      env: process.env,
+      onlyPluginIds: startupPlan.pluginIds,
+      cache: false,
+      activate: false,
+    });
+    expect(readEvents(events, "import").map(({ plugin }) => plugin)).toEqual(["lazy-tool"]);
+    expect(readEvents(events, "register").map(({ plugin }) => plugin)).toEqual(["lazy-tool"]);
+
+    const firstTurnTools = resolvePluginTools({
+      context: { config, workspaceDir: state.workspaceDir },
+      env: process.env,
+      runtimeRegistry,
+      hasAuthForProvider: (providerId) => providerId === "lazy-provider",
+    });
+    expect(firstTurnTools.map((tool) => tool.name)).toContain("lazy-tool_tool");
+    expect(readEvents(events, "import").map(({ plugin }) => plugin)).toEqual(["lazy-tool"]);
+    expect(readEvents(events, "register").map(({ plugin }) => plugin)).toEqual(["lazy-tool"]);
+  });
+});

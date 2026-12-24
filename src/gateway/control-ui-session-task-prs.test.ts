@@ -1,25 +1,41 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { publishSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { deleteSessionEntryLifecycle } from "../config/sessions/session-accessor.js";
 import * as gitReads from "../infra/git-read-cache.js";
-import { publicationRowDefaults } from "../state/github-publication-fixtures.test-support.js";
+import {
+  listAgentDatabaseAdmissionRefusals,
+  recordAgentDatabaseAdmissions,
+} from "../state/agent-database-admission.js";
+import {
+  holdStateRead,
+  publicationRowDefaults,
+  waitForPublicationGate,
+} from "../state/github-publication-fixtures.test-support.js";
 import type { RepositoryGitHubPublicationRow } from "../state/github-publication-read.types.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
+import { mergeProfiles } from "../state/user-profile-writes.worker.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import type { ControlUiSessionPullRequestSnapshot } from "./control-ui-contract.js";
 import { createFixture, sessionKey } from "./control-ui-session-pr-access.test-support.js";
-import { prepareControlUiSessionPrServiceTarget } from "./control-ui-session-pr-read.js";
+import {
+  createControlUiSessionPrRead,
+  prepareControlUiSessionPrServiceTarget,
+} from "./control-ui-session-pr-read.js";
 import { githubJson, pullListItem, requestUrl } from "./control-ui-session-prs.test-support.js";
-import { selectTaskPublicationSessions } from "./control-ui-session-task-prs.js";
+import { prepareTaskPublicationSessions } from "./control-ui-session-task-prs.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { insertRepositoryGitHubPublicationFixture } from "./github-publication-store.test-support.js";
 import { repositoryGitHubPublicationDigest } from "./github-repository-publication.kernel.js";
-import { handleGatewayRequest } from "./server-methods.js";
+import { startExactAuthorizationRequest } from "./server-methods.authorization.test-support.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
+import * as records from "./session-row-projection-record.js";
 
 let state: OpenClawTestState;
 let fixture: Awaited<ReturnType<typeof createFixture>>;
@@ -107,7 +123,116 @@ function stubOffline(message = "offline") {
   return fetcher;
 }
 
-it("shares lineage work across audiences without sharing visibility or stale descendants", async () => {
+it("retires watcher currency on owner publications", async () => {
+  const f = fixture;
+  const child = "agent:main:currency-child";
+  await f.seed(child, f.other.id, { parentSessionKey: sessionKey });
+  const projection = getSessionRowProjection(f.context)!;
+  const read = createControlUiSessionPrRead({
+    client: f.client,
+    sessionKey,
+    getRuntimeConfig: f.context.getRuntimeConfig,
+    getSessionRowProjection: () => projection,
+    isCurrentClient: () => !f.client.invalidated,
+  })!;
+  const target = (await read())!;
+  expect(target.taskReceipts?.sessions.map((session) => session.sessionKey)).toEqual([
+    child,
+    sessionKey,
+  ]);
+  target.assertCurrent!();
+  const captures = vi.spyOn(projection, "capture");
+  try {
+    await f.seed("agent:main:currency-unrelated", f.profile.id);
+    await projection.ensureMaterialized();
+    const memberships = vi.spyOn(projection, "hasMembership");
+    try {
+      expect(await read()).toBe(target);
+      await f.seed("agent:main:currency-unrelated", f.profile.id, { label: "Updated" });
+      await projection.ensureMaterialized();
+      captures.mockClear();
+      expect(await read()).toBe(target);
+      expect(memberships).not.toHaveBeenCalled();
+      expect(captures.mock.calls.map(([query]) => query.key)).toEqual([sessionKey]);
+    } finally {
+      memberships.mockRestore();
+    }
+
+    const admissions = listAgentDatabaseAdmissionRefusals();
+    try {
+      recordAgentDatabaseAdmissions([
+        {
+          agentId: "main",
+          paths: [],
+          code: "agent-database-inspection-pending",
+          reason: "Synthetic admission change",
+          repairHint: "Wait for admission",
+        },
+      ]);
+      expect(() => target.assertCurrent!()).toThrow("Session pull-request target changed");
+      expect(await read()).toBeUndefined();
+    } finally {
+      recordAgentDatabaseAdmissions(admissions);
+    }
+    expect((await read())?.taskReceipts?.sessions.map((session) => session.sessionKey)).toEqual([
+      child,
+      sessionKey,
+    ]);
+
+    await f.seed(child, f.other.id, {
+      parentSessionKey: sessionKey,
+      visibility: "draft",
+    });
+    await projection.ensureMaterialized();
+    expect(() => target.assertCurrent!()).toThrow("Task pull-request audience changed");
+    const narrowed = (await read())!;
+    expect(narrowed.taskReceipts?.sessions.map((session) => session.sessionKey)).toEqual([
+      sessionKey,
+    ]);
+
+    const cfg = f.context.getRuntimeConfig();
+    cfg.gateway!.roles!.definitions.reader!.scopes = [];
+    setRuntimeConfigSnapshot(cfg);
+    expect(() => narrowed.assertCurrent!()).toThrow("Session pull-request target changed");
+    expect(await read()).toBeUndefined();
+  } finally {
+    captures.mockRestore();
+  }
+});
+
+it("refreshes task audience authority after descendant visibility and profile merges", async () => {
+  for (let index = 0; index < 4; index++) {
+    await fixture.seed(`agent:main:foreign-${index}`, fixture.other.id, {
+      parentSessionKey: sessionKey,
+    });
+  }
+  const projection = getSessionRowProjection(fixture.context)!;
+  const read = createControlUiSessionPrRead({
+    client: fixture.client,
+    sessionKey,
+    getRuntimeConfig: fixture.context.getRuntimeConfig,
+    getSessionRowProjection: () => projection,
+    isCurrentClient: () => true,
+  })!;
+  const target = (await read())!;
+  expect(target.taskReceipts?.sessions).toHaveLength(5);
+
+  await fixture.seed("agent:main:foreign-0", fixture.other.id, {
+    parentSessionKey: sessionKey,
+    visibility: "draft",
+  });
+  await projection.ensureMaterialized();
+  expect(() => target.assertCurrent!()).toThrow("Task pull-request audience changed");
+  const narrowed = (await read())!;
+  expect(narrowed.taskReceipts?.sessions).toHaveLength(4);
+
+  mergeProfiles(fixture.other.id, fixture.profile.id);
+  prepareGatewayRecipientProfile(fixture.client);
+  expect(() => narrowed.assertCurrent!()).toThrow("Task pull-request audience changed");
+  expect((await read())?.taskReceipts?.sessions).toHaveLength(5);
+});
+
+it("keeps task publication audiences isolated and refreshes descendant lineage", async () => {
   const child = "agent:main:a-child";
   const hidden = "agent:main:b-hidden";
   const leaf = "agent:main:c-leaf";
@@ -125,7 +250,6 @@ it("shares lineage work across audiences without sharing visibility or stale des
   const projection = getSessionRowProjection(fixture.context)!;
   await projection.ensureMaterialized();
   const root = projection.describe({ agentId: "main", key: sessionKey })!;
-  const reads = vi.spyOn(projection, "selectEntries");
   const expected = (keys: string[]) =>
     keys.map((key) => ({
       agentId: "main",
@@ -135,30 +259,54 @@ it("shares lineage work across audiences without sharing visibility or stale des
       lifecycleRevision: null,
     }));
   const allowsAll = () => true;
-  const allowsShared = (row: { key: string }) => row.key !== hidden;
-  expect(selectTaskPublicationSessions(projection, root, allowsAll)).toEqual(
+  const allowsShared = ({ key }: records.EntryRow) => key !== hidden;
+  const selected = prepareTaskPublicationSessions(projection, root, () => allowsAll).sessions;
+  expect(selected).toEqual(expected([child, hidden, leaf, sessionKey]));
+  selected.reverse();
+  expect(prepareTaskPublicationSessions(projection, root, () => allowsAll).sessions).toEqual(
     expected([child, hidden, leaf, sessionKey]),
   );
-  const firstReads = reads.mock.calls.length;
-  expect(firstReads).toBeGreaterThan(0);
-  expect(selectTaskPublicationSessions(projection, root, allowsShared)).toEqual(
+  expect(prepareTaskPublicationSessions(projection, root, () => allowsShared).sessions).toEqual(
     expected([child, leaf, sessionKey]),
   );
-  expect(selectTaskPublicationSessions(projection, root, allowsAll)).toEqual(
+  expect(prepareTaskPublicationSessions(projection, root, () => allowsAll).sessions).toEqual(
     expected([child, hidden, leaf, sessionKey]),
   );
-  expect(reads).toHaveBeenCalledTimes(firstReads);
+
+  let allows: typeof allowsShared = allowsAll;
+  const retained = prepareTaskPublicationSessions(projection, root, () => allows);
+  retained.assertCurrent();
+  allows = allowsShared;
+  expect(() => retained.assertCurrent()).toThrow("Task pull-request audience changed");
+  const restricted = prepareTaskPublicationSessions(projection, root, () => allows);
+  allows = allowsAll;
+  expect(() => restricted.assertCurrent()).toThrow("Task pull-request audience changed");
+  retained.assertCurrent();
+
+  await fixture.seed(hidden, fixture.profile.id, {
+    parentSessionKey: sessionKey,
+    visibility: "shared",
+  });
+  await projection.ensureMaterialized();
+  expect(
+    prepareTaskPublicationSessions(
+      projection,
+      root,
+      () =>
+        ({ entry }) =>
+          entry.visibility !== "draft",
+    ).sessions,
+  ).toEqual(expected([child, hidden, leaf, sessionKey]));
 
   await fixture.seed(leaf, fixture.profile.id, { parentSessionKey: hidden, updatedAt: 2 });
   await projection.ensureMaterialized();
   const current = projection.describe({ agentId: "main", key: sessionKey })!;
-  expect(selectTaskPublicationSessions(projection, current, allowsShared)).toEqual(
+  expect(prepareTaskPublicationSessions(projection, current, () => allowsShared).sessions).toEqual(
     expected([child, sessionKey]),
   );
-  expect(selectTaskPublicationSessions(projection, current, allowsAll)).toEqual(
+  expect(prepareTaskPublicationSessions(projection, current, () => allowsAll).sessions).toEqual(
     expected([child, hidden, leaf, sessionKey]),
   );
-  expect(reads.mock.calls.length).toBeGreaterThan(firstReads);
 
   const runId = "task-pr-registry-lineage";
   subagentRuns.set(
@@ -173,17 +321,89 @@ it("shares lineage work across audiences without sharing visibility or stale des
   );
   try {
     publishSubagentRunChanges();
-    // No intervening describe/read may prepare the registry's deferred parent indexes.
-    expect(selectTaskPublicationSessions(projection, current, allowsShared)).toEqual(
-      expected([child, leaf, sessionKey]),
-    );
+    expect(
+      prepareTaskPublicationSessions(projection, current, () => allowsShared).sessions,
+    ).toEqual(expected([child, leaf, sessionKey]));
   } finally {
     subagentRuns.delete(runId);
     publishSubagentRunChanges();
   }
-  expect(selectTaskPublicationSessions(projection, current, allowsShared)).toEqual(
+  expect(prepareTaskPublicationSessions(projection, current, () => allowsShared).sessions).toEqual(
     expected([child, sessionKey]),
   );
+});
+
+it("keeps task descendants current across generated parent and child churn", async () => {
+  const rootKey = "agent:main:generated-root";
+  await fixture.seed(rootKey);
+  const projection = getSessionRowProjection(fixture.context)!;
+  const children = new Map<
+    string,
+    { parentSessionKey: string; sessionId: string; archivedAt?: number; status?: "done" | "failed" }
+  >();
+  let random = 221;
+  for (let step = 0; step < 42; step++) {
+    random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
+    const slot = random % 7;
+    const key = `agent:main:generated-${slot}`;
+    const previous = children.get(key);
+    const operation = previous ? step % 6 : 0;
+    if (operation === 5) {
+      await deleteSessionEntryLifecycle({
+        agentId: "main",
+        storePath: projection.capture({ agentId: "main", key })!.storeTarget.storePath,
+        archiveTranscript: false,
+        target: { canonicalKey: key, storeKeys: [key] },
+      });
+      children.delete(key);
+    } else {
+      const entry: NonNullable<typeof previous> = previous
+        ? { ...previous }
+        : {
+            parentSessionKey: rootKey,
+            sessionId: `generated-session-${step}`,
+          };
+      if (operation === 1) {
+        entry.status = step % 2 ? "done" : "failed";
+      }
+      if (operation === 2) {
+        entry.archivedAt = step + 1;
+      }
+      if (operation === 3) {
+        entry.sessionId = `replacement-${step}`;
+      }
+      if (operation === 4) {
+        entry.parentSessionKey = slot > 0 ? `agent:main:generated-${slot - 1}` : sessionKey;
+      }
+      await fixture.seed(key, fixture.profile.id, entry);
+      children.set(key, entry);
+    }
+    await projection.ensureMaterialized();
+    const root = projection.capture({ agentId: "main", key: rootKey })!;
+    expect(root.entry).toBeDefined();
+    if (!root.entry) {
+      throw new Error("Missing generated root");
+    }
+    const reachable = new Set([rootKey]);
+    for (const parent of reachable) {
+      for (const [childKey, entry] of children) {
+        if (entry.parentSessionKey === parent) {
+          reachable.add(childKey);
+        }
+      }
+    }
+    const actual = prepareTaskPublicationSessions(
+      projection,
+      { ...root, entry: root.entry },
+      () => () => true,
+    ).sessions;
+    expect(actual.map((row) => row.sessionKey).toSorted()).toEqual([...reachable].toSorted());
+    for (const row of actual) {
+      if (row.sessionKey !== rootKey) {
+        expect(row.sessionId).toBe(children.get(row.sessionKey)!.sessionId);
+      }
+    }
+  }
 });
 
 it("projects three descendant receipts without mixing the parent's current branch", async () => {
@@ -226,30 +446,45 @@ it("projects three descendant receipts without mixing the parent's current branc
 });
 
 async function passive(client = fixture.client) {
-  const respond = vi.fn();
-  await handleGatewayRequest({
-    req: {
-      type: "req",
-      id: "passive",
-      method: "controlUi.sessionPullRequests.subscribe",
-      params: { sessionKeys: [], passiveSessionKeys: [sessionKey] },
-    },
-    client,
-    context: fixture.context,
-    isWebchatConnect: () => false,
-    respond,
-  });
+  const { request, respond } = startExactAuthorizationRequest(
+    "controlUi.sessionPullRequests.subscribe",
+    { sessionKeys: [], passiveSessionKeys: [sessionKey] },
+    { client, context: fixture.context },
+    "passive",
+  );
+  await request;
   expect(respond).toHaveBeenCalledWith(true, { subscribed: true }, undefined);
   await fixture.subscriptions.pollNow();
 }
+
+it("does not recheck unrelated PR audiences for owner-certified metadata writes", async () => {
+  const unrelated = "agent:main:metadata-only";
+  await fixture.seed(unrelated);
+  await passive();
+  const projection = getSessionRowProjection(fixture.context)!;
+  const captures = vi.spyOn(projection, "capture");
+  await fixture.seed(unrelated, fixture.profile.id, { updatedAt: 2 });
+  await nextTurn();
+  await nextTurn();
+  expect(captures.mock.calls.filter(([query]) => query.key === sessionKey)).toEqual([]);
+  await fixture.seed(sessionKey, fixture.profile.id, { updatedAt: 2 });
+  await nextTurn();
+  await nextTurn();
+  expect(captures.mock.calls.some(([query]) => query.key === sessionKey)).toBe(true);
+  receipt(sessionKey, 73);
+  await vi.waitFor(() => expect(taskNumbers()).toEqual([73]));
+});
 
 it("reads own and nested receipts without a checkout, refreshes on commit, and never polls GitHub", async () => {
   const child = "agent:main:child";
   const grandchild = "agent:main:grandchild";
   await fixture.seed(child, fixture.profile.id, { parentSessionKey: sessionKey });
   await fixture.seed(grandchild, fixture.profile.id, { parentSessionKey: child });
+  const attached = "agent:main:attached";
+  await fixture.seed(attached);
   receipt(sessionKey, 1);
   receipt(grandchild, 2);
+  receipt(attached, 4);
   const fetcher = stubOffline("No GitHub allowed for passive rows");
   const reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
   await passive();
@@ -270,6 +505,8 @@ it("reads own and nested receipts without a checkout, refreshes on commit, and n
   ).toHaveLength(work);
   receipt(child, 3);
   await vi.waitFor(() => expect(latest()?.taskPullRequestCount).toBe(3));
+  await fixture.seed(attached, fixture.profile.id, { parentSessionKey: child });
+  await vi.waitFor(() => expect(taskNumbers()?.toSorted()).toEqual([1, 2, 3, 4]));
   expect(fetcher).not.toHaveBeenCalled();
 });
 
@@ -293,7 +530,6 @@ it.each([false, true])(
     const git = vi.spyOn(gitReads, "runGitReadOperation");
     const networkCalls = fetcher.mock.calls.length;
     if (watchPassively) {
-      // Another browser may already retain this profile's passive audience cell.
       await passive(fixture.addReader("passive-peer").client);
       await passive();
       expect(latest()).toMatchObject({
@@ -304,7 +540,6 @@ it.each([false, true])(
         pullRequestCount: 26,
       });
     }
-    // This overlap is outside the preview: counting only visible URLs is incorrect.
     receipt(sessionKey, 40, "passive-overlap", { updated_at_ms: 1 });
     await vi.waitFor(() =>
       expect(latest()).toMatchObject({
@@ -321,6 +556,33 @@ it.each([false, true])(
     }
   },
 );
+
+it("withholds task receipts when a descendant becomes private during their read", async ({
+  signal,
+}) => {
+  const child = "agent:main:pending-private-child";
+  await fixture.seed(child, fixture.other.id, { parentSessionKey: sessionKey });
+  receipt(child, 1);
+  stubOffline();
+  const held = holdStateRead("githubPublications.taskReceipts");
+  const pending = passive();
+  try {
+    await waitForPublicationGate(signal, pending, held.ready);
+    await fixture.seed(child, fixture.other.id, {
+      parentSessionKey: sessionKey,
+      visibility: "draft",
+    });
+    held.release();
+    await pending;
+    await fixture.subscriptions.pollNow();
+    await vi.waitFor(() => expect(taskNumbers()).toEqual([]));
+    expect(snapshots().flatMap((snapshot) => snapshot.taskPullRequests ?? [])).toEqual([]);
+  } finally {
+    held.release();
+    await pending.catch(() => {});
+    held.restore();
+  }
+});
 
 it("keeps personal receipts viewer-scoped and withdraws inaccessible descendants", async () => {
   const child = "agent:main:private-child";
@@ -398,6 +660,47 @@ it("keeps personal receipts viewer-scoped and withdraws inaccessible descendants
   expect(snapshots()).toHaveLength(delivered);
 });
 
+it("gives passive rows the PR state an active viewer already verified, without GitHub reads", async () => {
+  receipt(sessionKey, 1);
+  const phone = fixture.addReader("phone");
+  const fetcher = stubOffline("No GitHub allowed for passive rows");
+  await passive(phone.client);
+  const phoneLatest = () => snapshots(phone.socket).at(-1)?.taskPullRequests?.[0]?.pullRequest;
+  expect(phoneLatest()).toBeUndefined();
+  fetcher.mockImplementation(async (input) =>
+    githubJson(
+      pullListItem({
+        number: Number(new URL(requestUrl(input)).pathname.split("/").at(-1)),
+        state: "closed",
+        merged_at: "2026-11-01T00:00:00Z",
+        html_url: "https://github.com/example/repository/pull/1",
+        base: { repo: { name: "repository", owner: { login: "example" } } },
+      }),
+    ),
+  );
+  await fixture.subscribe();
+  await fixture.subscriptions.pollNow();
+  expect(latest()?.taskPullRequests?.[0]?.pullRequest?.state).toBe("merged");
+  const verifiedReads = fetcher.mock.calls.length;
+  await vi.waitFor(() => expect(phoneLatest()?.state).toBe("merged"));
+  expect(Object.keys(phoneLatest() ?? {}).toSorted()).toEqual([
+    "branch",
+    "number",
+    "owner",
+    "repo",
+    "state",
+    "title",
+    "url",
+  ]);
+  const reconnected = fixture.addReader("phone-reconnected");
+  await passive(reconnected.client);
+  expect(snapshots(reconnected.socket).at(-1)?.taskPullRequests?.[0]?.pullRequest?.state).toBe(
+    "merged",
+  );
+  await fixture.subscriptions.pollNow();
+  expect(fetcher).toHaveBeenCalledTimes(verifiedReads);
+});
+
 it("keeps a known cold URL when GitHub metadata fails, and ignores a replaced session lifecycle", async () => {
   receipt(sessionKey, 1);
   stubOffline();
@@ -416,4 +719,78 @@ it("keeps a known cold URL when GitHub metadata fails, and ignores a replaced se
   });
   await fixture.subscriptions.pollNow();
   await vi.waitFor(() => expect(latest()?.taskPullRequestCount).toBe(0));
+});
+
+it("reuses unrestricted task publication lineage selection across connections and isolates interleaved targets", async () => {
+  const otherKey = "agent:main:dashboard:interleaved-target";
+  const childA = "agent:main:subagent:child-a";
+  const childB = "agent:main:subagent:child-b";
+  await fixture.seed(childA, fixture.profile.id, {
+    sessionId: "child-a-id",
+    spawnedBy: sessionKey,
+    updatedAt: 2,
+  });
+  await fixture.seed(otherKey, fixture.profile.id, {
+    sessionId: "other-root-id",
+    updatedAt: 3,
+  });
+  await fixture.seed(childB, fixture.profile.id, {
+    sessionId: "child-b-id",
+    spawnedBy: otherKey,
+    updatedAt: 4,
+  });
+  const projection = getSessionRowProjection(fixture.context)!;
+  await projection.ensureMaterialized();
+  const rootA = projection.describe({ key: sessionKey, agentId: "main" })!;
+  const rootB = projection.describe({ key: otherKey, agentId: "main" })!;
+
+  const selectSpy = vi.spyOn(projection, "selectEntries");
+  const watcherA1 = prepareTaskPublicationSessions(projection, rootA, () => undefined);
+  const watcherA2 = prepareTaskPublicationSessions(projection, rootA, () => undefined);
+  const watcherB1 = prepareTaskPublicationSessions(projection, rootB, () => undefined);
+  const watcherB2 = prepareTaskPublicationSessions(projection, rootB, () => undefined);
+
+  expect(watcherA1.sessions.map((entry) => entry.sessionKey)).toEqual(
+    [sessionKey, childA].toSorted(),
+  );
+  expect(watcherA2.sessions).toBe(watcherA1.sessions);
+  expect(watcherB1.sessions.map((entry) => entry.sessionKey)).toEqual(
+    [otherKey, childB].toSorted(),
+  );
+  expect(watcherB2.sessions).toBe(watcherB1.sessions);
+  // Each root's child lookup should only run once across both connections at the same revision.
+  const callsForRootA = selectSpy.mock.calls.filter(
+    ([query]) =>
+      (query as { parentSessionKey?: { key?: string } }).parentSessionKey?.key === sessionKey,
+  );
+  const callsForRootB = selectSpy.mock.calls.filter(
+    ([query]) =>
+      (query as { parentSessionKey?: { key?: string } }).parentSessionKey?.key === otherKey,
+  );
+  expect(callsForRootA).toHaveLength(1);
+  expect(callsForRootB).toHaveLength(1);
+
+  await fixture.seed("agent:main:dashboard:unrelated-bump", fixture.profile.id, {
+    parentSessionKey: "agent:main:dashboard",
+    sessionId: "unrelated-bump-id",
+    updatedAt: 5,
+  });
+  await projection.ensureMaterialized();
+  selectSpy.mockClear();
+  watcherA1.assertCurrent();
+  watcherB1.assertCurrent();
+  watcherA2.assertCurrent();
+  watcherB2.assertCurrent();
+  expect(
+    selectSpy.mock.calls.filter(
+      ([query]) =>
+        (query as { parentSessionKey?: { key?: string } }).parentSessionKey?.key === sessionKey,
+    ),
+  ).toHaveLength(1);
+  expect(
+    selectSpy.mock.calls.filter(
+      ([query]) =>
+        (query as { parentSessionKey?: { key?: string } }).parentSessionKey?.key === otherKey,
+    ),
+  ).toHaveLength(1);
 });

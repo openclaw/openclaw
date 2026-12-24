@@ -24,24 +24,27 @@ type WorkboardSqliteStores = WorkboardPersistence & {
 export function createWorkboardSqliteStores(options: {
   dbPath?: string;
   workerModuleUrl: URL;
+  lazy?: boolean;
 }): WorkboardSqliteStores {
   const databasePath = path.resolve(
     options.dbPath ?? path.join(resolveStateDir(), "plugins", "workboard", "workboard.sqlite"),
   );
   const selectedDatabase = getDatabaseEngineInput("workboard");
-  const worker = openEngineWorkerStore<WorkboardSqliteWorkerOperations>(
-    {
-      moduleUrl: options.workerModuleUrl,
-      databasePath,
-      input: selectedDatabase,
-    },
-    selectedDatabase,
-  );
+  const openWorker = () =>
+    openEngineWorkerStore<WorkboardSqliteWorkerOperations>(
+      {
+        moduleUrl: options.workerModuleUrl,
+        databasePath,
+        input: selectedDatabase,
+      },
+      selectedDatabase,
+    );
+  let worker = options.lazy ? undefined : openWorker();
   let sealed = false;
   let closing: Promise<void> | undefined;
   const operations = new Set<Promise<unknown>>();
   const writeAuthority = new AsyncLocalStorage<{ active: boolean; assertCurrent?: () => void }>();
-  const ready = worker.then(() => undefined);
+  const ready = worker ? worker.then(() => undefined) : Promise.resolve();
   void ready.catch(() => {});
   async function execute<K extends keyof WorkboardSqliteOperations>(
     type: K,
@@ -49,7 +52,7 @@ export function createWorkboardSqliteStores(options: {
     writes = false,
   ): Promise<WorkboardSqliteOperations[K]["output"]> {
     const authority = writes ? writeAuthority.getStore() : undefined;
-    const store = await worker;
+    const store = await (worker ??= openWorker());
     const result = unwrapWorkboardSqliteResult(
       await runEngineStoreOperation(
         store,
@@ -67,7 +70,6 @@ export function createWorkboardSqliteStores(options: {
         databasePath,
       ),
     );
-    // A rejected comparison has accepted no mutation; a retry still needs authority.
     if (authority && result !== false && result !== "conflict" && result !== "owner_busy") {
       authority.assertCurrent = undefined;
     }
@@ -112,6 +114,7 @@ export function createWorkboardSqliteStores(options: {
       lookup: bindOperation("cards.lookup"),
       delete: bindOperation("cards.delete", true),
       entries: bindOperation("cards.entries"),
+      findCardIdsByPrefix: bindOperation("cards.findCardIdsByPrefix"),
       listCardStatuses: bindOperation("cards.listCardStatuses"),
       listBoardAggregates: bindOperation("cards.listBoardAggregates"),
       listStatsAggregates: bindOperation("cards.listStatsAggregates"),
@@ -149,7 +152,7 @@ export function createWorkboardSqliteStores(options: {
           while (operations.size) {
             await Promise.allSettled(operations);
           }
-          const store = await worker.catch(() => undefined);
+          const store = await worker?.catch(() => undefined);
           await store?.close();
         })
         .catch((error: unknown) => {

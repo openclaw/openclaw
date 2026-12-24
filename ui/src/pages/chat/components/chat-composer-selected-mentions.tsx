@@ -1,8 +1,10 @@
 import { createMemo, For, onSettled, Show, type Accessor } from "solid-js";
+import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
+import { observeFontLoading } from "../../../lib/reactive/font-loading.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createResizeObserver } from "../../../lib/reactive/observers.ts";
 import { ChatAuthorAvatar } from "./chat-author-avatar.ts";
@@ -19,9 +21,8 @@ function mentionOverflow(
   readMore: () => HTMLElement,
 ) {
   let element: HTMLElement | undefined;
-  let disposed = false;
   const sync = () => {
-    if (disposed || !element?.isConnected) {
+    if (!element?.isConnected) {
       return;
     }
     const people = readPeople().flatMap((person) => personElements.get(person.profileId) ?? []);
@@ -62,33 +63,25 @@ function mentionOverflow(
       .join(", ");
     people[0]!.style.maxWidth = `${Math.max(0, available - (more.hidden ? 0 : moreWidth + gap))}px`;
   };
-  // Re-observe after recipient changes; native resize delivery sees committed keyed rows.
   createResizeObserver(() => {
     readPeople();
     return element ? [element] : [];
   }, sync);
   onSettled(() => {
     sync();
-    if (document.fonts?.status === "loading") {
-      void document.fonts.ready.then(sync);
-    }
-    return () => {
-      disposed = true;
-    };
+    return observeFontLoading(document.fonts, sync);
   });
   return (node: HTMLElement) => {
     element = node;
   };
 }
 
-type SelectedHumanMentionsProps = {
+export function SelectedHumanMentions(props: {
   text: string;
   mentions: readonly HumanMention[] | undefined;
   onRemove: () => void;
   avatarUrls?: ReadonlyMap<string, string>;
-};
-
-export function SelectedHumanMentions(props: SelectedHumanMentionsProps) {
+}) {
   const personElements = new Map<string, HTMLElement>();
   let more!: HTMLSpanElement;
   const people = createMemo(
@@ -120,7 +113,7 @@ export function SelectedHumanMentions(props: SelectedHumanMentionsProps) {
   return (
     <Show when={people().length > 0}>
       <div class="chat-reply-preview composer-context-strip" role="status">
-        <span class="composer-context-strip__label">
+        <span class="composer-context-strip__label" title={t("chat.mentions.invite")}>
           <span class="composer-context-strip__icon" aria-hidden="true">
             <ComposerContent>
               <Icon name="bell" />
@@ -129,6 +122,7 @@ export function SelectedHumanMentions(props: SelectedHumanMentionsProps) {
           <span class="composer-context-strip__label-text">{t("chat.mentions.selectedLabel")}</span>
         </span>
         <span class="sr-only">
+          {t("chat.mentions.invite")}{" "}
           {people()
             .map((person) => person.name)
             .join(", ")}
@@ -173,16 +167,14 @@ export function SelectedHumanMentions(props: SelectedHumanMentionsProps) {
             hidden
           />
         </span>
-        <button
-          type="button"
+        <IconButton
+          size={28}
           class="chat-reply-preview__dismiss composer-context-strip__dismiss"
-          aria-label={t("chat.mentions.remove")}
+          icon="x"
+          label={t("chat.mentions.remove")}
+          tooltip={false}
           onClick={() => props.onRemove()}
-        >
-          <ComposerContent>
-            <Icon name="x" />
-          </ComposerContent>
-        </button>
+        />
       </div>
     </Show>
   );

@@ -102,7 +102,6 @@ function collectAttachments(message: unknown): Attachment[] {
   return attachments;
 }
 
-/** Only descriptors leave the projection; media bytes are recovered after public authorization. */
 export function collectPublicSessionAttachments(message: unknown): PublicSessionAttachment[] {
   return collectAttachments(message).map(({ id, name, image }) => ({ id, name, image }));
 }
@@ -132,7 +131,7 @@ export async function readPublicSessionAttachment(
     return null;
   }
   try {
-    const { buildInboundMediaUriFromPath } = await import("../media/media-reference.js");
+    const { buildInboundMediaUriFromPath } = await import("../media/inbound-media-path.js");
     const inbound = parseInboundMediaUri(
       buildInboundMediaUriFromPath(attachment.path ?? attachment.source) ?? attachment.source,
     );

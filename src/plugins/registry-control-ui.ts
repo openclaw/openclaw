@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { classifyGatewayProbePath } from "../gateway/gateway-http-route-contracts.js";
 import { isOperatorScope } from "../gateway/operator-scopes.js";
 import type { ControlUiLinkReaderMetadata } from "../shared/control-ui-link-reader.js";
+import { isPluginInlineViewVersion } from "../shared/plugin-inline-view.js";
 import {
   isPluginJsonValue,
   normalizeHostHookString,
@@ -12,7 +13,6 @@ import {
 import type { PluginRegistryState } from "./registry-state.js";
 import type { PluginRecord } from "./registry-types.js";
 
-/** Copy bounded plugin metadata before it becomes a browser routing contract. */
 function normalizeLinkReaderMetadata(value: unknown): ControlUiLinkReaderMetadata | undefined {
   if (
     !isRecord(value) ||
@@ -81,6 +81,7 @@ const controlUiSurfaces = new Set<PluginControlUiDescriptor["surface"]>([
   "tab",
   "widget",
   "link-reader",
+  "inline",
 ]);
 const reservedTabSlugs = new Set([
   "api",
@@ -112,7 +113,6 @@ export function createControlUiRegistrar(state: PluginRegistryState) {
     const placement = normalizeOptionalHostHookString(descriptor.placement);
     const slug = descriptor.slug;
     const requiredScopes = normalizeHostHookStringList(descriptor.requiredScopes);
-    // The flat API predates required surface/label; preserve shipped JS-plugin behavior.
     const surface = typeof descriptor.surface === "string" ? descriptor.surface : "session";
     if (
       !id ||
@@ -179,8 +179,20 @@ export function createControlUiRegistrar(state: PluginRegistryState) {
       );
       return;
     }
+    if (surface === "inline" && !isPluginInlineViewVersion(descriptor.version)) {
+      reportRegistrationError(
+        record,
+        "Inline view version must be an integer from 1 to 65535: " + id,
+      );
+      return;
+    }
     const existing = registry.controlUiDescriptors.find(
-      (entry) => entry.pluginId === record.id && entry.descriptor.id === id,
+      (entry) =>
+        entry.pluginId === record.id &&
+        entry.descriptor.id === id &&
+        (surface !== "inline" ||
+          entry.descriptor.surface !== "inline" ||
+          entry.descriptor.version === descriptor.version),
     );
     if (existing) {
       reportRegistrationError(record, `control UI descriptor already registered: ${id}`);
@@ -200,7 +212,6 @@ export function createControlUiRegistrar(state: PluginRegistryState) {
     }
     const icon = normalizeOptionalHostHookString(descriptor.icon);
     const tabPath = normalizeOptionalHostHookString(descriptor.path);
-    // Reject protocol-relative paths so descriptors cannot iframe external content.
     const isLocalAbsolutePath =
       tabPath === undefined ||
       (tabPath.startsWith("/") && !tabPath.startsWith("//") && !tabPath.startsWith("/\\"));
@@ -222,10 +233,11 @@ export function createControlUiRegistrar(state: PluginRegistryState) {
         ? "page"
         : surface === "widget"
           ? "widget"
-          : surface === "link-reader"
-            ? "link-reader"
-            : undefined;
-    // Missing declarations are advisory: metadata never grants or denies a UI registration.
+          : surface === "inline"
+            ? "inline"
+            : surface === "link-reader"
+              ? "link-reader"
+              : undefined;
     if (capability && record.uiCapabilities && !record.uiCapabilities.includes(capability)) {
       state.reportRegistrationWarning(
         record,
@@ -233,12 +245,13 @@ export function createControlUiRegistrar(state: PluginRegistryState) {
       );
     }
     registry.controlUiDescriptors.push(
-      // Descriptors are admitted metadata, so retained snapshots need no executable lease.
       createIdentityRegistration(record, {
         descriptor: {
           ...descriptor,
           id,
-          surface,
+          ...(descriptor.surface === "inline"
+            ? { surface: descriptor.surface, version: descriptor.version }
+            : { surface: descriptor.surface ?? "session", version: undefined }),
           ...(linkReader ? { linkReader } : {}),
           label,
           ...(description !== undefined ? { description } : {}),

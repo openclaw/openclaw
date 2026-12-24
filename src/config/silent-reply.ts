@@ -7,7 +7,6 @@ import {
 } from "../shared/silent-reply-policy.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
-/** Resolves the effective silent-reply settings for a routed conversation. */
 export function resolveSilentReplySettings(params: {
   cfg?: OpenClawConfig;
   sessionKey?: string;
@@ -16,13 +15,8 @@ export function resolveSilentReplySettings(params: {
 }): {
   policy: SilentReplyPolicy;
 } {
-  const conversationType = classifySilentReplyConversationType({
-    sessionKey: params.sessionKey,
-    surface: params.surface,
-    conversationType: params.conversationType,
-  });
+  const conversationType = classifySilentReplyConversationType(params);
   const normalizedSurface = normalizeLowercaseStringOrEmpty(params.surface);
-  // Surfaces are stored under normalized ids; keep explicit conversationType untouched.
   const surface = normalizedSurface ? params.cfg?.surfaces?.[normalizedSurface] : undefined;
   return {
     policy: resolveSilentReplyPolicyFromPolicies({

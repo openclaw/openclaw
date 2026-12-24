@@ -1,15 +1,18 @@
 import { afterEach, beforeEach, vi } from "vitest";
 import type * as Bridge from "../../../app/native-browser-bridge.ts";
+import { createFrameClock } from "../../../test-helpers/animation-frame-clock.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
+import { preserveDocumentStyle } from "../../../test-helpers/preserve-document-style.ts";
+import { stubResizeObserver } from "../../../test-helpers/resize-observer.ts";
 import { createStorageMock } from "../../../test-helpers/storage.ts";
 import {
   createBrowserClient,
   createBrowserPanelTestMetrics,
   createInspectedNode,
+  setupBrowserPanelTestCleanup,
   stubScreenshotMedia,
   TestBrowserPanelHost,
 } from "../browser-panel-controller-test-support.ts";
-import type { BrowserPanel } from "../browser-panel-owner.ts";
 import "../browser-panel.ts";
 
 export const nativeTab = (
@@ -57,7 +60,9 @@ export function fakeNativeBrowser(tabs: Bridge.NativeBrowserTab[] = [], legacy =
       case "forward":
       case "navigate":
       case "present":
+      case "overlay-cutouts":
       case "release-scope":
+      case "set-color-scheme":
       case "reload":
       case "stop":
         break;
@@ -71,11 +76,10 @@ export function fakeNativeBrowser(tabs: Bridge.NativeBrowserTab[] = [], legacy =
 }
 
 export function setupNativeBrowserPanelTests() {
-  const controllers: BrowserPanel[] = [];
+  setupBrowserPanelTestCleanup();
   const cleanups: (() => void)[] = [];
   let hit: Element | null;
-  let frames: Map<number, FrameRequestCallback>;
-  let nextFrame: number;
+  let clock: ReturnType<typeof createFrameClock>;
 
   function controllerFixture(screencast = false, sessionKey = "") {
     let remoteOpen = true;
@@ -106,7 +110,6 @@ export function setupNativeBrowserPanelTests() {
     hit = host.stage;
     const controller = host.createPanel();
     cleanups.push(controller.native.presentation.mountStage(host.stage));
-    controllers.push(controller);
     const stopNative = controller.native.mount();
     if (stopNative) {
       cleanups.push(stopNative);
@@ -114,47 +117,28 @@ export function setupNativeBrowserPanelTests() {
     return { controller, host, request };
   }
 
-  function flushFrames() {
-    const pending = [...frames.values()];
-    frames.clear();
-    pending.forEach((frame) => frame(0));
-  }
-
   beforeEach(() => {
-    frames = new Map();
-    nextFrame = 0;
+    preserveDocumentStyle();
+    clock = createFrameClock();
     hit = null;
     vi.stubGlobal("localStorage", createStorageMock());
-    // Geometry and hit testing below own this no-layout native presentation.
-    class GeometryObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-    vi.stubGlobal("ResizeObserver", GeometryObserver);
-    vi.stubGlobal("IntersectionObserver", GeometryObserver);
-    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-      frames.set(++nextFrame, callback);
-      return nextFrame;
-    });
-    vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+    stubResizeObserver();
+    vi.stubGlobal("IntersectionObserver", ResizeObserver);
+    vi.stubGlobal("requestAnimationFrame", clock.request);
+    vi.stubGlobal("cancelAnimationFrame", clock.cancel);
     Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => hit });
     stubScreenshotMedia();
   });
 
   afterEach(() => {
     cleanups.splice(0).forEach((cleanup) => cleanup());
-    controllers.splice(0).forEach((controller) => controller.suspendView());
     document.body.replaceChildren();
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
     Reflect.deleteProperty(document, "elementFromPoint");
   });
 
   return {
     controllerFixture,
-    flushFrames,
+    flushFrames: () => clock.flush(0),
     setHit: (element: Element | null) => {
       hit = element;
     },

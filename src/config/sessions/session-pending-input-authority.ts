@@ -12,9 +12,9 @@ export type SessionPendingInputAuthorityFacts = {
   members: readonly SessionMember[];
 };
 
-/** Host custody checks consume fresh worker facts without extending a snapshot across awaits. */
 export type SessionPendingInputAuthority = {
   assertLifetimeCurrent: () => void;
+  prepareForSourceScope?: () => Promise<void>;
   withCurrent: <T>(
     consume: (facts: SessionPendingInputAuthorityFacts, assertSourceCurrent: () => void) => T,
   ) => Promise<T>;
@@ -56,7 +56,6 @@ export async function withCurrentPendingInputAuthority<T>(
     });
     return await result.value;
   } catch (error) {
-    // Reader cleanup cannot abandon accepted work or hide an unknown write outcome.
     await initiated;
     throw error;
   }
@@ -67,7 +66,22 @@ export function withSessionPendingInputAuthorityGuard(
   assertCurrent: () => void,
   rejectPreparation?: (cause: unknown) => never,
 ): SessionPendingInputAuthority {
+  const prepareForSourceScope = authority.prepareForSourceScope;
   return {
+    ...(prepareForSourceScope
+      ? {
+          async prepareForSourceScope() {
+            try {
+              assertCurrent();
+              await prepareForSourceScope.call(authority);
+              assertCurrent();
+            } catch (cause) {
+              rejectPreparation?.(cause);
+              throw cause;
+            }
+          },
+        }
+      : {}),
     assertLifetimeCurrent() {
       try {
         authority.assertLifetimeCurrent();

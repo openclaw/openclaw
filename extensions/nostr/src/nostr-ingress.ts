@@ -2,7 +2,6 @@ import type { Event } from "nostr-tools";
 import {
   createChannelIngressError,
   createChannelIngressMonitor,
-  DEFAULT_INGRESS_ADOPTION_STALL_MS,
   type ChannelIngressMonitorLifecycle,
   type ChannelIngressQueue,
 } from "openclaw/plugin-sdk/channel-outbound";
@@ -66,8 +65,6 @@ export function createNostrIngress(options: {
   afterDurableAppend: (event: Event) => void;
   deliver: (event: Event, lifecycle: NostrIngressLifecycle) => Promise<void>;
   onError?: (error: Error, context: string) => void;
-  pollIntervalMs?: number;
-  adoptionStallTimeoutMs?: number;
 }) {
   let queue = options.queue;
   let admissionFailure: Error | undefined;
@@ -169,13 +166,12 @@ export function createNostrIngress(options: {
       );
       throw admissionFailure;
     },
-    pollIntervalMs: options.pollIntervalMs ?? NOSTR_INGRESS_POLL_INTERVAL_MS,
+    pollIntervalMs: NOSTR_INGRESS_POLL_INTERVAL_MS,
     retention: {
       completedMaxEntries: 100_000,
       failedMaxEntries: 100_000,
     },
     drain: {
-      adoptionStallTimeoutMs: options.adoptionStallTimeoutMs ?? DEFAULT_INGRESS_ADOPTION_STALL_MS,
       resolveNonRetryableFailure: (error) =>
         error instanceof NostrIngressPermanentError
           ? { reason: error.reason, message: error.message }
@@ -186,15 +182,11 @@ export function createNostrIngress(options: {
     onError: (error) => options.onError?.(error as Error, "ingress drain"),
   });
   const monitorStart = (async () => {
-    // Open through the shared monitor first so a denied queue is classified for
-    // gateway health before Nostr's legacy tombstone migration touches it.
     monitor.ensureQueueAvailable();
     await migrateNostrLegacyRecentEventIds({
       queue: getQueue(),
       eventIds: options.legacyEventIds ?? [],
     });
-    // stop() may run while the legacy migration is pending. Do not let that
-    // deferred startup revive polling after shutdown has begun.
     if (!stopping) {
       monitor.start();
     }
@@ -275,7 +267,6 @@ export function createNostrIngress(options: {
         return stopTask;
       }
       stopping = true;
-      // Pause delivery before joining the monitor's accepted durable admissions.
       const pauseTask = monitor.pause();
       stopTask = (async () => {
         await monitorStart.catch(() => undefined);

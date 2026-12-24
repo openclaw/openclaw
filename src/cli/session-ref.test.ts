@@ -9,11 +9,8 @@ vi.mock("../gateway/call.js", async (importOriginal) => {
   return { ...actual, callGateway: callGatewayMock };
 });
 
-import {
-  parseBareSessionInvocation,
-  parseSessionTargetInput,
-  SessionTargetParseError,
-} from "./session-ref.js";
+import { ExpectedCliError } from "./expected-cli-error.js";
+import { parseBareSessionInvocation, parseSessionTargetInput } from "./session-ref.js";
 import { resolveSessionTarget } from "./session-target.js";
 
 function errorText(run: () => unknown): string {
@@ -41,6 +38,11 @@ const transportError = (url: string, kind: "timeout" | "closed", message: string
     ...(kind === "closed" ? { reason: message } : {}),
     connectionDetails: { url, urlSource: "cli --url", message: `Gateway target: ${url}` },
   });
+function expectRedacted(run: () => unknown, expected: string) {
+  const error = errorText(run);
+  expect(error).toContain(expected);
+  expect(error).not.toContain("do-not-print-me");
+}
 
 beforeEach(() => {
   callGatewayMock.mockReset();
@@ -57,7 +59,12 @@ describe("session target parsing", () => {
     [
       "Gateway.Example/Ops/movies-A1166B81/",
       "",
-      { kind: "short", shortId: "a1166b81", slugHint: "movies" },
+      {
+        kind: "short",
+        shortId: "a1166b81",
+        slugHint: "movies",
+        literalSessionKey: "agent:ops:movies-A1166B81",
+      },
     ],
   ])("parses %s", (input, basePath, ref) => {
     expect(parseSessionTargetInput(input)).toEqual({
@@ -75,7 +82,7 @@ describe("session target parsing", () => {
     "https://gateway.example/DASHBOARD/main/deadbeef",
     "ftp://gateway.example/dashboard/main/deadbeef",
   ])("rejects %j with the typed accepted-forms error", (input) => {
-    expect(() => parseSessionTargetInput(input)).toThrow(SessionTargetParseError);
+    expect(() => parseSessionTargetInput(input)).toThrow(ExpectedCliError);
     expect(() => parseSessionTargetInput(input)).toThrow("Accepted session targets:");
   });
 
@@ -84,9 +91,10 @@ describe("session target parsing", () => {
     "gateway.example/dashboard/main/movies-a1166b81?token=do-not-print-me",
     "gateway.example/dashboard/main/movies-a1166b81#password=do-not-print-me",
   ])("rejects URL credentials without echoing them: %s", (target) => {
-    const error = errorText(() => parseSessionTargetInput(`https://${target}`));
-    expect(error).toContain("must not contain credentials");
-    expect(error).not.toContain("do-not-print-me");
+    expectRedacted(
+      () => parseSessionTargetInput(`https://${target}`),
+      "must not contain credentials",
+    );
   });
 
   it("surfaces the canonical plaintext WebSocket security gate", () => {
@@ -133,30 +141,31 @@ describe("bare-root session URL options", () => {
   );
 
   it.each([
-    ["split before", ["--token", target]],
-    ["split after", [target, "--token"]],
-  ])("rejects a missing value %s", (_label, args) => {
-    expect(() => parse(...args)).toThrow("--token requires a value");
-  });
-
-  it("rejects an inline unknown option without reflecting its value", () => {
-    const error = errorText(() => parse(target, "--typo=do-not-print-me"));
-    expect(error).toContain("Unsupported bare session URL option: --typo");
-    expect(error).not.toContain("do-not-print-me");
-  });
-
-  it.each([
-    ["terminator after", [target, "--"], "Unsupported bare session URL option: --"],
-    ["extra after", [target, "do-not-print-me"], "Unexpected extra argument"],
-  ])("rejects %s without reflecting extra values", (_label, args, expected) => {
-    const error = errorText(() => parse(...args));
-    expect(error).toContain(expected);
-    expect(error).not.toContain("do-not-print-me");
-    expect(error).not.toContain("secret.example");
+    [["--token", target], "--token requires a value"],
+    [[target, "--token"], "--token requires a value"],
+    [[target, "--typo=do-not-print-me"], "Unsupported bare session URL option: --typo"],
+    [[target, "--"], "Unsupported bare session URL option: --"],
+    [[target, "do-not-print-me"], "Unexpected extra argument"],
+  ] as const)("rejects %j without reflecting values", (args, expected) => {
+    expectRedacted(() => parse(...args), expected);
   });
 });
 
 describe("session target resolution", () => {
+  it("opens an existing literal link only after a short ID misses", async () => {
+    const key = "agent:ops:release-deadbeef";
+    callGatewayMock.mockResolvedValueOnce({ ok: false }).mockResolvedValueOnce({ ok: true, key });
+    await expect(
+      resolveSessionTarget({ raw: "https://gateway.example/chat/ops/release-deadbeef" }),
+    ).resolves.toMatchObject({ sessionKey: key, agentId: "ops" });
+    expect(callGatewayMock).toHaveBeenCalledTimes(2);
+    expectGatewayCall({
+      url: "wss://gateway.example",
+      method: "sessions.resolve",
+      params: { reference: { key }, agentId: "ops", includeGlobal: true, allowMissing: true },
+    });
+  });
+
   it("resolves a stale-agent URL short reference without scoping UUID lookup", async () => {
     callGatewayMock.mockResolvedValue({ ok: true, key: "agent:research:thread:full-key" });
 
@@ -170,7 +179,7 @@ describe("session target resolution", () => {
       url: "wss://gateway.example/base",
       token: "explicit-token",
       method: "sessions.resolve",
-      params: { shortId: "a1166b81", slugHint: "movies" },
+      params: { shortId: "a1166b81", slugHint: "movies", allowMissing: true },
       useStoredDeviceAuth: true,
       requiredStoredDeviceAuthScopes: ["operator.read"],
     });
@@ -198,9 +207,10 @@ describe("session target resolution", () => {
   ])("rejects inconsistent resolved ownership %s/%s", async (key, agentId) => {
     callGatewayMock.mockResolvedValue({ ok: true, key, agentId });
 
-    await expect(resolveSessionTarget({ raw: "agent:ops:main" })).rejects.toThrow(
-      "Gateway returned a session without a consistent agent identity",
-    );
+    await expect(resolveSessionTarget({ raw: "agent:ops:main" })).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message: "Gateway returned a session without a consistent agent identity.",
+    });
   });
 
   it("retains a Gateway-resolved legacy main owner without reinterpreting the request", async () => {
@@ -218,39 +228,40 @@ describe("session target resolution", () => {
         raw: "https://gateway.example/dashboard/main/movies-a1166b81",
         gateway: { url: "wss://other.example" },
       }),
-    ).rejects.toThrow("pass one target");
+    ).rejects.toThrow(ExpectedCliError);
     expect(callGatewayMock).not.toHaveBeenCalled();
   });
 
-  it("prints bounded ambiguity candidates without listing or describing", async () => {
+  it("rejects ambiguous and missing sessions with the expected-error contract", async () => {
     callGatewayMock.mockResolvedValue({
       ok: false,
       candidates: [
         ["agent:main:thread:12345678-0aaa-4000-8000-000000000001", "Alpha"],
         ["agent:main:thread:12345678-0bbb-4000-8000-000000000002", "Beta"],
-      ].map(([key, displayName]) => ({ key, displayName })),
+        ["legacy-\u200earchive", "Gamma"],
+      ].map(([key, displayName]) => ({ key, agentId: "main", displayName })),
     });
 
-    await expect(resolveSessionTarget({ raw: "12345678" })).rejects.toThrow(
-      /Alpha\s+123456780aaa4000[\s\S]*Beta\s+123456780bbb4000/u,
-    );
+    await expect(resolveSessionTarget({ raw: "12345678" })).rejects.toMatchObject({
+      humanOutput: expect.stringMatching(
+        /Alpha\s+123456780aaa4000[\s\S]*Beta\s+123456780bbb4000[\s\S]*Gamma\s+legacy-archive/u,
+      ),
+    });
     expect(callGatewayMock).toHaveBeenCalledTimes(1);
+    callGatewayMock.mockResolvedValue({ ok: false });
+    await expect(resolveSessionTarget({ raw: "12345678" })).rejects.toThrow(ExpectedCliError);
   });
 
-  it("reports old gateways without falling back to sessions.list", async () => {
-    callGatewayMock.mockRejectedValue(
-      requestError("invalid sessions.resolve params: at root: unexpected property 'shortId'"),
+  it("provides full-key guidance when the Gateway cannot look up literal link references", async () => {
+    callGatewayMock
+      .mockResolvedValueOnce({ ok: false })
+      .mockRejectedValueOnce(
+        requestError("invalid sessions.resolve params: at root: unexpected property 'reference'"),
+      );
+    await expect(resolveRemote()).rejects.toThrow(
+      "full session key from that gateway's Control UI (https://gateway.example)",
     );
-
-    await expect(
-      resolveSessionTarget({
-        raw: "movies-a1166b81",
-        gateway: { url: "wss://gateway.example" },
-      }),
-    ).rejects.toThrow(
-      "This gateway predates short-link resolution; pass the full session key. Choose a full session key from that gateway's Control UI (https://gateway.example).",
-    );
-    expect(callGatewayMock).toHaveBeenCalledTimes(1);
+    expect(callGatewayMock).toHaveBeenCalledTimes(2);
   });
 
   it("sends remote not-found recovery to the target Control UI, not the local session store", async () => {
@@ -262,6 +273,10 @@ describe("session target resolution", () => {
   });
 
   it.each([
+    [
+      requestError("invalid sessions.resolve params: at root: unexpected property 'shortId'"),
+      "This gateway predates short-link resolution; pass the full session key. Choose a full session key from that gateway's Control UI (https://gateway.example).",
+    ],
     [requestError("connect failed", "PAIRING_REQUIRED"), "openclaw devices approve --latest"],
     [
       requestError("connect failed", "AUTH_DEVICE_TOKEN_MISMATCH"),
@@ -278,6 +293,7 @@ describe("session target resolution", () => {
   ])("provides recovery guidance for %s", async (error, expected) => {
     callGatewayMock.mockRejectedValue(error);
     await expect(resolveRemote()).rejects.toThrow(expected);
+    expect(callGatewayMock).toHaveBeenCalledTimes(1);
   });
 
   it("uses transport connection details for configured-remote bare refs", async () => {

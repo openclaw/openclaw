@@ -6,6 +6,7 @@ import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { MessageGroup } from "./chat-message-group-view.tsx";
 import { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 import "../../../styles/base.css";
+import "../../../styles/components.css";
 import "../../../styles/chat/startup-layout.css";
 import "../../../styles/chat/message-layout.css";
 import "../../../styles/chat/grouped.css";
@@ -107,7 +108,6 @@ function expectSingleLine(row: HTMLElement) {
     ".chat-reply-attribution__label, .chat-reply-attribution__name, .chat-reply-attribution__unavailable",
   )) {
     const textBox = text.getBoundingClientRect();
-    // A second flex line must not hide below an otherwise single-line label.
     expect(textBox.top).toBeLessThan(labelBox.bottom);
     expect(textBox.bottom).toBeGreaterThan(labelBox.top);
     const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
@@ -127,7 +127,6 @@ function expectSingleLine(row: HTMLElement) {
   }
 }
 
-// Theme changes colors only; geometry is proven once per width.
 describe.each([1440, 360])("reply attribution (%d px)", (width) => {
   beforeEach(async () => {
     await page.viewport(width, 800);
@@ -141,7 +140,6 @@ describe.each([1440, 360])("reply attribution (%d px)", (width) => {
       const { row } = await draw("Casey Morgan");
       const group = row.closest(".chat-group")!;
       const icon = row.querySelector<HTMLElement>(".chat-reply-attribution__mobile-icon")!;
-      // The hidden text fallback must not stretch the agent image past its 16px circle.
       const face = row.querySelector(".chat-author-avatar .identity-avatar__fallback")!;
       expect([face.getBoundingClientRect().width, face.getBoundingClientRect().height]).toEqual([
         16, 16,
@@ -202,7 +200,8 @@ describe.each([1440, 360])("reply attribution (%d px)", (width) => {
     { name: "Casey Morgan 👩🏽‍💻", source: true, fits: true },
     { name: "ليلى منصور", source: true, fits: true },
     { name: "Casey Morgan", source: false, fits: true },
-    { name: "A very long participant name ".repeat(40), source: true, fits: false },
+    { name: "A very long participant name ".repeat(40), source: true, fits: width < 768 },
+    { name: "Averylongparticipantname".repeat(40), source: true, fits: false },
   ])("keeps the label and name $name on one line", async ({ name, source, fits }) => {
     const result = await draw(name, source);
     expectSingleLine(result.row);
@@ -216,9 +215,12 @@ describe.each([1440, 360])("reply attribution (%d px)", (width) => {
 it("updates a mounted reply across the mobile breakpoint without losing navigation", async () => {
   await page.viewport(1440, 800);
   const onOpenReply = vi.fn();
-  await draw("Casey Morgan", true, onOpenReply);
+  const { name } = await draw("Casey Morgan", true, onOpenReply);
+  expect(name.title).toBe("Casey Morgan");
   for (const width of [390, 360, 1440]) {
     await page.viewport(width, 800);
+    // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- textContent includes the visually hidden surname.
+    expect(name.innerText.trim()).toBe(width < 768 ? "Casey" : "Casey Morgan");
     const target = page.getByRole("button", { name: "Replying to Casey Morgan", exact: true });
     await target.click();
     expect(onOpenReply).toHaveBeenLastCalledWith("prompt");
@@ -316,7 +318,6 @@ it.each([1440, 390])(
       const a = label.getBoundingClientRect(),
         b = button.getBoundingClientRect();
       const bubble = row.closest(".chat-bubble")!.getBoundingClientRect();
-      // The padded hit area may extend past the row, but not its containing bubble.
       expect(b.left).toBeGreaterThanOrEqual(bubble.left);
       expect(b.right).toBeLessThanOrEqual(bubble.right);
       expect(a.right <= b.left || b.right <= a.left).toBe(true);
@@ -343,7 +344,6 @@ it.each([1440, 390])(
       sender: { id: "mira", name: "Mira" },
       text: "Checklist",
     };
-    // A found original without renderable text (image-only, etc.) still names its author.
     const foundWithoutText = createReplyPreviewResolver(new Map(), {
       assistantName: "OpenClaw",
       replyMessageAccess: {
@@ -354,7 +354,6 @@ it.each([1440, 390])(
         }),
       },
     })("older");
-    // Live rows can remain pending until an authoritative history page supplies the source.
     const outcomes = [
       { name: "found with sender", snapshot: undefined, steps: [pending, found], text: "Mira" },
       {
@@ -449,19 +448,16 @@ it.each([1440, 390])(
         const reserved = measure();
         expect(reserved.rowHeight).toBeGreaterThan(0);
         if (!outcome.snapshot) {
-          // A pending row holds its place invisibly; the connector waits for the name.
           const row = host.querySelector(".chat-reply-attribution--reply")!;
           expect(getComputedStyle(row).visibility, outcome.name).toBe("hidden");
           expect(host.querySelector(".chat-reply-connector"), outcome.name).toBeNull();
         }
-        // A sender-only snapshot paints the name before the lookup answers.
         expect(host.querySelector(".chat-reply-attribution__name")?.textContent, outcome.name).toBe(
           outcome.snapshot?.senderLabel,
         );
         const since = performance.now();
         for (const step of outcome.steps.slice(1)) {
           drawLookup(step);
-          // Same geometry in the committing frame and the frames after it.
           expect(measure(), outcome.name).toEqual(reserved);
           await frame();
           expect(measure(), outcome.name).toEqual(reserved);

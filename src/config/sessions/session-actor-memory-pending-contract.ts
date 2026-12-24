@@ -1,12 +1,9 @@
 import type {
   SessionGoalManagementCommit,
   SessionGoalManagementInput,
-  SessionGoalOperationLookup,
-  SessionGoalOperationResult,
 } from "./goals-operations.types.js";
 import type {
   PendingInputHistoryQuery,
-  PendingInputHistoryReceipt,
   PendingInputHistorySnapshot,
 } from "./session-pending-input-history.types.js";
 import type {
@@ -31,10 +28,6 @@ export type SessionActorMemoryPendingReads = {
     input: { sessionKey: string; sessionId: string; runIds: readonly string[] };
     output: ReturnType<typeof projectPendingInputReceipts>;
   };
-  "session.goal.receipt": {
-    input: SessionGoalOperationLookup;
-    output: SessionGoalOperationResult | undefined;
-  };
 };
 
 export type SessionActorMemoryPendingWrites = {
@@ -42,9 +35,6 @@ export type SessionActorMemoryPendingWrites = {
     input: PendingInputMutation;
     output: PendingInputMutationReceipt;
   };
-  "session.pendingInput.interruptHistory": {
-    input: { sessionKey: string; sessionId: string; ids: string[] };
-    output: PendingInputHistoryReceipt;
-  };
+
   "session.goal.mutate": { input: SessionGoalManagementInput; output: SessionGoalManagementCommit };
 };

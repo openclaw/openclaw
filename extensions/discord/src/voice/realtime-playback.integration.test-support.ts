@@ -36,7 +36,6 @@ export function createRealtimePlaybackFixture(
     selfMute: false,
   };
   const adapterCreator = () => ({ sendPayload: () => true, destroy: noop });
-  // A signalling-only connection supplies the session shape without opening Discord sockets.
   const connection = new voiceSdk.VoiceConnection(connectionOptions, { adapterCreator });
   const sdkOverride = vi.spyOn(sdkRuntime, "loadDiscordVoiceSdk").mockReturnValue({
     ...voiceSdk,
@@ -45,7 +44,6 @@ export function createRealtimePlaybackFixture(
         behaviors: { noSubscriber: voiceSdk.NoSubscriberBehavior.Play, maxMissedFrames: 100 },
       }),
     joinVoiceChannel: () => connection,
-    entersState: voiceSdk.entersState,
   });
   const audio = new DiscordAudioTransport(
     {
@@ -67,6 +65,7 @@ export function createRealtimePlaybackFixture(
     guildId: "guild",
     channelId: "voice",
     voiceSessionKey: "agent:main:discord:voice",
+    agentSessionContext: {},
     route: {
       agentId: "main",
       channel: "discord",
@@ -77,10 +76,9 @@ export function createRealtimePlaybackFixture(
       matchedBy: "default",
     },
     audio,
-    playbackQueue: Promise.resolve(),
     processingQueue: Promise.resolve(),
     conversations: new DiscordVoiceConversationQueue(),
-    audioInputBudget: { enabled: false },
+    readAudioInputBudget: () => ({ enabled: false }),
     ttsStreamFallbackWarned: false,
     capture: new Map(),
     realtimeLifecycle: { status: "inactive" },
@@ -185,7 +183,6 @@ export function createRealtimePlaybackFixture(
         closed = true;
         playback.close(preserveUnplayedSpeech);
         harness.close();
-        // The synthetic provider closes synchronously, including reentrant player callbacks.
         void bridge?.close();
         cancel.mockRestore();
       },
@@ -202,6 +199,19 @@ export function createRealtimePlaybackFixture(
   return {
     voiceSdk,
     player,
+    waitForIdle(timeoutMs = 3_000) {
+      return voiceSdk.entersState(player, voiceSdk.AudioPlayerStatus.Idle, timeoutMs);
+    },
+    waitForPlaying(timeoutMs = 3_000) {
+      return voiceSdk.entersState(player, voiceSdk.AudioPlayerStatus.Playing, timeoutMs);
+    },
+    requireActiveState(message: string) {
+      const state = player.state;
+      if (state.status === voiceSdk.AudioPlayerStatus.Idle) {
+        throw new Error(message);
+      }
+      return state;
+    },
     ...firstLane,
     closeSpeaker: firstLane.close,
     createLane,
@@ -211,9 +221,7 @@ export function createRealtimePlaybackFixture(
     onPlayerError,
     close() {
       roomPlayer.close();
-      for (const lane of lanes) {
-        lane.close();
-      }
+      lanes.forEach((lane) => lane.close());
       void audio.stop();
       player.off("error", onPlayerError);
       stop.mockRestore();

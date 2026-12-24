@@ -7,13 +7,15 @@ import type {
   SessionsReclaimParams,
 } from "../../../packages/gateway-protocol/src/schema/session-placement.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type { AgentHarness } from "../../agents/harness/types.js";
 import { managedWorktrees } from "../../agents/worktrees/service.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import { replaceSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { NODE_WORKER_SANDBOX_EXEC_VERSION } from "../../infra/node-runner-inventory.js";
 import type { NodeWorkerSupervisorNodeProof } from "../node-registry-private.js";
 import { findCanonicalStoreMatch } from "../session-utils-store-selection.js";
 import * as sessionStoreWorker from "../session-utils-store-worker.js";
@@ -32,7 +34,7 @@ const dispatchTestMocks = vi.hoisted(() => ({
   resolveTarget: vi.fn(),
 }));
 
-const sessionTargets = new WeakMap<GatewaySessionStoreTargetWithStore, Promise<string>>();
+const sessionTargets = new WeakMap<GatewaySessionStoreTargetWithStore, string>();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(async () => {
     for (const dir of tempDirs.dirs) {
@@ -100,21 +102,17 @@ vi.mock("../session-utils.js", async (importOriginal) => {
       if (!params.onSelected || target.capturedReadSource) {
         return target;
       }
-      let prepared = sessionTargets.get(target);
-      if (!prepared) {
-        prepared = (async () => {
-          const storePath = path.join(tempDirs.make("openclaw-dispatch-session-"), "sessions.json");
-          for (const [sessionKey, entry] of Object.entries(target.store)) {
-            await replaceSessionEntry({ agentId: target.agentId, storePath, sessionKey }, entry);
-          }
-          return storePath;
-        })();
-        sessionTargets.set(target, prepared);
+      let storePath = sessionTargets.get(target);
+      if (!storePath) {
+        storePath = path.join(tempDirs.make("openclaw-dispatch-session-"), "sessions.json");
+        for (const [sessionKey, entry] of Object.entries(target.store)) {
+          replaceSessionEntrySync({ agentId: target.agentId, storePath, sessionKey }, entry);
+        }
+        sessionTargets.set(target, storePath);
       }
-      // Workspace admission retains the real worker's publication and physical source.
       return actual.resolveGatewaySessionStoreTargetInWorker({
         ...params,
-        cfg: { ...params.cfg, session: { ...params.cfg.session, store: await prepared } },
+        cfg: { ...params.cfg, session: { ...params.cfg.session, store: storePath } },
       });
     },
   };
@@ -173,10 +171,10 @@ type DispatchSessionEntry = Pick<
   | "modelOverride"
   | "permissionMode"
   | "sessionRoot"
+  | "sandbox"
 >;
 
 export function makeSessionTarget(entry?: DispatchSessionEntry) {
-  // Avoid inheriting a Codex harness registered by a sibling test.
   const store: Record<string, DispatchSessionEntry> = {};
   if (entry) {
     store[dispatchTestSessionKey] = {
@@ -218,6 +216,7 @@ export function makeDispatchTestContext(
           capacity: { total: 2, available: 2 },
           capturedExecPolicy: true,
           promptContext: 1,
+          sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION,
         },
         commands: observed?.commands ?? ["system.run", "codex.exec-server.stdio.v1"],
       };
@@ -233,8 +232,6 @@ export function makeDispatchTestContext(
         },
       },
     }),
-    // Dispatch replies project runner state through the canonical fenced
-    // reader; the default stub mirrors the placement's bound device as live.
     workerPlacementRunnerAvailabilityReader: {
       read: (placement: { state?: string; environmentId?: string | null }) => {
         if (placement.state !== "active" && placement.state !== "draining") {
@@ -310,4 +307,23 @@ async function invokeSessionMethod(
     sessionMutationAuthorization,
   });
   return respond;
+}
+
+export function createCodexDeviceHarness(): AgentHarness {
+  return {
+    id: "codex",
+    label: "Codex",
+    autoSelection: { providerIds: ["codex", "openai"] },
+    cloudPlacement: {
+      mode: "remote-exec",
+      devicePlacement: {
+        requiredNodeCommands: ["codex.exec-server.stdio.v1"],
+        consumesWorkerSlot: false,
+      },
+    },
+    supports: () => ({ supported: true, priority: 10 }),
+    async runAttempt() {
+      throw new Error("not used");
+    },
+  };
 }

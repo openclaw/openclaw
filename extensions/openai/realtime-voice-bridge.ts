@@ -4,6 +4,7 @@ import type {
   RealtimeVoiceToolResultOptions,
 } from "openclaw/plugin-sdk/realtime-voice";
 import {
+  canonicalizeBase64,
   normalizeRealtimeVoiceResponseOutcome,
   RealtimeVoiceSessionLifecycle,
   RealtimeVoiceWebSocketTransport,
@@ -13,20 +14,18 @@ import {
   isRecord,
   readStringField,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import WebSocket from "ws";
+import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import {
   readRealtimeErrorDetail,
   resolveOpenAIRealtimeRequestHeaders,
 } from "./realtime-provider-shared.js";
 import { buildOpenAIRealtimeSidebandUrl } from "./realtime-quicksilver-wire.js";
-import { base64ToBuffer, OpenAIRealtimeMalformedAudioError } from "./realtime-voice-audio.js";
 import { OpenAIRealtimeProtocol } from "./realtime-voice-protocol.js";
 import {
   OPENAI_REALTIME_ACTIVE_RESPONSE_ERROR_PREFIX,
   OPENAI_REALTIME_NO_ACTIVE_RESPONSE_CANCEL_ERROR,
   OPENAI_REALTIME_DEFAULT_MODEL,
-  OPENAI_REALTIME_API_KEY_REQUIRED,
   OPENAI_REALTIME_CONFIGURED_API_KEY_REJECTED,
   OPENAI_REALTIME_PLATFORM_AUTH_REQUIRED,
   OPENAI_REALTIME_SIDEBAND_STARTUP_MAX_BYTES,
@@ -37,6 +36,7 @@ import {
   isOpenAIRealtimeStartupAuthFailure,
   requireOpenAIRealtimeApiKey,
   requireOpenAIRealtimePlatformAuth,
+  resolveOpenAIRealtimeInputInterruption,
   resolveOpenAIRealtimeSecretInput,
   type OpenAIRealtimeUserMessageOptions,
   type OpenAIRealtimeVoiceBridgeConfig,
@@ -45,6 +45,8 @@ import {
 
 const OPENAI_REALTIME_MAX_BUFFERED_AUDIO_BYTES = 1024 * 1024;
 const OPENAI_REALTIME_AUDIO_DROP_WARN_INTERVAL_MS = 5_000;
+
+class OpenAIRealtimeMalformedAudioError extends Error {}
 
 export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements RealtimeVoiceBridge {
   private readonly transport: RealtimeVoiceWebSocketTransport<RealtimeEvent>;
@@ -148,8 +150,6 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       throw new Error("Forced realtime tool choice requires an idle response state");
     }
     if (this.pendingToolCallIds.size > 0) {
-      // Control/status speech must not wait behind the long-running consult whose
-      // function output owns the default conversation response.
       this.standaloneSpeechQueue.push(text);
       this.flushStandaloneSpeech();
       return;
@@ -218,15 +218,16 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
     | Promise<{ url: string; headers: Record<string, string> }> {
     const cfg = this.config;
     const model = cfg.model ?? OPENAI_REALTIME_DEFAULT_MODEL;
-    if (cfg.azureEndpoint && cfg.azureDeployment) {
+    if (cfg.azureEndpoint) {
       const apiKey = requireOpenAIRealtimeApiKey(cfg.apiKey);
+      this.azureRealtimeApi = cfg.azureApiVersion ? "preview" : "ga";
       const base = cfg.azureEndpoint
         .replace(/\/$/, "")
         .replace(/^http(s?):/, (_, secure: string) => `ws${secure}:`);
-      const apiVersion = cfg.azureApiVersion ?? "2024-10-01-preview";
-      const url = `${base}/openai/realtime?api-version=${apiVersion}&deployment=${encodeURIComponent(
-        cfg.azureDeployment,
-      )}`;
+      const url =
+        this.azureRealtimeApi === "preview"
+          ? `${base}/openai/realtime?api-version=${cfg.azureApiVersion}&deployment=${encodeURIComponent(cfg.azureDeployment ?? model)}`
+          : `${base.replace(/\/openai(?:\/v1)?$/i, "")}/openai/v1/realtime?model=${encodeURIComponent(cfg.azureDeployment ?? model)}`;
       return {
         url,
         headers: resolveOpenAIRealtimeRequestHeaders(
@@ -242,14 +243,6 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       const directApiKey = resolveOpenAIRealtimeSecretInput(cfg.apiKey);
       if (!directApiKey) {
         throw new Error(OPENAI_REALTIME_PLATFORM_AUTH_REQUIRED);
-      }
-      return this.resolveApiKeyConnectionParams(directApiKey, model);
-    }
-
-    if (cfg.azureEndpoint) {
-      const directApiKey = resolveOpenAIRealtimeSecretInput(process.env.OPENAI_API_KEY);
-      if (!directApiKey) {
-        throw new Error(OPENAI_REALTIME_API_KEY_REQUIRED);
       }
       return this.resolveApiKeyConnectionParams(directApiKey, model);
     }
@@ -280,7 +273,6 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
     let url: string;
     if (cfg.baseUrl) {
       const endpoint = new URL(cfg.baseUrl);
-      // Signed endpoint queries can depend on the original escaping of other fields.
       const query = endpoint.search
         ? endpoint.search
             .slice(1)
@@ -289,11 +281,6 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
         : [];
       endpoint.search = [...query, `model=${encodeURIComponent(model)}`].join("&");
       url = endpoint.toString();
-    } else if (cfg.azureEndpoint) {
-      const base = cfg.azureEndpoint
-        .replace(/\/$/, "")
-        .replace(/^http(s?):/, (_, secure: string) => `ws${secure}:`);
-      url = `${base}/v1/realtime?model=${encodeURIComponent(model)}`;
     } else {
       url = cfg.callId
         ? buildOpenAIRealtimeSidebandUrl(cfg.callId)
@@ -332,8 +319,6 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
   }
 
   private resetTerminalState(): void {
-    // Transport retries preserve readiness and rotation attribution. A terminal
-    // session clears both so explicit bridge reuse starts as a new session.
     this.sessionReadyFired = false;
     this.activeConnectionReason = undefined;
     this.resetRealtimeSessionState();
@@ -392,6 +377,19 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       this.rotateExpiredSession();
       return;
     }
+    const providerError = event.type === "error" ? asOptionalObjectRecord(event.error) : undefined;
+    if (
+      providerError?.code === "conversation_already_has_active_response" &&
+      providerError.event_id == null &&
+      this.responseActive &&
+      this.manualResponseCreateEventId === null &&
+      this.standaloneSpeechEventId === null
+    ) {
+      this.config.logger.debug?.(
+        "OpenAI realtime ignored a duplicate create for an active response",
+      );
+      return;
+    }
     if (event.type === "response.done") {
       this.handleResponseDone(event, connection, emitServerEvent);
       return;
@@ -405,7 +403,6 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       return;
     }
     if (event.type === "response.created") {
-      // Publish the response owner before observers can interrupt its first PCM.
       this.outputAudioGeneration += 1;
       this.responseActive = true;
       this.responseCreateState = "idle";
@@ -435,7 +432,13 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
         ) {
           return;
         }
-        const audio = base64ToBuffer(audioDelta);
+        const canonicalAudio = canonicalizeBase64(audioDelta);
+        if (!canonicalAudio) {
+          throw new OpenAIRealtimeMalformedAudioError(
+            "OpenAI realtime stream returned malformed base64 audio data",
+          );
+        }
+        const audio = Buffer.from(canonicalAudio, "base64");
         if (event.item_id && event.item_id !== this.assistantAudioItem?.itemId) {
           this.assistantAudioItem = {
             itemId: event.item_id,
@@ -443,7 +446,6 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
             startTimestamp: this.latestMediaTimestamp,
           };
         } else if (this.assistantAudioItem) {
-          // Playback clocks can lead provider output, but truncate cannot exceed item audio.
           this.assistantAudioItem.bytes += audio.byteLength;
         }
         this.responseActive = true;
@@ -461,7 +463,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       }
 
       case "input_audio_buffer.speech_started":
-        if (this.config.interruptResponseOnInputAudio ?? this.config.autoRespondToAudio ?? true) {
+        if (resolveOpenAIRealtimeInputInterruption(this.config)) {
           this.handleBargeIn();
         }
         return;
@@ -511,22 +513,17 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       case "response.function_call_arguments.delta":
       case "response.function_call_arguments.done":
       case "conversation.item.done":
-        // These events are provisional and can also arrive for interrupted,
-        // incomplete, or cancelled responses. Successful response.done output
-        // is the sole execution boundary.
         return;
 
       case "error": {
         const detail = readRealtimeErrorDetail(event.error);
-        const error = isRecord(event.error) ? event.error : undefined;
-        // Validation errors can omit event_id. The response parameter still belongs
-        // to our single pending create; an explicit id always overrides that evidence.
+        const initiatingEventId = readStringField(providerError, "event_id");
         const rejectedEventId =
-          readStringField(asOptionalObjectRecord(event.error), "event_id") ??
+          initiatingEventId ??
           (this.responseCreateState === "in-flight" &&
-          error?.type === "invalid_request_error" &&
-          typeof error.param === "string" &&
-          (error.param === "response" || error.param.startsWith("response."))
+          providerError?.type === "invalid_request_error" &&
+          typeof providerError.param === "string" &&
+          (providerError.param === "response" || providerError.param.startsWith("response."))
             ? (this.manualResponseCreateEventId ?? this.standaloneSpeechEventId)
             : undefined);
         const rejectsStandaloneSpeech =
@@ -546,8 +543,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
         }
         const rejectsManualResponseCancel =
           this.manualResponseCancelEventId !== null &&
-          readStringField(asOptionalObjectRecord(event.error), "event_id") ===
-            this.manualResponseCancelEventId;
+          initiatingEventId === this.manualResponseCancelEventId;
         if (detail === OPENAI_REALTIME_NO_ACTIVE_RESPONSE_CANCEL_ERROR) {
           if (!rejectsManualResponseCancel) {
             return;
@@ -563,8 +559,6 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
           return;
         }
         if (rejectsManualResponseCreate || rejectsStandaloneSpeech) {
-          // Rejected creates never emit response.done. Retire the same response owner
-          // so transports release speech and reentrant callbacks drain only afterward.
           this.handleResponseDone(
             {
               type: "response.done",
@@ -673,13 +667,10 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
     });
     let providerTerminated = false;
     try {
-      // Terminal output still belongs to this response until observers retire its owner.
       providerTerminated = this.handleCompletedResponse(event, connection);
       this.config.onResponseDone?.(outcome);
       emitServerEvent();
     } finally {
-      // response.done owns response state regardless of observer success. A fatal tool
-      // boundary still clears state, but must not start queued work on a closing socket.
       const canDrain =
         !providerTerminated && this.acceptsEvent(connection) && this.isTransportOpen();
       this.releaseResponseState({ drain: canDrain });

@@ -62,6 +62,7 @@ function expectParams(input: Partial<Draft>, output: object) {
     contextWindow: input.contextWindow ?? "",
     thinkingLevel: input.thinkingLevel ?? "",
     fastMode: input.fastMode,
+    cyberAccessProgram: input.cyberAccessProgram,
   });
   try {
     expect(
@@ -94,6 +95,7 @@ describe("buildSelectedSessionCreateParams", () => {
     contextWindow: "200k",
     thinkingLevel: "high",
     fastMode: true,
+    cyberAccessProgram: "daybreak_blue" as const,
   };
   const toolOverrides = {
     mcpServers: { github: false },
@@ -101,12 +103,25 @@ describe("buildSelectedSessionCreateParams", () => {
     webSearch: false,
   };
   it.each([
+    ["Plan the release", undefined],
+    [`[Please review the release notes](https://example.test/${"x".repeat(1_100)})`, undefined],
+    [
+      `https://example.test/${"x".repeat(1_100)} review this`,
+      `https://example.test/${"x".repeat(1_100)}`.slice(0, 1_000),
+    ],
+  ] as const)("classifies the full deferred opening %s", (message, titleSource) => {
+    expectParams(
+      { message, deferInitialTurn: true },
+      { message: "", ...(titleSource ? { titleSource } : {}) },
+    );
+  });
+  it.each([
     [
       "creates a device folder without leaking another workspace source",
       {
         ...checkout,
         repository,
-        message: "Work here",
+        message: "Work in this folder",
         deferInitialTurn: true,
         deviceFolder: { deviceId: "runner", path: " /srv/existing project " },
         worktree: true,
@@ -114,7 +129,7 @@ describe("buildSelectedSessionCreateParams", () => {
       },
       {
         message: "",
-        titleSource: "Work here",
+        titleSource: "Work in this folder",
         deviceFolder: { deviceId: "runner", path: "/srv/existing project" },
       },
     ],
@@ -135,7 +150,7 @@ describe("buildSelectedSessionCreateParams", () => {
       {
         ...checkout,
         repository,
-        message: `${"x".repeat(999)}🦞 longer prompt`,
+        message: `${"x".repeat(999)}🦞 longer source prompt`,
         deferInitialTurn: true,
         worktree: true,
       },
@@ -156,7 +171,7 @@ describe("buildSelectedSessionCreateParams", () => {
       { message: "", attachments },
       { message: "", attachments },
     ],
-    ["includes model, context-window, thinking, and fast overrides", overrides, overrides],
+    ["includes model, context-window, thinking, fast, and access overrides", overrides, overrides],
     [
       "includes capability overrides in the atomic create request",
       { toolOverrides },
@@ -169,6 +184,7 @@ describe("buildSelectedSessionCreateParams", () => {
         contextWindow: "200k",
         thinkingLevel: "medium",
         fastMode: true,
+        cyberAccessProgram: "daybreak_blue",
         catalogId: "claude",
       },
       { catalogId: "claude" },

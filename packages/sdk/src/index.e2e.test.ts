@@ -1,8 +1,5 @@
-import type { AddressInfo } from "node:net";
-import net from "node:net";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { afterEach, describe, expect, it } from "vitest";
-import { WebSocketServer } from "ws";
 import { installGatewayTestHooks, startServer } from "../../../src/gateway/test-helpers.js";
 import { emitAgentEvent } from "../../../src/infra/agent-events.js";
 import {
@@ -10,7 +7,10 @@ import {
   registerAgentRunContext,
 } from "../../../src/infra/agent-run-registry.js";
 import { withTimeout } from "../../../src/infra/fs-safe.js";
-import { GatewayClientTransport, OpenClaw, type OpenClawEvent } from "./index.js";
+import { getFreePort } from "../../../src/test-utils/ports.js";
+import { collectUntil } from "./client.test-support.js";
+import { GatewayClientTransport, OpenClaw } from "./index.js";
+import { startSdkWebSocketServer } from "./transport.websocket.test-support.js";
 
 type JsonObject = Record<string, unknown>;
 type FakeGatewayRequest = {
@@ -57,34 +57,9 @@ async function expectResponse(response: Promise<unknown>, fields: JsonObject) {
   expect(expectJsonObject(await response)).toEqual(expect.objectContaining(fields));
 }
 
-async function collectRun(events: AsyncIterable<OpenClawEvent>) {
-  const seen: OpenClawEvent[] = [];
-  for await (const event of events) {
-    seen.push(event);
-    if (event.type === "run.completed") {
-      break;
-    }
-  }
-  return seen;
-}
-
-async function reservePort(): Promise<number> {
-  const server = net.createServer();
-  await new Promise<void>((resolve) => {
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const { port } = server.address() as AddressInfo;
-  await new Promise<void>((resolve, reject) => {
-    server.close((error) => (error ? reject(error) : resolve()));
-  });
-  return port;
-}
-
 async function createFakeGateway(port = 0): Promise<FakeGateway> {
-  const server = new WebSocketServer({ host: "127.0.0.1", port });
-  await new Promise<void>((resolve) => {
-    server.once("listening", resolve);
-  });
+  const fixture = await startSdkWebSocketServer(port);
+  const { server } = fixture;
   let seq = 1;
   const requests: FakeGatewayRequest[] = [];
   server.on("connection", (socket) => {
@@ -167,21 +142,13 @@ async function createFakeGateway(port = 0): Promise<FakeGateway> {
         "sessions.patch": echo,
         "sessions.compact": echo,
         "models.list": { models: [{ id: "gpt-5.4" }] },
-        "models.authStatus": { providers: [] },
         "tools.catalog": { tools: [{ name: "shell" }] },
         "tools.effective": { tools: [{ name: "shell", enabled: true }] },
-        "tools.invoke": { ok: true, toolName: "shell", output: { ok: true } },
         "exec.approval.list": { approvals: [] },
       };
       const response = Object.hasOwn(responses, frame.method) && responses[frame.method];
       if (response) {
         reply(response);
-        return;
-      }
-
-      if (frame.method === "exec.approval.resolve") {
-        expect(frame.params).toMatchObject({ id: "approval-1", decision: "allow-once" });
-        reply({ ok: true, params: frame.params as JsonObject | undefined });
         return;
       }
 
@@ -197,16 +164,11 @@ async function createFakeGateway(port = 0): Promise<FakeGateway> {
     });
   });
   const gateway: FakeGateway = {
-    url: `ws://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    url: fixture.url,
     requests,
     close: async () => {
       gateways.delete(gateway);
-      for (const socket of server.clients) {
-        socket.terminate();
-      }
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      });
+      await fixture.close();
     },
   };
   gateways.add(gateway);
@@ -224,7 +186,7 @@ describe("OpenClaw SDK websocket e2e", () => {
         sessionKey: "main",
         idempotencyKey: "sdk-e2e",
       });
-      const seenPromise = collectRun(run.events());
+      const seenPromise = collectUntil(run.events(), (event) => event.type === "run.completed");
       const [seen, result] = await Promise.all([
         withTimeout(seenPromise, 2_000, { message: "timed out waiting for SDK run events" }),
         run.wait({ timeoutMs: 2_000 }),
@@ -280,19 +242,11 @@ describe("OpenClaw SDK websocket e2e", () => {
       await expectResponse(session.patch({ label: "Renamed" }), { method: "sessions.patch" });
       await expectResponse(session.compact({ maxLines: 200 }), { method: "sessions.compact" });
       await expectResponse(oc.models.list(), { models: [{ id: "gpt-5.4" }] });
-      await expectResponse(oc.models.status({ probe: false }), { providers: [] });
       await expectResponse(oc.tools.list(), { tools: [{ name: "shell" }] });
       await expectResponse(oc.tools.effective({ sessionKey: "sdk-session" }), {
         tools: [{ name: "shell", enabled: true }],
       });
-      await expectResponse(
-        oc.tools.invoke("shell", { args: { command: "pwd" }, sessionKey: "sdk-session" }),
-        { ok: true, toolName: "shell", output: { ok: true } },
-      );
       await expectResponse(oc.approvals.list(), { approvals: [] });
-      await expectResponse(oc.approvals.respond("approval-1", { decision: "allow-once" }), {
-        ok: true,
-      });
       expect(gateway.requests.map((request) => request.method)).toEqual([
         "connect",
         "agents.list",
@@ -309,12 +263,9 @@ describe("OpenClaw SDK websocket e2e", () => {
         "sessions.patch",
         "sessions.compact",
         "models.list",
-        "models.authStatus",
         "tools.catalog",
         "tools.effective",
-        "tools.invoke",
         "exec.approval.list",
-        "exec.approval.resolve",
       ]);
       const requestParams = new Map(
         gateway.requests.map((request) => [request.method, request.params]),
@@ -332,7 +283,7 @@ describe("OpenClaw SDK websocket e2e", () => {
   }, 10_000);
 
   it("retries after an initial websocket connection failure", async () => {
-    const port = await reservePort();
+    const port = await getFreePort();
     const url = `ws://127.0.0.1:${port}`;
     const transport = new GatewayClientTransport({
       url,
@@ -371,7 +322,7 @@ describe("OpenClaw SDK real Gateway e2e", () => {
       await oc.connect();
       registerRun(runId);
       const run = await oc.runs.get(runId);
-      const eventsPromise = collectRun(run.events());
+      const eventsPromise = collectUntil(run.events(), (event) => event.type === "run.completed");
       for (const [stream, data] of [
         ["lifecycle", { phase: "start", startedAt: 111 }],
         ["assistant", { delta: "hello from real gateway" }],

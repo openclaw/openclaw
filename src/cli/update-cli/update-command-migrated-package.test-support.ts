@@ -11,10 +11,11 @@ import * as childCommands from "../../process/exec-runner.js";
 import { defaultRuntime } from "../../runtime.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
+import { createCommandResult as processResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { expectNoCalls } from "../daemon-cli/lifecycle-assertions.test-support.js";
+import type { UpdateCommandOptions } from "./shared.js";
 import {
   finishParams,
-  processResult,
   updateResult,
   updateStep,
 } from "./update-command-maintenance-fixtures.test-support.js";
@@ -44,12 +45,29 @@ export function observeMigratedStateOpens(databasePath: string, opened: string[]
   const location = nodeSqlite.resolveNodeSqliteLocation(databasePath);
   const open = nodeSqlite.openNodeSqliteDatabase;
   return vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation((...args) => {
-    // Keep SQLite's Windows filename normalization distinct from file URLs.
     if (nodeSqlite.resolveNodeSqliteLocation(resolveSqliteDatabaseFilePath(args[0])) === location) {
       opened.push(args[0]);
     }
     return open(...args);
   });
+}
+
+export function withMigratedTerminalResult(
+  run: NonNullable<UpdateCommandOptions["run"]>,
+  operation: () => ReturnType<typeof continueMigratedUpdateInFreshProcess>,
+  onResult: UpdateCommandOptions["onResult"],
+) {
+  return withUpdateCommandTerminalResult(
+    async (registerRun) => {
+      registerRun(run);
+      const result = await operation();
+      if (result.preparedFailure) {
+        throw result.preparedFailure;
+      }
+      return result;
+    },
+    { json: true, onResult },
+  );
 }
 
 export async function expectMigratedPackageFinalization(
@@ -105,30 +123,30 @@ export async function expectMigratedPackageFinalization(
   ]);
   let observedProgress = Buffer.alloc(0);
   const onResult = vi.fn();
+  const expectPublished = (expectedStatus: string) => {
+    expect(stdout).toHaveBeenCalledExactlyOnceWith("candidate finalization result\n");
+    expect(onResult).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ status: expectedStatus }),
+    );
+  };
   if (recovered) {
     windowsRecovery.complete.mockImplementationOnce(async () => {
       expectNoCalls(stdout, onResult);
     });
   }
-  let stdoutAtCompletion: number | undefined;
-  let observedAtCompletion: number | undefined;
   let candidateRow: unknown;
   const oldRuntimeOpens: string[] = [];
   const databasePath = path.join(env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite");
   const readCandidateRow = () => readMigratedUpdateRunRow(databasePath, run.runId);
   if (completion) {
-    // Keep the successful package owner's real completion; inject only the
-    // ordinary error that the canonical completion policy must classify.
     complete.mockImplementation(async (...args) => {
-      stdoutAtCompletion = stdout.mock.calls.length;
-      observedAtCompletion = onResult.mock.calls.length;
+      expect.soft([stdout.mock.calls, onResult.mock.calls]).toEqual([[], []]);
       if (completion === "failure") {
         throw new Error("fixture package completion unavailable");
       }
       return await settlePackage(...args);
     });
   }
-  // Keep the real parent and package owner; model only the completed candidate's JSON reply.
   vi.spyOn(childCommands, "runUtf8CommandBuffersWithTimeout").mockImplementation(
     async (_argv, options) => {
       if (typeof options === "number" || typeof options.input !== "string") {
@@ -137,8 +155,6 @@ export async function expectMigratedPackageFinalization(
       const input: MigratedUpdateFinalizationInput = JSON.parse(options.input);
       expect(input.params).not.toHaveProperty("databaseBackup");
       if (diagnostics) {
-        // Fixed process I/O: a split UTF-8 progress line, followed by bytes the
-        // runner drains after observation stops during cancellation.
         expect(options.onOutputChunk?.(progress.subarray(0, 12), "stderr")).toBeUndefined();
         expect(options.onOutputChunk?.(progress.subarray(12), "stderr")).toBeUndefined();
         if (padding) {
@@ -150,7 +166,6 @@ export async function expectMigratedPackageFinalization(
         observedProgress = Buffer.concat(stderrChunks);
         const captured = Buffer.concat([expectedProgress, cancellation]);
         const tail = captured.subarray(-1024 * 1024);
-        // A cancelled candidate publishes neither a terminal row nor a result artifact.
         return {
           ...processResult({ code: 124, killed: true, termination: "timeout" }),
           stdout: Buffer.alloc(0),
@@ -198,18 +213,7 @@ export async function expectMigratedPackageFinalization(
         const migrated = new DatabaseSync(databasePath);
         migrated.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
         migrated.close();
-        const controlPath = path.join(base, "observer-control.sqlite");
-        new DatabaseSync(controlPath).close();
-        const observedOpen = observeMigratedStateOpens(databasePath, oldRuntimeOpens);
-        // Exercise the observer with the native SQLite filename URI without
-        // reopening the migrated state database in the old runtime.
-        const controlUri = nodeSqlite.resolveExistingSqliteFileUri(controlPath);
-        const control = nodeSqlite.openNodeSqliteDatabase(controlUri);
-        try {
-          expect(observedOpen).toHaveBeenCalledExactlyOnceWith(controlUri);
-        } finally {
-          control.close();
-        }
+        observeMigratedStateOpens(databasePath, oldRuntimeOpens);
       }
       await fs.writeFile(
         input.resultPath,
@@ -225,8 +229,9 @@ export async function expectMigratedPackageFinalization(
     },
   );
 
-  const continueUpdate = () =>
-    continueMigratedUpdateInFreshProcess(
+  let continuedResult: Awaited<ReturnType<typeof continueMigratedUpdateInFreshProcess>> | undefined;
+  const continueUpdate = async () =>
+    (continuedResult = await continueMigratedUpdateInFreshProcess(
       finishParams({
         result: updateResult({ root: packageRoot }),
         root: packageRoot,
@@ -255,21 +260,10 @@ export async function expectMigratedPackageFinalization(
         updateStepTimeoutMs: 90_000,
       }),
       [],
-    );
-  let continuedResult: Awaited<ReturnType<typeof continueUpdate>> | undefined;
+    ));
   const operation = diagnostics
     ? continueUpdate()
-    : withUpdateCommandTerminalResult(
-        async (registerRun) => {
-          registerRun(run);
-          continuedResult = await continueUpdate();
-          if (continuedResult.preparedFailure) {
-            throw continuedResult.preparedFailure;
-          }
-          return continuedResult;
-        },
-        { json: true, onResult },
-      );
+    : withMigratedTerminalResult(run, continueUpdate, onResult);
   const settled = await operation.catch((error: unknown) => error);
   if (diagnostics) {
     expect(observedProgress).toEqual(expectedProgress);
@@ -280,8 +274,6 @@ export async function expectMigratedPackageFinalization(
     return;
   }
   if (completion) {
-    expect.soft(stdoutAtCompletion).toBe(0);
-    expect.soft(observedAtCompletion).toBe(0);
     expect.soft(readCandidateRow()).toEqual(candidateRow);
     expect.soft(candidateRow).toMatchObject({ status: "succeeded", reason: "updated" });
     expect.soft(oldRuntimeOpens).toEqual([]);
@@ -291,13 +283,11 @@ export async function expectMigratedPackageFinalization(
       expect.soft(settled).toMatchObject({
         cause: { result: { reason: "package-backup-retention-failed" } },
       });
-      expect.soft(stdout).not.toHaveBeenCalled();
-      expect(onResult).not.toHaveBeenCalled();
+      expectNoCalls(stdout, onResult);
       await expect(fs.access(transaction.backupRoot)).resolves.toBeUndefined();
     } else {
       expect(settled).toMatchObject({ exitCode: 0, result: { status: "ok" } });
-      expect(stdout).toHaveBeenCalledExactlyOnceWith("candidate finalization result\n");
-      expect(onResult).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: "ok" }));
+      expectPublished("ok");
     }
     return;
   }
@@ -314,8 +304,7 @@ export async function expectMigratedPackageFinalization(
   if (handback) {
     expectNoCalls(stdout, onResult);
   } else {
-    expect(stdout).toHaveBeenCalledExactlyOnceWith("candidate finalization result\n");
-    expect(onResult).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status }));
+    expectPublished(status);
   }
   if (pending || handback) {
     expect(complete).not.toHaveBeenCalled();

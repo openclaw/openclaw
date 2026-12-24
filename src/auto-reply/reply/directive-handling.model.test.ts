@@ -1,14 +1,16 @@
-// Tests model directive handling, auth profiles, and persisted provider overrides.
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import * as fc from "fast-check";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveAuthStorePathForDisplay } from "../../agents/auth-profiles/paths.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
+import { createRunEntryCandidatePlanner } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import { prepareModelCatalogAuthLabels } from "../../agents/model-catalog-auth-labels.js";
-import type { ModelCatalogEntry } from "../../agents/model-catalog.js";
+import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { preparePublishedModelRuntimeChoice } from "../../agents/model-runtime-choice.js";
 import { bindPreparedModelRuntimeAuth } from "../../agents/prepared-model-runtime-auth.js";
+import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
   ProviderDefaultThinkingPolicyContext,
@@ -43,7 +45,6 @@ function readAuthProfileStoreForTest() {
   return { version: 1, profiles: authProfilesStoreMock.profiles };
 }
 
-// Runtime eligibility belongs to the published-owner tests; these cases exercise its consumers.
 vi.mock("../../agents/model-runtime-choice.js", () => ({
   preparePublishedModelRuntimeChoice: vi.fn<
     typeof import("../../agents/model-runtime-choice.js").preparePublishedModelRuntimeChoice
@@ -113,6 +114,7 @@ vi.mock("../../plugins/provider-thinking.js", () => ({
 }));
 
 import { resolveAgentDir, resolveSessionAgentId } from "../../agents/agent-scope.js";
+import { modelDefinition, providerConfig } from "../../agents/model-auth.fixtures.test-support.js";
 import type { ModelAliasIndex } from "../../agents/model-selection.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
@@ -137,8 +139,13 @@ import {
   useSessionStoreTempDirs,
 } from "../../test-utils/session-state-cleanup.js";
 import type { ElevatedLevel } from "../thinking.js";
+import { buildRunEntryThinking } from "./agent-runner-utils.js";
+import { createTestFollowupRun } from "./agent-runner.test-fixtures.js";
+import { registerModelRuntimeDirectiveTests } from "./directive-handling.model-runtime.test-support.js";
 import { registerModelStatusDirectiveTests } from "./directive-handling.model-status.test-support.js";
+import { applySessionDirectiveFields } from "./directive-handling.shared.js";
 import { createModelSelectionStateFixture } from "./model-selection.test-support.js";
+import { resolveReplySessionRolloverState } from "./session-rollover-state.js";
 
 let handleDirectiveOnly: typeof import("./directive-handling.impl.js").handleDirectiveOnly;
 let maybeHandleModelDirectiveInfo: typeof import("./directive-handling.model.js").maybeHandleModelDirectiveInfo;
@@ -165,7 +172,6 @@ const queueMocks = vi.hoisted(() => ({
   refreshQueuedFollowupSession: vi.fn(),
 }));
 
-// Mock dependencies for directive handling persistence.
 vi.mock("../../agents/agent-scope.js", () => ({
   listAgentEntries: () => [],
   resolveAgentConfig: vi.fn(() => ({})),
@@ -397,6 +403,14 @@ async function persistModelDirectiveForTest(params: {
     params.allowedModelKeys ?? ["anthropic/claude-opus-4-6", "openai/gpt-4o"],
   );
   modelState.allowedModelCatalog = params.allowedModelCatalog ?? [];
+  // The default test fixture carries only agent defaults. Include the provider
+  // catalog here so literal IDs are admitted by the same policy as in a real turn.
+  modelState.modelPolicy = createModelVisibilityPolicy({
+    cfg,
+    catalog: modelState.allowedModelCatalog,
+    defaultProvider: provider,
+    defaultModel: model,
+  });
   modelState.resolveThinkingCatalog = async () => params.allowedModelCatalog;
   const input: Parameters<typeof applyInlineDirectiveOverrides>[0] = createInlineDirectiveParams({
     body: commandBody,
@@ -435,6 +449,7 @@ function createDirectiveHandlingParams(
     sessionEntry,
     sessionStore: { [sessionKey]: sessionEntry },
     sessionKey,
+    runtimePolicySessionKey: sessionKey,
     elevatedEnabled: true,
     elevatedAllowed: true,
     defaultProvider: "anthropic",
@@ -589,7 +604,7 @@ describe("/model chat UX", () => {
               sessionEntry,
               sessionKey,
               storePath,
-              ctx: { RuntimePolicySessionKey: "agent:main:telegram:default:direct:fixture-user" },
+              runtimePolicySessionKey: "agent:main:telegram:default:direct:fixture-user",
             }),
           );
           expect(reply?.text).toContain("Current: anthropic/claude-opus-4-6");
@@ -602,6 +617,47 @@ describe("/model chat UX", () => {
       });
     },
   );
+
+  it.each([false, true])("keeps sibling aliases distinct, reversed=%s", async (reverse) => {
+    const rows = [
+      { id: "vision", alias: "plain" },
+      { id: "lab/vision", alias: "nested" },
+    ];
+    if (reverse) {
+      rows.reverse();
+    }
+    const models = Object.fromEntries(rows.map(({ id, alias }) => [`lab/${id}`, { alias }]));
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { models } },
+      ...providerConfig("lab", {
+        baseUrl: "https://lab.example/v1",
+        api: "openai-responses",
+        auth: "none",
+        models: rows.map(({ id }) => modelDefinition(id)),
+      }),
+    };
+    const aliasIndex = buildModelAliasIndex({ cfg, defaultProvider: "anthropic" });
+    const allowedModelCatalog = rows.map(({ id }) => ({ provider: "lab", id, name: id }));
+    const shared = { cfg, aliasIndex, allowedModelCatalog };
+    const reply = await resolveModelInfoReply({
+      ...shared,
+      directives: parseInlineSessionDirectives("/model status"),
+    });
+    for (const { id, alias } of rows) {
+      expect.soft(reply?.text).toContain(`• lab/${id} (${alias})`);
+      const { sessionEntry } = await persistModelDirectiveForTest({
+        ...shared,
+        command: `/model ${alias} -s`,
+        directiveOnly: true,
+        allowedModelKeys: Object.keys(models),
+      });
+      expect(sessionEntry).toMatchObject({
+        providerOverride: "lab",
+        modelOverride: id,
+        modelOverrideRouteResolution: "resolved",
+      });
+    }
+  });
 
   registerModelStatusDirectiveTests({
     resolveModelInfoReply,
@@ -823,6 +879,13 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
     );
   }
 
+  registerModelRuntimeDirectiveTests({
+    createSessionEntry,
+    runHandleCommand,
+    refreshQueuedFollowupSession: queueMocks.refreshQueuedFollowupSession,
+    persistStickyModelSelection: stickyModelMock.persistBestEffort,
+  });
+
   it("preserves a compatible auth profile for a mixed model directive", async () => {
     const sessionEntry = createSessionEntry({
       providerOverride: "openai",
@@ -845,36 +908,6 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
     expect(sessionEntry.authProfileOverride).toBe("team:prod");
     expect(sessionEntry.authProfileOverrideSource).toBe("user");
     expect(sessionEntry.authProfileOverrideCompactionCount).toBe(2);
-  });
-
-  it("preserves an explicit runtime pin when a model switch omits --runtime", async () => {
-    const sessionEntry = createSessionEntry({
-      agentRuntimeOverride: "codex",
-      nativeRuntimeConsent: "codex",
-    });
-    await runHandleCommand("/model openai/gpt-4o", { sessionEntry });
-
-    expect(sessionEntry.agentRuntimeOverride).toBe("codex");
-    expect(sessionEntry.nativeRuntimeConsent).toBe("codex");
-  });
-
-  it("rejects model and runtime changes for model-locked sessions", async () => {
-    const sessionEntry = createSessionEntry({
-      providerOverride: "anthropic",
-      modelOverride: "claude-opus-4-6",
-      agentHarnessId: "codex",
-      agentRuntimeOverride: "codex",
-      modelSelectionLocked: true,
-    });
-    const initialSessionEntry = { ...sessionEntry };
-
-    const result = await runHandleCommand("/model openai/gpt-4o --runtime openclaw", {
-      sessionEntry,
-    });
-
-    expect(result?.text).toBe(MODEL_SELECTION_LOCKED_MESSAGE);
-    expect(result?.isError).toBe(true);
-    expect(sessionEntry).toEqual(initialSessionEntry);
   });
 
   it("rechecks a newly persisted model lock before committing directive changes", async () => {
@@ -914,7 +947,6 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
   ] as const)(
     "handles scoped model flags %s (authorized=%s, owner=%s)",
     async (flags, authorized, owner, error) => {
-      // Unauthorized input stays plain text; it cannot surface an owner-scope error.
       const { result, sessionEntry } = await persistModelDirectiveForTest({
         command: `/model openai/gpt-4o ${flags} continue with the request`,
         isAuthorizedSender: authorized,
@@ -1028,6 +1060,145 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
     });
   });
 
+  it("retains the last explicit thinking choice across unrelated directives and rollovers", () => {
+    const steps = fc.constantFrom(
+      { command: "/think extra-high", pin: "xhigh" },
+      { command: "/think medium", pin: "medium" },
+      { command: "/think off", pin: "off" },
+      { command: "/think default", pin: undefined },
+      { command: "/fast on" },
+      { command: "/fast default" },
+      { command: "rollover" },
+    );
+    fc.assert(
+      fc.property(fc.array(steps, { minLength: 1, maxLength: 32 }), (actions) => {
+        let entry = createSessionEntry();
+        let expected: string | undefined;
+        for (const action of actions) {
+          if (action.command === "rollover") {
+            entry = createSessionEntry(resolveReplySessionRolloverState(entry, sessionKey));
+          } else {
+            applySessionDirectiveFields({
+              directives: parseInlineSessionDirectives(action.command),
+              sessionEntry: entry,
+              allowPrivilegedPersistence: false,
+              allowElevatedPersistence: false,
+            });
+            if ("pin" in action) {
+              expected = action.pin;
+            }
+          }
+          expect(entry.thinkingLevel).toBe(expected);
+        }
+      }),
+    );
+  });
+
+  it("retains an explicit equal-default choice across a model switch and database reopen until cleared", async () => {
+    const stateDir = sessionTempDirs.make();
+    const storePath = path.join(stateDir, "openclaw-agent.sqlite");
+    const scope = { sessionKey, storePath };
+    const catalog = [
+      {
+        provider: "qwen-token-plan",
+        id: "qwen3.8-max",
+        name: "Qwen",
+        reasoning: true,
+        compat: {
+          thinkingLevels: ["off", "low", "medium", "xhigh"],
+          defaultThinkingLevel: "xhigh",
+        },
+      },
+      {
+        provider: "zai",
+        id: "glm-5.3",
+        name: "GLM",
+        reasoning: true,
+        compat: { thinkingLevels: ["low", "high", "max"], defaultThinkingLevel: "max" },
+      },
+    ];
+    const params = {
+      ...scope,
+      defaultProvider: "qwen-token-plan",
+      defaultModel: "qwen3.8-max",
+      provider: "qwen-token-plan",
+      model: "qwen3.8-max",
+      allowedModelKeys: new Set(catalog.map(({ provider, id }) => `${provider}/${id}`)),
+      allowedModelCatalog: catalog,
+      currentThinkLevel: "xhigh",
+    } as const;
+    const planReopened = async (entry: SessionEntry) => {
+      const provider = entry.providerOverride ?? params.defaultProvider;
+      const model = entry.modelOverride ?? params.defaultModel;
+      const { run } = createTestFollowupRun({
+        provider,
+        model,
+        thinkingCatalog: catalog,
+        thinkLevel: undefined,
+      });
+      const plan = createRunEntryCandidatePlanner({
+        cfg: run.config,
+        requested: { provider, model },
+        agentId: "main",
+        sessionKey,
+        thinking: buildRunEntryThinking(run, entry.thinkingLevel),
+      });
+      return plan(provider, model, "openclaw");
+    };
+    const sessionEntry = createSessionEntry();
+    await replaceSessionEntry(scope, sessionEntry);
+    const pinned = await runHandleCommand("/think extra-high", { ...params, sessionEntry });
+    expect(pinned?.text).toContain("Thinking level set to xhigh.");
+    expect(loadSessionEntry(scope)?.thinkingLevel).toBe("xhigh");
+    const rejected = await runHandleCommand("/think high", { ...params, sessionEntry });
+    expect(rejected?.text).toContain("not supported");
+    expect(loadSessionEntry(scope)?.thinkingLevel).toBe("xhigh");
+
+    await runHandleCommand("/model zai/glm-5.3 -s", { ...params, sessionEntry });
+    await cleanupSessionStateForTest({ stateDir });
+    const reopened = expectDefined(loadSessionEntry(scope), "reopened session");
+    expect(reopened).toMatchObject({
+      providerOverride: "zai",
+      modelOverride: "glm-5.3",
+      thinkingLevel: "xhigh",
+    });
+    expect(resolveReplySessionRolloverState(reopened, sessionKey).thinkingLevel).toBe("xhigh");
+    const glm = await planReopened(reopened);
+    expect(glm).toMatchObject({
+      requestedThinkLevel: "xhigh",
+      thinkLevel: "high",
+      thinkingExplicit: true,
+    });
+    const back = await runHandleCommand("/model qwen-token-plan/qwen3.8-max -s", {
+      ...params,
+      provider: "zai",
+      model: "glm-5.3",
+      currentThinkLevel: glm.thinkLevel,
+      sessionEntry: reopened,
+    });
+    expect(back?.isError).not.toBe(true);
+    await cleanupSessionStateForTest({ stateDir });
+    const returned = expectDefined(loadSessionEntry(scope), "returned session");
+    expect(returned.providerOverride ?? params.defaultProvider).toBe("qwen-token-plan");
+    expect(returned.modelOverride ?? params.defaultModel).toBe("qwen3.8-max");
+    expect(returned.thinkingLevel).toBe("xhigh");
+    expect(await planReopened(returned)).toMatchObject({
+      requestedThinkLevel: "xhigh",
+      thinkLevel: "xhigh",
+      thinkingExplicit: true,
+    });
+    const cleared = await runHandleCommand("/think default", { ...params, sessionEntry: returned });
+    expect(cleared?.text).toContain("Thinking level reset to default.");
+    await cleanupSessionStateForTest({ stateDir });
+    const automatic = expectDefined(loadSessionEntry(scope), "reset session");
+    expect(automatic.thinkingLevel).toBeUndefined();
+    expect(resolveReplySessionRolloverState(automatic, sessionKey).thinkingLevel).toBeUndefined();
+    expect(await planReopened(automatic)).toMatchObject({
+      thinkLevel: "xhigh",
+      thinkingExplicit: false,
+    });
+  });
+
   it.each([
     { command: "/think off", initial: "low", expected: "off" },
     { command: "/think default", initial: "high", expected: undefined },
@@ -1046,6 +1217,161 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
       expect(sessionStore[sessionKey]?.thinkingLevel).toBe(expected);
     },
   );
+
+  it.each([
+    ["/think off", "off"],
+    ["/think default", undefined],
+    ["/fast off", "low"],
+    ["/fast default", "low"],
+    ["/verbose off", "low"],
+  ] as const)(
+    "rolls back the model and its speed while preserving independent edits after %s",
+    async (command, thinking) => {
+      const { storePath, sessionEntry, sessionStore } = await persistedSession(
+        {
+          modelOverride: "pending",
+          providerOverride: "anthropic",
+          thinkingLevel: "high",
+          fastMode: true,
+          modelFallback: {
+            source: "agent-patch",
+            ts: 1,
+            prevModel: "working",
+            prevProvider: "anthropic",
+            prevThinkingLevel: "low",
+            prevFastMode: "ultrafast",
+          },
+        },
+        {},
+      );
+      const scope = { sessionKey, storePath };
+      const guard = await createAgentPatchedSessionModelRunGuard({
+        ...scope,
+        cfg: baseConfig(),
+        agentId: "main",
+      });
+      const result = await runHandleCommand(command, { sessionEntry, sessionStore, storePath });
+      expect(result?.isError).not.toBe(true);
+      expect(loadSessionEntry(scope)?.modelFallback?.ts).toBe(1);
+      await guard.fail(new Error("Model unavailable"), "model_not_found");
+      const restored = loadSessionEntry(scope);
+      expect(restored?.model).toBe("working");
+      expect(restored?.modelFallback).toBeUndefined();
+      expect(restored?.thinkingLevel).toBe(thinking);
+      expect(restored?.fastMode).toBe("ultrafast");
+    },
+  );
+
+  it.each(["/model openai/gpt-4o", "/model openai/gpt-4o /think off"])(
+    "keeps the user's selection after an older agent patch fails: %s",
+    async (body) => {
+      const { sessionEntry, storePath } = await persistedSession(
+        {
+          providerOverride: "anthropic",
+          modelOverride: "claude-opus-4-6",
+          modelFallback: {
+            source: "agent-patch",
+            ts: 1,
+            prevProvider: "openai",
+            prevModel: "gpt-5.4",
+          },
+        },
+        {},
+      );
+      const scope = { sessionKey, storePath };
+      const guard = await createAgentPatchedSessionModelRunGuard({
+        ...scope,
+        cfg: baseConfig(),
+        agentId: "main",
+      });
+      const result = await applyInlineDirectiveOverrides(
+        createInlineDirectiveParams({
+          ...scope,
+          body,
+          sessionEntry,
+          allowedModels: allowedModelCatalog,
+        }),
+      );
+      expect(result).toMatchObject({
+        kind: "reply",
+        reply: { text: expect.stringContaining("gpt-4o") },
+      });
+      await guard.fail(new Error("Model unavailable"), "model_not_found");
+      expect(loadSessionEntry(scope)).toMatchObject({
+        providerOverride: "openai",
+        modelOverride: "gpt-4o",
+      });
+    },
+  );
+
+  it("rejects stale preferences after a concurrent model change", async () => {
+    const marker = {
+      source: "agent-patch" as const,
+      ts: 1,
+      prevModel: "working",
+      prevProvider: "anthropic",
+      prevThinkingLevel: "low",
+    };
+    const { storePath, sessionEntry, sessionStore, persistedEntry } = await persistedSession(
+      {
+        modelOverride: "pending",
+        providerOverride: "anthropic",
+        thinkingLevel: "high",
+        modelFallback: marker,
+      },
+      { modelOverride: "newer", modelFallback: { ...marker, ts: 2 } },
+    );
+    const result = await runHandleCommand("/think off", { sessionEntry, sessionStore, storePath });
+    expect(result?.isError).toBe(true);
+    expect(loadSessionEntry({ sessionKey, storePath })).toEqual(persistedEntry);
+  });
+
+  it.each(["persistent", "persist"])("sets /think %s on fallback", async (level) => {
+    const sessionEntry = createSessionEntry({
+      fallbackNotice: {
+        kind: "active",
+        selectedModel: "anthropic/claude-opus-4-6",
+        activeModel: "openai/gpt-6.3-astra",
+      },
+    });
+    const params: Partial<HandleDirectiveParams> = {
+      sessionEntry,
+      resolveThinkingCatalog: async () => [
+        {
+          provider: "openai",
+          id: "gpt-6.3-astra",
+          api: "openai-responses",
+          baseUrl: "https://api.openai.com/v1",
+          name: "Astra",
+          reasoning: true,
+          compat: {
+            thinkingLevels: ["medium", "persistent"],
+            supportedReasoningEfforts: ["medium", "persistent"],
+          },
+        },
+      ],
+    };
+    await runHandleCommand(`/think ${level}`, params);
+    expect(sessionEntry.thinkingLevel).toBe("persistent");
+    const reply = await runHandleCommand("/think", { ...params, currentThinkLevel: "persistent" });
+    expect(reply?.text).toContain("Current thinking level: persistent.");
+    expect(reply?.text).toMatch(/Options: .*persistent/);
+  });
+
+  it("uses the same provider answer for /think and the offered labels", async () => {
+    const policy = vi
+      .fn<() => ProviderThinkingProfile>()
+      .mockReturnValueOnce({ levels: [{ id: "low", label: "Economy" }], defaultLevel: "low" })
+      .mockReturnValue({ levels: [{ id: "high", label: "Deep" }], defaultLevel: "high" });
+    pluginPolicyMock.thinkingProfiles.set("anthropic", policy);
+    const result = await runHandleCommand("/think", {
+      currentThinkLevel: "high",
+      sessionEntry: createSessionEntry({ thinkingLevel: "high" }),
+    });
+    expect(result?.text).toContain("Current thinking level: low.");
+    expect(result?.text).toContain("Options: default, Economy");
+    expect(policy).toHaveBeenCalledOnce();
+  });
 
   it("reports the effective thinking level for the pinned runtime", async () => {
     setOpenAiRuntimeScopedUltraProvider();
@@ -1148,33 +1474,6 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
       expect(reply?.text).toContain(text);
       expect(sessionEntry.elevatedLevel).toBe(level);
     }
-  });
-
-  it("queues system events for elevated and reasoning mode directives", async () => {
-    const sessionEntry = createSessionEntry();
-
-    await runHandleCommand("/elevated on", {
-      elevatedAllowed: true,
-      elevatedEnabled: true,
-      sessionEntry,
-    });
-
-    expect(enqueueSystemEvent).toHaveBeenCalledWith(
-      "Elevated ASK - exec runs on host; approvals may still apply.",
-      {
-        sessionKey,
-        contextKey: "mode:elevated",
-      },
-    );
-
-    vi.mocked(enqueueSystemEvent).mockClear();
-
-    await runHandleCommand("/reasoning stream", { sessionEntry });
-
-    expect(enqueueSystemEvent).toHaveBeenCalledWith("Reasoning STREAM - emit live <think>.", {
-      sessionKey,
-      contextKey: "mode:reasoning",
-    });
   });
 
   it.each([
@@ -1295,4 +1594,3 @@ describe("canonical session directive persistence policy", () => {
     expect(sessionEntry.verboseLevel).toBeUndefined();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

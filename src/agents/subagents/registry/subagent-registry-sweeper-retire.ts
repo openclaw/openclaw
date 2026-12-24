@@ -4,7 +4,6 @@ import {
   resolveSubagentChildAgentId,
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
-import { shouldSuppressSubagentRecoverySessionEffects } from "./subagent-recovery-state.js";
 import {
   safeRemoveAttachmentsDir,
   shouldRemoveSubagentAttachments,
@@ -16,6 +15,7 @@ import {
   isSameSubagentRun,
   isSameSubagentRunOwner,
 } from "./subagent-run-generation.js";
+import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects-policy.js";
 
 export async function retireSupersededSubagentRun(params: {
   runId: string;
@@ -44,7 +44,6 @@ export async function retireSupersededSubagentRun(params: {
       transcriptTarget?.expectedWriterRunId &&
     params.isCurrent?.(current) !== false;
   const admitted = params.runs.get(params.runId);
-  // Supersession survives retirement of the successor while external cleanup awaits.
   const superseded =
     admitted &&
     (admitted.killReconciliation?.supersededAt !== undefined ||
@@ -76,7 +75,7 @@ export async function retireSupersededSubagentRun(params: {
     cleanupEntry &&
     transcriptTarget &&
     !transcriptStillOwned &&
-    !shouldSuppressSubagentRecoverySessionEffects(cleanupEntry)
+    !shouldSuppressSubagentSessionEffects(cleanupEntry)
   ) {
     await removeInternalSessionEffectsSession(transcriptTarget);
     if (!isCurrent()) {
@@ -96,7 +95,11 @@ export async function retireSupersededSubagentRun(params: {
       if (!canRetire(current)) {
         return { value: false };
       }
-      return { value: true, postimages: new Map([[params.runId, null]]) };
+      return {
+        value: true,
+        postimages: new Map([[params.runId, null]]),
+        removalReason: "superseded",
+      };
     },
     { runs: params.runs, assertCurrent: params.assertCurrent },
   );

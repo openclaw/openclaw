@@ -21,7 +21,6 @@ import {
 } from "./github-publication-source.worker.js";
 import type {
   GitHubPublicationInsert,
-  PublicationMutationReceipt,
   PublicationMutationResult,
 } from "./github-publication-worker.types.js";
 import type { PublicationWorkerOperations } from "./github-publication.worker-contract.js";
@@ -99,7 +98,6 @@ function assertRequestedSource(
       repoFingerprint: input.row.repository_fingerprint,
       branch: row.branch,
     });
-    // Record the verified account before execution rejects a changed login.
     assertGitHubPublicationConnectionAdmissionSource(source, input.row);
     return;
   }
@@ -131,7 +129,7 @@ export const publicationRequestOperations = {
   "githubPublications.insert": (
     input: PublicationWorkerOperations["githubPublications.insert"]["input"],
     { open },
-  ): PublicationMutationReceipt => {
+  ): void => {
     const database = open();
     if (input.kind === "shared") {
       ensureGitHubPublicationSchema(database.db);
@@ -149,8 +147,6 @@ export const publicationRequestOperations = {
               if (claim.sessionId !== input.input.sessionId) {
                 throw new Error("GitHub publication requested turn session changed.");
               }
-              // Plain-local claims belong to the host placement owner and are checked
-              // by the source admission grant; remote claims remain transaction-owned.
               if (claim.owner.kind !== "local" || claim.owner.environmentId !== undefined) {
                 assertSharedGitHubPublicationClaimInDatabase(database.db, {
                   claim,
@@ -212,7 +208,6 @@ export const publicationRequestOperations = {
       );
       assertCurrent();
       deferSqliteWorkerCommitReceipt(sqlPublicationAnchor(database.db), receipt);
-      return receipt;
     });
   },
 } satisfies WorkerOperationHandlers;

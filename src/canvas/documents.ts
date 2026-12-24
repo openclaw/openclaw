@@ -13,11 +13,9 @@ const WIDGET_MAX_PER_SCOPE = 32;
 type CanvasDocumentKind = "html_bundle" | "url_embed" | "document" | "image" | "video_asset";
 
 type CanvasDocumentCreateInput = {
-  id?: string;
   html: string;
   title?: string;
   retentionScope?: string;
-  /** Serve with a CSP sandbox header so direct opens get an opaque origin. */
   cspSandbox?: "scripts";
 };
 
@@ -67,7 +65,6 @@ function normalizeCanvasDocumentId(value: string): string {
   return normalized;
 }
 
-/** Stable root for existing and newly created Canvas documents. */
 export function resolveCanvasDocumentsDir(stateDir = resolveStateDir()): string {
   return path.resolve(stateDir, "canvas", "documents");
 }
@@ -76,7 +73,6 @@ export async function readCanvasDocumentHtmlSource(
   documentId: string,
 ): Promise<{ html: string; cspSandbox?: "scripts" }> {
   const id = normalizeCanvasDocumentId(documentId);
-  // Keep the document directory inside the guarded root so aliases cannot select another document.
   const root = await fsRoot(resolveCanvasDocumentsDir(), {
     maxBytes: CANVAS_DOCUMENT_MANIFEST_MAX_BYTES,
   });
@@ -177,15 +173,9 @@ export function resolveCanvasHttpPathToLocalPath(requestPath: string): string | 
 
 export async function createCanvasDocument(
   input: CanvasDocumentCreateInput,
-  options?: {
-    stateDir?: string;
-  },
 ): Promise<CanvasDocumentManifest> {
-  const id = input.id?.trim()
-    ? normalizeCanvasDocumentId(input.id)
-    : `cv_${randomUUID().replaceAll("-", "")}`;
-  const rootDir = path.join(resolveCanvasDocumentsDir(options?.stateDir), id);
-  await fs.rm(rootDir, { recursive: true, force: true });
+  const id = `cv_${randomUUID().replaceAll("-", "")}`;
+  const rootDir = path.join(resolveCanvasDocumentsDir(), id);
   await fs.mkdir(rootDir, { recursive: true });
   const root = await fsRoot(rootDir);
   await root.write("index.html", input.html);
@@ -203,9 +193,8 @@ export async function createCanvasDocument(
   };
   await root.writeJson("manifest.json", manifest, { space: 2 });
   if (input.retentionScope) {
-    // Bounded transcript widgets cannot grow managed Canvas storage without limit.
     await pruneCanvasDocumentsForScope({
-      documentsDir: resolveCanvasDocumentsDir(options?.stateDir),
+      documentsDir: resolveCanvasDocumentsDir(),
       retentionScope: input.retentionScope,
     });
   }

@@ -99,17 +99,19 @@ async function readOpenRouterAudioStream(response: Response, maxBytes: number) {
   }
 
   function appendOpenRouterMusicAudio(data: string): void {
-    // OpenRouter defines delta.audio.data as slices of one base64 stream. Keep
-    // only the incomplete quartet so arbitrary provider chunk boundaries decode safely.
     const combined = result.audioBase64Remainder + data;
     const completeLength = combined.length - (combined.length % 4);
     result.audioBase64Remainder = combined.slice(completeLength);
     appendDecodedOpenRouterMusicAudio(combined.slice(0, completeLength));
   }
 
-  function flushOpenRouterMusicAudio(): void {
+  function finishOpenRouterMusicStream() {
     appendDecodedOpenRouterMusicAudio(result.audioBase64Remainder);
     result.audioBase64Remainder = "";
+    return {
+      audioBuffer: Buffer.concat(result.audioBuffers, result.audioBytes),
+      transcript: result.transcriptChunks.join(""),
+    };
   }
 
   function appendOpenRouterMusicTranscript(transcript: string): void {
@@ -166,7 +168,6 @@ async function readOpenRouterAudioStream(response: Response, maxBytes: number) {
       }
       const chunk = decoder.decode(value, { stream: true });
       let start = 0;
-      // Audio events can span many chunks; scan only new text and join each line once.
       for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
         let line = chunk.slice(start, end);
         start = end + 1;
@@ -176,11 +177,7 @@ async function readOpenRouterAudioStream(response: Response, maxBytes: number) {
           lineFragments.length = 0;
         }
         if (processOpenRouterSseLine(line.trim())) {
-          flushOpenRouterMusicAudio();
-          return {
-            audioBuffer: Buffer.concat(result.audioBuffers, result.audioBytes),
-            transcript: result.transcriptChunks.join(""),
-          };
+          return finishOpenRouterMusicStream();
         }
       }
       if (start < chunk.length) {
@@ -198,20 +195,12 @@ async function readOpenRouterAudioStream(response: Response, maxBytes: number) {
     if (!processOpenRouterSseLine(buffer.trim())) {
       throw new Error("OpenRouter music generation stream ended before completion");
     }
-    flushOpenRouterMusicAudio();
-    return {
-      audioBuffer: Buffer.concat(result.audioBuffers, result.audioBytes),
-      transcript: result.transcriptChunks.join(""),
-    };
+    return finishOpenRouterMusicStream();
   } finally {
-    // A capture tee can keep cancellation pending until its sibling finishes.
-    // Release the reader without waiting so the request owner can abort transport.
     void reader.cancel().catch(() => {});
     try {
       reader.releaseLock();
-    } catch {
-      // A timed-out read can still be pending while transport cancellation settles.
-    }
+    } catch {}
   }
 }
 

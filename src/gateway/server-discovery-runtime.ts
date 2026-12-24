@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   clampTimerTimeoutMs,
   parseStrictPositiveInteger,
@@ -5,16 +6,66 @@ import {
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import type { DiscoveryConfig, MdnsDiscoveryMode } from "../config/types.gateway.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { isRegularFile } from "../infra/executable-path.js";
 import { pickPrimaryTailnetIPv4, pickPrimaryTailnetIPv6 } from "../infra/tailnet.js";
+import { getTailnetHostname } from "../infra/tailscale.js";
 import { parseTcpPort } from "../infra/tcp-port.js";
 import { resolveWideAreaDiscoveryDomain, writeWideAreaGatewayZone } from "../infra/widearea-dns.js";
 import { getPluginValueInstance, runPluginCleanup } from "../plugins/plugin-instance-scope.js";
 import type { PluginGatewayDiscoveryServiceRegistration } from "../plugins/registry-types.js";
-import {
-  formatBonjourInstanceName,
-  resolveBonjourCliPath,
-  resolveTailnetDnsHint,
-} from "./server-discovery.js";
+import { runExec } from "../process/exec.js";
+
+function formatBonjourInstanceName(displayName: string) {
+  const trimmed = displayName.trim();
+  if (!trimmed) {
+    return "OpenClaw";
+  }
+  if (/openclaw/i.test(trimmed)) {
+    return trimmed;
+  }
+  return `${trimmed} (OpenClaw)`;
+}
+
+function resolveBonjourCliPath(): string | undefined {
+  const envPath = process.env.OPENCLAW_CLI_PATH?.trim();
+  if (envPath) {
+    return envPath;
+  }
+
+  const execDir = path.dirname(process.execPath);
+  const siblingCli = path.join(execDir, "openclaw");
+  if (isRegularFile(siblingCli)) {
+    return siblingCli;
+  }
+
+  const argvPath = process.argv[1];
+  if (argvPath && isRegularFile(argvPath)) {
+    return argvPath;
+  }
+
+  const cwd = process.cwd();
+  return [path.join(cwd, "dist", "index.js"), path.join(cwd, "bin", "openclaw")].find(
+    isRegularFile,
+  );
+}
+
+async function resolveTailnetDnsHint(opts?: { enabled?: boolean }): Promise<string | undefined> {
+  const envValue = process.env.OPENCLAW_TAILNET_DNS?.trim().replace(/\.$/, "");
+  if (envValue) {
+    return envValue;
+  }
+  if (opts?.enabled === false) {
+    return undefined;
+  }
+
+  try {
+    return await getTailnetHostname((command, args) =>
+      runExec(command, args, { timeoutMs: 1500, maxBuffer: 200_000 }),
+    );
+  } catch {
+    return undefined;
+  }
+}
 
 type DiscoveryUpdate = {
   mdnsMode?: MdnsDiscoveryMode;
@@ -34,7 +85,6 @@ type DiscoveryGeneration = {
   >;
 };
 
-/** One owner replaces local advertisements and keeps wide-area TXT policy in sync. */
 export async function startGatewayDiscovery(params: {
   discovery?: DiscoveryConfig;
   gatewayDiscoveryServices?: readonly PluginGatewayDiscoveryServiceRegistration[];
@@ -72,8 +122,6 @@ export async function startGatewayDiscovery(params: {
         void stopService(stop);
       }
     }
-    // Timed-out starts may acquire handles while another stop is awaiting I/O.
-    // Drain those acquired callbacks too, without joining unresolved starts.
     let drained: Promise<void>;
     do {
       drained = cleanup;
@@ -153,7 +201,6 @@ export async function startGatewayDiscovery(params: {
         drained = cleanup;
         await drained;
       } while (drained !== cleanup);
-      // Keep cleanup, ownership checks, and publication in one continuation.
       if (!localEnabled || !isCurrent(generation)) {
         return;
       }
@@ -168,7 +215,6 @@ export async function startGatewayDiscovery(params: {
         try {
           handle = await entry.service.advertise(context);
         } catch (error) {
-          // A settled acquisition failure can retry on the next update; acquired handles cannot.
           advertisement.started = false;
           throw error;
         }
@@ -189,7 +235,6 @@ export async function startGatewayDiscovery(params: {
           );
         }
       };
-      // Admission spans handle adoption, including cleanup of a late acquisition.
       const started = (async () => (instance ? instance.run(start) : start()))().catch(
         (err: unknown) => {
           params.logDiscovery.warn(
@@ -229,7 +274,6 @@ export async function startGatewayDiscovery(params: {
     mode = nextMode;
     tlsFingerprint = nextTlsFingerprint;
     services = nextServices;
-    // Exact retained registrations keep acquired and pending handles across publication.
     const generation = (current = {
       mode,
       tlsFingerprint,

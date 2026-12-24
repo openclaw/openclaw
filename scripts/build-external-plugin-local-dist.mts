@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Builds source-checkout runtime output for externally published first-party plugins.
 import fs from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -25,9 +24,9 @@ type ExternalPluginLocalDistParams = {
   repoRoot?: string;
   env?: NodeJS.ProcessEnv;
   logLevel?: "silent" | "warn";
+  controlUiAssetsPrepared?: boolean;
 };
 
-/** Lists external first-party packages that need source-checkout dist output. */
 export function listExternalPluginLocalDistPackageDirs(
   params: Pick<ExternalPluginLocalDistParams, "repoRoot" | "env"> = {},
 ): string[] {
@@ -37,7 +36,6 @@ export function listExternalPluginLocalDistPackageDirs(
     .map(({ id }) => `extensions/${id}`);
 }
 
-/** Builds isolated plugin graphs and stages their Node runtime output. */
 export async function buildExternalPluginLocalDist(
   params: ExternalPluginLocalDistParams = {},
 ): Promise<{ durationMs: number; pluginDirs: string[] }> {
@@ -49,6 +47,7 @@ export async function buildExternalPluginLocalDist(
   const startedAt = performance.now();
   const pluginDirs: string[] = [];
   const generatedAssets = listGeneratedExtensionAssetSources({ rootDir: repoRoot });
+  const sourceDigests = new Map<string, string>();
   const env = params.env ?? process.env;
   const cacheEnabled = env.OPENCLAW_BUILD_CACHE !== "0";
   const sharedSignature = cacheEnabled
@@ -85,8 +84,6 @@ export async function buildExternalPluginLocalDist(
     const target = `dist/extensions/${plan.pluginDir}`;
     const browserOutput = `${packageDir}/dist/control-ui`;
     const browserManifest = `${packageDir}/dist/openclaw.plugin.json`;
-    // Browser dependencies are outside the backend graph. Their fresh declaration
-    // fingerprints complete browser bytes; cached backends must not replace it.
     const earlyAssets = generatedAssets.includes(browserManifest);
     const sourceOutputs = earlyAssets
       ? []
@@ -137,6 +134,7 @@ export async function buildExternalPluginLocalDist(
           step.cache!.env,
           env,
           sharedSignature,
+          sourceDigests,
         );
       },
     };
@@ -170,8 +168,7 @@ export async function buildExternalPluginLocalDist(
     const result = await buildPluginNpmRuntime({
       repoRoot,
       packageDir,
-      // Standalone package validation owns its existing bundler warnings; this
-      // root build still surfaces errors and validates every emitted host import.
+      controlUiAssetsPrepared: earlyAssets && params.controlUiAssetsPrepared,
       logLevel: params.logLevel ?? "error",
     });
     if (!result) {
@@ -180,8 +177,6 @@ export async function buildExternalPluginLocalDist(
     fs.rmSync(targetDir, { recursive: true, force: true });
     fs.mkdirSync(targetDir, { recursive: true });
     for (const entry of fs.readdirSync(result.outDir)) {
-      // Source-discovered plugins serve these assets in place; plugins:assets:copy
-      // also stages them at their manifest-relative path, without flattening dist/.
       if (entry === "control-ui" || entry === "openclaw.plugin.json") {
         continue;
       }
@@ -193,6 +188,12 @@ export async function buildExternalPluginLocalDist(
       fs.rmdirSync(result.outDir);
     }
     if (cacheState) {
+      const packageRoot = `${path.resolve(repoRoot, packageDir)}${path.sep}`;
+      for (const file of sourceDigests.keys()) {
+        if (file.startsWith(packageRoot)) {
+          sourceDigests.delete(file);
+        }
+      }
       cacheState.signature = cacheParams.inputSignature(result.inputFiles);
       cacheState.consumedInputs = result.inputFiles;
       finalizeBuildStepCache(step, cacheState, cacheParams);
@@ -208,7 +209,9 @@ export async function buildExternalPluginLocalDist(
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   try {
-    const result = await buildExternalPluginLocalDist();
+    const result = await buildExternalPluginLocalDist({
+      controlUiAssetsPrepared: process.argv.includes("--control-ui-assets-prepared"),
+    });
     console.log(
       `[external-plugin-local-dist] built ${result.pluginDirs.length} plugins in ${Math.round(result.durationMs)}ms`,
     );

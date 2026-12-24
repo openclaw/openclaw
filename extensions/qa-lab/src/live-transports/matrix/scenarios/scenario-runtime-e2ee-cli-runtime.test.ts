@@ -28,10 +28,7 @@ const account = {
 };
 const constructors = {
   setup: (context: MatrixQaScenarioContext) =>
-    createMatrixQaCliE2eeSetupRuntime({
-      context,
-      artifactLabel: "setup",
-    }),
+    createMatrixQaCliE2eeSetupRuntime({ context, artifactLabel: "setup" }),
   "self-verification": (context: MatrixQaScenarioContext) =>
     createMatrixQaCliSelfVerificationRuntime({ context, ...account }),
   recovery: (context: MatrixQaScenarioContext) =>
@@ -60,7 +57,6 @@ describe("Matrix CLI construction", () => {
     expect((await fs.readdir(outputDir)).length).toBeGreaterThan(0);
   });
 
-  // Self-verification delegates setup and cleanup to the setup constructor.
   describe.each(["setup", "recovery"] as const)("%s failures", (name) => {
     const create = constructors[name];
     it("removes its temp root on an actual filesystem setup failure", async () => {

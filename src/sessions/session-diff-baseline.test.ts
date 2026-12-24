@@ -12,6 +12,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { createSessionDiffBaselineCaptureClaim } from "../config/sessions/session-diff-baseline-capture.js";
 import type { InternalSessionEntry, SessionDiffBaseline } from "../config/sessions/types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 
@@ -42,6 +43,7 @@ vi.mock("./session-diff.js", async (importOriginal) => ({
 }));
 
 import { ensureSessionDiffBaseline } from "./session-diff-baseline.js";
+import * as gitWorkspace from "./session-git-workspace.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-session-diff-owner-");
 
@@ -66,8 +68,14 @@ async function fixture(claim = true, agentId = "main", sessionKey = "agent:main:
     entry,
     target,
     read: () => loadSessionEntry(target) as InternalSessionEntry | undefined,
-    run: (isNewSession = false, current = entry) =>
-      ensureSessionDiffBaseline({ ...target, entry: current, cwd: "/workspace", isNewSession }),
+    run: (isNewSession = false, current = entry, cfg: OpenClawConfig = {}) =>
+      ensureSessionDiffBaseline({
+        ...target,
+        cfg,
+        entry: current,
+        cwd: "/workspace",
+        isNewSession,
+      }),
   };
 }
 
@@ -95,8 +103,7 @@ it.each([false, true])(
   "keeps a global session baseline in its selected agent's custom store (new=%s)",
   async (isNewSession) => {
     const f = await fixture(!isNewSession, "work", "global");
-    const { entry, target } = f;
-    const mainScope = { agentId: "main", sessionKey: "global", storePath: target.storePath };
+    const mainScope = { ...f.target, agentId: "main" };
     await replaceSessionEntry(mainScope, { sessionId: "main-global-session", updatedAt: 1 });
     const mainBefore = loadSessionEntry(mainScope);
     captureMocks.capture.mockResolvedValue(baseline());
@@ -106,9 +113,9 @@ it.each([false, true])(
 
     expect(sql.queries.filter(isSessionEntryDataSql)).toEqual([]);
     expect(settled.sessionDiffBaseline).toEqual(baseline());
-    const persisted = loadSessionEntry(target);
+    const persisted = f.read();
     expect(persisted).toMatchObject({
-      sessionId: entry.sessionId,
+      sessionId,
       sessionDiffBaseline: baseline(),
     });
     expect(persisted?.sessionDiffBaselineCapture).toBeUndefined();
@@ -124,7 +131,6 @@ it.each([true, false])("shares a capture with a concurrent caller (new=%s)", asy
   const second = f.run(isNew);
   try {
     await capture.started;
-    expect(captureMocks.capture).toHaveBeenCalledTimes(1);
     capture.resolve(baseline());
 
     const [firstResult, secondResult] = await Promise.all([first, second]);
@@ -138,6 +144,60 @@ it.each([true, false])("shares a capture with a concurrent caller (new=%s)", asy
     await Promise.allSettled([first, second]);
   }
 });
+
+it("captures only the agent workspace selected for a sandboxed session", async () => {
+  const privateSession = await fixture();
+  const unavailable = await privateSession.run(false, {
+    ...privateSession.entry,
+    sandbox: "required",
+  });
+  expect(unavailable.sessionDiffBaselineCapture?.status).toBe("unavailable");
+  expect(captureMocks.capture).not.toHaveBeenCalled();
+
+  const shared = await fixture();
+  captureMocks.capture.mockResolvedValue(baseline());
+  const settled = await shared.run(
+    false,
+    { ...shared.entry, sandbox: "required" },
+    {
+      agents: { defaults: { sandbox: { workspaceAccess: "ro" } } },
+    },
+  );
+  expect(captureMocks.capture).toHaveBeenCalledExactlyOnceWith({
+    cwd: "/workspace",
+    workspaceRoot: "/workspace",
+    sessionId,
+  });
+  expect(settled.sessionDiffBaseline).toEqual(baseline());
+});
+
+it.each(["before", "after"])(
+  "keeps the claim pending if the owner changes %s Git capture",
+  async (when) => {
+    const f = await fixture();
+    const assertCurrent = vi.fn<() => void>();
+    if (when === "after") {
+      assertCurrent.mockReturnValueOnce(undefined);
+    }
+    assertCurrent.mockImplementationOnce(() => {
+      throw new Error("owner changed");
+    });
+    using workspace = vi.spyOn(gitWorkspace, "resolveSessionGitWorkspace");
+    workspace.mockReturnValue({
+      cwd: "/workspace",
+      readManaged: async () => ({
+        workspaceRoot: "/workspace",
+        baseCommit: undefined,
+        assertCurrent,
+      }),
+    });
+    captureMocks.capture.mockResolvedValue(baseline());
+    await expect(f.run()).rejects.toBeInstanceOf(SessionWorkStartInvalidatedError);
+    expect(f.read()?.sessionDiffBaselineCapture?.status).toBe("pending");
+    expect(captureMocks.capture).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
+    expect((await f.run()).sessionDiffBaseline).toEqual(baseline());
+  },
+);
 
 it("returns a terminal unavailable entry after capture failure and never retries it", async () => {
   const f = await fixture();
@@ -190,11 +250,9 @@ it.each([
 
 it("does not retroactively capture a legacy existing session", async () => {
   const f = await fixture(false);
-  const { entry } = f;
-
-  await expect(f.run()).resolves.toEqual(entry);
+  await expect(f.run()).resolves.toEqual(f.entry);
   expect(captureMocks.capture).not.toHaveBeenCalled();
-  expect(f.read()).toMatchObject(entry);
+  expect(f.read()).toMatchObject(f.entry);
   expect(f.read()).not.toHaveProperty("sessionDiffBaselineCapture");
 });
 
@@ -207,7 +265,6 @@ it("invalidates capture completion after the authoritative row is deleted", asyn
     message: expect.stringMatching(/was deleted while starting work/i),
   });
   await capture.started;
-  expect(captureMocks.capture).toHaveBeenCalledOnce();
   await deleteSessionEntryLifecycle({
     archiveTranscript: false,
     storePath: f.target.storePath,

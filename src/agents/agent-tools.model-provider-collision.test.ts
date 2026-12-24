@@ -21,7 +21,6 @@ beforeEach(() => {
   for (const name of listKnownProviderAuthEnvVarNamesCore()) {
     vi.stubEnv(name, undefined);
   }
-  // Route selection needs a configured managed fallback without forcing a provider.
   vi.stubEnv("BRAVE_API_KEY", "test-managed-search-key");
 });
 afterEach(() => {
@@ -29,10 +28,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-function selectedTools(
-  requestedTools: string[],
-  options?: NonNullable<Parameters<typeof createOpenClawCodingTools>[0]>,
-) {
+function selectedTools(options: NonNullable<Parameters<typeof createOpenClawCodingTools>[0]>) {
   setRuntimeConfigSnapshot(options?.config ?? {});
   const actualTools = createOpenClawCodingTools({
     ...options,
@@ -46,22 +42,15 @@ function selectedTools(
       includePluginTools: true,
     },
   });
-  return requestedTools.flatMap((name) => {
-    const tool = actualTools.find((candidate) => candidate.name === name);
-    return tool ? [tool] : [];
-  });
-}
-
-function toolNames(tools: { name: string }[]): string[] {
-  return tools.map((tool) => tool.name);
+  return baseTools.flatMap((name) => actualTools.find((tool) => tool.name === name) ?? []);
 }
 
 it("keeps web_search for OpenRouter xAI model ids so OpenClaw tool routing stays authoritative", () => {
-  const filtered = selectedTools(baseTools, {
+  const filtered = selectedTools({
     modelCompat: { toolSchemaProfile: "xai", toolCallArgumentsEncoding: "html-entities" },
   });
 
-  expect(toolNames(filtered)).toEqual(["read", "web_search", "exec"]);
+  expect(filtered.map((tool) => tool.name)).toEqual(["read", "web_search", "exec"]);
 });
 
 it.each(["resolved custom endpoint", "disabled plugin"])(
@@ -69,7 +58,7 @@ it.each(["resolved custom endpoint", "disabled plugin"])(
   (route) => {
     const customEndpoint = route === "resolved custom endpoint";
     const baseUrl = "https://api.openai.com/v1";
-    const filtered = selectedTools(baseTools, {
+    const filtered = selectedTools({
       config: {
         plugins: customEndpoint ? undefined : { entries: { openai: { enabled: false } } },
         tools: { web: { search: { provider: undefined } } },
@@ -81,7 +70,7 @@ it.each(["resolved custom endpoint", "disabled plugin"])(
       modelId: "gpt-5.4",
     });
 
-    expect(toolNames(filtered)).toEqual(baseTools);
+    expect(filtered.map((tool) => tool.name)).toEqual(baseTools);
     const catalogRef = createToolSearchCatalogRef();
     registerHeadlessToolSearchCatalog({ catalogRef, tools: filtered });
     const projection = createCodeModeCatalogProjection(catalogRef.current?.entries ?? []);
@@ -92,7 +81,7 @@ it.each(["resolved custom endpoint", "disabled plugin"])(
 it.each([true, false])(
   "selects the admitted Codex transport's search route (auth metadata: %s)",
   (auth) => {
-    const filtered = selectedTools(baseTools, {
+    const filtered = selectedTools({
       config: {
         tools: {
           web: { search: { enabled: true, openaiCodex: { enabled: true, mode: "cached" } } },
@@ -105,6 +94,6 @@ it.each([true, false])(
       modelApi: "openai-chatgpt-responses",
       modelId: "gpt-5.4",
     });
-    expect(toolNames(filtered)).toEqual(["read", "exec"]);
+    expect(filtered.map((tool) => tool.name)).toEqual(["read", "exec"]);
   },
 );

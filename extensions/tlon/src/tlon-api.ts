@@ -30,21 +30,12 @@ type StorageCredentials = {
   secretAccessKey: string;
 };
 
-type UploadFileParams = {
-  blob: Blob;
-  fileName?: string;
-  contentType?: string;
-};
-
 const MEMEX_BASE_URL = "https://memex.tlon.network";
 
-/** Max bytes to read from the Memex upload JSON response. */
 const MEMEX_UPLOAD_RESPONSE_MAX_BYTES = 64 * 1024;
 
-/** Total deadline for the Memex upload URL lookup, including DNS and response reading. */
 const TLON_MEMEX_UPLOAD_URL_TIMEOUT_MS = 30_000;
 
-/** Total deadline for Memex and custom S3 PUTs, including DNS and the full upload. */
 const TLON_UPLOAD_TIMEOUT_MS = 300_000;
 
 async function releaseUploadResponse(
@@ -54,13 +45,10 @@ async function releaseUploadResponse(
     return;
   }
   try {
-    // Guard release closes the dispatcher, not an unread response stream. Settle terminal
-    // upload bodies first so a streaming response cannot delay dispatcher cleanup.
     if (!guarded.response.bodyUsed) {
       await guarded.response.body?.cancel();
     }
   } catch {
-    // Response cancellation is best-effort; dispatcher release must still run.
   } finally {
     await guarded.release();
   }
@@ -154,6 +142,15 @@ function sanitizeFileName(fileName: string): string {
   return fileName.split(/[/\\]/).pop() || fileName;
 }
 
+function buildCustomS3PublicUrl(publicUrlBase: string, fileKey: string): string {
+  const base = publicUrlBase.endsWith("/") ? publicUrlBase : `${publicUrlBase}/`;
+  const encodedKey = fileKey
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+  return new URL(encodedKey, base).toString();
+}
+
 async function scryJson<T>(config: ClientConfig, cookie: string, path: string): Promise<T> {
   return (await scryUrbitPath(
     {
@@ -169,7 +166,11 @@ async function scryJson<T>(config: ClientConfig, cookie: string, path: string): 
 }
 
 export async function uploadFile(
-  params: UploadFileParams,
+  params: {
+    blob: Blob;
+    fileName?: string;
+    contentType?: string;
+  },
   clientConfig: ClientConfig,
 ): Promise<{ url: string }> {
   const config: ClientConfig = {
@@ -349,7 +350,7 @@ export async function uploadFile(
   await uploadBlob(signedUrl, signedUrl.includes("digitaloceanspaces.com") ? headers : undefined);
 
   const publicUrl = storageConfig.publicUrlBase
-    ? new URL(fileKey, storageConfig.publicUrlBase).toString()
+    ? buildCustomS3PublicUrl(storageConfig.publicUrlBase, fileKey)
     : expectDefined(signedUrl.split("?").at(0), "signed URL base segment");
 
   return { url: assertSafeUploadResultUrl(publicUrl, "Upload result URL") };

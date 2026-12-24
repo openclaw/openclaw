@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { createModel } from "./model.test-support.js";
 import {
   normalizeConfig,
-  projectConfiguredModelRow,
   resolveThinkingProfile,
   resolveToolSearchMode,
 } from "./provider-policy-api.js";
@@ -17,6 +16,42 @@ describe("ollama provider policy public artifact", () => {
       expected,
     );
   });
+  it("accepts a prepared Cloud preference only on the declared reasoning route", () => {
+    const context = {
+      provider: "ollama-cloud",
+      api: "ollama",
+      modelId: "kimi-k3",
+      reasoning: true,
+      agentRuntime: "openclaw",
+      modelProfileDefaultThinkingLevel: "low",
+    } as const;
+    expect(resolveThinkingProfile(context)).toMatchObject({
+      defaultLevel: "off",
+      requestedDefaultLevel: "low",
+    });
+    expect(
+      resolveThinkingProfile({ ...context, modelProfileDefaultThinkingLevel: "off" })
+        .requestedDefaultLevel,
+    ).toBe("off");
+    for (const other of [
+      { provider: "ollama" },
+      { modelId: "kimi-k3:cloud" },
+      { modelId: "kimi-k3-preview" },
+      { modelId: "mistral-large-3:675b" },
+      { api: "openai-completions" },
+      { reasoning: false },
+      { reasoning: undefined },
+      { params: { canonicalModelId: "other" } },
+      { agentRuntime: "native-fixture" },
+      { thinkingLevelMap: { low: null } },
+      { modelProfileDefaultThinkingLevel: "minimal" },
+    ] as const) {
+      const profile = resolveThinkingProfile({ ...context, ...other });
+      expect(profile.defaultLevel).toBe("off");
+      expect(profile.requestedDefaultLevel).toBeUndefined();
+    }
+  });
+
   const explicit = {
     baseUrl: "http://ollama.internal:11434",
     models: [createModel("llama3.2", "Llama 3.2")],
@@ -27,19 +62,6 @@ describe("ollama provider policy public artifact", () => {
     ["openai", {}, {}],
   ] as const)("normalizes %s configuration %j", (provider, providerConfig, expected) => {
     expect(normalizeConfig({ provider, providerConfig })).toStrictEqual(expected);
-  });
-
-  it.each([
-    [" OLLAMA-CLOUD ", null],
-    ["openai", undefined],
-  ] as const)("projects configured rows for %s", (provider, expected) => {
-    const model = {
-      ...createModel("configured", "Configured", { reasoning: true }),
-      provider: provider.trim().toLowerCase(),
-      api: "ollama",
-      baseUrl: OLLAMA_DEFAULT_BASE_URL,
-    };
-    expect(projectConfiguredModelRow({ provider, modelId: model.id, model })).toBe(expected);
   });
 
   it.each([

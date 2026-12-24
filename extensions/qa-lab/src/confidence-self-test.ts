@@ -8,13 +8,13 @@ import {
   type RuntimeParitySystemPromptReport,
 } from "./harness-parity.js";
 import { escapeTableCell } from "./report.js";
-import {
-  runRuntimeParityScenario,
-  type RuntimeParityCell,
-  type RuntimeParityDrift,
-  type RuntimeParityResult,
-  type RuntimeParityToolCall,
-} from "./runtime-parity.js";
+import { runRuntimeParityScenario } from "./runtime-parity.js";
+import type {
+  RuntimeParityCell,
+  RuntimeParityDrift,
+  RuntimeParityResult,
+  RuntimeParityToolCall,
+} from "./runtime-parity.types.js";
 import { buildTokenEfficiencyReport } from "./token-efficiency-report.js";
 
 type QaConfidenceSelfTestCanary = {
@@ -130,9 +130,13 @@ function detectHarnessDrift(
 
 function detectTokenEfficiencyRegression(): boolean {
   const openclaw = syntheticRuntimeCell("openclaw", {
+    runtimeSelection: "configured",
+    usageRuntimes: ["openclaw"],
     usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
   });
   const codex = syntheticRuntimeCell("codex", {
+    runtimeSelection: "configured",
+    usageRuntimes: ["codex"],
     usage: { inputTokens: 200, outputTokens: 40, totalTokens: 240 },
   });
   const runtimeParity: RuntimeParityResult = {
@@ -159,11 +163,15 @@ function detectTokenEfficiencyRegression(): boolean {
     },
     generatedAt: "2026-05-12T00:00:00.000Z",
   });
-  return !report.pass && report.failures.length === 1;
+  return (
+    !report.pass &&
+    report.rows.some((row) => row.scenarioId === runtimeParity.scenarioId && row.flagged)
+  );
 }
 
 function detectJsonlReplayDrift(): boolean {
   const evaluation = evaluateJsonlReplaySummary({
+    status: "executed",
     transcripts: [
       {
         transcriptPath: "synthetic.jsonl",
@@ -177,9 +185,11 @@ function detectJsonlReplayDrift(): boolean {
   return !evaluation.passed && evaluation.status !== "unknown";
 }
 
-async function buildQaConfidenceSelfTestSummary(
-  generatedAt = new Date().toISOString(),
-): Promise<QaConfidenceSelfTestSummary> {
+export async function writeQaConfidenceSelfTestArtifacts(params: {
+  outputDir: string;
+}): Promise<{ reportPath: string; summaryPath: string; summary: QaConfidenceSelfTestSummary }> {
+  await fs.mkdir(params.outputDir, { recursive: true });
+  const generatedAt = new Date().toISOString();
   const canaries: QaConfidenceSelfTestCanary[] = [
     {
       id: "prompt-drift",
@@ -248,14 +258,11 @@ async function buildQaConfidenceSelfTestSummary(
       details: "synthetic JSONL replay drifted after turn ordering changed",
     },
   ];
-  return {
+  const summary: QaConfidenceSelfTestSummary = {
     generatedAt,
     pass: canaries.every((canary) => canary.detected),
     canaries,
   };
-}
-
-function renderQaConfidenceSelfTestMarkdownReport(summary: QaConfidenceSelfTestSummary): string {
   const lines = [
     "# OpenClaw QA Confidence Self-Test",
     "",
@@ -270,16 +277,7 @@ function renderQaConfidenceSelfTestMarkdownReport(summary: QaConfidenceSelfTestS
       `| ${canary.id} | ${canary.category} | ${canary.detected ? "yes" : "no"} | ${canary.expectedVerdict} | ${escapeTableCell(canary.details)} |`,
     );
   }
-  return `${lines.join("\n")}\n`;
-}
-
-export async function writeQaConfidenceSelfTestArtifacts(params: {
-  outputDir: string;
-  generatedAt?: string;
-}): Promise<{ reportPath: string; summaryPath: string; summary: QaConfidenceSelfTestSummary }> {
-  await fs.mkdir(params.outputDir, { recursive: true });
-  const summary = await buildQaConfidenceSelfTestSummary(params.generatedAt);
-  const report = renderQaConfidenceSelfTestMarkdownReport(summary);
+  const report = `${lines.join("\n")}\n`;
   const reportPath = path.join(params.outputDir, "qa-confidence-self-test-report.md");
   const summaryPath = path.join(params.outputDir, "qa-confidence-self-test-summary.json");
   await fs.writeFile(reportPath, report, "utf8");

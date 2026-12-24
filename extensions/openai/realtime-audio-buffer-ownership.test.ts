@@ -25,12 +25,7 @@ async function withRealtimeProvider(
   assert(address && typeof address !== "string", "expected a local realtime WebSocket address");
   const received: Buffer[] = [];
   const acknowledgement =
-    kind === "native"
-      ? { type: "session.updated" }
-      : {
-          type: "session.started",
-          session: { id: "fixture-live", expires_at: Math.floor(Date.now() / 1000) + 60 },
-        };
+    kind === "native" ? { type: "session.updated" } : { type: "session.started", session: {} };
   server.once("connection", (socket) => {
     socket.on("message", (payload) => {
       const event = JSON.parse(rawDataToString(payload)) as Record<string, unknown>;
@@ -43,7 +38,6 @@ async function withRealtimeProvider(
     });
   });
 
-  const endpoint = `http://127.0.0.1:${address.port}`;
   const socketUrl = `ws://127.0.0.1:${address.port}`;
   const audioCallbacks = { onAudio: vi.fn(), onClearAudio: vi.fn() };
   const bridge =
@@ -51,7 +45,7 @@ async function withRealtimeProvider(
       ? buildOpenAIRealtimeVoiceProvider().createBridge({
           providerConfig: {
             apiKey: "fixture-local", // pragma: allowlist secret
-            azureEndpoint: endpoint,
+            azureEndpoint: `http://127.0.0.1:${address.port}`,
             azureDeployment: "fixture-realtime",
           },
           ...audioCallbacks,
@@ -92,7 +86,6 @@ describe("OpenAI realtime queued audio buffer ownership", () => {
     "%s preserves each reusable producer frame until the real WebSocket is ready",
     (kind) =>
       withRealtimeProvider(kind, [0x7f, 0x7f, 0x41, 0x41], (bridge) => {
-        // Each view contains a complete PCM16 sample; worker batching may merge frames.
         const producerView = Buffer.alloc(2 * 1024 * 1024, 0x7f).subarray(0, 2);
         bridge.sendAudio(producerView);
         producerView.fill(0x41);

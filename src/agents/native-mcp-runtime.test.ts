@@ -5,13 +5,10 @@ import {
   openFixtureReceiptChannel,
   type FixtureReceiptChannel,
 } from "../../test/helpers/fixture-receipts.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
+import { createEnteredGate, waitForGate } from "./entered-gate.test-support.js";
 import {
   acquireNativeMcpServer,
   type NativeMcpClientContext,
@@ -40,12 +37,12 @@ afterAll(async () => {
   await receipts.close();
 });
 
-async function fixture(era: "legacy" | "modern" = "legacy") {
+async function fixture(era: "legacy" | "modern" = "legacy", requestTimeoutMs?: number) {
   const directory = tempDirs.make("native-mcp-owner-");
   const file = path.join(directory, "server.mjs");
   await writeNativeMcpFixture(file, receipts.endpoint, era);
   const create = (requester: string) => {
-    const runtime = createFixtureRuntime(directory, file, requester);
+    const runtime = createFixtureRuntime(directory, file, requester, requestTimeoutMs);
     runtimes.push(runtime);
     return runtime;
   };
@@ -85,11 +82,6 @@ const completed = <T extends object>(result: T) => ({
 });
 const notificationMatching = (method: string) =>
   expect.objectContaining({ notification: expect.objectContaining({ method }) });
-const releaseViews = (...views: NativeMcpServerView[]) => ({
-  async [Symbol.asyncDispose]() {
-    await Promise.all(views.map((view) => view.release()));
-  },
-});
 async function continuation(view: NativeMcpServerView, signal: AbortSignal) {
   const response = await callTool(view, "probe", signal);
   if (response.kind !== "input-required") {
@@ -105,8 +97,6 @@ describe("private MCP projection operations at the session owner", () => {
     const { acquire } = await fixture();
     const caller = context();
     const view = await acquire(caller);
-    await using cleanup = releaseViews(view);
-    void cleanup;
     expect(view.getProtocolEra()).toBe("legacy");
     expect(view.getProtocolVersion()).toBe("2025-11-25");
     expect(view.getServerInfo()).toEqual({ name: "typed-fixture", version: "1.0.0" });
@@ -169,8 +159,6 @@ describe("private MCP projection operations at the session owner", () => {
       const { runtime, file, acquire } = await fixture();
       const caller = context();
       const view = await acquire(caller);
-      await using cleanup = releaseViews(view);
-      void cleanup;
       if (reason === "changed") {
         await view.rootsChanged(options(signal));
         await withinTest(receipts.waitFor(file, "recv notifications/roots/list_changed"), signal);
@@ -199,8 +187,6 @@ describe("private MCP projection operations at the session owner", () => {
     const other = await acquire(context("file:///workspace/b", sharedContext));
     const noRoots = await acquire({ ...context(undefined, sharedContext), capabilities: {} });
     const secondRequester = await acquire(context(undefined, sharedContext), create("second"));
-    await using cleanup = releaseViews(first, same, sameRoots, other, noRoots, secondRequester);
-    void cleanup;
     const inspect = async (view: typeof first) => toolPayload(view, "probe", signal);
     const original = await inspect(first);
     expect(await inspect(same)).toEqual(original);
@@ -213,7 +199,9 @@ describe("private MCP projection operations at the session owner", () => {
     const admittedAt = runtime.lastUsedAt + 10_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(admittedAt);
     try {
-      expect(await inspect(noRoots)).toMatchObject({ capabilities: {}, roots: { roots: [] } });
+      expect(await inspect(noRoots)).toEqual(
+        expect.objectContaining({ capabilities: {}, roots: { roots: [] } }),
+      );
       expect(runtime.lastUsedAt).toBe(admittedAt);
       expect(runtime.activeLeases).toBe(0);
     } finally {
@@ -225,15 +213,17 @@ describe("private MCP projection operations at the session owner", () => {
     await withinTest(receipts.waitForExit(file + ":" + processId(isolated)), signal);
     await expect(callTool(other, "probe", signal)).rejects.toThrow("released");
     const ordinaryCatalog = await runtime.getCatalog();
-    expect(ordinaryCatalog.tools[0]?.description).toBe(
-      JSON.stringify({ roots: { roots: [] }, capabilities: {} }),
-    );
+    const ordinaryContext = {
+      roots: { roots: [] },
+      capabilities: { elicitation: { url: {} } },
+    };
+    expect(ordinaryCatalog.tools[0]?.description).toBe(JSON.stringify(ordinaryContext));
     const ordinaryResult = await runtime.callTool("fixture", "probe", {});
     const ordinaryText = ordinaryResult.content[0];
     if (ordinaryText?.type !== "text") {
       throw new Error("Expected ordinary MCP tool text");
     }
-    expect(JSON.parse(ordinaryText.text)).toMatchObject({ roots: { roots: [] }, capabilities: {} });
+    expect(JSON.parse(ordinaryText.text)).toEqual(expect.objectContaining(ordinaryContext));
     expect((await fs.readFile(file + ".log", "utf8")).match(/^started /gm)).toHaveLength(6);
     expect(await inspect(first)).toEqual(original);
     await first.release();
@@ -260,8 +250,7 @@ describe("private MCP projection operations at the session owner", () => {
     signal,
   }) => {
     const { runtime, file, acquire } = await fixture();
-    const samplingRequested = createDeferred();
-    const samplingReady = createDeferred();
+    const samplingRequestedGate = createEnteredGate();
     let revoked = false;
     let waiting = false;
     const base = context();
@@ -289,8 +278,7 @@ describe("private MCP projection operations at the session owner", () => {
     };
     caller.createMessage = async () => {
       if (waiting) {
-        samplingRequested.resolve();
-        await samplingReady.promise;
+        await samplingRequestedGate.hold();
       }
       return sample("first");
     };
@@ -338,12 +326,10 @@ describe("private MCP projection operations at the session owner", () => {
       expect(customRequests).toEqual([customRequest, customRequest]);
       expect(await toolPayload(first, "url", signal)).toEqual({ action: "accept" });
       const completion = callTool(second, "completeUrl", signal);
-      await withinTest(
-        awaitGateBeforeSettlement(
-          urlCompleted.promise,
-          completion,
-          "URL completion did not reach its original view",
-        ),
+      await waitForGate(
+        urlCompleted.promise,
+        completion,
+        "URL completion did not reach its original view",
         signal,
       );
       await completion;
@@ -367,29 +353,25 @@ describe("private MCP projection operations at the session owner", () => {
       waiting = true;
       const call = callTool(first, "sample", signal);
       const rejected = expect(call).rejects.toThrow("caller revoked");
-      await withinTest(samplingRequested.promise, signal);
+      await withinTest(samplingRequestedGate.entered, signal);
       revoked = true;
-      samplingReady.resolve();
+      samplingRequestedGate.release();
       await rejected;
       await withinTest(receipts.waitFor(file, "callback refused"), signal);
       expect(runtime.activeLeases).toBe(0);
       await first.release();
       await callTool(second, "notify", signal);
       const refreshed = await acquire(secondContext);
-      await using refreshedCleanup = releaseViews(refreshed);
-      void refreshedCleanup;
       expect(refreshed.runtime.peekCatalog()?.diagnostics ?? []).toEqual([]);
       await withinTest(receipts.waitFor(file, "listed sample second-sample"), signal);
       const previousPid = processId(await toolPayload(refreshed, "probe", signal));
       await expect(callTool(refreshed, "crash", signal)).rejects.toThrow();
       await withinTest(receipts.waitForExit(file + ":" + previousPid), signal);
       const reconnected = await acquire(secondContext);
-      await using reconnectedCleanup = releaseViews(reconnected);
-      void reconnectedCleanup;
       expect(processId(await toolPayload(reconnected, "probe", signal))).not.toBe(previousPid);
       await withinTest(receipts.waitFor(file, "listed sample second-sample", 2), signal);
     } finally {
-      samplingReady.resolve();
+      samplingRequestedGate.release();
       await Promise.all([first.release(), second.release()]);
     }
   });
@@ -455,8 +437,6 @@ describe("private MCP projection operations at the session owner", () => {
     await expect(acquire(refused)).rejects.toThrow();
     await withinTest(receipts.waitFor(file, "initialize refused capabilities"), signal);
     const healthy = await acquire();
-    await using cleanup = releaseViews(healthy);
-    void cleanup;
     expect(await toolPayload(healthy, "probe", signal)).toMatchObject({
       roots: context().roots,
       capabilities: { roots: { listChanged: true } },
@@ -467,7 +447,7 @@ describe("private MCP projection operations at the session owner", () => {
   it("preserves owner deadlines, human-input holds, and uncertain child cleanup", async ({
     signal,
   }) => {
-    const { runtime, acquire } = await fixture();
+    const { runtime, acquire } = await fixture("legacy", 5_000);
     const caller = context();
     const samplingEntered = createDeferred<AbortSignal>();
     const samplingRelease = createDeferred();
@@ -492,7 +472,6 @@ describe("private MCP projection operations at the session owner", () => {
     }
     const pending: Promise<unknown>[] = [];
     try {
-      // This deadline retires a real process; its cleanup grace also needs the real clock.
       const sampling = Promise.allSettled([callTool(view, "sample", signal)]);
       pending.push(sampling);
       const samplingSignal = await withinTest(samplingEntered.promise, signal);
@@ -559,8 +538,6 @@ describe("private MCP projection operations at the session owner", () => {
     };
     const first = await acquire(caller);
     const second = await acquire({ ...caller, assertCurrent() {} });
-    await using cleanup = releaseViews(first, second);
-    void cleanup;
     expect(first.getProtocolEra()).toBe("modern");
     expect(first.getProtocolVersion()).toBe("2026-07-28");
     const pending = await continuation(first, signal);

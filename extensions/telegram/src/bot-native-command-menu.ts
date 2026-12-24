@@ -44,7 +44,6 @@ type TelegramSelectedPluginMenuCommand<TSpec extends TelegramPluginCommandSpec> 
 
 const TELEGRAM_COMMAND_MENU_SCOPES = [undefined, "all_group_chats"] as const;
 
-// Successful command hashes stay process-local so restarts always republish.
 const syncedCommandHashes = new Map<string, string>();
 const cappedTelegramMenuCache = new Map<
   string,
@@ -63,11 +62,7 @@ function truncateTelegramCommandText(value: string, maxLength: number): string {
   return maxLength > 1 ? `${truncateCodePoints(prefix, maxLength - 1)}…` : prefix;
 }
 
-function fitTelegramCommandsWithinTextBudget(commands: TelegramMenuCommand[]): {
-  commands: TelegramMenuCommand[];
-  descriptionTrimmed: boolean;
-  textBudgetDropCount: number;
-} {
+function fitTelegramCommandsWithinTextBudget(commands: TelegramMenuCommand[]) {
   let commandCount = 0;
   let commandNameChars = 0;
   for (const { command } of commands) {
@@ -113,17 +108,12 @@ function isBotCommandsTooMuchError(err: unknown): boolean {
 export function buildPluginTelegramMenuCommands<TSpec extends TelegramPluginCommandSpec>(params: {
   specs: readonly TSpec[];
   existingCommands: Set<string>;
-}): {
-  commands: TelegramMenuCommand[];
-  selectedCommands: TelegramSelectedPluginMenuCommand<TSpec>[];
-  issues: string[];
-} {
+}) {
   const { specs, existingCommands } = params;
   const selectedCommands: TelegramSelectedPluginMenuCommand<TSpec>[] = [];
   const issues: string[] = [];
   const pluginCommandNames = new Set<string>();
 
-  // Settle normalized collision ownership before display priority so discovery order cannot win.
   const sortedSpecs = specs
     .map((spec) => {
       const rawName = typeof spec.name === "string" ? spec.name : "";
@@ -142,8 +132,6 @@ export function buildPluginTelegramMenuCommands<TSpec extends TelegramPluginComm
       if (aExact !== bExact) {
         return aExact ? -1 : 1;
       }
-      // Plugin registration rejects duplicate exact invocation keys, so equal raw names
-      // cannot represent distinct production owners; transformed collisions settle above.
       return a.rawName < b.rawName ? -1 : a.rawName > b.rawName ? 1 : 0;
     });
 
@@ -205,16 +193,7 @@ function buildDirectSkillFallbackCommands(commands: TelegramMenuCommand[]): Tele
   return fallback ? [fallback, ...remaining] : remaining;
 }
 
-function buildUncachedCappedTelegramMenuCommands(allCommands: TelegramMenuCommand[]): {
-  commandsToRegister: TelegramMenuCommand[];
-  totalCommands: number;
-  maxCommands: number;
-  overflowCount: number;
-  maxTotalChars: number;
-  descriptionTrimmed: boolean;
-  textBudgetDropCount: number;
-  skillCommandsOmitted: boolean;
-} {
+function buildUncachedCappedTelegramMenuCommands(allCommands: TelegramMenuCommand[]) {
   const maxCommands = TELEGRAM_MAX_COMMANDS;
   const maxTotalChars = TELEGRAM_TOTAL_COMMAND_TEXT_BUDGET;
   const fitCommands = (commands: TelegramMenuCommand[]) => {
@@ -235,7 +214,6 @@ function buildUncachedCappedTelegramMenuCommands(allCommands: TelegramMenuComman
   };
   let effectiveCommands = allCommands;
   let fitted = fitCommands(allCommands);
-  // Direct skill menu entries are all-or-none; fallback keeps canonical /skill visible first.
   const skillCommandCount = allCommands.filter((command) => command.isSkill).length;
   const skillCommandsOmitted =
     skillCommandCount > 0 &&
@@ -273,7 +251,6 @@ function hashCommandList(commands: TelegramMenuCommand[], capped = false): strin
   for (const command of commands) {
     addField(command.command);
     addField(command.description);
-    // Capped-menu caches also distinguish flags that affect which commands survive.
     if (capped) {
       addField(command.isAlias ? "1" : "0");
       addField(command.isSkill ? "1" : "0");
@@ -322,41 +299,6 @@ function buildEffectiveTelegramCommandLocalizations(
   return [...effective.entries()].toSorted(([a], [b]) => a.localeCompare(b));
 }
 
-function buildLocalizedCommandVariants(commands: TelegramMenuCommand[]): {
-  variants: Array<{ languageCode: LanguageCode; commands: TelegramMenuCommand[] }>;
-  unsupportedLanguageCodes: string[];
-} {
-  const locales = new Set<LanguageCode>();
-  const unsupportedLanguageCodes = new Set<string>();
-  const commandsWithLocalizations = commands.map((command) => {
-    const localizations = new Map(
-      buildEffectiveTelegramCommandLocalizations(
-        command.descriptionLocalizations,
-        unsupportedLanguageCodes,
-      ),
-    );
-    for (const languageCode of localizations.keys()) {
-      locales.add(languageCode);
-    }
-    return { command, localizations };
-  });
-  const variants = [...locales].toSorted().map((languageCode) => {
-    const localizedCommands = commandsWithLocalizations.map(({ command, localizations }) =>
-      Object.assign({}, command, {
-        description: localizations.get(languageCode) ?? command.description,
-      }),
-    );
-    return {
-      languageCode,
-      commands: buildCappedTelegramMenuCommands(localizedCommands).commandsToRegister,
-    };
-  });
-  return {
-    variants,
-    unsupportedLanguageCodes: [...unsupportedLanguageCodes].toSorted(),
-  };
-}
-
 async function applyTelegramMenuCommandsForScopes(params: {
   bot: Bot;
   runtime: RuntimeEnv;
@@ -393,7 +335,6 @@ async function applyTelegramMenuCommandsForScopes(params: {
     if (commands) {
       await task;
     } else {
-      // Cleanup attempts every scope; publication stops on the first failure.
       const cleared = await task.then(() => true).catch(() => false);
       allCleared &&= cleared;
     }
@@ -411,12 +352,7 @@ export async function syncTelegramMenuCommands(params: {
 }): Promise<void> {
   const { bot, runtime, commandsToRegister } = params;
   const owner = resolveTelegramMenuRemoteOwner(params);
-  // A reload that overlaps this sync is best effort; the next sync reconciles it.
   try {
-    // Skip sync if the command list hasn't changed since the last successful
-    // sync. This prevents hitting Telegram's 429 rate limit when the gateway
-    // is restarted several times in quick succession.
-    // See: openclaw/openclaw#32017
     const currentHash = hashCommandList(commandsToRegister);
     const cachedHash = syncedCommandHashes.get(owner.hashKey);
     if (cachedHash === currentHash) {
@@ -435,7 +371,6 @@ export async function syncTelegramMenuCommands(params: {
       ...(ledgerRead?.value?.languageCodes ?? []),
     ]);
 
-    // Keep every exact scope/language clear ahead of publication.
     const neutralCleared = await applyTelegramMenuCommandsForScopes({ bot, runtime });
     const unclearedLocales = new Set<LanguageCode>();
     for (const languageCode of [...trackedLocales].toSorted()) {
@@ -529,7 +464,32 @@ export async function syncTelegramMenuCommands(params: {
       }
     }
 
-    const { variants, unsupportedLanguageCodes } = buildLocalizedCommandVariants(retryCommands);
+    const locales = new Set<LanguageCode>();
+    const unsupportedLanguageCodeSet = new Set<string>();
+    const commandsWithLocalizations = retryCommands.map((command) => {
+      const localizations = new Map(
+        buildEffectiveTelegramCommandLocalizations(
+          command.descriptionLocalizations,
+          unsupportedLanguageCodeSet,
+        ),
+      );
+      for (const languageCode of localizations.keys()) {
+        locales.add(languageCode);
+      }
+      return { command, localizations };
+    });
+    const variants = [...locales].toSorted().map((languageCode) => {
+      const localizedCommands = commandsWithLocalizations.map(({ command, localizations }) =>
+        Object.assign({}, command, {
+          description: localizations.get(languageCode) ?? command.description,
+        }),
+      );
+      return {
+        languageCode,
+        commands: buildCappedTelegramMenuCommands(localizedCommands).commandsToRegister,
+      };
+    });
+    const unsupportedLanguageCodes = [...unsupportedLanguageCodeSet].toSorted();
     if (unsupportedLanguageCodes.length > 0) {
       runtime.log?.(
         `Telegram command menu ignored unsupported description localization codes: ${unsupportedLanguageCodes.join(", ")}.`,

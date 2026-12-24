@@ -1,10 +1,11 @@
 import fsSync from "node:fs";
 import path from "node:path";
 import { expect } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
-import { embeddedRunMock } from "../test-helpers.runtime-state.js";
+import { embeddedRunMock, createCompactionResult } from "../test-helpers.runtime-state.js";
 
 const getSessionManagerModule = createLazyRuntimeModule(
   () => import("../../agents/sessions/index.js"),
@@ -22,19 +23,8 @@ type HeldCompactionResult = {
   };
 };
 
-export function holdCompaction(
-  result: HeldCompactionResult = {
-    ok: true,
-    compacted: true,
-    result: {
-      summary: "summary",
-      firstKeptEntryId: "entry-1",
-      tokensBefore: 120,
-      tokensAfter: 80,
-    },
-  },
-) {
-  const entered = createDeferred();
+export function holdCompaction(result: HeldCompactionResult = createCompactionResult()) {
+  const entered = createTestCheckpoint();
   const terminal = createDeferred<HeldCompactionResult>();
   embeddedRunMock.compactEmbeddedAgentSession.mockImplementationOnce(() => {
     entered.resolve();
@@ -43,12 +33,7 @@ export function holdCompaction(
   return {
     release: () => terminal.resolve(result),
     waitForEntry: async (compactResult: Promise<unknown>) => {
-      // Admission can outlast waitFor's default; only backend entry makes the held result ready.
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        compactResult,
-        "Compaction RPC completed before backend entry",
-      );
+      await entered.waitBefore(compactResult, "Compaction RPC completed before backend entry");
       expect(embeddedRunMock.compactEmbeddedAgentSession).toHaveBeenCalledTimes(1);
     },
   };

@@ -1,11 +1,10 @@
-/** Resolves effective plugin ids from config, installed records, and activation metadata. */
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
   listExplicitlyDisabledChannelIdsForConfig,
   listPotentialConfiguredChannelIds,
 } from "../channels/config-presence.js";
-import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
+import { applyPluginAutoEnable, applyPluginAutoEnableAsync } from "../config/plugin-auto-enable.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   listExplicitConfiguredChannelIdsForConfig,
@@ -21,41 +20,10 @@ import { loadManifestMetadataSnapshot } from "./manifest-contract-eligibility.js
 import { passesManifestOwnerBasePolicy } from "./manifest-owner-policy.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 
-function collectConfiguredChannelIds(
-  config: OpenClawConfig,
-  activationSourceConfig: OpenClawConfig,
-  env: NodeJS.ProcessEnv,
-  discovery: PluginMetadataSnapshot["discovery"],
-): string[] {
-  const disabled = new Set([
-    ...listExplicitlyDisabledChannelIdsForConfig(config),
-    ...listExplicitlyDisabledChannelIdsForConfig(activationSourceConfig),
-  ]);
-  const ids = new Set([
-    ...listPotentialConfiguredChannelIds(config, env, {
-      includePersistedAuthState: false,
-      discovery,
-    }),
-    ...listExplicitConfiguredChannelIdsForConfig(activationSourceConfig),
-  ]);
-  return [...ids]
-    .map((channelId) => normalizeOptionalLowercaseString(channelId))
-    .filter((channelId): channelId is string => {
-      if (!channelId) {
-        return false;
-      }
-      return !disabled.has(channelId);
-    })
-    .toSorted((left, right) => left.localeCompare(right));
-}
-
-/** Lists plugin ids that are effectively enabled for a config/discovery context. */
 type ResolveEffectivePluginIdsParams = {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   workspaceDir?: string;
-  /** Prepared metadata for this invocation. Without it every lookup below rebuilds
-   * the registry, so callers that already hold a snapshot must pass it. */
   metadataSnapshot?: PluginMetadataSnapshot;
 };
 
@@ -67,7 +35,7 @@ export async function resolveEffectivePluginIdsAsync(
   params: ResolveEffectivePluginIdsParams,
 ): Promise<string[]> {
   const prepared = params.metadataSnapshot?.pluginIds ? undefined : params.metadataSnapshot;
-  const autoEnabled = applyPluginAutoEnable({
+  const autoEnabled = await applyPluginAutoEnableAsync({
     config: params.config,
     env: params.env,
     ...(prepared ? { manifestRegistry: prepared.manifestRegistry } : {}),
@@ -84,6 +52,29 @@ export async function resolveEffectivePluginIdsAsync(
   return resolveEffectivePluginIdsWithChannels(params, { autoEnabled, configuredPluginIds });
 }
 
+export function collectEffectiveEnabledPluginIds(
+  plugins: ReturnType<typeof normalizePluginsConfig>,
+): Set<string> {
+  const ids = new Set(plugins.enabled ? plugins.allow : []);
+  if (!plugins.enabled) {
+    return ids;
+  }
+  for (const [pluginId, entry] of Object.entries(plugins.entries)) {
+    if (entry?.enabled === false) {
+      ids.delete(pluginId);
+    } else if (
+      entry?.enabled === true &&
+      (plugins.allow.length === 0 || plugins.allow.includes(pluginId))
+    ) {
+      ids.add(pluginId);
+    }
+  }
+  for (const pluginId of plugins.deny) {
+    ids.delete(pluginId);
+  }
+  return ids;
+}
+
 function resolveEffectivePluginIdsWithChannels(
   params: ResolveEffectivePluginIdsParams,
   preparedChannels?: {
@@ -91,8 +82,6 @@ function resolveEffectivePluginIdsWithChannels(
     configuredPluginIds: string[];
   },
 ): string[] {
-  // Effective ids are a whole-config question. A plugin-scoped snapshot only carries
-  // its own manifests, so those callers keep re-deriving.
   const prepared = params.metadataSnapshot?.pluginIds ? undefined : params.metadataSnapshot;
   const autoEnabled =
     preparedChannels?.autoEnabled ??
@@ -104,35 +93,47 @@ function resolveEffectivePluginIdsWithChannels(
     });
   const effectiveConfig = autoEnabled.config;
   const plugins = normalizePluginsConfig(effectiveConfig.plugins);
-  const ids = new Set(plugins.enabled ? plugins.allow : []);
-  if (plugins.enabled) {
-    for (const [pluginId, entry] of Object.entries(plugins.entries)) {
-      if (entry?.enabled === false) {
-        ids.delete(pluginId);
-      } else if (
-        entry?.enabled === true &&
-        (plugins.allow.length === 0 || plugins.allow.includes(pluginId))
-      ) {
-        ids.add(pluginId);
-      }
-    }
-    for (const pluginId of plugins.deny) {
-      ids.delete(pluginId);
-    }
-  }
+  const ids = collectEffectiveEnabledPluginIds(plugins);
   const contextEnginePluginId = resolveSelectedContextEnginePluginIdFromConfig(
     plugins,
     plugins.slots.contextEngine,
+    plugins.enabled && plugins.slots.contextEngine && plugins.slots.contextEngine !== "legacy"
+      ? (
+          prepared ??
+          loadManifestMetadataSnapshot({
+            config: effectiveConfig,
+            env: params.env,
+            workspaceDir: params.workspaceDir,
+          })
+        ).plugins
+      : [],
   );
   if (contextEnginePluginId) {
     ids.add(contextEnginePluginId);
   }
-  const configuredChannelIds = collectConfiguredChannelIds(
-    effectiveConfig,
-    params.config,
-    params.env,
-    prepared?.discovery,
-  );
+  const activationSourceConfig = params.config;
+  const env = params.env;
+  const discovery = prepared?.discovery;
+  const disabled = new Set([
+    ...listExplicitlyDisabledChannelIdsForConfig(effectiveConfig),
+    ...listExplicitlyDisabledChannelIdsForConfig(activationSourceConfig),
+  ]);
+  const configuredIds = new Set([
+    ...listPotentialConfiguredChannelIds(effectiveConfig, env, {
+      includePersistedAuthState: false,
+      discovery,
+    }),
+    ...listExplicitConfiguredChannelIdsForConfig(activationSourceConfig),
+  ]);
+  const configuredChannelIds = [...configuredIds]
+    .map((channelId) => normalizeOptionalLowercaseString(channelId))
+    .filter((channelId): channelId is string => {
+      if (!channelId) {
+        return false;
+      }
+      return !disabled.has(channelId);
+    })
+    .toSorted((left, right) => left.localeCompare(right));
   const configuredPluginIds =
     preparedChannels?.configuredPluginIds ??
     resolveConfiguredChannelPluginIds({
@@ -146,7 +147,6 @@ function resolveEffectivePluginIdsWithChannels(
   for (const pluginId of configuredPluginIds) {
     ids.add(pluginId);
   }
-  // Channel state callbacks run before this pass and may update config.
   const bundledOwnerPlugins = normalizePluginsConfig(effectiveConfig.plugins);
   const channelIds = new Set(configuredChannelIds);
   if (channelIds.size > 0) {

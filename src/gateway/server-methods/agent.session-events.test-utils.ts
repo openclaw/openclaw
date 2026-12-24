@@ -1,4 +1,3 @@
-// Registered at their original suite positions to retain hook and shared-state ordering.
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
@@ -6,7 +5,9 @@ import {
   getRpcSourceIdentity,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { createSessionGoalFixture } from "../session-goal.test-support.js";
 import type { GatewaySessionRow } from "../session-utils.types.js";
+import { sessionParams } from "./agent.session-fixtures.test-support.js";
 import {
   buildExistingMainStoreEntry,
   expectRecordFields,
@@ -18,7 +19,10 @@ import {
   waitForAssertion,
 } from "./agent.test-harness.js";
 import { getAgentTestStorePath } from "./agent.user-turn-recorder.test-support.js";
-import { expectSubagentFollowupReactivation } from "./subagent-followup.test-helpers.js";
+import {
+  completedSubagentFollowupRun,
+  expectSubagentFollowupReactivation,
+} from "./subagent-followup.test-helpers.js";
 
 const mocks = getAgentTestMocks();
 
@@ -26,22 +30,7 @@ export function registerAgentSendEventTests(): void {
   it("reactivates completed subagent sessions and broadcasts send updates", async () => {
     const childSessionKey = "agent:main:subagent:followup";
     const updatedAt = Date.now() - 1_000;
-    const completedRun = {
-      runId: "run-old",
-      childSessionKey,
-      controllerSessionKey: "agent:main:main",
-      requesterSessionKey: "agent:main:main",
-      requesterDisplayKey: "main",
-      task: "initial task",
-      cleanup: "keep" as const,
-      createdAt: 1,
-      execution: {
-        status: "terminal" as const,
-        startedAt: 2,
-        endedAt: 3,
-        outcome: { status: "ok" as const },
-      },
-    };
+    const completedRun = completedSubagentFollowupRun(childSessionKey);
 
     mocks.loadSessionEntry.mockReturnValue({
       cfg: {},
@@ -81,21 +70,14 @@ export function registerAgentSendEventTests(): void {
 
     const respond = vi.fn();
     const broadcastToConnIds = vi.fn();
-    await invokeAgent(
-      {
-        message: "follow-up",
-        sessionKey: childSessionKey,
-        idempotencyKey: "run-new",
+    await invokeAgent(sessionParams("follow-up", childSessionKey, "run-new"), {
+      respond,
+      context: {
+        ...makeContext({ agentId: "main", row: sessionRow }),
+        broadcastToConnIds,
+        getSessionEventSubscriberConnIds: () => new Set(["conn-1"]),
       },
-      {
-        respond,
-        context: {
-          ...makeContext({ agentId: "main", row: sessionRow }),
-          broadcastToConnIds,
-          getSessionEventSubscriberConnIds: () => new Set(["conn-1"]),
-        },
-      },
-    );
+    });
 
     expect(mockCallArg(respond)).toBe(true);
     expectRecordFields(mockCallArg(respond, 0, 1), {
@@ -166,20 +148,13 @@ export function registerAgentSendEventTests(): void {
     });
 
     const broadcastToConnIds = vi.fn();
-    await invokeAgent(
-      {
-        message: "test",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "test-live-settings",
+    await invokeAgent(sessionParams("test", "agent:main:main", "test-live-settings"), {
+      context: {
+        ...makeContext({ agentId: "main", row: sessionRow }),
+        broadcastToConnIds,
+        getSessionEventSubscriberConnIds: () => new Set(["conn-1"]),
       },
-      {
-        context: {
-          ...makeContext({ agentId: "main", row: sessionRow }),
-          broadcastToConnIds,
-          getSessionEventSubscriberConnIds: () => new Set(["conn-1"]),
-        },
-      },
-    );
+    });
 
     expect(mockCallArg(broadcastToConnIds)).toBe("sessions.changed");
     expectRecordFields(mockCallArg(broadcastToConnIds, 0, 1), {
@@ -213,17 +188,10 @@ export function registerAgentSendEventTests(): void {
 
 export function registerAgentGlobalGoalEventTest(): void {
   it("keeps selected-global goals on agent session change events", async () => {
-    const goal = {
-      schemaVersion: 1,
-      id: "goal-work-global",
-      objective: "Finish work global task",
-      status: "active",
-      createdAt: 1,
+    const goal = createSessionGoalFixture("goal-work-global", "Finish work global task", {
       updatedAt: 2,
-      tokenStart: 0,
       tokensUsed: 5,
-      continuationTurns: 0,
-    } satisfies NonNullable<GatewaySessionRow["goal"]>;
+    }) satisfies NonNullable<GatewaySessionRow["goal"]>;
     mocks.listAgentIds.mockReturnValue(["main", "work"]);
     mocks.resolveExplicitAgentSessionKey.mockReturnValue("global");
     mocks.loadSessionEntry.mockReturnValue({

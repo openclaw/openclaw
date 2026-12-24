@@ -6,7 +6,10 @@ import { emitMatrixLog, setMatrixLogServiceQuiet } from "../sdk/logger.js";
 
 let matrixSdkLoggingConfigured = false;
 let matrixSdkLogMode: "default" | "quiet" = "default";
-let matrixJsSdkRootLoggerSnapshot: MatrixJsSdkRootLoggerSnapshot | null = null;
+let matrixJsSdkRootLoggerSnapshot: {
+  level?: number | string;
+  methodFactory: MatrixJsSdkLogMethodFactory;
+} | null = null;
 
 type MatrixJsSdkLogMethod = (this: unknown, ...args: unknown[]) => void;
 type MatrixJsSdkLogMethodFactory = (
@@ -15,18 +18,6 @@ type MatrixJsSdkLogMethodFactory = (
   level: number,
   loggerName: string | symbol,
 ) => MatrixJsSdkLogMethod;
-
-type MatrixJsSdkLoglevelLogger = {
-  getLevel?: () => number | string;
-  methodFactory: MatrixJsSdkLogMethodFactory;
-  rebuild?: () => void;
-  setLevel?: (level: number | string, persist?: boolean) => void;
-};
-
-type MatrixJsSdkRootLoggerSnapshot = {
-  level?: number | string;
-  methodFactory: MatrixJsSdkLogMethodFactory;
-};
 
 function shouldSuppressMatrixHttpNotFound(module: string, messageOrObject: unknown[]): boolean {
   if (!module.includes("MatrixHttpClient")) {
@@ -59,7 +50,12 @@ function applyMatrixSdkLogger(): void {
 }
 
 function configureMatrixJsSdkRootLogger(): void {
-  const logger = matrixJsSdkRootLogger as unknown as MatrixJsSdkLoglevelLogger;
+  const logger = matrixJsSdkRootLogger as unknown as {
+    getLevel?: () => number | string;
+    methodFactory: MatrixJsSdkLogMethodFactory;
+    rebuild?: () => void;
+    setLevel?: (level: number | string, persist?: boolean) => void;
+  };
   if (!matrixJsSdkRootLoggerSnapshot) {
     const methodFactory = logger.methodFactory;
     matrixJsSdkRootLoggerSnapshot = {
@@ -67,12 +63,10 @@ function configureMatrixJsSdkRootLogger(): void {
       methodFactory(methodName, logLevel, loggerName) {
         const log = methodFactory.call(this, methodName, logLevel, loggerName);
         return function (this: unknown, ...args: unknown[]) {
-          // SDK children copy this factory, so quiet must be checked at emission.
           if (matrixSdkLogMode === "quiet") {
             return;
           }
           const label = args[0];
-          // These matrix-js-sdk 43 global producers include profile/event content.
           if (
             methodName === "info" &&
             typeof label === "string" &&
@@ -109,7 +103,6 @@ export function createMatrixJsSdkClientLogger(prefix = "matrix"): MatrixJsSdkLog
     if (matrixSdkLogMode === "quiet") {
       return;
     }
-    // matrix-js-sdk 43 includes caller-supplied reason/code in this lifecycle log.
     emitMatrixLog(
       method,
       prefix,

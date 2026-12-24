@@ -27,7 +27,6 @@ import {
 } from "./substrate/topology.js";
 
 type AdapterFactory = NonNullable<QaRunnerCliRegistration["adapterFactory"]>;
-type FactoryContext = Parameters<AdapterFactory["create"]>[0];
 type AdapterDefinition = Awaited<ReturnType<AdapterFactory["create"]>>;
 
 const MATRIX_SHARED_FLOW_TOPOLOGY = {
@@ -69,7 +68,6 @@ export async function waitForMatrixQaObserverEvent(params: {
   observer: MatrixQaRoomObserver;
   predicate: (event: MatrixQaObservedEvent) => boolean;
   roomId: string;
-  timeoutMs: number;
 }): Promise<MatrixQaRoomEventWaitResult> {
   for (;;) {
     const expectedInterruptionAtStart = params.isExpectedInterruption();
@@ -77,10 +75,9 @@ export async function waitForMatrixQaObserverEvent(params: {
       return await params.observer.waitForOptionalRoomEvent({
         predicate: params.predicate,
         roomId: params.roomId,
-        timeoutMs: params.timeoutMs,
+        timeoutMs: 1_000,
       });
     } catch (error) {
-      // A poll spanning the entire restart may fail visibly; rerun that scenario.
       if (!expectedInterruptionAtStart && !params.isExpectedInterruption()) {
         throw error;
       }
@@ -134,13 +131,11 @@ function resolveMatrixQaAdapterRoom(
 }
 
 export async function createMatrixQaTransportAdapter(
-  context: FactoryContext,
+  context: Parameters<AdapterFactory["create"]>[0],
 ): Promise<AdapterDefinition> {
   const options = context.adapterOptions ?? {};
   const repoRoot = options.repoRoot?.trim() || process.cwd();
   const suffix = randomUUID().slice(0, 8);
-  // Compose derives its default project name from this basename. Keep it unique so
-  // programmatic parallel suite workers cannot stop or replace another harness.
   const harness = await startMatrixQaHarness({
     outputDir: path.join(context.outputDir, `matrix-harness-${suffix}`),
     repoRoot,
@@ -222,7 +217,6 @@ export async function createMatrixQaTransportAdapter(
           observer,
           predicate: (event) => event.sender === provisioning.sut.userId && Boolean(event.body),
           roomId,
-          timeoutMs: 1_000,
         });
         if (!observed.matched) {
           continue;
@@ -246,8 +240,6 @@ export async function createMatrixQaTransportAdapter(
             text,
             timestamp: event.originServerTs,
           });
-          // Replacements update the logical message but relations still target
-          // the original Matrix event; only the reverse replacement map changes.
           busMessageIds.set(event.eventId, outbound.id);
           continue;
         }

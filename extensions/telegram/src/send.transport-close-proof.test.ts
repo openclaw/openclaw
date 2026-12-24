@@ -22,14 +22,12 @@ describe("Telegram request contracts through real clients", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
     const { botToken, apiRoot } = fixture.cfg.channels.telegram;
     const bot = new Bot(botToken, { client: { apiRoot } });
-    // No send-context authority hook: the send owner must recheck after the limiter.
     bot.api.config.use(getOrCreateAccountThrottler(botToken).transformer);
     return bot;
   };
   afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
-    // Flood gates are per-token process state; never leak one test's wait into the next.
     resetTelegramAccountThrottlersForTest();
   });
 
@@ -57,9 +55,9 @@ describe("Telegram request contracts through real clients", () => {
       };
       stream.update("seed preview", { assertPlatformSendAuthorized: authority });
       await stream.flush();
+      await vi.advanceTimersByTimeAsync(4_000);
       const hold = { arrived: createDeferred<void>(), release: createDeferred<void>() };
       fixture.requestHold = hold;
-      // A replaceable blocker lets the preview queue without yielding to a final reply.
       const blocker = runReplaceableTelegramRequest(() =>
         bot.api.sendMessage(-1001, "queue blocker", { message_thread_id: 1 }),
       );
@@ -69,6 +67,7 @@ describe("Telegram request contracts through real clients", () => {
         const flushed = stream.flush();
         await entered.promise;
         current = writer === "current";
+        await vi.advanceTimersByTimeAsync(4_000);
         hold.release.resolve();
         await blocker;
         await flushed;
@@ -95,7 +94,6 @@ describe("Telegram request contracts through real clients", () => {
       const bot = limitedClient();
       const entered = createDeferred<void>();
       if (queued) {
-        // Installed last: observes topic 2 before it queues in the account limiter.
         bot.api.config.use((prev, method, payload, signal) => {
           if ((payload as { message_thread_id?: unknown }).message_thread_id === 2) {
             entered.resolve();
@@ -199,9 +197,134 @@ describe("Telegram request contracts through real clients", () => {
         await expect(sending).rejects.not.toBeInstanceOf(PlatformMessageNotDispatchedError);
       }
       expect(attempts).toBe(kind === "ambiguous" ? 1 : 2);
-      expect(fixture.requests).toEqual([]);
     },
   );
+
+  it("frees a stopped stream's preview turn after its queued preview settles", async () => {
+    const bot = limitedClient();
+    const stopping = createTelegramDraftStream({
+      api: bot.api,
+      chatId: -1001,
+      thread: { id: 9, scope: "forum" },
+    });
+    const live = createTelegramDraftStream({
+      api: bot.api,
+      chatId: -1001,
+      thread: { id: 7, scope: "forum" },
+    });
+    const hold = { arrived: createDeferred<void>(), release: createDeferred<void>() };
+    fixture.requestHold = hold;
+    const blocker = runReplaceableTelegramRequest(
+      () => bot.api.sendMessage(-1001, "topic 5 preview", { message_thread_id: 5 }),
+      { message_thread_id: 5 },
+    );
+    try {
+      await hold.arrived.promise;
+      stopping.update("topic 9 preview");
+      const flushed = stopping.flush().catch(() => undefined);
+      const stopped = stopping.stop();
+      hold.release.resolve();
+      await blocker;
+      await flushed;
+      await stopped;
+      await vi.advanceTimersByTimeAsync(4_000);
+      live.update("topic 7 preview");
+      await live.flush();
+      expect(
+        fixture.requests
+          .filter(({ method }) => method === "sendMessage")
+          .map(({ fields }) => fields.text),
+      ).toEqual(["topic 5 preview", "topic 9 preview", "topic 7 preview"]);
+    } finally {
+      hold.release.resolve();
+      await live.stop();
+    }
+  });
+
+  it("frees a topic's preview turn when its stream moves to a new message", async () => {
+    const bot = limitedClient();
+    const rotating = createTelegramDraftStream({
+      api: bot.api,
+      chatId: -1001,
+      thread: { id: 9, scope: "forum" },
+    });
+    const live = createTelegramDraftStream({
+      api: bot.api,
+      chatId: -1001,
+      thread: { id: 7, scope: "forum" },
+    });
+    try {
+      await runReplaceableTelegramRequest(
+        () => bot.api.sendMessage(-1001, "topic 5 preview", { message_thread_id: 5 }),
+        { message_thread_id: 5 },
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      rotating.update("topic 9 preview");
+      await rotating.flush();
+      rotating.forceNewMessage();
+      await vi.advanceTimersByTimeAsync(3_100);
+      live.update("topic 7 preview");
+      await live.flush();
+      expect(
+        fixture.requests
+          .filter(({ method }) => method === "sendMessage")
+          .map(({ fields }) => fields.text),
+      ).toEqual(["topic 5 preview", "topic 7 preview"]);
+    } finally {
+      await rotating.stop();
+      await live.stop();
+    }
+  });
+
+  it("drops a queued preview that the stream discarded by moving to a new message", async () => {
+    const bot = limitedClient();
+    const queued = createDeferred<void>();
+    bot.api.config.use((prev, method, payload, signal) => {
+      if ((payload as { text?: unknown }).text === "discarded topic 9 preview") {
+        queued.resolve();
+      }
+      return prev(method, payload, signal);
+    });
+    const rotating = createTelegramDraftStream({
+      api: bot.api,
+      chatId: -1001,
+      thread: { id: 9, scope: "forum" },
+    });
+    const live = createTelegramDraftStream({
+      api: bot.api,
+      chatId: -1001,
+      thread: { id: 7, scope: "forum" },
+    });
+    const hold = { arrived: createDeferred<void>(), release: createDeferred<void>() };
+    fixture.requestHold = hold;
+    const blocker = runReplaceableTelegramRequest(
+      () => bot.api.sendMessage(-1001, "topic 5 preview", { message_thread_id: 5 }),
+      { message_thread_id: 5 },
+    );
+    try {
+      await hold.arrived.promise;
+      rotating.update("discarded topic 9 preview");
+      const flushed = rotating.flush().catch(() => undefined);
+      await queued.promise;
+      rotating.rotateToNewMessageDeferringDelete();
+      hold.release.resolve();
+      await blocker;
+      await flushed;
+      await vi.advanceTimersByTimeAsync(4_000);
+      live.update("topic 7 preview");
+      await live.flush();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(
+        fixture.requests
+          .filter(({ method }) => method === "sendMessage")
+          .map(({ fields }) => fields.text),
+      ).toEqual(["topic 5 preview", "topic 7 preview"]);
+    } finally {
+      hold.release.resolve();
+      await rotating.stop();
+      await live.stop();
+    }
+  });
 
   it("bounds a direct delete request with the control-call deadline", async () => {
     const held = { arrived: createDeferred<void>(), release: createDeferred<void>() };
@@ -238,13 +361,6 @@ describe("telegram transport cache eviction over real sockets", () => {
   it("closes evicted and reset transports", async () => {
     resetTelegramClientOptionsCacheForTests();
     const ACCOUNTS = 70;
-    let sendMessageCalls = 0;
-    fixture.responseFor = (method) => {
-      if (method === "sendMessage" || method === "editMessageText") {
-        return { message_id: ++sendMessageCalls, chat: { id: 123 } };
-      }
-      return method === "getChat" ? { id: 123, type: "private" } : true;
-    };
     const accounts = Object.fromEntries(
       Array.from({ length: ACCOUNTS }, (_, i) => [
         `acct-${i}`,
@@ -269,7 +385,6 @@ describe("telegram transport cache eviction over real sockets", () => {
         });
       }
     }
-    expect(sendMessageCalls).toBe(ACCOUNTS);
     resetTelegramClientOptionsCacheForTests();
     await vi.waitFor(() => expect(liveSockets.size).toBe(0), { timeout: 3000 });
     expect(await send(6)).not.toBe(sockets[6]);

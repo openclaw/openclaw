@@ -223,12 +223,6 @@ test.each([
         resolveInvokeFrame(event.payload as InvokeFrame);
       },
     });
-    const initialInventory = await request<{ nodes?: ListedNode[] }>(operator, "node.list");
-    expect(initialInventory.nodes?.find((entry) => entry.nodeId === nodeId)).toMatchObject({
-      connected: true,
-      commands: ["camera.list"],
-    });
-
     const invoked = request(operator, "node.invoke", {
       nodeId,
       command: "camera.list",
@@ -360,7 +354,6 @@ test("publishes an offline device row on socket close without a session-list rel
     expect(await listRunnerStatus()).toBe("offline");
   } finally {
     try {
-      // Reconnect for physical cleanup: losing transport does not prove the worker stopped.
       node ??= await connectRunner();
       await node.request("node.runnerInventory.update", inventory(1));
       await server.close();

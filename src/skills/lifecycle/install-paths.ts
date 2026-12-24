@@ -3,7 +3,6 @@ import { resolveSafeInstallDir } from "../../infra/install-safe-path.js";
 
 const VALID_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
 
-/** Normalizes a tracked slug without accepting traversal or path separators. */
 export function normalizeTrackedSkillSlug(raw: string): string {
   const slug = raw.trim();
   if (!slug || slug.includes("/") || slug.includes("\\") || slug.includes("..")) {

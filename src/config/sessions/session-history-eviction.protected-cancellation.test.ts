@@ -70,7 +70,6 @@ it.each(["planning", "materialization", "worker", "archived entry"] as const)(
     );
     expect(beforeEvents.every((events) => events.length > 0)).toBe(true);
     settlePhysicalUsage();
-    // This live peer artifact counts toward pressure but is not an archive-pruning target.
     const peerArtifact = path.join(tempDir, "peer-live.jsonl");
     const peerBytes = 2 * 1024 * 1024;
     fs.writeFileSync(peerArtifact, Buffer.alloc(peerBytes));
@@ -170,12 +169,12 @@ it.each(["planning", "materialization", "worker", "archived entry"] as const)(
               }
               return run({
                 ...params,
-                withWriteAdmission: async (operation, admission) => {
+                withWriteAdmission: async (operation, admission, retained) => {
                   admissionCount++;
                   if ((stage === "worker" || stage === "archived entry") && !protectionChanged) {
                     releasePressure();
                   }
-                  return params.withWriteAdmission(operation, admission);
+                  return params.withWriteAdmission(operation, admission, retained);
                 },
               });
             });

@@ -4,10 +4,14 @@ import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { resolveEffectiveAgentDir } from "../agents/agent-scope-config.js";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
-import { resolveProfileOverride } from "../auto-reply/reply/directive-handling.auth-profile.js";
+import { createEnteredGate, waitForGate } from "../agents/entered-gate.test-support.js";
+import { createModelVisibilityPolicy } from "../agents/model-visibility-policy.js";
+import { resolveModelSelectionFromDirective } from "../auto-reply/reply/directive-handling.model-selection.js";
+import { parseInlineSessionDirectives } from "../auto-reply/reply/directive-handling.parse.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -51,11 +55,11 @@ import {
 } from "./model-account-connect-errors.js";
 import { createModelAccountConnectService } from "./model-account-connect.js";
 import type { RespondFn } from "./server-methods/types.js";
-import { usersAuthConnectHandlers } from "./server-methods/users-auth-connect.js";
 import {
   preparePersonalModelAccountSelection,
   prepareUserModelAccountAction,
 } from "./server-methods/users-model-account-access.js";
+import { usersHandlers as usersAuthConnectHandlers } from "./server-methods/users.js";
 import {
   createContext,
   createOperatorClient,
@@ -116,7 +120,7 @@ function observeWizardSettlement(signal: AbortSignal) {
     },
     wait: () => withinTest(settled.promise, signal),
     checkpoint: (gate: Promise<void>, message: string) =>
-      withinTest(awaitGateBeforeSettlement(gate, settled.promise, message), signal),
+      waitForGate(gate, settled.promise, message, signal),
     [Symbol.dispose]: () => observer.mockRestore(),
   };
 }
@@ -136,8 +140,35 @@ const operator = (profileId: string) =>
     profileId,
     scopes: ["operator.read", "operator.write", "operator.admin"],
   });
-const resolvePin = (rawProfile: string, requesterProfileId: string) =>
-  resolveProfileOverride({ rawProfile, provider: credential.provider, requesterProfileId });
+function createPinResolver() {
+  const cfg: OpenClawConfig = {
+    agents: {
+      defaults: {
+        modelPolicy: { allow: ["synthetic/probe"] },
+        models: { "synthetic/probe": { alias: "pin-test" } },
+      },
+    },
+  };
+  const agentDir = resolveEffectiveAgentDir(cfg, "main");
+  const modelPolicy = createModelVisibilityPolicy({
+    cfg,
+    catalog: [],
+    defaultProvider: "synthetic",
+    defaultModel: "probe",
+  });
+  return (rawProfile: string, requesterProfileId: string) =>
+    resolveModelSelectionFromDirective({
+      directives: parseInlineSessionDirectives(`/model pin-test@${rawProfile}`),
+      cfg,
+      agentDir,
+      modelPolicy,
+      defaultProvider: "synthetic",
+      defaultModel: "probe",
+      aliasIndex: modelPolicy.selectionAliasIndex,
+      allowedModelKeys: modelPolicy.allowedKeys,
+      requesterProfileId,
+    });
+}
 const rolesConfig = (
   roles: NonNullable<NonNullable<OpenClawConfig["gateway"]>["roles"]>,
 ): OpenClawConfig => ({ gateway: { roles } });
@@ -395,8 +426,9 @@ it("prepares cold personal account policy with GitHub assignments and current ro
 
 it("prepares personal account ownership from the next foreign commit", () =>
   withAccount("pin-freshness@example.test", async (owner) => {
+    const resolvePin = createPinResolver();
     const { authProfileId } = await connectAccount(owner);
-    expect((await resolvePin(authProfileId, owner)).profileId).toBe(authProfileId);
+    expect((await resolvePin(authProfileId, owner)).profileOverride).toBe(authProfileId);
     const foreign = new DatabaseSync(resolveOpenClawStateSqlitePath());
     try {
       foreign
@@ -405,7 +437,7 @@ it("prepares personal account ownership from the next foreign commit", () =>
         )
         .run(owner, `model-account:${authProfileId}`);
       expect(await resolvePin(authProfileId, owner)).toMatchObject({
-        error: expect.stringContaining("signed-in profile"),
+        errorText: expect.stringContaining("signed-in profile"),
       });
     } finally {
       foreign.close();
@@ -414,14 +446,15 @@ it("prepares personal account ownership from the next foreign commit", () =>
 
 it("prepares and validates personal pins without caller SQL, retaining identity authority", () =>
   withAccount("pin-owner@example.test", async (owner) => {
+    const resolvePin = createPinResolver();
     const successor = ensureProfileForEmail("pin-successor@example.test").id;
     const { authProfileId } = await connectAccount(owner);
     const selected = await withoutSql(async () => {
       const pin = await resolvePin(authProfileId, owner);
-      expect(pin.profileId).toBe(authProfileId);
-      expect(pin.validateSelection?.()).toBeUndefined();
+      expect(pin.profileOverride).toBe(authProfileId);
+      expect(pin.validateAuthProfileSelection?.()).toBeUndefined();
       expect(await resolvePin(authProfileId, successor)).toMatchObject({
-        error: expect.stringContaining("signed-in profile"),
+        errorText: expect.stringContaining("signed-in profile"),
       });
       return pin;
     });
@@ -430,10 +463,10 @@ it("prepares and validates personal pins without caller SQL, retaining identity 
       provider: credential.provider,
       ...authority,
     });
-    expect(selected.validateSelection?.()).toBeUndefined();
+    expect(selected.validateAuthProfileSelection?.()).toBeUndefined();
     linkEmail("pin-owner@example.test", successor);
     await withoutSql(() => {
-      expect(selected.validateSelection?.()).toContain("signed-in profile");
+      expect(selected.validateAuthProfileSelection?.()).toContain("signed-in profile");
     });
   }));
 
@@ -445,27 +478,22 @@ it("rejects a pin whose identity changed before an awaited account read was acce
     const { authProfileId } = await connectAccount(owner);
     const client = operator(owner);
     const context = accountContext(client);
-    const scanned = createDeferredCore();
-    const consume = createDeferredCore();
+    const scannedGate = createEnteredGate();
     const read = stateReads.executeExistingOpenClawStateRead;
     vi.spyOn(stateReads, "executeExistingOpenClawStateRead").mockImplementation(async (...args) => {
       const result = await read(...args);
       if (args[1].type === "userModelAccounts.summary") {
-        scanned.resolve();
-        await consume.promise;
+        await scannedGate.hold();
       }
       return result;
     });
     const pending = preparePersonalModelAccountSelection({ client, context }, authProfileId);
     const refused = expect(pending).rejects.toBeInstanceOf(ModelAccountConnectAuthorityError);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(scanned.promise, pending, "Pin settled before its account read"),
-        signal,
-      );
+      await scannedGate.waitForEntry(pending, "Pin settled before its account read", signal);
       linkEmail("pin-read-owner@example.test", successor);
     } finally {
-      consume.resolve();
+      scannedGate.release();
     }
     await refused;
   }));
@@ -490,23 +518,20 @@ it("serves personal account RPCs without caller-thread SQL or credentials", ({ s
     const context = accountContext(client, undefined, () => clients.has(client));
     const changed = createDeferredCore();
     const settlement = observeWizardSettlement(signal);
-    const committed = createDeferredCore();
-    const deliverCommit = createDeferredCore();
+    const committedGate = createEnteredGate();
     probe.command(stateWorker, async (command, executeOptions, scope) => {
       const result = await scope.execute(command, executeOptions);
       if (command.type === "userProfiles.modelAccount.connect") {
-        committed.resolve();
-        await deliverCommit.promise;
+        await committedGate.hold();
       }
       return result;
     });
-    const authMethod: ProviderAuthMethod = {
+    resolveMethod.mockResolvedValue({
       id: "token",
       label: "Synthetic token",
       kind: "token",
       run: async () => ({ profiles: [] }),
-    };
-    resolveMethod.mockResolvedValue(authMethod);
+    } satisfies ProviderAuthMethod);
     vi.spyOn(providerAuth, "runProviderPluginAuthMethodUnpersisted").mockResolvedValue({
       profiles: [{ profileId: "ignored-shared-id", credential }],
     });
@@ -528,29 +553,25 @@ it("serves personal account RPCs without caller-thread SQL or credentials", ({ s
         provider: "synthetic",
         method: "token",
       });
-      if (!isRecord(started) || typeof started.connectId !== "string") {
-        throw new Error("personal account sign-in did not start");
-      }
+      assert(isRecord(started) && typeof started.connectId === "string");
       await settlement.checkpoint(
-        committed.promise,
+        committedGate.entered,
         "Personal account sign-in settled before committing",
       );
       expect(await rpc("users.authConnect.cancel", { connectId: started.connectId })).toEqual({
         status: "cancelled",
       });
-      deliverCommit.resolve();
+      committedGate.release();
       await settlement.checkpoint(
         changed.promise,
         "Personal account sign-in settled without publishing a connected account",
       );
       const connected = await rpc("users.authConnect.status", { connectId: started.connectId });
-      if (
-        !isRecord(connected) ||
-        connected.status !== "connected" ||
-        typeof connected.authProfileId !== "string"
-      ) {
-        throw new Error("personal account did not connect");
-      }
+      assert(
+        isRecord(connected) &&
+          connected.status === "connected" &&
+          typeof connected.authProfileId === "string",
+      );
       const { authProfileId } = connected;
       const link = { provider: "synthetic", authProfileId };
       expect(connected.links).toMatchObject([link]);
@@ -580,7 +601,7 @@ it("serves personal account RPCs without caller-thread SQL or credentials", ({ s
       await expect(staleStatus).rejects.toBeInstanceOf(ModelAccountConnectAuthorityError);
       expect(sql.queries).toEqual([]);
     } finally {
-      deliverCommit.resolve();
+      committedGate.release();
       sql.restore();
       settlement[Symbol.dispose]();
       await service.stop();
@@ -622,7 +643,6 @@ it.each(["transaction", "commit"] as const)(
           profileId: owner,
           authProfileId: first.authProfileId,
         });
-        // The real RPC mapper recognizes the authority error after worker transport.
         expect(respond).toHaveBeenCalledWith(
           false,
           undefined,
@@ -682,7 +702,6 @@ it.each(["credential", "selection"] as const)(
         matchesCredential(current) {
           expect(current).toEqual(credential);
           order.push("compare");
-          // A real competing commit here also proves the provider callback does not hold BEGIN.
           if (race === "credential") {
             updateUserModelAuthProfile(first.authProfileId, (profile) => {
               profile.credential = { ...credential, token: "synthetic-concurrent-refresh" };
@@ -772,3 +791,22 @@ it("does not replay a committed account mutation whose worker reply is lost", ()
       emitted.mockRestore();
     }
   }));
+
+it("leaves the writer free while the host decides account admission", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const owner = ensureProfileForEmail("contention@example.test").id;
+    using contention = probe.writerLock(resolveOpenClawStateSqlitePath());
+    probe.admission(workerAdmission, (request, grant, admit) => {
+      if (isRecord(request.facts) && request.facts.kind === "model-account-links") {
+        contention.observe(request.stage);
+      }
+      admit(request, grant);
+    });
+    const { authProfileId } = await connectAccount(owner);
+    expect(contention.observed).toEqual(["transaction:free", "commit:held"]);
+    expect(readUserModelAuthProfile(authProfileId)?.credential).toEqual(credential);
+    expect((await listUserModelAccountsAsync({ profileId: owner })).accounts).toContainEqual(
+      expect.objectContaining({ authProfileId }),
+    );
+  });
+});

@@ -1,3 +1,4 @@
+import { largestFittingValue } from "../../shared/largest-fitting-value.js";
 import {
   COMPACT_DESCRIPTION_MAX_CHARS,
   formatSkillsCompactForPrompt,
@@ -11,20 +12,6 @@ const DEFAULT_MAX_SKILLS_PROMPT_CHARS = 18_000;
 
 type SkillsPromptFormat = { kind: "full" } | { kind: "compact"; descriptionMaxChars: number };
 
-function largestFittingValue(min: number, max: number, fits: (value: number) => boolean): number {
-  let lo = min;
-  let hi = max;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (fits(mid)) {
-      lo = mid;
-    } else {
-      hi = mid - 1;
-    }
-  }
-  return lo;
-}
-
 type SkillsPromptParams = {
   skills: Skill[];
   maxSkillsInPrompt?: number;
@@ -33,12 +20,10 @@ type SkillsPromptParams = {
   preserveOrder?: boolean;
 };
 
-/** Render a deterministic skills catalog within the shared model-context budget. */
 export function formatSkillsForPromptBounded(params: SkillsPromptParams): string {
   return prepareSkillsForPrompt(params).prompt;
 }
 
-/** Keep resource selection tied to the exact catalog admitted by the prompt budget. */
 export function prepareSkillsForPrompt(params: SkillsPromptParams): {
   prompt: string;
   skills: Skill[];
@@ -57,8 +42,6 @@ export function prepareSkillsForPrompt(params: SkillsPromptParams): {
     format: SkillsPromptFormat,
     includeLimitNote = true,
   ): string | undefined => {
-    // resolveCodeModeSkills in src/agents/code-mode-skills.ts parses this exact format; update both together.
-    // The production-renderer parity test in src/agents/code-mode.skills.test.ts enforces this coupling.
     const truncated = skills.length < total;
     let limitNote = "";
     if (includeLimitNote) {
@@ -80,7 +63,6 @@ export function prepareSkillsForPrompt(params: SkillsPromptParams): {
             descriptionMaxChars: format.descriptionMaxChars,
           })
         : formatSkillsForPromptCore(skills);
-    // Reuse the catalog and limit notice when the optional remote note does not fit.
     const prompt = [limitNote, catalog].filter(Boolean).join("\n");
     if (
       params.remoteNote &&

@@ -1,18 +1,13 @@
-/** Tests bundle manifest parsing for Agent, Codex, Claude, Cursor, and OpenClaw formats. */
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, assert, describe, expect, it } from "vitest";
 import { inspectBundleLspRuntimeSupport } from "./bundle-lsp.js";
 import {
   CLAUDE_BUNDLE_MANIFEST_RELATIVE_PATH,
   detectBundleManifestFormat,
   loadBundleManifest,
 } from "./bundle-manifest.js";
-import {
-  cleanupTrackedTempDirs,
-  makeTrackedTempDir,
-  mkdirSafeDir,
-} from "./test-helpers/fs-fixtures.js";
+import { mkdirSafeDir, usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
 const AGENT_BUNDLE_MANIFEST_RELATIVE_PATH = "plugin.json";
 const CODEX_BUNDLE_MANIFEST_RELATIVE_PATH = ".codex-plugin/plugin.json";
@@ -20,17 +15,14 @@ const CURSOR_BUNDLE_MANIFEST_RELATIVE_PATH = ".cursor-plugin/plugin.json";
 const AGENT_BUNDLE_MANIFEST_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
 const clientMetadata = { name: "Sample.Bundle", description: "Bundle fixture", version: "1.2.3" };
 
-const tempDirs: string[] = [];
+const makePluginDir = usePluginTempDir(afterEach, "openclaw-bundle-manifest");
 
 function expectLoadedManifest(
   rootDir: string,
   bundleFormat: "agent" | "codex" | "claude" | "cursor",
 ) {
   const result = loadBundleManifest({ rootDir, bundleFormat });
-  expect(result.ok).toBe(true);
-  if (!result.ok) {
-    throw new Error("expected bundle manifest to load");
-  }
+  assert(result.ok);
   return result.manifest;
 }
 
@@ -44,7 +36,7 @@ function writeBundleFixtureFile(rootDir: string, relativePath: string, value: un
 }
 
 function fixture(files: Readonly<Record<string, unknown>>, dirs: readonly string[] = []) {
-  const rootDir = makeTrackedTempDir("openclaw-bundle-manifest", tempDirs);
+  const rootDir = makePluginDir();
   for (const relativeDir of dirs) {
     mkdirSafeDir(path.join(rootDir, relativeDir));
   }
@@ -68,8 +60,6 @@ function expectLoadError(rootDir: string, bundleFormat: "agent" | "codex", error
     error: expect.stringContaining(error),
   });
 }
-
-afterEach(() => cleanupTrackedTempDirs(tempDirs));
 
 describe("bundle manifest parsing", () => {
   it("does not treat openclaw.bundle.json as a bundle manifest", () => {
@@ -243,27 +233,17 @@ describe("bundle manifest parsing", () => {
   });
 
   it.each([
-    {
-      name: "wrong schema falls through to native entry detection",
-      manifest: { $schema: "https://wrong.example/plugin.schema.json", name: "not-agent" },
-      files: { "index.ts": "export default {}" },
-      expected: null,
-    },
-    {
-      name: "missing schema falls through to manifestless Claude markers",
-      manifest: { name: "not-agent" },
-      files: { "skills/example/SKILL.md": "---\ndescription: Example\n---\n" },
-      expected: "claude",
-    },
-    {
-      name: "wrong schema without fallback markers is not a bundle",
-      manifest: { $schema: "https://wrong.example/plugin.schema.json", name: "not-agent" },
-      files: {},
-      expected: null,
-    },
-  ])("$name", ({ manifest, files, expected }) => {
+    ["native entry", "wrong", { "index.ts": "export default {}" }, null],
+    [
+      "Claude markers",
+      undefined,
+      { "skills/example/SKILL.md": "---\ndescription: Example\n---\n" },
+      "claude",
+    ],
+    ["no markers", "wrong", {}, null],
+  ] as const)("falls through invalid Agent schema to %s", (_name, $schema, files, expected) => {
     const rootDir = fixture({
-      [AGENT_BUNDLE_MANIFEST_RELATIVE_PATH]: manifest,
+      [AGENT_BUNDLE_MANIFEST_RELATIVE_PATH]: { name: "not-agent", $schema },
       ...files,
     });
 
@@ -358,4 +338,47 @@ describe("OpenAI packaged onboarding skill", () => {
       );
     }
   });
+});
+
+describe("bundle recommended prompt presentation", () => {
+  it.each(["codex", "agent"] as const)(
+    "normalizes %s author prompts without loading runtime",
+    (bundleFormat) => {
+      const presentation = {
+        interface: {
+          defaultPrompt: ["  Plan  my week.\nPrioritize.  ", "Compare.", "😀".repeat(128)],
+        },
+      };
+      const rootDir = fixture({
+        [bundleFormat === "codex"
+          ? CODEX_BUNDLE_MANIFEST_RELATIVE_PATH
+          : AGENT_BUNDLE_MANIFEST_RELATIVE_PATH]: {
+          name: "community-planner",
+          ...(bundleFormat === "agent"
+            ? { $schema: AGENT_BUNDLE_MANIFEST_SCHEMA, extensions: { "com.openai": presentation } }
+            : presentation),
+        },
+      });
+      const expected = ["Plan my week. Prioritize.", "Compare.", "😀".repeat(128)];
+      expect(expectLoadedManifest(rootDir, bundleFormat).recommendedPrompts).toEqual(expected);
+    },
+  );
+
+  it.each([
+    ["  Plan  my week.  ", ["Plan my week."]],
+    [["one", "two", "three", "four"], undefined],
+    [["valid", " "], undefined],
+    [["valid", "😀".repeat(129)], undefined],
+  ])(
+    "adapts legacy Codex prompt strings and ignores invalid lists whole: %j",
+    (defaultPrompt, expected) => {
+      const rootDir = fixture({
+        [CODEX_BUNDLE_MANIFEST_RELATIVE_PATH]: {
+          name: "community-planner",
+          interface: { defaultPrompt },
+        },
+      });
+      expect(expectLoadedManifest(rootDir, "codex").recommendedPrompts).toEqual(expected);
+    },
+  );
 });

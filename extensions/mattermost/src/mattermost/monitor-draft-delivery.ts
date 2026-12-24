@@ -39,10 +39,8 @@ type MattermostDraftPreviewDeliverParams = {
   resolvePreviewFinalText: (text?: string) => MattermostPreviewFinalResolution | undefined;
   logVerboseMessage: (message: string) => void;
   deliverPayload: (payload: ReplyPayload) => Promise<MattermostReplyDeliveryResult>;
-  // Visible same-thread finals can be delivered by editing the draft preview in
-  // place (onPreviewFinalized) without ever calling deliverPayload; this lets the
-  // caller record thread participation on that path too.
   recordThreadParticipation?: () => Promise<void> | void;
+  findPostAfterPreview?: (previewPostId: string) => Promise<string | undefined>;
 };
 
 export async function deliverMattermostReplyWithDraftPreview(
@@ -110,6 +108,20 @@ export async function deliverMattermostReplyWithDraftPreview(
           return { message: previewFinalText };
         },
         editFinal: async (previewPostId, edit) => {
+          const newerPostId = await params
+            .findPostAfterPreview?.(previewPostId)
+            .catch((err: unknown) => {
+              params.logVerboseMessage(
+                `mattermost preview order check failed; finalizing in place (${String(err)})`,
+              );
+              return undefined;
+            });
+          if (newerPostId) {
+            params.logVerboseMessage(
+              `mattermost preview ${previewPostId} is above newer post ${newerPostId}; sending the final as a new post`,
+            );
+            return { visibleReplySent: false };
+          }
           const post = await updateMattermostPost(params.client, previewPostId, edit);
           const receipt = createPreviewMessageReceipt({ id: post.id ?? previewPostId });
           return {
@@ -120,7 +132,6 @@ export async function deliverMattermostReplyWithDraftPreview(
           };
         },
         onPreviewFinalized: async () => {
-          // Supplemental retries must not repost text already committed by the preview edit.
           previewFinalTextAlreadyDelivered = true;
           await params.recordThreadParticipation?.();
         },
@@ -146,8 +157,6 @@ export async function deliverMattermostReplyWithDraftPreview(
         const resolvedDeliveryText =
           previewFinalDeliveryText ?? (previewFinalTextAlreadyDelivered ? "" : undefined);
         const payloadText = payload.text?.trim();
-        // TTS metadata is authoritative when its text is already visible. Only restore
-        // spoken text when neither that contract nor provider-confirmed preview posts cover it.
         const deliveryPayload =
           payload.isError !== true &&
           supplement &&
@@ -189,8 +198,6 @@ export async function deliverMattermostReplyWithDraftPreview(
       }),
     };
   } catch (error: unknown) {
-    // Core owns receipts from this delivery. Only prepend earlier sealed
-    // assistant generations that were not part of its send/edit operation.
     if (!confirmedPreviewDelivery?.visibleReplySent) {
       throw error;
     }

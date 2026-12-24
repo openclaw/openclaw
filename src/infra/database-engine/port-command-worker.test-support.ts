@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import "./port-command.entry.worker.js";
 
 const worker = vi.hoisted(
   (): {
@@ -6,13 +7,6 @@ const worker = vi.hoisted(
   } => ({}),
 );
 
-// Keep the command's real handler and SQL while avoiding a fresh isolate for each phase.
-// Backup, snapshot, proxy, and foreign-owner workers retain their native transports.
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  parentPort: {},
-  workerData: { openclawPortCommand: true },
-}));
 vi.mock("../worker-task-server.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../worker-task-server.js")>()),
   serveWorkerTasks: (handle: NonNullable<typeof worker.handle>) => {
@@ -28,14 +22,14 @@ vi.mock("../worker-task-pool.js", async (importOriginal) => {
     ...actual,
     WorkerTaskPool: new Proxy(actual.WorkerTaskPool, {
       construct(Target, args: ConstructorParameters<typeof actual.WorkerTaskPool>) {
-        if (!/\/port-command\.worker\.[jt]s$/.test(args[0].workerUrl.pathname)) {
+        if (!/\/port-command\.entry\.worker\.[jt]s$/.test(args[0].workerUrl.pathname)) {
           return new Target(resolveBackupNativeWorkerTestOptions(args[0]));
         }
         let pending: Promise<unknown> | undefined;
         return {
           run(input: unknown, options: { signal?: AbortSignal }) {
             const handle = worker.handle;
-            if (!handle) {
+            if (typeof handle !== "function") {
               throw new Error("Port command worker handler was not registered");
             }
             const sections = native.createWorkerNativeSectionState();
@@ -52,7 +46,6 @@ vi.mock("../worker-task-pool.js", async (importOriginal) => {
                   return structuredClone(await handle(structuredClone(input), undefined, control));
                 } catch (error) {
                   options.signal?.throwIfAborted();
-                  // Match the native transport's failed reply, including its error classification.
                   throw new actual.WorkerTaskError(
                     error instanceof Error ? error.message : String(error),
                     "failed",

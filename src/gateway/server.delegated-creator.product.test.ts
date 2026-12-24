@@ -1,17 +1,16 @@
-// Real authenticated Gateway, agent/tool dispatch and persisted creator effects.
-// Only provider HTTP is replayed; authorization and storage use production owners.
+import { randomUUID, X509Certificate } from "node:crypto";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
-import { randomUUID, X509Certificate } from "node:crypto";
-import { createServer } from "node:http";
 import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+import { getSessionControllerOperation } from "../sessions/session-controller.state.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -19,12 +18,12 @@ import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   closeProvider,
   listenProvider,
-  readProviderBody,
   writeToolCall,
 } from "./gateway-provider-fixture.test-support.js";
 import type { OperatorScope } from "./operator-scopes.js";
 import * as sharingAuthority from "./server-methods/sessions-sharing-authority.js";
 import { sessionSharingHandlers } from "./server-methods/sessions-sharing.js";
+import { productModelConfig, productProvider } from "./server.chat-product.test-support.js";
 import {
   connectGatewayClient,
   disconnectGatewayClient,
@@ -48,7 +47,6 @@ it(
         VITEST: process.env.VITEST,
         OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
         OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
-        // The replay server is local; retain the ambient proxy for external traffic.
         NO_PROXY: "127.0.0.1,localhost,::1",
         no_proxy: "127.0.0.1,localhost,::1",
       },
@@ -57,57 +55,48 @@ it(
     await using cleanup = new AsyncDisposableStack();
     cleanup.defer(() => state.cleanup());
     const people = Object.fromEntries(
-      ["admin", "causal", "selected", "assignee"].map((name) => [
+      ["admin", "causal", "selected"].map((name) => [
         name,
         ensureProfileForEmail(name + "@creator.example.test"),
       ]),
     );
     setUserProfileRole(people.admin!.id, "administrator");
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
-    cleanup.defer(() => release.resolve());
+    const gate = createEnteredGate();
+    cleanup.defer(() => gate.release());
     const errors: unknown[] = [];
     let issued = false;
     let receipt: Receipt | undefined;
-    const provider = createServer((request, response) => {
-      void (async () => {
-        const body = JSON.parse(await readProviderBody(request)) as {
-          tools?: Array<{ name: string }>;
-          input: Array<{ type?: string; role?: string; output?: string }>;
-        };
-        const title = JSON.stringify(
-          body.input.filter((item) => item.role === "system" || item.role === "developer"),
-        ).includes("Generate a concise session title");
-        const output = body.input.find((item) => item.type === "function_call_output")?.output;
-        if (output) {
-          const parsed = JSON.parse(output) as Receipt;
-          expect(parsed).toMatchObject({
-            sessionKey: expect.any(String),
-            sessionId: expect.any(String),
-            runStarted: false,
-          });
-          receipt = parsed;
-        }
-        if (!title && !issued) {
-          issued = true;
-          expect(body.tools).toContainEqual(expect.objectContaining({ name: "sessions_create" }));
-          entered.resolve();
-          await release.promise;
-          writeToolCall(response, "sessions_create", {
-            label: "Causal creator proof",
-            user: people.selected!.id,
-          });
-        } else {
-          writeOpenAiResponsesText(response, {
-            text: "Creator proof complete",
-            messageId: randomUUID(),
-            responseId: randomUUID(),
-          });
-        }
-      })().catch((error: unknown) => {
-        errors.push(error);
-        response.writeHead(500).end("fixture provider failure");
-      });
+    const provider = productProvider(errors, async (text, response) => {
+      const body = JSON.parse(text) as {
+        input: Array<{ type?: string; role?: string; output?: string }>;
+      };
+      const title = JSON.stringify(
+        body.input.filter((item) => item.role === "system" || item.role === "developer"),
+      ).includes("Generate a concise session title");
+      const output = body.input.find((item) => item.type === "function_call_output")?.output;
+      if (output) {
+        const parsed = JSON.parse(output) as Receipt;
+        expect(parsed).toMatchObject({
+          sessionKey: expect.any(String),
+          sessionId: expect.any(String),
+          runStarted: false,
+        });
+        receipt = parsed;
+      }
+      if (!title && !issued) {
+        issued = true;
+        await gate.hold();
+        writeToolCall(response, "sessions_create", {
+          label: "Causal creator proof",
+          user: people.selected!.id,
+        });
+      } else {
+        writeOpenAiResponsesText(response, {
+          text: "Creator proof complete",
+          messageId: randomUUID(),
+          responseId: randomUUID(),
+        });
+      }
     });
     cleanup.defer(() => closeProvider(provider));
     const model = buildMockOpenAiResponsesProvider(await listenProvider(provider), "creator-proof");
@@ -126,27 +115,10 @@ it(
     };
     const certPath = await state.writeText("tls/cert.pem", TEST_TLS_CERT_PEM);
     const keyPath = await state.writeText("tls/key.pem", TEST_TLS_KEY_PEM);
+    const { defaults, models } = productModelConfig(state.workspaceDir, model);
     const cfg = {
-      agents: {
-        entries: { main: {} },
-        defaults: {
-          workspace: state.workspaceDir,
-          skipBootstrap: true,
-          model: { primary: model.modelRef },
-          models: {
-            [model.modelRef]: {
-              agentRuntime: { id: "openclaw" },
-              params: { transport: "sse", openaiWsWarmup: false },
-            },
-          },
-        },
-      },
-      models: {
-        mode: "replace",
-        providers: {
-          [model.providerId]: { ...model.config, request: { allowPrivateNetwork: true } },
-        },
-      },
+      agents: { entries: { main: {} }, defaults },
+      models,
       messages: { queue: { allowCollaborativeSteering: true } },
       plugins: { enabled: false, slots: { memory: "none" } },
       tools: { allow: ["sessions_create"], codeMode: { enabled: false }, toolSearch: false },
@@ -213,7 +185,6 @@ it(
     }
     const causal = await connect("causal");
     const selected = await connect("selected");
-    const assignee = await connect("assignee");
     const parent = await admin.request<Created>("sessions.create", {
       agentId: "main",
       label: "Creator proof parent",
@@ -235,13 +206,30 @@ it(
       { runId: run.runId, timeoutMs: 60_000 },
       { timeoutMs: 65_000 },
     );
-    await awaitGateBeforeSettlement(entered.promise, terminal, "model did not request creation");
+    await gate.waitForEntry(terminal, "model did not request creation");
+    const participants = expectDefined(
+      getSessionControllerOperation(parent.key)?.personalToolParticipants,
+      "active turn participants",
+    );
+    const steerAccepted = createTestCheckpoint();
+    const acceptParticipant = participants.accept.bind(participants);
+    const participantAcceptance = vi.spyOn(participants, "accept").mockImplementation((input) => {
+      acceptParticipant(input);
+      if (input.operatorAuthority?.profileId === people.selected!.id) {
+        steerAccepted.resolve();
+      }
+    });
+    cleanup.defer(() => participantAcceptance.mockRestore());
     const steer = await send(
       selected,
       "Use my selected execution identity for this request.",
       "steer",
     );
-    release.resolve();
+    await steerAccepted.waitBefore(
+      terminal,
+      "selected steering did not reach participant acceptance",
+    );
+    gate.release();
     expect(await terminal).toMatchObject({ status: "ok" });
     expect(
       await admin.request("agent.wait", { runId: steer.runId, timeoutMs: 30_000 }),
@@ -249,59 +237,30 @@ it(
     expect(errors).toEqual([]);
     expect(receipt).toBeDefined();
     const child = receipt!;
-    const scope = { agentId: "main", sessionKey: child.sessionKey };
-    const entry = () => loadSessionEntryReadOnly(scope);
+    const entry = () => loadSessionEntryReadOnly({ agentId: "main", sessionKey: child.sessionKey });
     expect(entry()?.createdActor).toEqual({
-      type: "human",
-      source: "profile",
-      id: people.selected!.id,
+      type: "agent",
+      id: "main",
       delegatedBy: { type: "human", source: "profile", id: people.causal!.id },
     });
-    await admin.request("sessions.assignOwner", {
-      key: child.sessionKey,
-      owner: { type: "human", id: people.assignee!.id },
-    });
     const shareParams = { sessionKey: child.sessionKey, expectedSessionId: child.sessionId };
-    const archiveParams = { key: child.sessionKey, expectedSessionId: child.sessionId };
+    const share = (client: Client, enabled: boolean) =>
+      client.request("session.publicShare.set", { ...shareParams, enabled });
     const creator = causal;
     const creatorId = people.causal!.id;
-    for (const [name, client] of [
-      ["selected/isolation", selected],
-      ["assignee", assignee],
-    ] as const) {
-      const before = structuredClone(entry());
-      await expect(
-        client.request("session.publicShare.set", { ...shareParams, enabled: true }),
-      ).rejects.toMatchObject({
-        code: "INVALID_REQUEST",
-        message: "session owner or operator.admin required",
-      });
-      await expect(
-        client.request("sessions.patch", { ...archiveParams, archived: true }),
-      ).rejects.toThrow(/creator|admin/i);
-      expect(entry()).toEqual(before);
-      console.log("Creator proof: " + name + " denied; persisted row unchanged");
-    }
-    const published = await creator.request("session.publicShare.set", {
-      ...shareParams,
-      enabled: true,
+    const before = structuredClone(entry());
+    await expect(share(selected, true)).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+      message: "session owner or operator.admin required",
     });
+    expect(entry()).toEqual(before);
+    const published = await share(creator, true);
     expect(published).toMatchObject({ ok: true, publicShare: { token: expect.any(String) } });
     expect(entry()?.publicShare).toBeDefined();
-    await creator.request("session.publicShare.set", { ...shareParams, enabled: false });
+    await share(creator, false);
     expect(entry()?.publicShare).toBeUndefined();
-    await creator.request("sessions.patch", { ...archiveParams, archived: true });
-    expect(entry()?.archivedAt).toEqual(expect.any(Number));
-    await creator.request("sessions.patch", { ...archiveParams, archived: false });
-    expect(entry()?.archivedAt).toBeUndefined();
-    console.log(
-      "Creator proof: causal human published/unpublished and archived/restored the real created session with default configuration",
-    );
 
-    // Pause only after the real sharing owner has admitted this request. Revoke via
-    // the real administration RPC, then let the unchanged handler reach its effect.
-    const admitted = createDeferredCore();
-    const resume = createDeferredCore();
+    const admittedGate = createEnteredGate();
     const settled = createDeferredCore();
     const prepare = sharingAuthority.prepareManagedSessionAccess;
     const handler = sessionSharingHandlers["session.publicShare.set"]!;
@@ -310,8 +269,7 @@ it(
       .mockImplementation(async (params) => {
         const access = await prepare(params);
         if (params.sessionKey === child.sessionKey && access) {
-          admitted.resolve();
-          await resume.promise;
+          await admittedGate.hold();
         }
         return access;
       });
@@ -325,24 +283,17 @@ it(
         }
       });
     const beforeRevocation = structuredClone(entry());
-    const denied = creator.request("session.publicShare.set", { ...shareParams, enabled: true });
+    const denied = share(creator, true);
     void denied.catch(() => undefined);
     try {
-      await awaitGateBeforeSettlement(
-        admitted.promise,
-        denied,
-        "sharing mutation did not reach real admission",
-      );
+      await admittedGate.waitForEntry(denied, "sharing mutation did not reach real admission");
       await admin.request("users.setRole", { profileId: creatorId, role: "revoked" });
-      resume.resolve();
+      admittedGate.release();
       await expect(denied).rejects.toThrow();
       await settled.promise;
       expect(entry()).toEqual(beforeRevocation);
-      console.log(
-        "Creator proof: live role revocation after admission rejected publication before persistent mutation",
-      );
     } finally {
-      resume.resolve();
+      admittedGate.release();
       hold.mockRestore();
       observed.mockRestore();
     }

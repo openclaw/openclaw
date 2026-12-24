@@ -10,6 +10,7 @@ import {
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { preparePriorWorkspaceRewriteInTransaction } from "./session-accessor.sqlite-prior-workspace.js";
+import { selectActiveTranscriptIdentityRows } from "./session-accessor.sqlite-projection-read.js";
 import {
   readEventTimestamp,
   readTranscriptEventId,
@@ -19,6 +20,7 @@ import { getSessionKysely, type ResolvedTranscriptScope } from "./session-access
 import { insertTranscriptRowsWithoutProjectionInTransaction } from "./session-accessor.sqlite-transcript-batch.js";
 import {
   pruneTranscriptReactionsInTransaction,
+  readTranscriptGenerationInTransaction,
   readTranscriptMutationStateInTransaction,
   rotateTranscriptGenerationInTransaction,
   touchTranscriptMutationInTransaction,
@@ -225,16 +227,11 @@ function prepareIncrementalTranscriptSuffixMutation(
   const anchor = anchorId
     ? executeSqliteQueryTakeFirstSync(
         database.db,
-        db
-          .selectFrom("transcript_event_identities as identity")
-          .innerJoin("session_transcript_active_events as active", (join) =>
-            join
-              .onRef("active.session_id", "=", "identity.session_id")
-              .onRef("active.event_seq", "=", "identity.seq"),
-          )
+        selectActiveTranscriptIdentityRows(database)
           .select(["active.active_position", "identity.event_id"])
           .where("identity.session_id", "=", resolved.sessionId)
-          .where("identity.event_id", "=", anchorId),
+          .where("identity.event_id", "=", anchorId)
+          .where("identity.seq", "<", startSeq),
       )
     : undefined;
   const knownRelativeIds = new Set(anchorId ? [anchorId] : []);
@@ -261,21 +258,12 @@ function prepareIncrementalTranscriptSuffixMutation(
       .where("event_seq", "=", startSeq),
   );
   if (!changedEventWasActive || !anchorId || !anchor || suffixRedirectsOutsideProjection) {
-    // Root-level, inactive, and externally redirected branches can expose durable history outside
-    // the prepared suffix.
-    // Rebuild their derived rows after the fenced mutation instead of publishing an incomplete view.
     return prepareReconciledMutation();
   }
   const retainedActiveCount = anchor.active_position + 1;
   const activeSuffixRows = executeSqliteQuerySync(
     database.db,
-    db
-      .selectFrom("transcript_event_identities as identity")
-      .innerJoin("session_transcript_active_events as active", (join) =>
-        join
-          .onRef("active.session_id", "=", "identity.session_id")
-          .onRef("active.event_seq", "=", "identity.seq"),
-      )
+    selectActiveTranscriptIdentityRows(database)
       .select(["active.message_position", "identity.event_id"])
       .where("identity.session_id", "=", resolved.sessionId)
       .where("active.active_position", ">=", retainedActiveCount)
@@ -369,7 +357,6 @@ function prepareSqliteTranscriptSuffixMutation(
   return prepareFullTranscriptSuffixMutation(database, resolved, expectedEvents, nextEvents);
 }
 
-/** Mutates an exact transcript suffix while retaining a healthy materialized projection. */
 export function replaceSqliteTranscriptSuffixInTransaction(
   database: OpenClawAgentDatabase,
   resolved: ResolvedTranscriptScope,
@@ -387,8 +374,6 @@ export function replaceSqliteTranscriptSuffixInTransaction(
   } = {},
 ): void {
   const db = getSessionKysely(database.db);
-  // Planning and mutation share the writer transaction; there is no yield or second writer
-  // between the exact source read and its replacement.
   const plan = prepareSqliteTranscriptSuffixMutation(
     database,
     resolved,
@@ -549,8 +534,7 @@ export function replaceSqliteTranscriptSuffixInTransaction(
     );
   }
 
-  // Destructive suffix rewrites may reuse removed sequence positions. Rotate the raw and visible
-  // cursor generation in the same transaction so a resumed reader cannot silently skip replacements.
+  const previousGeneration = readTranscriptGenerationInTransaction(database, resolved.sessionId);
   const generation = rotateTranscriptGenerationInTransaction(database, resolved.sessionId);
   priorWorkspace?.commit(generation, {
     previous: plan.expectedRows.map((row) => ({
@@ -581,5 +565,11 @@ export function replaceSqliteTranscriptSuffixInTransaction(
     projection.onProjectionReconcileNeeded?.();
     scheduleTranscriptProjectionReconcile(database, resolved.sessionId, true, projection);
   }
-  touchTranscriptMutationInTransaction(database, resolved.sessionId);
+  touchTranscriptMutationInTransaction(database, resolved.sessionId, {
+    projectionReady: projectionIsHealthy,
+    unchangedPrefix: previousGeneration
+      ? { previousGeneration, firstChangedSeq: plan.startSeq }
+      : undefined,
+    destructiveRewrite: plan.expectedRows.length > 0,
+  });
 }

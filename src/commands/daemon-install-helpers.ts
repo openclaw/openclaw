@@ -1,4 +1,3 @@
-import path from "node:path";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveConfigWidePluginManifestRegistry } from "../config/io.plugin-metadata.js";
@@ -9,25 +8,30 @@ import { resolveSecretInputRef, type SecretRef } from "../config/types.secrets.j
 import { resolveGatewayLaunchAgentLabel } from "../daemon/constants.js";
 import { resolveLaunchAgentLabel } from "../daemon/launchd-label.js";
 import { resolveLaunchAgentEnvWrapperPath } from "../daemon/launchd-service-files.js";
+import { repairLinuxGatewayRuntimePath } from "../daemon/linux-gateway-runtime-path.js";
+import { resolveMacosAppCliBinDir } from "../daemon/macos-app-cli.js";
 import { resolveGatewayStateDir, resolveGatewayTaskScriptPath } from "../daemon/paths.js";
 import {
   OPENCLAW_WRAPPER_ENV_KEY,
   resolveGatewayProgramArguments,
   resolveOpenClawWrapperPath,
 } from "../daemon/program-args.js";
-import {
-  addServiceEnvPlanEntries,
-  compactServiceEnvPlanValueSources,
-  createMutableServiceEnvPlan,
-} from "../daemon/service-env-plan.js";
 import { buildServiceEnvironment } from "../daemon/service-env.js";
+import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import {
   formatManagedServiceEnvKeys,
+  isProcessLocalServiceEnv,
+  normalizeServiceEnvKey,
+  omitProcessLocalServiceEnv,
   readEnvironmentValueSource,
   readManagedServiceEnvKeysFromEnvironment,
   writeManagedServiceEnvKeysToEnvironment,
 } from "../daemon/service-managed-env.js";
-import { mergeServicePath } from "../daemon/service-path-policy.js";
+import {
+  mergeServicePath,
+  normalizeServicePathForCompare,
+  resolveAppPathBootstrap,
+} from "../daemon/service-path-policy.js";
 import {
   resolveManagedGatewayServiceCommand,
   type GatewayServiceCommandConfig,
@@ -40,7 +44,6 @@ import {
 } from "../infra/host-env-security.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
-import { omitSecretEgressProxyEnvironment } from "../secrets/egress-proxy/environment.js";
 import {
   isPluginIntegrationSecretProviderConfig,
   resolveSecretProviderIntegrationConfig,
@@ -51,7 +54,7 @@ import { hasSecretRefCandidate } from "../secrets/runtime-secret-scan.js";
 import { createResolverContext } from "../secrets/runtime-shared.js";
 import { discoverConfigSecretTargets } from "../secrets/target-registry.js";
 import {
-  resolveDaemonInstallRuntimeInputs,
+  resolveDaemonInstallPlanInputs,
   resolveDaemonServicePathDirs,
   type GatewayInstallPlan,
 } from "./daemon-install-plan.shared.js";
@@ -61,8 +64,6 @@ import {
 } from "./daemon-install-runtime-warning.js";
 import type { GatewayDaemonRuntime } from "./daemon-runtime.js";
 
-// Gateway ingress secrets must never be newly materialized into supervisor metadata.
-// Existing active service values are retained separately during regeneration.
 const NON_PERSISTED_CONFIG_SECRET_ENV_TARGET_IDS = new Set([
   "gateway.auth.password",
   "gateway.auth.token",
@@ -110,10 +111,10 @@ function* configSecretRefsForService(config: OpenClawConfig) {
   }
 }
 
-// Preserve operator opt-ins while discarding stale OpenClaw-managed values.
 const PRESERVED_OPENCLAW_OPERATOR_OPT_IN_ENV_KEYS = new Set([
   "OPENCLAW_CLI_CONTAINER_BYPASS",
   "OPENCLAW_CONFIG_READONLY",
+  "OPENCLAW_CONFIG_READONLY_NOTICE",
   "OPENCLAW_CONTAINER_HINT",
   "OPENCLAW_GATEWAY_STARTUP_TRACE",
 ]);
@@ -168,6 +169,7 @@ async function buildGatewayInstallEnvironment(params: {
   authStore?: AuthProfileStore;
   warn?: DaemonInstallWarnFn;
   serviceEnvironment: Record<string, string | undefined>;
+  appCli?: { bin: string; runtime: string; bootstrap?: string };
   existingEnvironment?: Record<string, string | undefined>;
   existingEnvironmentValueSources?: Record<
     string,
@@ -183,11 +185,10 @@ async function buildGatewayInstallEnvironment(params: {
       env: params.env,
       config: params.config,
     });
-  // Full target discovery materializes plugin metadata; configs without refs do not need it.
   const containsConfigSecretRef =
     hasSecretRefCandidate(params.config, params.config?.secrets?.defaults) ||
     collectEnvSecretRefIds(params.config).size > 0;
-  const configEnvKeys = new Set<string>();
+  const secretRefEnvKeys = new Set<string>();
   const configSecretRefEnvironment: Record<string, string> = {};
   {
     const { env, config, warn } = params;
@@ -220,11 +221,11 @@ async function buildGatewayInstallEnvironment(params: {
           const surface =
             gatewayAuthSurfaceStates[target.entry.id as keyof typeof gatewayAuthSurfaceStates];
           if (surface?.active) {
-            configEnvKeys.add(key.toUpperCase());
+            secretRefEnvKeys.add(key.toUpperCase());
           }
           continue;
         }
-        configEnvKeys.add(key.toUpperCase());
+        secretRefEnvKeys.add(key.toUpperCase());
         if (Object.hasOwn(stateDirDotEnvEnvironment, key)) {
           continue;
         }
@@ -236,10 +237,8 @@ async function buildGatewayInstallEnvironment(params: {
       }
     }
   }
-  const configSecretRefKeys = [...configEnvKeys];
   let authStore = params.authStore;
   if (!authStore) {
-    // Keep the daemon install cold path cheap when there is no auth store to read.
     const { hasAnyAuthProfileStoreSourceAsync } =
       await import("./daemon-install-auth-profiles-source.runtime.js");
     if (await hasAnyAuthProfileStoreSourceAsync()) {
@@ -360,6 +359,9 @@ async function buildGatewayInstallEnvironment(params: {
       );
       continue;
     }
+    if (params.platform === "linux") {
+      secretRefEnvKeys.add(key.toUpperCase());
+    }
     const value = params.env[key]?.trim();
     if (!value) {
       continue;
@@ -446,7 +448,6 @@ async function buildGatewayInstallEnvironment(params: {
   const existingManagedKeys = readManagedServiceEnvKeysFromEnvironment(params.existingEnvironment);
   const preservedExistingEnvironment = collectExistingServiceEnvVars(
     params.existingEnvironment,
-    // Like OPENCLAW_SQLITE_LIBRARY, HOMEBREW_PREFIX must regenerate from each install/repair invocation.
     (key) =>
       key !== "HOME" &&
       key !== "PATH" &&
@@ -455,33 +456,62 @@ async function buildGatewayInstallEnvironment(params: {
       (!key.startsWith("OPENCLAW_") || PRESERVED_OPENCLAW_OPERATOR_OPT_IN_ENV_KEYS.has(key)) &&
       !existingManagedKeys.has(key),
   );
-  const plan = createMutableServiceEnvPlan();
-  addServiceEnvPlanEntries(plan, preservedExistingEnvironment, {
+  const environment: Record<string, string | undefined> = {};
+  const environmentValueSources: Record<string, GatewayServiceEnvironmentValueSource | undefined> =
+    {};
+  function addServiceEnvPlanEntries(
+    entries: Record<string, string | undefined>,
+    options: {
+      includeRawKeys?: boolean;
+      includeKeys?: ReadonlySet<string>;
+      valueSource?:
+        | GatewayServiceEnvironmentValueSource
+        | ((params: { normalizedKey: string }) => GatewayServiceEnvironmentValueSource | undefined);
+    },
+  ): void {
+    for (const [rawKey, rawValue] of Object.entries(entries)) {
+      if (isProcessLocalServiceEnv(entries, rawKey, params.platform)) {
+        continue;
+      }
+      if (typeof rawValue !== "string" || !rawValue.trim()) {
+        if (options.includeRawKeys) {
+          environment[rawKey] = rawValue;
+          environmentValueSources[rawKey] = "inline";
+        }
+        continue;
+      }
+      const normalizedKey = normalizeServiceEnvKey(rawKey);
+      if (!normalizedKey || (options.includeKeys && !options.includeKeys.has(normalizedKey))) {
+        continue;
+      }
+      environment[rawKey] = rawValue;
+      const valueSource =
+        typeof options.valueSource === "function"
+          ? options.valueSource({ normalizedKey })
+          : options.valueSource;
+      environmentValueSources[rawKey] = valueSource ?? "inline";
+    }
+  }
+  addServiceEnvPlanEntries(preservedExistingEnvironment, {
     valueSource: ({ normalizedKey }) =>
       readEnvironmentValueSource(params.existingEnvironmentValueSources, normalizedKey) ?? "inline",
   });
-  addServiceEnvPlanEntries(plan, ambientProviderApiKeyEnvironment, { valueSource: "file" });
-  addServiceEnvPlanEntries(plan, stateDirDotEnvEnvironment, {});
-  addServiceEnvPlanEntries(plan, configEnvironment, {});
-  addServiceEnvPlanEntries(plan, configSecretRefEnvironment, {});
-  addServiceEnvPlanEntries(plan, execSecretRefPassEnvEnvironment, {});
-  addServiceEnvPlanEntries(plan, authProfileEnvironment, {});
-  const configSecretRefKeyEnvironment = Object.fromEntries(
-    configSecretRefKeys.map((key) => [key, "1"]),
+  addServiceEnvPlanEntries(ambientProviderApiKeyEnvironment, { valueSource: "file" });
+  addServiceEnvPlanEntries(stateDirDotEnvEnvironment, {});
+  addServiceEnvPlanEntries(configEnvironment, {});
+  addServiceEnvPlanEntries(execSecretRefPassEnvEnvironment, {});
+  const secretRefKeyEnvironment = Object.fromEntries(
+    [...secretRefEnvKeys].map((key) => [key, "1"]),
   );
   const managedServiceEnvKeys = formatManagedServiceEnvKeys(
     {
       ...durableEnvironment,
-      ...configSecretRefKeyEnvironment,
-      ...configSecretRefEnvironment,
+      ...secretRefKeyEnvironment,
     },
     { omitKeys: Object.keys(params.serviceEnvironment) },
   );
-  const configSecretRefKeySet = new Set(configSecretRefKeys);
   const existingSecretRefRenderEnvironment = omitEnvironmentEntriesShadowedBy(
-    collectExistingServiceEnvVars(params.existingEnvironment, (key) =>
-      configSecretRefKeySet.has(key),
-    ),
+    collectExistingServiceEnvVars(params.existingEnvironment, (key) => secretRefEnvKeys.has(key)),
     [
       stateDirDotEnvRenderEnvironment,
       configSecretRefEnvironment,
@@ -492,51 +522,62 @@ async function buildGatewayInstallEnvironment(params: {
   const { serviceEnvironment, platform } = params;
   const launchAgent =
     platform === "darwin" && Boolean(serviceEnvironment.OPENCLAW_LAUNCHD_LABEL?.trim());
-  writeManagedServiceEnvKeysToEnvironment(plan.environment, managedServiceEnvKeys);
-  if (plan.environment.OPENCLAW_SERVICE_MANAGED_ENV_KEYS) {
-    plan.environmentValueSources.OPENCLAW_SERVICE_MANAGED_ENV_KEYS = "inline";
+  writeManagedServiceEnvKeysToEnvironment(environment, managedServiceEnvKeys);
+  if (environment.OPENCLAW_SERVICE_MANAGED_ENV_KEYS) {
+    environmentValueSources.OPENCLAW_SERVICE_MANAGED_ENV_KEYS = "inline";
   }
+  addServiceEnvPlanEntries(authProfileEnvironment, {
+    valueSource: platform === "linux" ? "file" : "inline",
+  });
   const managedKeys = readManagedServiceEnvKeysFromEnvironment({
     OPENCLAW_SERVICE_MANAGED_ENV_KEYS: managedServiceEnvKeys,
   });
   if (managedKeys.size > 0) {
-    // Preserve installed values for active SecretRefs, migrating legacy inline values
-    // into the supervisor's owner-only env file before the service is rewritten.
     if (launchAgent || platform === "linux") {
-      addServiceEnvPlanEntries(plan, existingSecretRefRenderEnvironment, {
+      addServiceEnvPlanEntries(existingSecretRefRenderEnvironment, {
         includeKeys: managedKeys,
         valueSource: "file",
       });
     }
     if (launchAgent) {
-      addServiceEnvPlanEntries(plan, stateDirDotEnvRenderEnvironment, {
+      addServiceEnvPlanEntries(stateDirDotEnvRenderEnvironment, {
         includeKeys: managedKeys,
         valueSource: "inline",
       });
     }
-    addServiceEnvPlanEntries(plan, configSecretRefEnvironment, {
+    addServiceEnvPlanEntries(configSecretRefEnvironment, {
       includeKeys: managedKeys,
       valueSource: platform === "linux" ? "file" : "inline",
     });
   }
-  addServiceEnvPlanEntries(plan, params.serviceEnvironment, {
+  addServiceEnvPlanEntries(params.serviceEnvironment, {
     includeRawKeys: true,
   });
+  if (platform === "linux") {
+    environment.MALLOC_ARENA_MAX =
+      durableEnvironment.MALLOC_ARENA_MAX ??
+      params.env.MALLOC_ARENA_MAX ??
+      params.existingEnvironment?.MALLOC_ARENA_MAX ??
+      "2";
+    environmentValueSources.MALLOC_ARENA_MAX = "inline";
+  }
   const mergedPath = mergeServicePath(
     params.serviceEnvironment.PATH,
     params.existingEnvironment?.PATH,
     params.serviceEnvironment.TMPDIR,
     params.platform,
+    params.appCli,
   );
   if (mergedPath) {
-    plan.environment.PATH = mergedPath;
-    plan.environmentValueSources.PATH = "inline";
+    environment.PATH = mergedPath;
+    environmentValueSources.PATH = "inline";
   }
-  compactServiceEnvPlanValueSources(plan);
-  return {
-    environment: plan.environment,
-    environmentValueSources: plan.environmentValueSources,
-  };
+  for (const key of Object.keys(environmentValueSources)) {
+    if (!Object.hasOwn(environment, key)) {
+      delete environmentValueSources[key];
+    }
+  }
+  return { environment, environmentValueSources };
 }
 
 export async function buildGatewayInstallPlan(params: {
@@ -550,12 +591,11 @@ export async function buildGatewayInstallPlan(params: {
   devMode?: boolean;
   runtimePath?: string;
   pinnedRuntimePath?: string;
-  /** Retained CLI to plan for instead of this process's own entrypoint and executable. */
-  serviceCli?: { executable: string; entrypoint: string };
+  serviceCli?: { executable: string; entrypoint: string | null };
+  installDurableCli?: boolean;
   wrapperPath?: string;
   platform?: NodeJS.Platform;
   warn?: DaemonInstallWarnFn;
-  /** Full config to extract env vars from (env vars + inline env keys). */
   config?: OpenClawConfig;
   authStore?: AuthProfileStore;
   existingEnvironmentValueSources?: Record<
@@ -564,8 +604,8 @@ export async function buildGatewayInstallPlan(params: {
   >;
 }): Promise<GatewayInstallPlan> {
   const platform = params.platform ?? process.platform;
-  const env = omitSecretEgressProxyEnvironment(params.env, platform);
-  const existingEnvironment = omitSecretEgressProxyEnvironment(
+  const env = omitProcessLocalServiceEnv(params.env, platform);
+  const existingEnvironment = omitProcessLocalServiceEnv(
     params.existingEnvironment ?? {},
     platform,
   );
@@ -593,16 +633,13 @@ export async function buildGatewayInstallPlan(params: {
   const wrapperPath = wrapperPointsAtGeneratedScript
     ? undefined
     : await resolveOpenClawWrapperPath(wrapperInput);
-  const { devMode, runtime, runtimePath } = await resolveDaemonInstallRuntimeInputs({
-    env,
-    runtime: params.runtime,
-    runtimeExplicit: params.runtimeExplicit,
-    devMode: params.serviceCli ? false : params.devMode,
-    runtimePath: params.runtimePath,
-    pinnedRuntimePath: params.pinnedRuntimePath,
-    wrapperPath,
-    warn: params.warn,
-  });
+  const { devMode, runtime, runtimePath, cliEntrypoint, durableCliReplacement } =
+    await resolveDaemonInstallPlanInputs({
+      ...params,
+      service: "gateway",
+      env,
+      wrapperPath,
+    });
   const serviceInputEnv = { ...env };
   if (wrapperPath) {
     serviceInputEnv[OPENCLAW_WRAPPER_ENV_KEY] = wrapperPath;
@@ -610,6 +647,7 @@ export async function buildGatewayInstallPlan(params: {
     delete serviceInputEnv[OPENCLAW_WRAPPER_ENV_KEY];
   }
   const { programArguments, workingDirectory } = await resolveGatewayProgramArguments({
+    env,
     port: params.port,
     allowUnconfigured:
       params.allowUnconfigured ??
@@ -621,7 +659,7 @@ export async function buildGatewayInstallPlan(params: {
     runtime,
     runtimePath,
     wrapperPath,
-    cliEntrypoint: params.serviceCli?.entrypoint,
+    cliEntrypoint,
     ...(params.existingCommand ? { existingCommand: params.existingCommand } : {}),
   });
   await emitNodeRuntimeWarning({
@@ -631,6 +669,16 @@ export async function buildGatewayInstallPlan(params: {
     warn: params.warn,
     title: "Gateway runtime",
   });
+  const [executable] = programArguments;
+  const appBinDir =
+    platform !== "darwin" || wrapperPath
+      ? undefined
+      : await resolveMacosAppCliBinDir({
+          root:
+            (await summarizeGatewayServiceLayout({ programArguments, workingDirectory }))
+              ?.packageRootReal ?? null,
+          env: serviceInputEnv,
+        });
   const serviceEnvironment = buildServiceEnvironment({
     env: serviceInputEnv,
     execPath: params.serviceCli?.executable,
@@ -645,24 +693,50 @@ export async function buildGatewayInstallPlan(params: {
     platform,
     extraPathDirs: resolveDaemonServicePathDirs({
       runtimePath,
-      argv: params.serviceCli && [params.serviceCli.executable, params.serviceCli.entrypoint],
+      argv: params.serviceCli && [
+        params.serviceCli.executable,
+        ...(params.serviceCli.entrypoint ? [params.serviceCli.entrypoint] : []),
+      ],
       env: serviceInputEnv,
       platform,
+      durableCliPlanned: durableCliReplacement !== undefined,
     }),
   });
 
+  const previous = resolveManagedGatewayServiceCommand(params.existingCommand);
+  const bootstrap =
+    appBinDir && executable
+      ? resolveAppPathBootstrap(
+          serviceEnvironment.PATH?.split(":") ?? [],
+          appBinDir,
+          executable,
+          previous?.environment?.OPENCLAW_WRAPPER ? undefined : previous?.programArguments[0],
+          existingEnvironment.OPENCLAW_PATH_BOOTSTRAPPED,
+        )
+      : undefined;
+  if (bootstrap) {
+    serviceEnvironment.OPENCLAW_PATH_BOOTSTRAPPED = bootstrap;
+  }
   const { environment, environmentValueSources } = await buildGatewayInstallEnvironment({
     env: serviceInputEnv,
     config: params.config,
     authStore: params.authStore,
     warn: params.warn,
     serviceEnvironment,
+    appCli:
+      appBinDir && executable ? { bin: appBinDir, runtime: executable, bootstrap } : undefined,
     existingEnvironment,
     existingEnvironmentValueSources: params.existingEnvironmentValueSources,
     platform,
   });
 
-  // Lowest to highest: preserved custom vars, durable config, SecretRef env, generated service env.
+  if (platform === "linux" && environment.PATH) {
+    environment.PATH = repairLinuxGatewayRuntimePath(environment.PATH, previous, {
+      programArguments,
+      environment,
+    });
+  }
+
   return {
     runtime,
     programArguments,
@@ -671,18 +745,8 @@ export async function buildGatewayInstallPlan(params: {
       (platform === "darwin" ? resolveGatewayStateDir(serviceInputEnv) : undefined),
     environment,
     ...(Object.keys(environmentValueSources).length > 0 ? { environmentValueSources } : {}),
+    ...(durableCliReplacement ? { durableCliReplacement } : {}),
   };
-}
-
-function normalizeServicePathForCompare(
-  value: string | undefined,
-  platform: NodeJS.Platform,
-): string | undefined {
-  const trimmed = value?.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  return platform === "win32" ? path.win32.resolve(trimmed).toLowerCase() : path.resolve(trimmed);
 }
 
 export function gatewayInstallErrorHint(platform = process.platform): string {

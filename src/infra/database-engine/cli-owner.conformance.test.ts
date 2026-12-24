@@ -22,6 +22,7 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
+import { dropPostgresTestSchemas } from "../postgres-sync/schema-cleanup.test-support.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
 import { resolveDatabaseEngineSelection } from "./config.js";
 import { getDatabaseEngineSelection, withDatabaseEngineSelection } from "./context.js";
@@ -88,13 +89,7 @@ async function configWriteFixture(dsn = "OPENCLAW_CONFIG_WRITE_TEST_DSN") {
       await closeOpenClawStateDatabaseByPathAsync(
         path.join(foreignRoot, "state", "openclaw.sqlite"),
       );
-      const schemas = await client.query<{ nspname: string }>(
-        "SELECT nspname FROM pg_namespace WHERE left(nspname, $1) = $2",
-        [schemaPrefix.length + 1, `${schemaPrefix}_`],
-      );
-      for (const { nspname } of schemas.rows) {
-        await client.query(`DROP SCHEMA "${nspname}" CASCADE`);
-      }
+      await dropPostgresTestSchemas(client, schemaPrefix);
     } finally {
       await client.end();
       resetDatabaseEngineSelectionForTest();
@@ -144,7 +139,6 @@ it.skipIf(!connection).each([false, true])(
       await f.openState();
     }
     await f.own(async (assertCurrent) => {
-      // The writer's selected root must not be replaced by a caller's ambient environment.
       await withEnvAsync(
         {
           OPENCLAW_STATE_DIR: f.foreignRoot,
@@ -325,7 +319,6 @@ it.skipIf(!connection)(
       `OPENCLAW_CLI_OWNER_TEST_DSN=${JSON.stringify(connection)}\n`,
       { mode: 0o600 },
     );
-    // Seed a prior Gateway's store without installing a process-wide CLI boot choice.
     const namespace = await f.openState();
     assert(namespace);
     expect(getDatabaseEngineSelection()).toBeUndefined();

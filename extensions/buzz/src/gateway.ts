@@ -7,6 +7,7 @@ import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { computeBackoff, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
+import { resolveBuzzAccountConfig } from "./account-config.js";
 import { sendBuzzTextOneShot, startBuzzBus, type BuzzBus } from "./buzz-bus.js";
 import { handleBuzzInbound } from "./inbound.js";
 import { openBuzzRecoveryWatermarkStore, resolveBuzzRecoverySince } from "./recovery-watermark.js";
@@ -15,7 +16,6 @@ import { buildBuzzTarget, isConfiguredBuzzChannel, parseBuzzTarget } from "./tar
 import {
   assertBuzzAccountAvailable,
   resolveBuzzAccount,
-  resolveBuzzAccountConfig,
   type ResolvedBuzzAccount,
 } from "./types.js";
 
@@ -64,8 +64,8 @@ function resolveBuzzProfileName(params: {
 }
 
 export async function startBuzzGatewayAccount(ctx: ChannelGatewayContextV2<ResolvedBuzzAccount>) {
-  const channelRuntime = ctx.channelRuntime as PluginRuntime["channel"] | undefined;
-  const buildContext = channelRuntime?.inbound.buildContext;
+  const channelRuntime = ctx.channelRuntime as PluginRuntime["channel"];
+  const buildContext = channelRuntime.inbound.buildContext;
   const account = ctx.account;
   assertBuzzAccountAvailable(account);
   if (!account.configured) {
@@ -112,7 +112,6 @@ export async function startBuzzGatewayAccount(ctx: ChannelGatewayContextV2<Resol
         since: (channelId) => sinceByRoom.get(channelId) ?? nowSeconds,
         signal: ctx.abortSignal,
         onMessage: async (message, sessionBus, signal, assertCurrent) => {
-          // Subscription filters reduce traffic, but relay events remain untrusted.
           if (!isConfiguredBuzzChannel(configuredChannelIds, message.channelId)) {
             return;
           }
@@ -184,7 +183,6 @@ export async function startBuzzGatewayAccount(ctx: ChannelGatewayContextV2<Resol
       }
       cycleError = error instanceof Error ? error : new Error(String(error));
     } finally {
-      // Retire before fallible async shutdown so new work cannot reacquire this bus.
       if (activeBuses.get(account.accountId) === bus) {
         activeBuses.delete(account.accountId);
       }

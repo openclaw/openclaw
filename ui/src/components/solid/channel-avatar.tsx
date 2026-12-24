@@ -8,7 +8,6 @@ export type ChannelAvatarProps = {
   authReady?: boolean;
 };
 
-/** Channel conversation image loaded from the Gateway's authenticated proxy route. */
 export const ChannelAvatar = defineSolidBridge<ChannelAvatarProps>(
   "openclaw-channel-avatar",
   (props, host) => {
@@ -40,6 +39,8 @@ export const ChannelAvatar = defineSolidBridge<ChannelAvatarProps>(
               src={url()}
               alt=""
               aria-hidden="true"
+              width="20"
+              height="20"
               decoding="async"
               onError={() => setUndecodableRouteUrl(props.routeUrl ?? null)}
             />

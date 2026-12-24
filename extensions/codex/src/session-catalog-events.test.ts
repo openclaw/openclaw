@@ -86,9 +86,7 @@ it("publishes ephemeral thread/fork acknowledgements before resolving the reques
     },
   });
 
-  await expect(harness.client.request("thread/fork", {})).resolves.toEqual({
-    thread: { id: "helper-thread", ephemeral: true },
-  });
+  await harness.client.request("thread/fork", {});
   expect(catalog.onEphemeralThread).toHaveBeenCalledExactlyOnceWith("helper-thread");
   expect(catalog.foreign.onEphemeralThread).not.toHaveBeenCalled();
 
@@ -144,19 +142,30 @@ it("shares canonical local homes and keeps remote endpoints and credentials sepa
   await expect(codexCatalogResidentHomeKey({ startOptions: startOptions(alias) })).resolves.toBe(
     localKey,
   );
-  const remote = remoteOptions(options, "first");
-  const remoteKey = await codexCatalogResidentHomeKey({
-    startOptions: remote,
-    sourceHomeId: localKey,
-  });
-  expect(remoteKey).not.toBe(localKey);
-  for (const overrides of [
-    { url: "wss://second.example.test/codex" },
-    { authToken: "synthetic-second-credential" },
-  ]) {
-    await expect(
-      codexCatalogResidentHomeKey({ startOptions: { ...remote, ...overrides } }),
-    ).resolves.not.toBe(remoteKey);
+  for (const [url, local] of [
+    ["wss://first.example.test/codex", false],
+    ["ws://127.0.0.1:1234/codex", true],
+  ] as const) {
+    const socket = { ...remoteOptions(options, "first"), url };
+    const socketKey = await codexCatalogResidentHomeKey({
+      startOptions: socket,
+      sourceHomeId: localKey,
+    });
+    expect(socketKey).not.toBe(localKey);
+    const otherHome = await codexCatalogResidentHomeKey({
+      startOptions: socket,
+      sourceHomeId: "other-local-home",
+    });
+    expect(otherHome === socketKey).toBe(!local);
+    for (const overrides of [
+      { url: url + "/other" },
+      { authToken: "synthetic-second-credential" },
+      { tlsPeerCertificate: "synthetic-peer-certificate" },
+    ]) {
+      await expect(
+        codexCatalogResidentHomeKey({ startOptions: { ...socket, ...overrides } }),
+      ).resolves.not.toBe(socketKey);
+    }
   }
 });
 

@@ -26,9 +26,8 @@ import {
   updateGoogleChatMessage,
 } from "./api.js";
 import { maybeHandleGoogleChatApprovalCardClick } from "./approval-card-click.js";
-import { formatGoogleChatTextChunks } from "./format.js";
+import { formatGoogleChatMediaText, formatGoogleChatTextChunks } from "./format.js";
 import { applyGoogleChatInboundAccessPolicy } from "./monitor-access.js";
-import { resolveGoogleChatDurableReplyOptions } from "./monitor-durable.js";
 import {
   createGoogleChatIngressMonitor,
   type GoogleChatIngressLifecycle,
@@ -137,6 +136,7 @@ async function processGoogleChatEvent(
       kind: isGroup ? ("group" as const) : ("direct" as const),
       id: spaceId,
     },
+    parentPeer: isGroup ? undefined : { kind: "direct" as const, id: senderId },
   });
 
   const access = await applyGoogleChatInboundAccessPolicy({
@@ -184,44 +184,44 @@ async function processGoogleChatEvent(
   const mediaInputs: ChannelInboundMediaInput[] = attachments.map((attachment) => ({
     contentType: attachment.contentType,
   }));
-  const first = attachments.at(0);
-  if (first) {
+  const attachmentNotices = new Set<string>();
+  const reportAttachmentUnavailable = (notice: string, hint = "") => {
+    if (attachmentNotices.has(notice)) {
+      return;
+    }
+    attachmentNotices.add(notice);
+    rawBody = formatInboundMediaUnavailableText({ body: rawBody, notice });
+    runtime.error?.(`[${account.accountId}] ${notice}${hint}`);
+  };
+  for (const [index, attachment] of attachments.entries()) {
     try {
-      const attachmentData = await downloadAttachment(first, account, mediaMaxMb, core);
+      const attachmentData = await downloadAttachment(attachment, account, mediaMaxMb, core);
       if (attachmentData) {
-        mediaInputs[0] = {
+        mediaInputs[index] = {
           path: attachmentData.path,
           url: attachmentData.path,
-          contentType: attachmentData.contentType ?? first.contentType,
+          contentType: attachmentData.contentType ?? attachment.contentType,
         };
       } else {
-        const reason = first.driveDataRef
+        const reason = attachment.driveDataRef
           ? "Google Drive files are not downloadable"
           : "unsupported attachment source";
         const notice = `[Google Chat attachment unavailable: ${reason}; upload the file directly]`;
-        rawBody = formatInboundMediaUnavailableText({ body: rawBody, notice });
-        runtime.error?.(`[${account.accountId}] ${notice}`);
+        reportAttachmentUnavailable(notice);
       }
     } catch (error) {
       const missing = error instanceof GoogleChatApiError && error.status === 404;
       if (!missing && (!(error instanceof MediaFetchError) || error.code !== "max_bytes")) {
         throw error;
       }
-      // Adopt permanent attachment failures after authorizing the original text; retrying
-      // them would block every later durable message in the same conversation.
       const notice = missing
         ? "[Google Chat attachment unavailable: file not found; upload the file directly]"
         : `[Google Chat attachment too large; maximum ${mediaMaxMb} MB]`;
-      rawBody = formatInboundMediaUnavailableText({ body: rawBody, notice });
-      runtime.error?.(
-        `[${account.accountId}] ${notice}${missing ? "" : " Increase channels.googlechat.mediaMaxMb to process larger attachments."}`,
+      reportAttachmentUnavailable(
+        notice,
+        missing ? "" : " Increase channels.googlechat.mediaMaxMb to process larger attachments.",
       );
     }
-  }
-  const additionalCount = attachments.length - 1;
-  if (additionalCount > 0) {
-    const notice = `[Google Chat: ${additionalCount} additional ${additionalCount === 1 ? "attachment was" : "attachments were"} not processed; only the first attachment is supported]`;
-    rawBody = formatInboundMediaUnavailableText({ body: rawBody, notice });
   }
   const media = mediaInputs.length === 0 ? [] : await toInboundMediaFactsWithMetadata(mediaInputs);
 
@@ -229,12 +229,17 @@ async function processGoogleChatEvent(
     ? space.displayName || `space:${spaceId}`
     : senderName || `user:${senderId}`;
   const timestampMs = resolveGoogleChatTimestampMs(event.eventTime);
+  const formattedLinks = (
+    message.formattedText?.match(/<(?:https?:\/\/|mailto:)[^<>\s|]+\|[^<>]+>/gi) ?? []
+  ).filter((link) => !rawBody.includes(link));
+  const bodyForAgent =
+    formattedLinks.length > 0 ? `${rawBody}\n\n${formattedLinks.join("\n")}` : rawBody;
   const buildEnvelope = await createChannelInboundEnvelopeBuilderAsync({ cfg: config, route });
   const body = buildEnvelope({
     channel: "Google Chat",
     from: fromLabel,
     timestamp: timestampMs,
-    body: rawBody,
+    body: bodyForAgent,
   });
 
   const replyThreadName = isGroup ? message.thread?.name : undefined;
@@ -271,7 +276,7 @@ async function processGoogleChatEvent(
     },
     message: {
       body,
-      bodyForAgent: rawBody,
+      bodyForAgent,
       rawBody,
       commandBody: rawBody,
     },
@@ -355,7 +360,6 @@ async function processGoogleChatEvent(
           turnAdoptionLifecycle?.onDeferred();
           deferred = true;
         },
-        // Immediate agent settlement precedes buffered final delivery.
         onSettled: () => (deferred ? cleanupTypingMessage() : undefined),
       }
     : turnAdoptionLifecycle;
@@ -371,7 +375,7 @@ async function processGoogleChatEvent(
           id: message.name ?? spaceId,
           timestamp: timestampMs,
           rawText: rawBody,
-          textForAgent: rawBody,
+          textForAgent: bodyForAgent,
           textForCommands: rawBody,
           raw: message,
         }),
@@ -382,25 +386,31 @@ async function processGoogleChatEvent(
           route: { agentId: route.agentId, sessionKey: route.sessionKey },
           ctxPayload,
           delivery: {
-            durable: (payload, info) =>
-              resolveGoogleChatDurableReplyOptions({
-                payload: normalizeGoogleChatReplyTarget({
-                  payload,
-                  sourceMessageName: message.name,
-                  replyThreadName: effectiveReplyThreadName,
-                }),
-                infoKind: info.kind,
-                spaceId,
-                hasTypingMessage: Boolean(typingMessage),
-              }),
+            durable: (payload, info) => {
+              const normalizedPayload = normalizeGoogleChatReplyTarget({
+                payload,
+                sourceMessageName: message.name,
+                replyThreadName: effectiveReplyThreadName,
+              });
+              if (info.kind !== "final" || Boolean(typingMessage)) {
+                return false;
+              }
+              const threadId = normalizedPayload.replyToId?.trim() || undefined;
+              if (!threadId) {
+                return { to: spaceId, replyToId: null };
+              }
+              return {
+                to: spaceId,
+                replyToId: threadId,
+                threadId,
+              };
+            },
             deliver: async (payload) => {
               const normalizedPayload = normalizeGoogleChatReplyTarget({
                 payload,
                 sourceMessageName: message.name,
                 replyThreadName: effectiveReplyThreadName,
               });
-              // Clear this whenever the typing message is deleted or unavailable; otherwise
-              // text delivery can keep retrying a dead message and drop content.
               let deliveryTypingMessage = typingMessage;
               const targetThreadName = normalizedPayload.replyToId?.trim() || undefined;
               const reply = resolveSendableOutboundReplyParts(normalizedPayload);
@@ -425,19 +435,20 @@ async function processGoogleChatEvent(
                     ? targetThreadName === undefined
                     : false;
               if (deliveryTypingMessage && !typingMatchesReply) {
-                // Typing starts before reply directives are resolved. Never edit a placeholder
-                // from one thread into a final reply targeted at another conversation surface.
                 await cleanupTypingMessage();
                 deliveryTypingMessage = undefined;
               } else if (deliveryTypingMessage?.placement === "thread") {
-                // The requested thread decides whether the placeholder still belongs to this reply;
-                // the provider-returned thread owns every later physical send after fallback.
                 deliveryThreadName = deliveryTypingMessage.deliveredThreadName;
               }
 
-              if (reply.hasMedia) {
-                runtime.error?.(
-                  "Google Chat outbound attachments require user OAuth and are not supported by this service-account channel; sending text fallback only.",
+              let text: string;
+              try {
+                text = formatGoogleChatMediaText(reply.text, reply.mediaUrls);
+              } catch (cause) {
+                await cleanupTypingMessage();
+                throw new PlatformMessageNotDispatchedError(
+                  cause instanceof Error ? cause.message : String(cause),
+                  { cause, retryable: false },
                 );
               }
 
@@ -447,19 +458,15 @@ async function processGoogleChatEvent(
                 "googlechat",
                 account.accountId,
               );
-              const chunks = formatGoogleChatTextChunks(reply.text, chunkLimit).flatMap((chunk) =>
+              const chunks = formatGoogleChatTextChunks(text, chunkLimit).flatMap((chunk) =>
                 core.channel.text.chunkMarkdownTextWithMode(chunk, chunkLimit, chunkMode),
               );
               const rejection =
-                reply.hasMedia && !reply.hasText
-                  ? "Google Chat outbound attachments require user OAuth and no text fallback is available."
-                  : reply.hasText && !chunks.some((chunk) => chunk)
-                    ? "Google Chat reply has no visible text after formatting."
-                    : undefined;
+                text && !chunks.some((chunk) => chunk)
+                  ? "Google Chat reply has no visible text after formatting."
+                  : undefined;
               if (rejection) {
                 await cleanupTypingMessage();
-                // Permanent policy rejection before any recipient-visible send; the typed
-                // contract keeps delivery custody from recording a false ambiguous attempt.
                 throw new PlatformMessageNotDispatchedError(rejection, {
                   cause: undefined,
                   retryable: false,
@@ -494,7 +501,6 @@ async function processGoogleChatEvent(
                   continue;
                 }
                 if (deliveryTypingMessage) {
-                  // PATCH can apply before its response fails. Cleanup must never delete a possible answer.
                   typingMessage = undefined;
                   try {
                     const updated = await updateGoogleChatMessage({
@@ -639,7 +645,6 @@ export async function startGoogleChatMonitor(
   };
 }
 
-// Invalid webhook URLs stay null so status never advertises an unbound default route.
 export function resolveGoogleChatWebhookPath({
   webhookPath,
   webhookUrl,

@@ -14,17 +14,6 @@ const { fetchWithSsrFGuardMock } = vi.hoisted(() => ({
   fetchWithSsrFGuardMock:
     vi.fn<typeof import("openclaw/plugin-sdk/ssrf-runtime").fetchWithSsrFGuard>(),
 }));
-const connectionAction = {
-  type: "environment_connection",
-  environment_id: "environment-fixture",
-} as const;
-const selfHostedEnvironment: AgentSession["environment"] = {
-  type: "self_hosted",
-  id: "environment-fixture",
-  workspace_directory: "/fixture/workspace",
-  remote_url: "wss://executor.invalid/session-fixture",
-  capability_directories: [],
-};
 
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({
   fetchWithSsrFGuard: fetchWithSsrFGuardMock,
@@ -40,7 +29,7 @@ let savedTurns: Turn[];
 let savedItems: AgentsApiItem[];
 let savedSession: AgentSession;
 let inputTypes: string[];
-let post: (type: string, request: GuardedRequest, body: unknown) => Response | Promise<Response>;
+let post: (type: string, request: GuardedRequest) => Response | Promise<Response>;
 let read: (url: string) => Response | Promise<Response>;
 
 beforeEach(() => {
@@ -63,7 +52,7 @@ beforeEach(() => {
         .object({ events: z.array(z.object({ type: z.string() })).nonempty() })
         .parse(body);
       inputTypes.push(...events.map((event) => event.type));
-      response = await post(events[0]!.type, request, body);
+      response = await post(events[0]!.type, request);
     } else if (new Headers(request.init?.headers).get("accept") === "text/event-stream") {
       response = stream.response(request.signal);
     } else {
@@ -76,13 +65,85 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("Agents API native session receipts", () => {
+  it("preserves partial cache measurements across a reconnect and saved usage replay", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { projection } = createProjection();
+    const { session, result } = startSession(
+      createSession({}, async (event) => {
+        await projection.observe(event);
+        stream.observe(event);
+      }),
+    );
+    try {
+      await submitted.promise;
+      const first = createTurn({ id: "turn-a", usage: makeUsage(100, 20, 5, 1) });
+      savedTurns = [first, createTurn({ status: "in_progress", completed_at: null })];
+      const completed = { type: "agent.session.turn.completed", turn: first };
+      await stream.send(completed);
+      const reconnected = stream.nextSubscription();
+      stream.disconnect();
+      await vi.advanceTimersByTimeAsync(500);
+      await reconnected;
+      await stream.send(completed);
+      await stream.send({
+        type: "agent.session.turn.completed",
+        turn: createTurn(),
+        usage: { input_tokens: 50, output_tokens: 3, total_tokens: 53 },
+      });
+      // Wait for the terminal event's saved-state read before publishing the idle receipt.
+      await stream.send({ type: "fixture.recovery_barrier" });
+      expect(projection.tokenUsage).toMatchObject({
+        input: 130,
+        cacheRead: 20,
+        cacheUnmeasuredInput: 50,
+        output: 8,
+        total: 158,
+      });
+      completeSavedState();
+      const updated = createTurn({ id: first.id, usage: makeUsage(120, 30, 6, 2) });
+      savedTurns = [updated, createTurn()];
+      await stream.send({ type: "agent.session.idle" });
+      await expect(result).resolves.toMatchObject({ turn: { id: "turn-fixture" } });
+      read = (url) =>
+        new URL(url).pathname.endsWith("/turns")
+          ? Response.json({
+              data: [
+                first,
+                updated,
+                {
+                  ...createTurn(),
+                  usage: { input_tokens: 50, output_tokens: 3, total_tokens: 53 },
+                },
+              ],
+              has_more: false,
+            })
+          : savedStateResponse(url);
+      projection.recordUsage(usageModel, await session.readUsageTurns());
+      expect(projection.tokenUsage).toMatchObject({
+        input: 140,
+        cacheRead: 30,
+        cacheUnmeasuredInput: 50,
+        output: 9,
+        total: 179,
+        reasoningTokens: 2,
+      });
+      expect(projection.reply.assistantUsage).toMatchObject({
+        input: 140,
+        cacheRead: 30,
+        cacheUnmeasuredInput: 50,
+        output: 9,
+        totalTokens: 179,
+      });
+      expect(inputTypes).toEqual(["agent.session.input.message"]);
+    } finally {
+      await abortSession(session, result);
+    }
+  });
   it.each(["idle", "disconnect"] as const)(
     "reconciles late terminal records after %s without another native event or input",
     async (boundary) => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const session = createSession();
-      const result = runSession(session);
-      void result.catch(() => {});
+      const { session, result } = startSession();
       try {
         await submitted.promise;
         await stream.send({ type: "agent.session.in_progress" });
@@ -97,28 +158,20 @@ describe("Agents API native session receipts", () => {
           await vi.advanceTimersByTimeAsync(500);
           await reconnected;
         }
-        // A later consumed event fences the preceding saved-state read. It is
-        // not a terminal signal and cannot repair late REST records on its own.
         await stream.send({ type: "fixture.recovery_barrier" });
         await vi.advanceTimersByTimeAsync(999);
         expect(session.isSettled()).toBe(false);
-        savedSession = createHostedSession("idle");
-        savedTurns = [createTurn()];
-        savedItems = [createSavedMessage("input-fixture", "user", "Fixture prompt")];
+        completeSavedState();
         await vi.advanceTimersByTimeAsync(1);
         await expect(result).resolves.toMatchObject({ turn: { id: "turn-fixture" } });
         expect(inputTypes).toEqual(["agent.session.input.message"]);
       } finally {
-        savedSession = createHostedSession("idle");
-        controller.abort();
-        await result.catch(() => {});
-        await session.close();
+        await abortSession(session, result);
       }
     },
   );
   it("waits for session idle and the admitted input receipt after the root turn completes", async () => {
-    const session = createSession();
-    const result = runSession(session);
+    const { session, result } = startSession();
     await submitted.promise;
 
     const createdTurn = createTurn({ status: "in_progress", completed_at: null });
@@ -127,7 +180,6 @@ describe("Agents API native session receipts", () => {
     const completedTurn = createTurn();
     savedTurns = [completedTurn];
     await stream.send({ type: "agent.session.turn.completed", turn: completedTurn });
-    // Observing the next event fences the completed turn's saved-state reconciliation.
     await stream.send({ type: "agent.session.in_progress" });
     expect(session.isSettled()).toBe(false);
 
@@ -163,14 +215,8 @@ describe("Agents API native session receipts", () => {
       const currentTurn = createTurn({
         id: priorStatus === "active" ? priorTurn.id : "turn-current",
       });
-      const historicalInput = {
-        ...createSavedMessage("input-history", "user", "Historical request"),
-        turn_id: historicalTurn.id,
-      };
-      const priorInput = {
-        ...createSavedMessage("input-prior", "user", "Original request"),
-        turn_id: priorTurn.id,
-      };
+      const historicalInput = createInput("input-history", historicalTurn.id);
+      const priorInput = createInput("input-prior", priorTurn.id);
       const priorCommand: AgentsApiItem = {
         id: "command-prior",
         type: "command_execution",
@@ -178,15 +224,10 @@ describe("Agents API native session receipts", () => {
         command: "fixture-worker",
         status: "in_progress",
       };
-      const continuationInput = {
-        ...createSavedMessage("input-continuation", "user", "Continue existing work"),
-        turn_id: currentTurn.id,
-      };
+      const continuationInput = createInput("input-continuation", currentTurn.id);
       savedTurns = [historicalTurn, priorTurn];
       savedItems = [historicalInput, priorInput, priorCommand];
-      const postedBodies: unknown[] = [];
-      post = (_type, _request, body) => {
-        postedBodies.push(body);
+      post = () => {
         savedTurns = [historicalTurn, { ...priorTurn, status: "completed" }];
         if (currentTurn.id !== priorTurn.id) {
           savedTurns.push(currentTurn);
@@ -202,12 +243,13 @@ describe("Agents API native session receipts", () => {
       const onReconcile = vi.fn(async (_turn: Turn, _items: AgentsApiItem[]) => {});
       const onReconcileHistory = vi.fn(async () => {});
       const observedEvents: AgentsApiEvent[] = [];
-      const session = createSession({ onReconcile, onReconcileHistory }, (event) => {
-        observedEvents.push(event);
-        stream.observe(event);
-      });
-      const result = runSession(session, "Continue existing work");
-      void result.catch(() => {});
+      const { session, result } = startSession(
+        createSession({ onReconcile, onReconcileHistory }, (event) => {
+          observedEvents.push(event);
+          stream.observe(event);
+        }),
+        "Continue existing work",
+      );
       try {
         await submitted.promise;
         void stream.send({ type: "agent.session.turn.completed", turn: historicalTurn });
@@ -218,28 +260,12 @@ describe("Agents API native session receipts", () => {
 
         savedItems.push(continuationInput);
         void stream.send({ type: "agent.session.turn.item.done", item: continuationInput });
-        // A still-waiting session consumes this next event. A settled session
-        // completes first, so the pre-fix failure needs no timer or polling.
         const outcome = await Promise.race([
           result.then((value) => ({ kind: "settled", value })),
           stream.send({ type: "agent.session.in_progress" }).then(() => ({ kind: "waiting" })),
         ]);
         expect(outcome).toMatchObject({ kind: "settled", value: { turn: { id: currentTurn.id } } });
-        expect(postedBodies).toEqual([
-          {
-            events: [
-              {
-                type: "agent.session.input.message",
-                input: [
-                  {
-                    role: "user",
-                    content: [{ type: "input_text", text: "Continue existing work" }],
-                  },
-                ],
-              },
-            ],
-          },
-        ]);
+        expect(inputTypes).toEqual(["agent.session.input.message"]);
         expect(onReconcile.mock.calls.map(([turn]) => turn.id)).toEqual(
           priorStatus === "completes before input"
             ? [priorTurn.id, currentTurn.id]
@@ -258,23 +284,29 @@ describe("Agents API native session receipts", () => {
         );
         expect(observedEvents.filter((event) => event.turn)).toEqual([]);
       } finally {
-        controller.abort();
-        await result.catch(() => {});
-        await session.close();
+        await abortSession(session, result);
       }
     },
   );
 
   it("continues when an external executor satisfies its connection action", async () => {
-    savedSession.environment = selfHostedEnvironment;
-    const session = createSession();
-    const result = runSession(session);
+    savedSession.environment = {
+      type: "self_hosted",
+      id: "environment-fixture",
+      workspace_directory: "/fixture/workspace",
+      remote_url: "wss://executor.invalid/session-fixture",
+      capability_directories: [],
+    };
+    const { session, result } = startSession();
     await submitted.promise;
-    requireActions([connectionAction]);
+    savedSession = {
+      ...savedSession,
+      status: "requires_action",
+      required_actions: [{ type: "environment_connection", environment_id: "environment-fixture" }],
+    };
     await stream.send({ type: "agent.session.requires_action" });
     savedSession = { ...savedSession, status: "idle", required_actions: [] };
-    savedTurns = [createTurn()];
-    savedItems = [createSavedMessage("input-fixture", "user", "Fixture prompt")];
+    completeSavedState();
     await stream.send({ type: "agent.session.idle" });
     await expect(result).resolves.toMatchObject({ turn: { id: "turn-fixture" } });
     expect(inputTypes).toEqual(["agent.session.input.message"]);
@@ -299,9 +331,7 @@ describe("Agents API native session receipts", () => {
   it.each([false, true])(
     "fails only for a currently failed session (failed: %s)",
     async (failed) => {
-      const session = createSession();
-      const result = runSession(session);
-      void result.catch(() => {});
+      const { session, result } = startSession();
       await submitted.promise;
       if (failed) {
         savedSession = { ...savedSession, status: "failed", error: "Fixture terminal failure" };
@@ -311,9 +341,7 @@ describe("Agents API native session receipts", () => {
         await expect(result).rejects.toThrow("Fixture terminal failure");
       } else {
         await stream.send({ type: "agent.session.in_progress" });
-        savedSession = createHostedSession("idle");
-        savedTurns = [createTurn()];
-        savedItems = [createSavedMessage("input-fixture", "user", "Fixture prompt")];
+        completeSavedState();
         await stream.send({ type: "agent.session.idle" });
         await expect(result).resolves.toMatchObject({ turn: { id: "turn-fixture" } });
       }
@@ -345,9 +373,7 @@ describe("Agents API native session receipts", () => {
       idleRequested.resolve();
       return idleReceipt.promise;
     };
-    const session = createSession();
-    const run = runSession(session);
-    void run.catch(() => {});
+    const { session, result: run } = startSession();
     await messageRequested.promise;
     const queuedSteer = session.queueMessage("Queued steering fixture");
     void queuedSteer.catch(() => {});
@@ -393,8 +419,23 @@ function runSession(session: ReturnType<typeof createSession>, prompt = "Fixture
   );
 }
 
-function requireActions(required_actions: AgentSession["required_actions"]) {
-  savedSession = { ...savedSession, status: "requires_action", required_actions };
+function startSession(session = createSession(), prompt = "Fixture prompt") {
+  const result = runSession(session, prompt);
+  void result.catch(() => {});
+  return { session, result };
+}
+
+function completeSavedState() {
+  savedSession = { ...savedSession, status: "idle" };
+  savedTurns = [createTurn()];
+  savedItems = [createSavedMessage("input-fixture", "user", "Fixture prompt")];
+}
+
+async function abortSession(session: ReturnType<typeof createSession>, result: Promise<unknown>) {
+  savedSession = { ...savedSession, status: "idle" };
+  controller.abort();
+  await result.catch(() => {});
+  await session.close();
 }
 
 function createSession(
@@ -402,7 +443,8 @@ function createSession(
     Parameters<typeof createAgentsApiSession>[0],
     "client" | "cleanupClient" | "sessionId" | "signal" | "assertCurrent" | "onEvent"
   > = {},
-  onEvent = (event: AgentsApiEvent) => stream.observe(event),
+  onEvent: Parameters<typeof createAgentsApiSession>[0]["onEvent"] = (event) =>
+    stream.observe(event),
 ) {
   return createAgentsApiSession({
     client: new AgentsApiClient("fixture-not-a-real-api-key", () => {}),
@@ -434,6 +476,10 @@ function savedStateResponse(url: string) {
     default:
       throw new Error(`Unexpected native session request: ${url}`);
   }
+}
+
+function createInput(id: string, turn_id: string) {
+  return { ...createSavedMessage(id, "user", ""), turn_id };
 }
 
 function createSavedMessage(id: string, role: "user" | "assistant", text: string): AgentsApiItem {
@@ -585,6 +631,98 @@ it("replaces matching canonical usage while retaining omitted turns without coun
       contextUsage: { state: "unavailable" },
     });
     expect(projection.reply.assistantUsage).toMatchObject({ ...totals, totalTokens: 179 });
+  }
+});
+
+it.each([undefined, 0] as const)(
+  "preserves cache coverage before and after reconciliation for streamed reads of %s",
+  async (cached) => {
+    const { projection } = createProjection();
+    const second =
+      cached === undefined
+        ? { input_tokens: 50, output_tokens: 3, total_tokens: 53 }
+        : makeUsage(50, cached, 3, 1);
+    for (const [id, usage] of [
+      ["turn-a", makeUsage(100, 20, 5, 1)],
+      ["turn-b", second],
+      ["turn-b", second],
+    ] as const) {
+      await projection.observe({
+        type: "agent.session.turn.completed",
+        turn: { id, subagent_id: null, usage },
+      });
+    }
+    const streamed = projection.tokenUsage;
+    const turn = createTurn({ id: "turn-a", usage: makeUsage(120, 30, 6, 2) });
+    projection.recordUsage(usageModel, [turn, turn]);
+    expect(streamed).toMatchObject({ input: 130, output: 8, cacheRead: 20, total: 158 });
+    const canonical = projection.tokenUsage;
+    expect(canonical).toMatchObject({ input: 140, output: 9, cacheRead: 30, total: 179 });
+    expect(projection.reply.assistantUsage).toMatchObject({
+      input: 140,
+      output: 9,
+      cacheRead: 30,
+      totalTokens: 179,
+    });
+    for (const usage of [streamed, canonical, projection.reply.assistantUsage]) {
+      expect(usage?.cacheUnmeasuredInput).toBe(cached === undefined ? 50 : undefined);
+      expect(usage?.cacheTelemetry?.state).toBe(cached === undefined ? "unavailable" : undefined);
+    }
+  },
+);
+
+it("distinguishes missing cache details on every turn from zero prompt calls", async () => {
+  const { projection } = createProjection();
+  for (const input of [100, 0]) {
+    await projection.observe({
+      type: "agent.session.turn.completed",
+      turn: {
+        id: "turn-" + input,
+        subagent_id: null,
+        usage: { input_tokens: input, output_tokens: 2 },
+      },
+    });
+  }
+  projection.recordUsage(usageModel, []);
+  expect(projection.tokenUsage).toMatchObject({
+    input: 100,
+    output: 4,
+    total: 104,
+    cacheTelemetry: { state: "unavailable" },
+  });
+  expect(projection.reply.assistantUsage.cacheTelemetry?.state).toBe("unavailable");
+  projection.recordUsage(usageModel, [
+    createTurn({ id: "turn-100", usage: makeUsage(100, 25, 2, 1) }),
+  ]);
+  expect(projection.tokenUsage).toMatchObject({ input: 75, cacheRead: 25, output: 4, total: 104 });
+  expect(projection.tokenUsage?.cacheTelemetry).toBeUndefined();
+});
+
+it("keeps a reported zero when a repeated saved turn has no counters", () => {
+  const { projection } = createProjection();
+  const zero = createTurn({ id: "a", usage: makeUsage(0, 0, 0, 0) });
+  projection.recordUsage(usageModel, [zero, createTurn({ id: "a" })]);
+  expect(projection.tokenUsage).toMatchObject({
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    total: 0,
+    usageReport: { state: "available" },
+  });
+  expect(projection.reply.assistantUsage).toMatchObject({
+    totalTokens: 0,
+    usageReport: { state: "available" },
+  });
+});
+it("leaves missing turn usage unavailable after restart", () => {
+  const { projection } = createProjection();
+  projection.recordUsage(usageModel, [createTurn({ id: "a" })]);
+  expect(projection.tokenUsage?.total).toBeUndefined();
+  for (const usage of [projection.tokenUsage, projection.reply.assistantUsage]) {
+    expect(usage).toMatchObject({
+      usageReport: { state: "unavailable" },
+      contextUsage: { state: "unavailable" },
+    });
   }
 });
 

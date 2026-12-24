@@ -1,4 +1,3 @@
-// Tests diagnostics command output and runtime diagnostic toggles.
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -151,9 +150,7 @@ function buildDiagnosticsParams(
   } as HandleCommandsParams;
 }
 
-function registerHostTrustedReservedCommandForTest(
-  command: Parameters<typeof registerPluginCommand>[1],
-) {
+function registerCodexCommandForTest(handler: PluginCommandHandler) {
   const pluginRegistry = createPluginRegistry({
     logger: {
       info() {},
@@ -164,8 +161,23 @@ function registerHostTrustedReservedCommandForTest(
     runtime: {} as PluginRuntime,
     activateGlobalSideEffects: true,
   });
-  pluginRegistry.registerCommand(createBundledPluginRecord(command.name), command);
+  pluginRegistry.registerCommand(createBundledPluginRecord("codex"), {
+    name: "codex",
+    description: "Codex command",
+    acceptsArgs: true,
+    ownership: "reserved",
+    handler,
+  });
   setActivePluginRegistry(pluginRegistry.registry);
+}
+
+function createCodexDiagnosticsSessionEntry() {
+  return {
+    sessionId: "session-1",
+    sessionFile: "/tmp/session.jsonl",
+    updatedAt: 1,
+    agentHarnessId: "codex",
+  };
 }
 
 function registerCodexDiagnosticsCommandForTest(
@@ -234,13 +246,7 @@ function registerCodexDiagnosticsCommandForTest(
       },
     };
   });
-  registerHostTrustedReservedCommandForTest({
-    name: "codex",
-    description: "Codex command",
-    acceptsArgs: true,
-    handler: commandHandler,
-    ownership: "reserved",
-  });
+  registerCodexCommandForTest(commandHandler);
   return { calls, commandHandler };
 }
 
@@ -381,12 +387,7 @@ describe("diagnostics command", () => {
     const { calls } = registerCodexDiagnosticsCommandForTest(async () => null);
     const { execCalls, handleDiagnosticsCommand } = createDiagnosticsHandlerForTest();
     const params = buildDiagnosticsParams("/diagnostics flaky tool call", {
-      sessionEntry: {
-        sessionId: "session-1",
-        sessionFile: "/tmp/session.jsonl",
-        updatedAt: 1,
-        agentHarnessId: "codex",
-      },
+      sessionEntry: createCodexDiagnosticsSessionEntry(),
     });
     params.ctx.ApprovalReviewerDeviceId = "device-diagnostics-reviewer";
     const result = await handleDiagnosticsCommand(params, true);
@@ -504,43 +505,36 @@ describe("diagnostics command", () => {
         sessionStore: { [sessionKey]: current },
         storePath,
       });
-      const reads = vi.spyOn(sessionReads, "readSessionEntrySummariesInWorker");
-      try {
-        await handleDiagnosticsCommand(
-          { ...params, command: { ...params.command, senderIsOwner: false } },
-          true,
-        );
-        expect(reads).not.toHaveBeenCalled();
-        expect(calls).toHaveLength(0);
-        await handleDiagnosticsCommand(params, true);
-        expect(requireDiagnosticsSessions(calls[0])).toEqual([
-          expect.objectContaining({ sessionKey, sessionId: "active-session" }),
-          expect.objectContaining({
-            sessionKey: otherKey,
-            sessionId: "other-session",
-            agentHarnessId: "codex",
-            channel: "discord",
-          }),
-        ]);
-      } finally {
-        reads.mockRestore();
-      }
+      using reads = vi.spyOn(sessionReads, "readSessionEntrySummariesInWorker");
+
+      await handleDiagnosticsCommand(
+        { ...params, command: { ...params.command, senderIsOwner: false } },
+        true,
+      );
+      expect(reads).not.toHaveBeenCalled();
+      expect(calls).toHaveLength(0);
+      await handleDiagnosticsCommand(params, true);
+      expect(requireDiagnosticsSessions(calls[0])).toEqual([
+        expect.objectContaining({ sessionKey, sessionId: "active-session" }),
+        expect.objectContaining({
+          sessionKey: otherKey,
+          sessionId: "other-session",
+          agentHarnessId: "codex",
+          channel: "discord",
+        }),
+      ]);
     });
   });
 
   it("omits the Codex section for ordinary sessions without Codex targets", async () => {
-    registerHostTrustedReservedCommandForTest({
-      name: "codex",
-      description: "Codex command",
-      acceptsArgs: true,
-      ownership: "reserved",
-      handler: vi.fn(async () => ({
+    registerCodexCommandForTest(
+      vi.fn(async () => ({
         text: [
           "No Codex thread is attached to this OpenClaw session yet.",
           "Use /codex threads to find a thread, then /codex resume <thread-id> before sending diagnostics.",
         ].join("\n"),
       })),
-    });
+    );
     const { execCalls, handleDiagnosticsCommand } = createDiagnosticsHandlerForTest();
 
     await handleDiagnosticsCommand(
@@ -573,12 +567,7 @@ describe("diagnostics command", () => {
     const result = await handleDiagnosticsCommand(
       buildDiagnosticsParams("/diagnostics flaky tool call", {
         isGroup: true,
-        sessionEntry: {
-          sessionId: "session-1",
-          sessionFile: "/tmp/session.jsonl",
-          updatedAt: 1,
-          agentHarnessId: "codex",
-        },
+        sessionEntry: createCodexDiagnosticsSessionEntry(),
       }),
       true,
     );
@@ -587,7 +576,6 @@ describe("diagnostics command", () => {
     expect(result?.reply?.text).toBe(
       "Diagnostics are sensitive. Owner approval is pending on the private route.",
     );
-    expect(result?.reply?.text).not.toContain("codex-thread-1");
     expect(privateReplies).toHaveLength(0);
     expect(execCalls).toHaveLength(1);
     const { defaults } = requireExecCall(execCalls);
@@ -609,23 +597,30 @@ describe("diagnostics command", () => {
     const result = await handleDiagnosticsCommand(
       buildDiagnosticsParams("/diagnostics", {
         isGroup: true,
-        sessionEntry: {
-          sessionId: "session-1",
-          sessionFile: "/tmp/session.jsonl",
-          updatedAt: 1,
-          agentHarnessId: "codex",
-        },
+        sessionEntry: createCodexDiagnosticsSessionEntry(),
       }),
       true,
     );
 
     expect(result?.shouldContinue).toBe(false);
-    expect(result?.reply?.text).toContain("Run /diagnostics from an owner DM");
+    expect(result?.reply?.text).toBe(
+      "OpenClaw couldn’t find a private chat with an owner for the diagnostics request. If you’re an owner, run /diagnostics in a direct chat with OpenClaw.",
+    );
     expect(execCalls).toHaveLength(0);
     expect(privateReplies).toHaveLength(0);
   });
 
-  it.each([["suppressed", "Private delivery of the diagnostics details was suppressed"]] as const)(
+  const confirmationReplies = [
+    [
+      "suppressed",
+      "Diagnostics are sensitive. Private delivery of the diagnostics details was suppressed.",
+    ],
+    [
+      "failed",
+      "OpenClaw couldn’t send the diagnostics message to an owner privately. If you’re an owner, run /diagnostics in a direct chat with OpenClaw.",
+    ],
+  ] as const;
+  it.each(confirmationReplies)(
     "keeps %s diagnostics confirmations private",
     async (outcome, acknowledgement) => {
       const commandHandler = vi.fn(async () => ({
@@ -634,13 +629,7 @@ describe("diagnostics command", () => {
           "- channel whatsapp, OpenClaw session session-1, Codex thread codex-thread-1",
         ].join("\n"),
       }));
-      registerHostTrustedReservedCommandForTest({
-        name: "codex",
-        description: "Codex command",
-        acceptsArgs: true,
-        handler: commandHandler,
-        ownership: "reserved",
-      });
+      registerCodexCommandForTest(commandHandler);
       const { privateReplies, handleDiagnosticsCommand } = createDiagnosticsHandlerForTest({
         deliveryOutcome: outcome,
         privateTargets: [
@@ -654,10 +643,7 @@ describe("diagnostics command", () => {
         true,
       );
 
-      expect(result?.reply?.text).toContain(acknowledgement);
-      expect(result?.reply?.text).not.toContain("codex-thread-1");
-      expect(result?.reply?.text).not.toContain("session-1");
-      expect(result?.reply?.text).not.toContain("OpenAI servers");
+      expect(result?.reply?.text).toBe(acknowledgement);
       expect(privateReplies).toHaveLength(1);
       expect(privateReplies[0]?.targets).toEqual([
         { channel: "telegram", to: "owner-dm", accountId: "account-1" },
@@ -684,12 +670,9 @@ describe("diagnostics command", () => {
       true,
     );
 
-    expect(result?.reply?.text).toContain(
-      "Private delivery is pending; I can't confirm receipt yet",
+    expect(result?.reply?.text).toBe(
+      "Diagnostics are sensitive. OpenClaw can’t confirm private delivery to the owner yet.",
     );
-    expect(result?.reply?.text).not.toContain("sent the diagnostics");
-    expect(result?.reply?.text).not.toContain("/private/diagnostics.zip");
-    expect(result?.reply?.text).not.toContain("openclaw gateway");
     expect(privateReplies).toEqual([
       {
         targets: [{ channel: "telegram", to: "owner-dm" }],
@@ -736,13 +719,7 @@ describe("diagnostics command", () => {
         text: `confirmed ${ctx.args}`,
         interactive,
       }));
-      registerHostTrustedReservedCommandForTest({
-        name: "codex",
-        description: "Codex command",
-        acceptsArgs: true,
-        handler: commandHandler,
-        ownership: "reserved",
-      });
+      registerCodexCommandForTest(commandHandler);
 
       const result = await handleDiagnosticsCommand(
         buildDiagnosticsParams("/diagnostics confirm abc123def456"),

@@ -1,6 +1,5 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
-import { updateChatRunProgressSnapshot } from "../../../../src/gateway/server-chat-progress-snapshot.js";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { materializeVisibleAssistantStreamMessages } from "./chat-history-stream.ts";
 import { activeHistory, createState, emit, event } from "./chat-history.inflight.test-support.ts";
@@ -27,24 +26,19 @@ it.each([
           fallbackStepToModel: "example/fallback",
           fallbackStepFinalOutcome: "next_fallback",
         });
-  const expectedLabel = kind === "retrying" ? "Retrying…" : "Trying fallback model…";
+  const expectedLabel = kind === "retrying" ? "Retrying" : "Trying fallback model";
   const state = createState(history);
   const label = () =>
     chatStartupStatusLabel(activeChatRunStartupStatus(state.chatRunStartup), null);
   const text = () =>
     materializeVisibleAssistantStreamMessages(state.chatMessages, state).map(extractText);
   if (reconnect) {
-    const snapshot = updateChatRunProgressSnapshot(
-      updateChatRunProgressSnapshot(undefined, recovery),
-      event(3, "assistant", { text: "The resumed answer." }),
-    );
-    expect(snapshot?.events).toEqual([event(3, "assistant", {})]);
     state.chatRunId = "run-live";
     handleAgentEvent(state, recovery);
     expect(label()).toBe(expectedLabel);
     state.connectionEpoch += 1;
     history.inFlightRun!.text = "The resumed answer.";
-    history.inFlightRun!.events = snapshot!.events;
+    history.inFlightRun!.events = [event(3, "assistant", {})];
   } else {
     history.inFlightRun!.text = "I finished the first step.";
     history.inFlightRun!.events = [
@@ -64,7 +58,6 @@ it.each([
   if (reconnect) {
     expect(text()).toEqual(["The resumed answer."]);
   }
-  // Older assistant snapshots cannot clear a recovery with a newer agent sequence.
   handleAgentEvent(state, { ...recovery, seq: 4 });
   await loadChatHistory(state);
   expect(label()).toBe(expectedLabel);
@@ -77,3 +70,41 @@ it.each([
     expect(label()).toBeUndefined();
   }
 });
+
+it("keeps the current model wait when compact history omits its replay events", async () => {
+  const state = createState(activeHistory("run-live"));
+  await loadChatHistory(state);
+  handleAgentEvent(state, event(1, "lifecycle", { phase: "start" }));
+  handleAgentEvent(state, event(2, "run_status", { phase: "waiting_for_model", reason: "slot" }));
+
+  await loadChatHistory(state);
+
+  expect(chatStartupStatusLabel(activeChatRunStartupStatus(state.chatRunStartup), null)).toBe(
+    "Waiting for a free model slot",
+  );
+});
+
+it.each(["waiting_for_model", "starting_model"] as const)(
+  "restores the backup on a fresh page during %s",
+  async (phase) => {
+    const history = activeHistory("run-live");
+    history.inFlightRun!.events = [
+      event(2, "lifecycle", {
+        phase: "fallback",
+        selectedProvider: "example",
+        selectedModel: "primary",
+        activeProvider: "example",
+        activeModel: "backup",
+      }),
+      event(3, "run_status", { phase, reason: "response" }),
+    ];
+    const state = createState(history);
+    const originalNotice = state.fallbackStatus;
+    await loadChatHistory(state);
+    expect(state.chatRunStartup).toMatchObject({ phase, fallbackModel: "example/backup", seq: 3 });
+    expect(state.fallbackStatus).toBe(originalNotice);
+    handleAgentEvent(state, event(4, "assistant", { text: "Answer" }));
+    expect(state.chatRunStartup).toMatchObject({ phase: "answer" });
+    expect(state.chatRunStartup).not.toHaveProperty("fallbackModel");
+  },
+);

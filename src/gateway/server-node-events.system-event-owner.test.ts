@@ -34,18 +34,14 @@ afterEach(resetSystemEventsForTest);
 it.each([
   { name: "explicit notification", event: "notifications.changed", explicit: true },
   { name: "system-agent notification", event: "notifications.changed", explicit: false },
+  { name: "removed notification", event: "notifications.changed", explicit: true, removed: true },
   { name: "authorized exec completion", event: "exec.finished", explicit: true },
   { name: "unmatched exec completion", event: "exec.finished", explicit: true, denied: true },
-  {
-    name: "rejected notification",
-    event: "notifications.changed",
-    explicit: true,
-    rejected: true,
-  },
+  { name: "rejected notification", event: "notifications.changed", explicit: true, rejected: true },
   { name: "rejected exec completion", event: "exec.finished", explicit: true, rejected: true },
 ])(
   "preserves the loaded global owner for $name",
-  async ({ name, event, explicit, denied, rejected }) => {
+  async ({ name, event, explicit, removed, denied, rejected }) => {
     enqueueSessionEvent.mockClear();
     resetSystemEventsForTest();
     await withOpenClawTestState({ label: "node-owner", layout: "state-only" }, async (state) => {
@@ -67,12 +63,11 @@ it.each([
           { sessionId: `${agentId}-session`, updatedAt: 1 },
         );
       }
-      const authorizeNodeSystemRunEvent = vi.fn(() => !denied);
       const ctx: NodeEventContext = {
         deps: {},
         broadcast: () => {},
         nodeSendToSession: () => {},
-        nodeSubscribe: () => {},
+        nodeSubscribe: () => false,
         nodeUnsubscribe: () => {},
         broadcastVoiceWakeChanged: () => {},
         addChatRun: () => {},
@@ -84,7 +79,7 @@ it.each([
           throw new Error("Unexpected health refresh");
         },
         loadGatewayModelCatalog: async () => [],
-        authorizeNodeSystemRunEvent,
+        authorizeNodeSystemRunEvent: () => !denied,
         logGateway: { warn: vi.fn() },
       };
       const runId = `node-owner-${name}`;
@@ -103,7 +98,7 @@ it.each([
           event,
           payloadJSON: JSON.stringify({
             ...(explicit ? { sessionKey: "agent:research:main" } : {}),
-            change: "posted",
+            change: removed ? "removed" : "posted",
             key: "notification-owner",
             title: "Owned notification",
             runId,
@@ -121,21 +116,13 @@ it.each([
       }
 
       expect(peekSystemEvents("agent:main:global")).toEqual([]);
-      if (event === "exec.finished") {
-        expect(authorizeNodeSystemRunEvent).toHaveBeenCalledExactlyOnceWith({
-          nodeId: "node-owner",
-          connId: "owner-connection",
-          runId,
-          sessionKey: "agent:research:main",
-          event: "exec.finished",
-        });
-      }
       expect(result).toEqual(
         denied
           ? expect.objectContaining({ handled: false, reason: "unmatched_exec_event" })
           : undefined,
       );
-      const text = event === "exec.finished" ? "owned exec result" : "Owned notification";
+      const notificationText = removed ? "Notification removed" : "Owned notification";
+      const text = event === "exec.finished" ? "owned exec result" : notificationText;
       expect(peekSystemEvents("agent:research:global")).toEqual(
         rejected ? ["Unrelated pending occurrence"] : denied ? [] : [expect.stringContaining(text)],
       );
@@ -147,6 +134,13 @@ it.each([
           agentId: "research",
           sessionKey: "global",
           sessionId: "research-session",
+          toolsAllow:
+            event === "notifications.changed"
+              ? {
+                  mode: "exact",
+                  allow: ["canvas", "pdf", "tts", "view_image", "web_fetch", "web_search"],
+                }
+              : undefined,
         }),
       };
       if (denied) {

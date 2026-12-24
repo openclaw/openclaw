@@ -1,7 +1,6 @@
 import { action, createMemo, createOptimistic } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
 
-/** Wizard steps and Start Chat share presentation, never mutation authority. */
 export function createLoginSavingPresentation(options: {
   getScope: () => { context: ApplicationContext; connectionEpoch: number; agentId: string | null };
   observe: () => void;
@@ -23,25 +22,6 @@ export function createLoginSavingPresentation(options: {
     lifetime.resolve();
     lifetime = Promise.withResolvers<void>();
     identity = undefined;
-  }
-  function synchronize(): void {
-    const current = options.getScope();
-    const next = {
-      client: current.context.gateway.snapshot.client,
-      epoch: current.connectionEpoch,
-      agentId: current.agentId,
-    };
-    if (
-      identity?.client === next.client &&
-      identity.epoch === next.epoch &&
-      identity.agentId === next.agentId
-    ) {
-      return;
-    }
-    // Synchronous scope retirement releases pending presentation before publication.
-    reset();
-    identity = next;
-    options.notify();
   }
   const presentation = createMemo(() => {
     scope();
@@ -69,7 +49,24 @@ export function createLoginSavingPresentation(options: {
   });
 
   return {
-    synchronize,
+    synchronize: (): void => {
+      const current = options.getScope();
+      const next = {
+        client: current.context.gateway.snapshot.client,
+        epoch: current.connectionEpoch,
+        agentId: current.agentId,
+      };
+      if (
+        identity?.client === next.client &&
+        identity.epoch === next.epoch &&
+        identity.agentId === next.agentId
+      ) {
+        return;
+      }
+      reset();
+      identity = next;
+      options.notify();
+    },
     reset,
     dispose: () => lifetime.resolve(),
     retired: () => lifetime.promise,
@@ -82,7 +79,6 @@ export function createLoginSavingPresentation(options: {
       isCurrent: () => boolean,
       failed: (error: unknown) => void,
     ): Promise<void> {
-      // Commit the owner's admission and scope before joining its presentation.
       await Promise.resolve();
       const display = presentation();
       return present(

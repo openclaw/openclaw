@@ -738,7 +738,7 @@ Maintenance changes 1,505 to 2,256 of 6,016. See [Maintainer and Internal Change
 - Stabilize parallel macOS Swift tests [#112651](https://github.com/openclaw/openclaw/pull/112651)
 - Centralize legacy main-agent compatibility in the roster [#112678](https://github.com/openclaw/openclaw/pull/112678)
 - Return the final stateless tests to shared routing [#112704](https://github.com/openclaw/openclaw/pull/112704)
-- Update the Kova release fixture pin [#112715](https://github.com/openclaw/openclaw/pull/112715)
+- Update the external performance evaluator release fixture pin [#112715](https://github.com/openclaw/openclaw/pull/112715)
 - Clarify cloud-worker finalize fences and reclaim outcomes [#112739](https://github.com/openclaw/openclaw/pull/112739)
 - Extract Control UI sidebar session render functions [#112753](https://github.com/openclaw/openclaw/pull/112753)
 - Table-drive database-first guard tests [#112757](https://github.com/openclaw/openclaw/pull/112757)

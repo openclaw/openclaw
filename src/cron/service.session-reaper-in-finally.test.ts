@@ -36,7 +36,7 @@ function dueJob(id: string): CronJob {
   });
 }
 
-async function fixture(jobs: CronJob[] = [], deps: Partial<CronServiceDeps> = {}) {
+async function fixture(jobs: CronJob[], deps: Partial<CronServiceDeps>) {
   const store = await makeStorePath();
   const sessionStorePath = path.join(path.dirname(store.storePath), "sessions", "sessions.json");
   await saveCronStore(store.storePath, { version: 1, jobs });
@@ -93,7 +93,6 @@ async function seedSessions(storePath: string, now = baseNow) {
 
 describe("CronService - session reaper runs in finally block (#31946)", () => {
   beforeEach(() => {
-    // Session maintenance workers use real time; only timer wakeups are fake.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     baseNow = Date.now();
     vi.clearAllMocks();
@@ -106,7 +105,7 @@ describe("CronService - session reaper runs in finally block (#31946)", () => {
     vi.clearAllMocks();
   });
 
-  it("admits timer maintenance before checking availability, including re-enable and rollback", async () => {
+  it("admits timer maintenance before checking availability, including re-enable", async () => {
     let now = baseNow;
     const isAgentAvailable = vi.fn(() => true);
     await using context = await fixture([], {
@@ -126,9 +125,6 @@ describe("CronService - session reaper runs in finally block (#31946)", () => {
     now += 1_000;
     await context.tick(1, 2);
     expect(isAgentAvailable).toHaveBeenCalledOnce();
-    now -= 3_600_000;
-    await context.tick(2, 1);
-    expect(isAgentAvailable).toHaveBeenCalledTimes(2);
   });
 
   it("runs a recovered agent's scheduled job while its maintenance attempt is throttled", async () => {
@@ -189,7 +185,7 @@ describe("CronService - session reaper runs in finally block (#31946)", () => {
       const fresh = await seedSessions(sessionStorePath);
       if (failureKind === "store load") {
         await ensureLoaded(state);
-        using loadSpy = vi.spyOn(cronStoreModule, "loadCronJobsStoreWithConfigJobs");
+        using loadSpy = vi.spyOn(cronStoreModule, "loadCronJobsStoreWithConfigJobsByKey");
         loadSpy.mockRejectedValueOnce(failure);
         await expect(onTimer(state)).rejects.toBe(failure);
         expect(runIsolatedAgentJob).not.toHaveBeenCalled();

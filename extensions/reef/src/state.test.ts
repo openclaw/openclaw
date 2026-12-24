@@ -4,7 +4,6 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type {
   OpenAsyncKeyedStoreOptions,
   PluginStateKeyedStore,
-  PluginStateOperationReceipt,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
   createPluginStateSyncKeyedStoreForTests,
@@ -16,11 +15,12 @@ import {
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReviewRequest } from "../protocol/index.js";
-import { MemoryAuditStore, MemoryReplayStore } from "../protocol/memory-stores.test-support.js";
+import { MemoryReplayStore } from "../protocol/memory-stores.test-support.js";
+import { openReefAuditStore } from "./audit-state.js";
 import { handleReefCommand } from "./commands.js";
 import { ReefChannelConfigSchema } from "./config-schema.js";
 import { ReefMessageFlow } from "./flow.js";
-import { reefKeys } from "./flow.test-helpers.js";
+import { allow, reefKeys } from "./flow.test-helpers.js";
 import { ReefFriendManager } from "./friends.js";
 import { REEF_REPLAY_TTL_MS, reefReplayStoreKey, type ReefReplayRecord } from "./replay-store.js";
 import { createReefRuntimeAuthority } from "./runtime.js";
@@ -85,11 +85,10 @@ function reviewRequest(id = receiptId, approvalDigest = "b".repeat(64)): ReviewR
     bodyHash: "a".repeat(64),
     approvalDigest,
     verdict: {
+      ...allow,
       decision: "review",
       category: "ambiguous",
       reason: "Owner review.",
-      model: "test-model",
-      policyVersion: "v1",
     },
   };
 }
@@ -116,7 +115,7 @@ function activateReviewStore(reviews: ReviewApprovalStore) {
       trust,
       reviews,
       delivered: new ReefDeliveredStore(stateRuntime),
-      audit: new MemoryAuditStore(new Uint8Array(32).fill(1)),
+      audit: openReefAuditStore(stateRuntime, new Uint8Array(32).fill(1)),
       replay: new MemoryReplayStore(),
       guard: {
         providerId: "test",
@@ -305,8 +304,12 @@ describe("Reef SQLite state", () => {
     const digest = review.approvalDigest;
 
     await expect(reviews.request(review)).resolves.toBeUndefined();
-    await expect(reviews.lookupDecision(digest)).resolves.toBe("pending");
-    await expect(reviews.lookupDecision("c".repeat(64))).resolves.toBe("none");
+    await expect(reviews.observeDecision(digest).then((receipt) => receipt.value)).resolves.toBe(
+      "pending",
+    );
+    await expect(
+      reviews.observeDecision("c".repeat(64)).then((receipt) => receipt.value),
+    ).resolves.toBe("none");
     const releaseCommand = activateReviewStore(reviews);
     try {
       for (const action of ["approve", "deny"]) {
@@ -319,7 +322,9 @@ describe("Reef SQLite state", () => {
             },
           }),
         ).rejects.toThrow("owner revoked");
-        await expect(reviews.lookupDecision(digest)).resolves.toBe("pending");
+        await expect(
+          reviews.observeDecision(digest).then((receipt) => receipt.value),
+        ).resolves.toBe("pending");
       }
     } finally {
       releaseCommand();
@@ -335,11 +340,17 @@ describe("Reef SQLite state", () => {
     await closeOpenClawStateDatabaseAsync();
     resetPluginStateStoreForTests();
     const sql = observeHostDataSql().calls;
-    await expect(restored.lookupDecision(digest)).resolves.toEqual({
+    await expect(
+      restored.observeDecision(digest).then((receipt) => receipt.value),
+    ).resolves.toEqual({
       approved: true,
     });
-    await expect(restored.lookupDecision(pendingReview.approvalDigest)).resolves.toBe("pending");
-    await expect(restored.lookupDecision("c".repeat(64))).resolves.toBe("none");
+    await expect(
+      restored.observeDecision(pendingReview.approvalDigest).then((receipt) => receipt.value),
+    ).resolves.toBe("pending");
+    await expect(
+      restored.observeDecision("c".repeat(64)).then((receipt) => receipt.value),
+    ).resolves.toBe("none");
     await expect(restored.list()).resolves.toEqual([pendingReview]);
     const releaseList = activateReviewStore(restored);
     try {
@@ -373,7 +384,7 @@ describe("Reef SQLite state", () => {
         method === "keys"
           ? loadKeys(runtime, () => controller.signal.throwIfAborted())
           : method === "lookup"
-            ? reviews.lookupDecision(reviewRequest().approvalDigest)
+            ? reviews.observeDecision(reviewRequest().approvalDigest)
             : reviews.list(),
       ).rejects.toBe(refusal);
     },
@@ -386,7 +397,7 @@ describe("Reef SQLite state", () => {
     const malformed = { review, approved: "false" };
     await raw.register(review.approvalDigest, malformed);
     for (const operation of [
-      () => reviews.lookupDecision(review.approvalDigest),
+      () => reviews.observeDecision(review.approvalDigest),
       () => reviews.request(review),
       () => reviews.decide(review.approvalDigest, true),
     ]) {
@@ -406,11 +417,13 @@ describe("Reef SQLite state", () => {
 
     await expectReefStateOperationError(
       reviews.request(next),
-      "Reef pending review capacity is exhausted",
+      "Reef’s review list is full.",
       "ReefReviewCapacityError",
     );
     await expect(reviews.list()).resolves.toEqual([first]);
-    await expect(reviews.lookupDecision(next.approvalDigest)).resolves.toBe("none");
+    await expect(
+      reviews.observeDecision(next.approvalDigest).then((receipt) => receipt.value),
+    ).resolves.toBe("none");
   });
 
   it.each(["request", "channel decision", "owner decision"] as const)(
@@ -443,34 +456,23 @@ describe("Reef SQLite state", () => {
           : reviews.decide(first.approvalDigest, true, assertOwnerCurrent),
       ).rejects.toBe(revoked);
       const reopened = new ReviewApprovalStore(reopen(), 1);
-      await expect(reopened.lookupDecision(first.approvalDigest)).resolves.toEqual(
-        action === "request" ? { approved: false } : "pending",
-      );
-      await expect(reopened.lookupDecision("2".repeat(64))).resolves.toBe("none");
+      await expect(
+        reopened.observeDecision(first.approvalDigest).then((receipt) => receipt.value),
+      ).resolves.toEqual(action === "request" ? { approved: false } : "pending");
+      await expect(
+        reopened.observeDecision("2".repeat(64)).then((receipt) => receipt.value),
+      ).resolves.toBe("none");
     },
   );
 
-  it("invalidates approval receipts immediately and orders review mutations across handles", async () => {
+  it("invalidates inbound approval receipts and orders review mutations across handles", async () => {
     const reviews = new ReviewApprovalStore(runtime);
     const sibling = new ReviewApprovalStore(runtime);
-    const review = reviewRequest();
+    const review = { ...reviewRequest(), direction: "inbound" as const };
     await reviews.request(review);
     await reviews.decide(review.approvalDigest, true);
-    const receipts: PluginStateOperationReceipt<unknown>[] = [];
-    beforeNextStateOperation(
-      runtime,
-      (receipt) => {
-        if (!receipt) {
-          throw new Error("Expected a completed review operation receipt");
-        }
-        receipts.push(receipt);
-      },
-      "after",
-    );
-    await expect(reviews.lookupDecision(review.approvalDigest)).resolves.toEqual({
-      approved: true,
-    });
-    const receipt = receipts[0]!;
+    const receipt = await reviews.observeDecision(review.approvalDigest);
+    expect(receipt.value).toEqual({ approved: true });
     receipt.assertCurrent();
 
     const revocation = reviews.decide(review.approvalDigest, false);
@@ -479,9 +481,14 @@ describe("Reef SQLite state", () => {
       expect(() => receipt.assertCurrent()).toThrow("no longer current");
       const reapproval = reviews.decide(review.approvalDigest, true);
       const finalRevocation = sibling.decide(review.approvalDigest, false);
-      const observed = reviews.lookupDecision(review.approvalDigest);
+      const observed = reviews.observeDecision(review.approvalDigest);
       pending.push(reapproval, finalRevocation, observed);
-      const settled = await Promise.all([revocation, reapproval, finalRevocation, observed]);
+      const settled = await Promise.all([
+        revocation,
+        reapproval,
+        finalRevocation,
+        observed.then((observedReceipt) => observedReceipt.value),
+      ]);
       expect(settled).toEqual([review, review, review, { approved: false }]);
     } finally {
       await Promise.allSettled(pending);
@@ -516,7 +523,7 @@ describe("Reef SQLite state", () => {
     const request = reviews.request(review);
     await entered.promise;
     const decision = reviews.decide(original.approvalDigest, true);
-    const lookup = reviews.lookupDecision(original.approvalDigest);
+    const lookup = reviews.observeDecision(original.approvalDigest);
     const pending = reviews.list();
     env.OPENCLAW_STATE_DIR = redirectedDir;
     finish.resolve();
@@ -524,9 +531,11 @@ describe("Reef SQLite state", () => {
     try {
       await expect(request).resolves.toBeUndefined();
       await expect(decision).resolves.toEqual(original);
-      await expect(lookup).resolves.toEqual({ approved: true });
+      await expect(lookup.then((receipt) => receipt.value)).resolves.toEqual({ approved: true });
       await expect(pending).resolves.toEqual([retained]);
-      await expect(redirected.lookupDecision(original.approvalDigest)).resolves.toEqual({
+      await expect(
+        redirected.observeDecision(original.approvalDigest).then((receipt) => receipt.value),
+      ).resolves.toEqual({
         approved: false,
       });
     } finally {
@@ -546,14 +555,14 @@ describe("Reef SQLite state", () => {
         : store;
     };
 
-    await expect(
-      (await openStores(runtime, reefKeys())).delivered.confirm(receiptId),
-    ).rejects.toThrow("Failed persisting Reef delivered marker");
+    await expect(new ReefDeliveredStore(runtime).confirm(receiptId)).rejects.toThrow(
+      "Failed persisting Reef delivered marker",
+    );
   });
 
-  it("deduplicates concurrent pending reviews and evicts only completed decisions at capacity", async () => {
+  it("deduplicates concurrent reviews and keeps the newest half of decisions at capacity", async () => {
     const sql = observeHostDataSql();
-    const store = new ReviewApprovalStore(runtime, 1);
+    const store = new ReviewApprovalStore(runtime, 2);
 
     const first = reviewRequest("first", "1".repeat(64));
     const second = reviewRequest("second", "2".repeat(64));
@@ -565,13 +574,15 @@ describe("Reef SQLite state", () => {
     ]);
     await store.decide(first.approvalDigest, false);
     await store.request(second);
+    await store.decide(second.approvalDigest, true);
+    await store.request(third);
     await expectReefStateOperationError(
-      store.request(third),
-      "Reef pending review capacity is exhausted",
+      store.request(first),
+      "Reef’s review list is full.",
       "ReefReviewCapacityError",
     );
 
-    await expect(store.list()).resolves.toEqual([second]);
+    await expect(store.list()).resolves.toEqual([third]);
     assertNoHostSql(sql.calls);
   });
 });
@@ -595,9 +606,7 @@ describe("Reef delivered markers", () => {
     const stores = await openStores(reopen(), reefKeys(), {
       deliveredMaxEntries: 1,
     });
-    await stores.delivered.confirm("first"); // delivered namespace full
-    // Confirming into a full delivered namespace fails closed. No marker is
-    // retained, so the re-poll re-ingresses before retrying confirmation.
+    await stores.delivered.confirm("first");
     await expect(stores.delivered.confirm("second")).rejects.toMatchObject({
       code: "PLUGIN_STATE_LIMIT_EXCEEDED",
     });

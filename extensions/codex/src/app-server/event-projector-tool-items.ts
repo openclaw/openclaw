@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  auditNativeToolTerminalStatus,
   itemName,
   itemStatus,
   auditNativeToolName,
@@ -17,6 +18,8 @@ import { isJsonObject, type CodexThreadItem, type JsonObject } from "./protocol.
 import { asCodexToolArguments } from "./tool-progress-normalization.js";
 import { projectCodexWebSearchItem } from "./web-search-item.js";
 
+const MAX_CODEX_TOOL_PRESENTATION_CHARS = 10_000;
+
 export function readInterceptedNativePatchInput(
   command: unknown,
 ): { input: string; cwd?: string } | undefined {
@@ -25,8 +28,6 @@ export function readInterceptedNativePatchInput(
   }
   const lines = command.replace(/\r\n?/gu, "\n").split("\n");
   const patchStart = lines.indexOf("*** Begin Patch");
-  // Nested heredocs and shell expansion can hide extra commands. Trust only
-  // a top-level patch, an inert cd, and a single-quoted matching delimiter.
   const invocation =
     /^[\t ]*(?:cd[\t ]+(?:'([^'\n]+)'|([A-Za-z0-9_./-]+))[\t ]+&&[\t ]+)?apply_patch[\t ]*<<-?[\t ]*'([^'\n]+)'[\t ]*$/u.exec(
       lines[0] ?? "",
@@ -52,24 +53,43 @@ export function readInterceptedNativePatchInput(
 
 export function projectCodexToolActivity(
   item: CodexThreadItem,
-  phase: "start" | "result",
+  phase: "start" | "result" | "history",
   meta?: string,
 ) {
   const name = itemName(item) ?? auditNativeToolName(item);
+  const summarizeArgs = !(
+    phase === "history" &&
+    item.type === "commandExecution" &&
+    typeof item.command === "string" &&
+    item.command.length > MAX_CODEX_TOOL_PRESENTATION_CHARS
+  );
+  let status =
+    phase === "history"
+      ? auditNativeToolTerminalStatus(item)
+      : item.type === "collabAgentToolCall" && item.status === "interrupted"
+        ? "failed"
+        : unknownItemStatus(item)
+          ? "unknown"
+          : itemStatus(item);
+  if (phase === "history" && status !== "blocked") {
+    if (
+      item.error != null ||
+      item.success === false ||
+      (item.exitCode != null && item.exitCode !== 0)
+    ) {
+      status = "failed";
+    } else if (status === "unknown" && (item.exitCode === 0 || item.success === true)) {
+      status = "completed";
+    }
+  }
   return name
     ? projectAgentToolActivity({
         toolCallId: item.id,
         name,
-        phase,
-        // Native dynamic items retain requested args, not host-hook execution facts.
-        args: item.type === "dynamicToolCall" ? undefined : itemToolArgs(item),
-        meta,
-        status:
-          item.type === "collabAgentToolCall" && item.status === "interrupted"
-            ? "failed"
-            : unknownItemStatus(item)
-              ? "unknown"
-              : itemStatus(item),
+        phase: phase === "history" ? "result" : phase,
+        args: item.type === "dynamicToolCall" || !summarizeArgs ? undefined : itemToolArgs(item),
+        meta: meta ?? (phase === "history" && summarizeArgs ? itemMeta(item) : undefined),
+        status: status === "cancelled" ? "failed" : status,
         result: { details: itemToolResult(item) },
         ...(item.type === "collabAgentToolCall" && item.tool === "wait"
           ? { nativeOperation: "wait" }
@@ -83,8 +103,6 @@ export function isNativePostToolUseRelayItem(item: CodexThreadItem): boolean {
 }
 
 export function shouldSuppressChannelProgressForItem(item: CodexThreadItem): boolean {
-  // Dynamic OpenClaw tool requests are emitted at the item/tool/call request
-  // boundary. Re-emitting item notifications can duplicate start/result progress.
   return isProjectedNativeToolItem(item) || item.type === "dynamicToolCall";
 }
 
@@ -233,7 +251,7 @@ function truncateFileChangeDiffAtLineBoundary(
 }
 
 function itemFileChanges(item: CodexThreadItem, includeDiff = false): CodexTranscriptFileChange[] {
-  let remainingDiffChars = 10_000;
+  let remainingDiffChars = MAX_CODEX_TOOL_PRESENTATION_CHARS;
   return itemFileChangeRecords(item).flatMap((change) => {
     const path = normalizeOptionalString(change.path);
     if (!path || change.kind === undefined) {
@@ -307,7 +325,7 @@ function itemObservedOutputText(
   outputTextByItem?: ReadonlyMap<string, string>,
 ): string | undefined {
   if (item.type === "commandExecution") {
-    return item.aggregatedOutput ?? outputTextByItem?.get(item.id);
+    return item.aggregatedOutput ?? outputTextByItem?.get(item.id) ?? "";
   }
   if (item.type === "dynamicToolCall") {
     return collectDynamicToolContentText(item.contentItems);

@@ -16,12 +16,14 @@ import {
   isReplyPayloadTerminalContent,
   setReplyPayloadMetadata,
   isRenderablePayload,
+  shouldKeepPayloadDuringSilentTurn,
 } from "../reply-payload.js";
 import type { OriginatingChannelType } from "../templating.js";
 import type { ReplyPayload, ReplyThreadingPolicy } from "../types.js";
 import { createBlockReplyContentKey, type BlockReplyPipeline } from "./block-reply-pipeline.js";
 import { normalizeReplyPayload } from "./normalize-reply.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
+import type { ProviderNoticeOptions } from "./provider-failure-payload.js";
 import { normalizeReplyPayloadDirectives, type DirectBlockDelivery } from "./reply-delivery.js";
 import { shouldRetryReplyDispatch } from "./reply-dispatch-outcome.js";
 import { applyReplyThreading, resolveReplyThreadingPayloads } from "./reply-payloads-base.js";
@@ -64,13 +66,6 @@ async function normalizeSentMediaUrlsForDedupe(params: {
   return [...normalizedUrls];
 }
 
-function shouldKeepPayloadDuringSilentTurn(payload: ReplyPayload): boolean {
-  if (payload.isError || getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression) {
-    return true;
-  }
-  return payload.audioAsVoice === true && resolveSendableOutboundReplyParts(payload).hasMedia;
-}
-
 function sanitizeFinalReplyText(
   payload: ReplyPayload,
   text: string | undefined,
@@ -84,38 +79,14 @@ function sanitizeFinalReplyText(
     : sanitizeUserFacingText(text, { conversationContext });
 }
 
-function copyPayloadWithSanitizedText(
-  payload: ReplyPayload,
-  text: string | undefined,
-  conversationContext?: string,
-): ReplyPayload {
-  const sanitizedText = sanitizeFinalReplyText(payload, text, conversationContext);
-  const next = copyReplyPayloadMetadata(payload, {
-    ...payload,
-    text: sanitizedText,
-  });
-  const mirror = getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror;
-  if (!mirror?.text) {
-    return next;
-  }
-  setReplyPayloadMetadata(next, {
-    sourceReplyTranscriptMirror: {
-      ...mirror,
-      text: sanitizeFinalReplyText(payload, mirror.text, conversationContext) || undefined,
-    },
-  });
-  return next;
-}
-
 export async function buildReplyPayloads(params: {
   config?: OpenClawConfig;
   payloads: ReplyPayload[];
-  /** Exact prompt bytes from this turn's finalized inbound owner. */
+  providerNotice?: ProviderNoticeOptions;
   conversationContext?: string;
   silentExpected?: boolean;
   blockStreamingEnabled: boolean;
   blockReplyPipeline: BlockReplyPipeline | null;
-  /** Direct receipts distinguish confirmed sends from retained retry custody. */
   directBlockDeliveries?: DirectBlockDelivery[];
   replyToMode: ReplyToMode;
   replyToChannel?: OriginatingChannelType;
@@ -140,7 +111,7 @@ export async function buildReplyPayloads(params: {
     let text = payload.text;
     if (payload.isError && text && BUN_FETCH_SOCKET_ERROR_RE.test(text)) {
       text =
-        "⚠️ Lost the connection to the AI service. Check the conversation before trying again. For details, open Settings → Logs in the Control UI or run `openclaw logs --follow`.";
+        "⚠️ Lost the connection to the AI service. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
     }
     if (text?.includes("HEARTBEAT_OK")) {
       const stripped = stripHeartbeatToken(text, { mode: "message" });
@@ -149,7 +120,22 @@ export async function buildReplyPayloads(params: {
       }
       text = stripped.text;
     }
-    sanitizedPayloads.push(copyPayloadWithSanitizedText(payload, text, params.conversationContext));
+    const conversationContext = params.conversationContext;
+    const sanitizedText = sanitizeFinalReplyText(payload, text, conversationContext);
+    const next = copyReplyPayloadMetadata(payload, {
+      ...payload,
+      text: sanitizedText,
+    });
+    const mirror = getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror;
+    if (mirror?.text) {
+      setReplyPayloadMetadata(next, {
+        sourceReplyTranscriptMirror: {
+          ...mirror,
+          text: sanitizeFinalReplyText(payload, mirror.text, conversationContext) || undefined,
+        },
+      });
+    }
+    sanitizedPayloads.push(next);
   }
 
   const messageProvider = resolveOriginMessageProvider({
@@ -177,6 +163,7 @@ export async function buildReplyPayloads(params: {
     }).map(async (payload) => {
       const parsed = normalizeReplyPayloadDirectives({
         payload,
+        providerNotice: params.providerNotice,
         currentMessageId: params.currentMessageId,
         parseMode: "always",
         extractMarkdownImages: params.extractMarkdownImages,
@@ -202,8 +189,6 @@ export async function buildReplyPayloads(params: {
     ? silentFilteredPayloads.map(params.applyReplyToMode)
     : silentFilteredPayloads;
 
-  // Drop final payloads only when block streaming succeeded end-to-end.
-  // If streaming aborted (e.g., timeout), fall back to final payloads.
   const shouldDropFinalPayloads =
     params.blockStreamingEnabled &&
     Boolean(params.blockReplyPipeline?.didStream()) &&
@@ -218,10 +203,9 @@ export async function buildReplyPayloads(params: {
   if (shouldCheckMessagingToolDedupe) {
     const dedupeRuntime = await replyPayloadsDedupeRuntimeLoader.load();
     const originatingTo = params.originatingTo;
+    const unchangedSent = await dedupeRuntime.omitRewrittenSentMedia(params);
     dedupedPayloads = [];
     for (const payload of threadedPayloads) {
-      // Source mirrors exist because an internal sink send must reach the UI and
-      // transcript; that send is not outbound evidence for dropping the mirror.
       if (getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror) {
         dedupedPayloads.push(payload);
         continue;
@@ -231,11 +215,10 @@ export async function buildReplyPayloads(params: {
           payload,
           config: params.config,
           messageProvider,
-          messagingToolSentTargets,
+          ...unchangedSent,
           originatingTo,
           originatingThreadId: params.originatingThreadId,
           accountId,
-          sentMediaUrls: params.messagingToolSentMediaUrls,
           sentTexts: messagingToolSentTexts,
           onDeliveredTerminalDuplicate: params.onDeliveredTerminalDuplicate,
           normalizeSentMediaUrls: (sentMediaUrls) =>
@@ -323,9 +306,6 @@ export async function buildReplyPayloads(params: {
     }
     const reply = resolveSendableOutboundReplyParts(payload);
     if (!reply.hasMedia) {
-      // Aggregate coverage suppresses plain text split across streamed blocks; rich content needs
-      // exact evidence. Partial coverage cannot safely reconstruct a formatted remainder, so
-      // preserve the complete final rather than silently truncate it.
       const hasRichContent = hasOutboundReplyContent(
         { ...payload, text: undefined, mediaUrl: undefined, mediaUrls: undefined },
         { trimText: true },

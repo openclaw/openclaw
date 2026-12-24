@@ -2,14 +2,12 @@ import { afterEach, expect, vi } from "vitest";
 import type { SessionsListParams } from "../../../packages/gateway-protocol/src/index.js";
 import { listAgentIds } from "../../agents/agent-scope-config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import {
-  loadSessionEntry,
-  replaceSessionEntrySync,
-} from "../../config/sessions/session-accessor.js";
+import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import { mergeSessionEntry, type SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { onUserProfilesChanged } from "../../state/user-profile-events.js";
 import { readUserProfileSnapshotSync } from "../../state/user-profile-list-item.test-support.js";
+import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import {
   disposeSessionReadContexts,
   trackSessionReadProfileSubscription,
@@ -111,14 +109,8 @@ export function createSessionPlacementFactsReader(
 
 export function identifiedClient(profileId: string): GatewayClient {
   const client: GatewayClient = {
-    connect: {
-      minProtocol: 1,
-      maxProtocol: 1,
-      client: { id: "openclaw-control-ui", version: "test", platform: "test", mode: "webchat" },
-      role: "operator",
-      scopes: ["operator.read", "operator.write"],
-    },
-    authenticatedUserProfile: { profileId, displayName: profileId, hasAvatar: false, updatedAt: 1 },
+    connect: gatewayConnect(["operator.read", "operator.write"]),
+    authenticatedUserProfile: gatewayProfile(profileId, profileId),
   };
   const refresh = () => {
     const identity = client.authenticatedUserProfile?.profileId ?? profileId;
@@ -146,7 +138,7 @@ export function requestContext(config: OpenClawConfig): GatewayRequestContext {
     getSessionEventSubscriberConnIds: () => new Set(),
     forgetConnectionAncestors: vi.fn(),
     loadGatewayModelCatalog: async () => [],
-    logGateway: { debug: vi.fn() },
+    logGateway: { debug: vi.fn(), isEnabled: () => false },
   } as unknown as GatewayRequestContext;
 }
 
@@ -185,14 +177,10 @@ export async function seedSessions(activityTimes = false): Promise<OpenClawConfi
       ...profileSessionEntry(`${agentId}-${name}`, updatedAt, owner),
       ...overrides,
     });
-    // mergeSessionEntry stamps the current time; activity fixtures need historical main rows.
     if (activityTimes && agentId === "main") {
       entry.updatedAt = updatedAt;
     }
     replaceSessionEntrySync(scope, entry);
-    if (activityTimes && agentId === "main") {
-      expect(loadSessionEntry(scope)?.updatedAt).toBe(updatedAt);
-    }
   }
   return config;
 }

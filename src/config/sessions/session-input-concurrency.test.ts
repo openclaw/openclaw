@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { runOutsideStoreWriterContext } from "../../shared/store-writer-queue.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -12,11 +13,13 @@ import { setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { listSessionPendingInputs } from "./session-accessor.pending-inputs.js";
 import { patchSessionEntryCore, replaceSessionEntry } from "./session-accessor.sqlite-entry.js";
 import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
+import { readSessionActorEntryFacts } from "./session-actor-replica.js";
 import * as actorScope from "./session-actor-scope.js";
 import { createSessionCompoundWorkerFixture } from "./session-compound-worker.test-support.js";
 import { captureSessionEntryReadSource } from "./session-entry-read-source.js";
 import { acquireSessionInputActor, bindUserTurnInputActor } from "./session-input-actor.js";
 import { recordSessionParticipantInWorker } from "./session-sharing-store.async.js";
+import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
 
 it("acquires a captured input actor outside unrelated writer work and checks authority before writing", async ({
   signal,
@@ -33,8 +36,7 @@ it("acquires a captured input actor outside unrelated writer work and checks aut
     );
     await warmed.actor.release();
     const readSource = captureSessionEntryReadSource(f.database, undefined);
-    const entered = createDeferred();
-    const release = createDeferred();
+    const enteredGate = createEnteredGate();
     let current = true;
     const assertCurrent = () => {
       if (!current) {
@@ -43,16 +45,13 @@ it("acquires a captured input actor outside unrelated writer work and checks aut
     };
     const heldWriter = runOpenClawAgentWriteAdmission(
       { agentId: f.scope.agentId, path: f.database.path },
-      async () => {
-        entered.resolve();
-        await release.promise;
-      },
+      enteredGate.wait,
     );
     let input: Awaited<ReturnType<typeof acquireSessionInputActor>>;
     let acquiring: ReturnType<typeof acquireSessionInputActor> | undefined;
     let write: Promise<unknown> | undefined;
     try {
-      await withinTest(entered.promise, signal);
+      await withinTest(enteredGate.entered, signal);
       acquiring = acquireSessionInputActor(
         { ...f.scope, target: f.target, readSource },
         { assertCurrent, assertReadable: assertCurrent },
@@ -69,11 +68,11 @@ it("acquires a captured input actor outside unrelated writer work and checks aut
       void write.catch(() => {});
       expect(f.events()).toEqual([]);
       current = false;
-      release.resolve();
+      enteredGate.release();
       await expect(write).rejects.toThrow("Input authority revoked while waiting for the writer");
       expect(f.events()).toEqual([]);
     } finally {
-      release.resolve();
+      enteredGate.release();
       await heldWriter;
       await Promise.allSettled(write ? [write] : []);
       input ??= await acquiring;
@@ -132,6 +131,50 @@ it("accepts input through a captured path alias using the native owner's canonic
   });
 });
 
+it("stages input from published entry facts without fetching a full actor snapshot", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const f = createSessionCompoundWorkerFixture();
+    const authority = { assertCurrent() {}, authorize() {} };
+    const input = expectDefined(
+      await acquireSessionInputActor(
+        { ...f.scope, target: f.target },
+        { assertCurrent() {}, assertReadable() {} },
+      ),
+      "admitted session actor",
+    );
+    const entry = { sessionId: f.scope.sessionId, updatedAt: 2, label: "published creation" };
+    await replaceSessionEntry(f.scope, entry);
+    expect(input.actor.snapshot(authority)).toBeUndefined();
+    const target = input.actor.target;
+    if (target.database.kind !== "file") {
+      throw new Error("Expected a durable input actor");
+    }
+    expect(
+      readSessionActorEntryFacts({ ...target, database: target.database })?.entry,
+    ).toMatchObject(entry);
+    const read = vi.spyOn(input.actor, "read");
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "Keep this input in durable custody", idempotencyKey: "entry-only-input" },
+      target: { ...f.scope, expectedSessionId: f.scope.sessionId, sessionEntry: entry },
+      updateMode: "none",
+    });
+    bindUserTurnInputActor(recorder, { phase: "acceptInput", acquire: async () => input });
+    try {
+      await expect(
+        recorder.stageApproved?.({ runId: "entry-only-run", assertCurrent() {} }),
+      ).resolves.toBe(true);
+      expect((await listSessionPendingInputs(f.scope)).total).toBe(1);
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+      recorder.finishPendingInput?.("interrupted", "failed");
+      await recorder.waitForPendingInputSettlement?.();
+      await input.actor.release();
+    }
+  });
+});
+
 it.each(["before", "after"] as const)(
   "checks input staging lifecycle changes %s writer admission",
   async (timing) => {
@@ -152,7 +195,7 @@ it.each(["before", "after"] as const)(
       });
       bindUserTurnInputActor(recorder, { phase: "acceptInput", acquire: async () => input });
       const completePrevious = () =>
-        patchSessionEntryCore(f.scope, () => ({ restartRecoveryTerminalRunIds: ["previous-run"] }));
+        patchSessionEntryCore(f.scope, () => ({ status: "done", abortedLastRun: false }));
       const run = actorScope.runSessionActorCommand;
       const accept = input.actor.acceptInput;
       const competingWrite =
@@ -160,7 +203,6 @@ it.each(["before", "after"] as const)(
           ? vi
               .spyOn(actorScope, "runSessionActorCommand")
               .mockImplementationOnce(async (...args) => {
-                // A preceding terminal write owns the FIFO before this input joins it.
                 const completed = runOutsideStoreWriterContext(() =>
                   runOpenClawAgentWriteAdmission(
                     { agentId: "main", path: f.database.path },
@@ -175,9 +217,7 @@ it.each(["before", "after"] as const)(
               })
           : vi.spyOn(input.actor, "acceptInput").mockImplementationOnce(async (...args) => {
               await completePrevious();
-              const outcome = await accept(...args);
-              expect(outcome.kind).toBe("stale-version");
-              return outcome;
+              return accept(...args);
             });
       try {
         const staged = recorder.stageApproved?.({ runId: "next-run", assertCurrent() {} });
@@ -199,7 +239,7 @@ it.each(["before", "after"] as const)(
         expect(await listSessionPendingInputs(f.scope)).toEqual({ items: [], total: 0 });
       } finally {
         competingWrite.mockRestore();
-        recorder.finishPendingInput?.("interrupted");
+        recorder.finishPendingInput?.("interrupted", "failed");
         await recorder.waitForPendingInputSettlement?.();
         await input.actor.release();
       }
@@ -261,7 +301,6 @@ it.each(["stage", "acceptInput", "adoptRun"] as const)(
           const admitAfterParticipant = async <T>(command: () => Promise<T>) => {
             await recordParticipant();
             const pending = command();
-            // An independent request is already queued when the stale reply arrives.
             participantSettlement = runOutsideStoreWriterContext(recordParticipant);
             return pending;
           };
@@ -293,7 +332,7 @@ it.each(["stage", "acceptInput", "adoptRun"] as const)(
           } finally {
             try {
               await participantSettlement;
-              recorder.finishPendingInput?.("interrupted");
+              recorder.finishPendingInput?.("interrupted", "failed");
               await recorder.waitForPendingInputSettlement?.();
             } finally {
               await input.actor.release();
@@ -334,9 +373,13 @@ it.each([
         ),
         "admitted session actor",
       );
+      const entry = expectDefined(f.read(), "initial session entry");
       const recorder = createUserTurnTranscriptRecorder({
         input: { text: "Keep the original admission", idempotencyKey: "fenced-input" },
-        target: { ...f.scope, expectedSessionId: f.scope.sessionId, sessionEntry: f.read() },
+        ...(change === "lifecycle"
+          ? { expectedSessionState: buildSessionTranscriptTurnExpectedState(entry) }
+          : {}),
+        target: { ...f.scope, expectedSessionId: f.scope.sessionId, sessionEntry: entry },
         updateMode: "none",
       });
       await input.actor.read({ assertCurrent, authorize: assertCurrent });
@@ -353,7 +396,6 @@ it.each([
       };
       const accept = input.actor.acceptInput;
       const adopt = input.actor.adoptRun;
-      // Every submission observes a real metadata write, including a cache-version retry.
       const competingWrite =
         phase === "acceptInput"
           ? vi

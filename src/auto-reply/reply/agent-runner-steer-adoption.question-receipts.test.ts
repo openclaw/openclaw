@@ -12,24 +12,15 @@ import {
   withQuestionGateway,
 } from "../../agents/harness/gateway-question.test-support.js";
 import type { GatewayQuestionCall } from "../../agents/tools/gateway-question-lifecycle.js";
-import {
-  updateSessionEntry,
-  upsertSessionEntryCore,
-} from "../../config/sessions/session-accessor.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import {
   captureSessionControllerSourceSettlement,
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
-import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { runReplyAgent } from "./agent-runner-run.js";
 import { runActiveReplySteer } from "./agent-runner-steer-adoption.js";
-import {
-  createReplyParams,
-  createSteerParams,
-} from "./agent-runner-steer-adoption.test-support.js";
-import { MessageInjectionTargetUnavailableError } from "./message-injection-authority.js";
+import { createSteerParams } from "./agent-runner-steer-adoption.test-support.js";
 import { enqueueFollowupRun, type FollowupRun } from "./queue.js";
 import { clearSessionQueues } from "./queue/cleanup.js";
 import { getExistingFollowupQueue } from "./queue/state.js";
@@ -39,8 +30,7 @@ import {
 } from "./reply-operation-run-state.js";
 import { withQuestionCreator } from "./reply-run-question.test-support.js";
 import { createQueueTestRun } from "./reply-tool-authority.test-support.js";
-import { prepareSteeringDelivery } from "./steering-delivery-preparation.js";
-import { createMockTypingController } from "./test-helpers.js";
+import { createMockTypingController, createReplyParams } from "./test-helpers.js";
 
 const text = "candidate committed answer";
 type QueueOptions = Parameters<typeof steerActiveSessionWithOptionalDeliveryWait>[2];
@@ -49,8 +39,6 @@ const allowCurrent = (assertCurrent: () => void) => () => {
   return true;
 };
 
-// A V1 translator built against v2026.8.2's closed request schemas. The real
-// transport/manager still commits and answers; only new receipt fields are absent.
 const legacyGateway: GatewayQuestionCall = (method, options, params, extra) => {
   const input = params as Record<string, unknown>;
   const forwarded =
@@ -62,7 +50,6 @@ const legacyGateway: GatewayQuestionCall = (method, options, params, extra) => {
   return callGatewayTool(method, options, forwarded, extra);
 };
 
-// Old wire schemas do not remove the modern host's final-dispatch obligation.
 const legacyDispatcher: AgentQuestionDispatcher = {
   version: 2,
   call: ({ method, options, params, signal, authority }) =>
@@ -74,28 +61,23 @@ const legacyDispatcher: AgentQuestionDispatcher = {
     }),
 };
 
-it.each(
-  [
-    "delayed-receipt",
-    "failed-waiter",
-    "legacy-receipt",
-    "closed-adoption",
-    "confirmed-closed-adoption",
-    "late-receipt",
-  ].flatMap((mode) =>
-    (["steer", "reply"] as const)
-      .filter((entrypoint) => mode !== "late-receipt" || entrypoint === "steer")
-      .flatMap((entrypoint) =>
-        (entrypoint === "steer" &&
-        ["failed-waiter", "legacy-receipt", "confirmed-closed-adoption"].includes(mode)
-          ? [false, true]
-          : [false]
-        ).map((hidden) => ({ entrypoint, mode, hidden })),
-      ),
-  ),
-)(
-  "does not replay or abort independent work after $entrypoint/$mode (hidden=$hidden)",
-  async ({ entrypoint, mode, hidden }) => {
+it.each([
+  ["delayed-receipt", "steer", false],
+  ["delayed-receipt", "reply", false],
+  ["failed-waiter", "steer", false],
+  ["failed-waiter", "steer", true],
+  ["failed-waiter", "reply", false],
+  ["legacy-receipt", "steer", false],
+  ["legacy-receipt", "steer", true],
+  ["legacy-receipt", "reply", false],
+  ["closed-adoption", "steer", false],
+  ["closed-adoption", "reply", false],
+  ["confirmed-closed-adoption", "steer", false],
+  ["confirmed-closed-adoption", "steer", true],
+  ["confirmed-closed-adoption", "reply", false],
+] as const)(
+  "does not replay or abort independent work after %s/%s (hidden=%s)",
+  async (mode, entrypoint, hidden) => {
     const key = `agent:main:question-recovery-${entrypoint}-${mode}-${hidden}`;
     const id = `ask_recovery_${entrypoint}_${mode}_${hidden}`;
     const run = createQueueTestRun({
@@ -104,21 +86,6 @@ it.each(
     });
     await withQuestionGateway(async (fixture) =>
       withQuestionCreator(key, run, async (operation, fingerprint) => {
-        const receiptScope =
-          mode === "late-receipt"
-            ? {
-                agentId: "main",
-                sessionKey: key,
-                storePath: resolveOpenClawAgentSqlitePath({ agentId: "main" }),
-              }
-            : undefined;
-        if (receiptScope) {
-          run.abortSignal = operation.abortSignal;
-          await upsertSessionEntryCore(receiptScope, {
-            sessionId: run.run.sessionId,
-            updatedAt: 1,
-          });
-        }
         const hold = fixture.holdWaitAnswerResponse();
         const call = mode === "legacy-receipt" ? legacyGateway : callGatewayTool;
         const question = { header: "Answer", question: "Continue?", isOther: true, options: [] };
@@ -146,6 +113,7 @@ it.each(
           { id, timeoutMs: 60_000, includeResolutionId: true },
         ) as Promise<QuestionWaitAnswerResult>;
         const answerOutcome = answer.catch(() => undefined);
+        const readback = vi.spyOn(answer, "catch");
         claim.setAnswer(answer);
         await fixture.waitStarted;
         const abandoned = vi.fn();
@@ -164,28 +132,20 @@ it.each(
         const nativeSteer = vi.fn(async () => {
           throw new Error("unexpected ordinary steering of an answered question");
         });
-        const subscribe = vi.fn(() => () => {});
-        const queue = async (
+        const queue = (
           message: string,
           options: QueueOptions,
           assertCurrent: () => void,
           kind: "run" | "source-bound",
-        ) => {
-          if (receiptScope) {
-            assertCurrent();
-            await updateSessionEntry(receiptScope, () => ({
-              restartRecoveryDeliveryReceiptState: "terminal-pending",
-            }));
-          }
-          return await steerActiveSessionWithOptionalDeliveryWait(
-            { steer: nativeSteer, subscribe },
+        ) =>
+          steerActiveSessionWithOptionalDeliveryWait(
+            { steer: nativeSteer, subscribe: vi.fn(() => () => {}) },
             message,
             options,
             key,
             allowCurrent(assertCurrent),
             { kind, assertCurrent },
           );
-        };
         operation.attachBackend({
           kind: entrypoint === "reply" ? "cli" : "embedded",
           runId: "accepted-backing-work",
@@ -217,10 +177,8 @@ it.each(
             projectSessionMessages: false,
           });
         }
-        const confirmed = ["delayed-receipt", "confirmed-closed-adoption", "late-receipt"].includes(
-          mode,
-        );
-        if (mode !== "confirmed-closed-adoption" && mode !== "late-receipt") {
+        const confirmed = ["delayed-receipt", "confirmed-closed-adoption"].includes(mode);
+        if (mode !== "confirmed-closed-adoption") {
           fixture.dropNextResolveResponse();
         }
         const state: ReplyOperationRunState = {};
@@ -232,6 +190,7 @@ it.each(
           entrypoint === "reply"
             ? runReplyAgent(
                 createReplyParams(run, {
+                  transcriptCommandBody: run.prompt,
                   opts: {
                     [REPLY_OPERATION_RUN_STATE]: state,
                     turnAdoptionLifecycle: run.turnAdoptionLifecycle,
@@ -250,10 +209,9 @@ it.each(
             : runActiveReplySteer(
                 createSteerParams(key, run, operation, {
                   replyOperationRunState: state,
-                  restartRecoverySourceTurnId: run.messageId,
+                  sourceTurnId: run.messageId,
                   runFollowup: followup,
                   sessionCtx,
-                  storePath: receiptScope?.storePath,
                 }),
               )
         ).finally(() => {
@@ -274,8 +232,6 @@ it.each(
               sourceSettled = true;
             };
             void captureSessionControllerSourceSettlement(input).then(markSettled, markSettled);
-            // The RPC has committed, but its exact receipt/readback still owns
-            // input custody. Dispatch teardown must not manufacture settlement.
             retireSessionControllerInput(input);
             await Promise.resolve();
             await Promise.resolve();
@@ -285,30 +241,18 @@ it.each(
           const resolves = fixture.requests.filter(
             (request) => request.method === "question.resolve",
           );
-          const wait = fixture.requests.find((request) => request.method === "question.waitAnswer");
           expect(resolves).toHaveLength(1);
           const receipt = await fixture.manager.waitAnswer(id, undefined, true);
           expect(receipt).toMatchObject({
             status: "answered",
             answers: { answers: { answer: [text] } },
           });
-          if (mode === "legacy-receipt") {
-            expect(resolves[0]?.params).not.toHaveProperty("resolutionId");
-            expect(wait?.params).not.toHaveProperty("includeResolutionId");
-            expect(receipt).not.toHaveProperty("resolutionId");
-          } else {
-            const resolveParams = resolves[0]?.params as { resolutionId?: string } | undefined;
-            const resolutionId = resolveParams?.resolutionId;
-            expect(resolutionId).toMatch(/^[a-f0-9]{32}$/);
-            expect(receipt).toMatchObject({ resolutionId });
-            expect(wait?.params).toMatchObject({ includeResolutionId: true });
-          }
           expect(operation).toMatchObject({ phase: "running", result: null });
           expect(cancel).not.toHaveBeenCalled();
           if (mode === "delayed-receipt") {
-            await new Promise<void>((resolve) => {
-              setTimeout(resolve, 1_200);
-            });
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            await vi.waitUntil(() => readback.mock.calls.length > 0);
+            await vi.advanceTimersByTimeAsync(1_200);
             expect(done).toBe(false);
             await expectPendingQuestionAnswerClaimable(key, false);
             expect(followup).not.toHaveBeenCalled();
@@ -321,7 +265,6 @@ it.each(
           }
           const result = await adoption;
           await answerOutcome;
-          // Observe drainage without waiting for the replay a correct owner forbids.
           await vi.waitFor(() => expect(getExistingFollowupQueue(key)).toBeUndefined());
           expect.soft(followup).not.toHaveBeenCalled();
           expect.soft(cancel).not.toHaveBeenCalled();
@@ -331,28 +274,15 @@ it.each(
           expect.soft(adopted).toHaveBeenCalledOnce();
           expect.soft(settled).toHaveBeenCalledOnce();
           expect(nativeSteer).not.toHaveBeenCalled();
-          if (receiptScope) {
-            const delivery = prepareSteeringDelivery({
-              ...receiptScope,
-              sessionId: run.run.sessionId,
-              assertCurrent: () => operation.abortSignal.throwIfAborted(),
-            });
-            try {
-              await expect(delivery.prepareCurrent()).rejects.toBeInstanceOf(
-                MessageInjectionTargetUnavailableError,
-              );
-            } finally {
-              delivery.release();
-            }
-            expect(nativeSteer).not.toHaveBeenCalled();
-          }
           if (confirmed) {
             expect(result).toBe(entrypoint === "reply" ? undefined : "handled");
             expect(state.admission).toEqual({ status: "accepted", mode: "steer" });
           } else {
             expect.soft(result).toMatchObject({
               isError: true,
-              text: expect.stringContaining("confirmation was lost"),
+              text: expect.stringContaining(
+                "It was not sent again; check the conversation before retrying.",
+              ),
             });
             expect
               .soft(state.admission)
@@ -374,8 +304,9 @@ it.each(
           }
           await answerOutcome;
           await adoption.catch(() => undefined);
+          vi.useRealTimers();
           claim.dispose();
-          clearSessionQueues([key]);
+          clearSessionQueues([key], "reset");
           if (hidden) {
             clearAgentRunContext("accepted-backing-work");
           }

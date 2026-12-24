@@ -1,6 +1,9 @@
 {
   "id": "tavily",
   "categories": ["web"],
+  "homepage": "https://www.tavily.com/",
+  "privacyPolicyUrl": "https://www.tavily.com/privacy",
+  "termsOfServiceUrl": "https://www.tavily.com/terms",
   "activation": {
     "onStartup": false
   },
@@ -65,5 +68,9 @@
         }
       }
     }
-  }
+  },
+  "recommendedPrompts": [
+    "Check whether Tavily search and extraction are ready.",
+    "Compare information across a few URLs with Tavily and cite relevant passages."
+  ]
 }

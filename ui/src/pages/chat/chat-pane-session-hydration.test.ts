@@ -1,16 +1,19 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, expect, it, vi } from "vitest";
+import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../../../../src/gateway/control-ui-contract.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../../lib/session-pull-requests.ts";
+import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
+import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { setChatHistoryLoad } from "./chat-history-state.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import type { AfterCommitEffect } from "./render-lifecycle.ts";
 
-function createSecondaryHydrationPane() {
+function createSecondaryHydrationPane(scopes = ["operator.admin"]) {
   const secondaryResponse = new Promise<never>(() => {});
   const request = vi.fn((_method: string, _params?: unknown) => secondaryResponse);
   const listBranches = vi.fn(() => secondaryResponse);
@@ -27,25 +30,26 @@ function createSecondaryHydrationPane() {
   });
   state.assistantAgentId = "main";
   state.sessionKey = "agent:work:current";
-  pane.context.gateway.snapshot.hello = gatewayHelloForMethods([
-    SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
-    "session.discussion.info",
-    "sessions.patch",
-    "system.info",
-  ]);
+  pane.context.gateway.snapshot.hello = gatewayHelloForMethods(
+    [
+      SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+      "session.discussion.info",
+      "sessions.patch",
+      "system.info",
+    ],
+    scopes,
+  );
   const commitEffects: AfterCommitEffect[] = [];
   const afterCommit = (effect: AfterCommitEffect) => {
     commitEffects.push(effect);
     return () => undefined;
   };
   state.renderLifecycle = { afterCommit };
-  const frames = new Map<number, FrameRequestCallback>();
-  let nextFrame = 0;
-  vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
-    frames.set(++nextFrame, callback);
-    return nextFrame;
-  });
-  vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => frames.delete(id));
+  const framesClock = createFrameClock();
+  const frames = framesClock.frames;
+
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation(framesClock.request);
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation(framesClock.cancel);
   const paintFrame = async () => {
     const callbacks = [...frames.values()];
     frames.clear();
@@ -101,6 +105,42 @@ function createSecondaryHydrationPane() {
 
 afterEach(() => vi.restoreAllMocks());
 
+it("acknowledges only the current unread row after the reconnect reply", async () => {
+  const f = createSecondaryHydrationPane();
+  const bootstrap = f.pane.context.connectionBootstrap;
+  const { sessionKey, client } = f.state;
+  bootstrap.setForegroundRoute(sessionKey);
+  bootstrap.setForegroundPane(f.pane, { sessionKey, client, ready: true, replyRunId: () => "run" });
+  bootstrap.prioritizeReconnect(client!);
+  await f.deferTranscript()();
+  f.commit();
+  await f.paintFrame();
+  await f.paintFrame();
+  const row = { key: sessionKey, kind: "direct", updatedAt: 1, unread: true } as const;
+  f.pane.markSessionRead(row);
+  expect(f.patch).not.toHaveBeenCalled();
+  f.state.sessionsResult = sessionsResult([{ ...row, updatedAt: 2, markedUnreadAt: 2 }]);
+  bootstrap.setForegroundPane(f.pane, null);
+  await Promise.resolve();
+  f.commitEffects[1]!(vi.fn());
+  await f.paintFrame();
+  await f.paintFrame();
+  expect(f.patch).toHaveBeenCalledExactlyOnceWith(
+    sessionKey,
+    { unread: false },
+    { agentId: "work", expectedMarkedUnreadAt: 2 },
+  );
+});
+
+it("skips branch listing for a session-only connection after transcript paint", async () => {
+  const f = createSecondaryHydrationPane(["operator.sessions.write"]);
+  await f.deferTranscript()();
+  f.commit();
+  await f.paintFrame();
+  await f.paintFrame();
+  expect(f.listBranches).not.toHaveBeenCalled();
+});
+
 it.each([
   [false, true],
   [true, true],
@@ -128,25 +168,16 @@ it.each([
   expect(f.commitEffects).toHaveLength(1);
   expectPending();
   const complete = f.commit();
-  await Promise.resolve();
-  expectPending();
-  expect(complete).not.toHaveBeenCalled();
-  await f.paintFrame();
-  expectPending();
-  expect(complete).not.toHaveBeenCalled();
+  for (const step of [() => Promise.resolve(), f.paintFrame]) {
+    await step();
+    expectPending();
+    expect(complete).not.toHaveBeenCalled();
+  }
   await f.paintFrame();
   expect(f.patch).toHaveBeenCalledTimes(Number(returning && committed));
   if (!returning) {
-    expect(f.listBranches).toHaveBeenCalledOnce();
-    expect(f.request.mock.calls.map(([method]) => method)).toEqual([
-      "system.info",
-      "session.discussion.info",
-      "sessions.companion.state",
-      SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
-    ]);
-    expect(
-      f.request.mock.calls.find(([method]) => method === "sessions.companion.state")?.[1],
-    ).toEqual({ sessionKey: f.state.sessionKey, agentId: "work" });
+    expect(f.listBranches).not.toHaveBeenCalled();
+    expect(f.request).toHaveBeenCalledWith("session.discussion.info", expect.anything());
   }
   expect(complete).toHaveBeenCalledOnce();
 });
@@ -178,7 +209,7 @@ it("drops secondary work when the session changes between commit and paint", asy
   expect(complete).toHaveBeenCalledOnce();
 });
 
-it("resumes deferred companion and discussion hydration when a retained pane returns", async () => {
+it("resumes deferred discussion hydration when a retained pane returns", async () => {
   const f = createSecondaryHydrationPane();
   const commitTranscript = f.deferTranscript();
   f.pane.presented = false;
@@ -190,14 +221,69 @@ it("resumes deferred companion and discussion hydration when a retained pane ret
   f.pane.presented = true;
   expect(f.commitEffects).toHaveLength(1);
   f.commit();
-  expect(f.request.mock.calls.map(([method]) => method).toSorted()).toEqual([
-    "chat.metadata",
-    "models.list",
-  ]);
+  expect(f.request).not.toHaveBeenCalledWith("session.discussion.info", expect.anything());
   void f.paintFrame();
   await f.paintFrame();
 
-  expect(f.request.mock.calls.map(([method]) => method)).toEqual(
-    expect.arrayContaining(["session.discussion.info", "sessions.companion.state"]),
-  );
+  expect(f.request).toHaveBeenCalledWith("session.discussion.info", expect.anything());
 });
+
+it.each(["reply", "cap", "replacement"] as const)(
+  "resumes the deferred details on return, for the same session only (%s)",
+  async (outcome) => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const bootstrap = createConnectionBootstrapCoordinator();
+    try {
+      const f = createSecondaryHydrationPane();
+      const { sessionKey, client } = f.state;
+      if (!client) {
+        throw new Error("Missing hydration client");
+      }
+      let run: string | undefined = "foreground";
+      bootstrap.setForegroundRoute(sessionKey);
+      bootstrap.setForegroundPane(f.pane, {
+        sessionKey,
+        client,
+        ready: true,
+        replyRunId: () => run,
+      });
+      bootstrap.prioritizeReconnect(client);
+      await f.deferTranscript()();
+      f.commit();
+      await f.paintFrame();
+      await f.paintFrame();
+      const reads = (method: string) =>
+        f.request.mock.calls.filter(([name]) => name === method).length;
+      const details = () => [reads("session.discussion.info"), reads("system.info")];
+      expect(details()).toEqual([0, 0]);
+      const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      f.pane.presented = false;
+      if (outcome === "cap") {
+        await vi.advanceTimersByTimeAsync(120_000);
+      } else {
+        run = undefined;
+        bootstrap.reconcileReply(f.pane);
+        await Promise.resolve();
+      }
+      expect(details()).toEqual([0, 0]);
+      if (outcome === "replacement") {
+        f.state.sessionKey = "agent:work:another";
+      }
+      visibility.mockReturnValue("visible");
+      f.pane.presented = true;
+      if (outcome === "replacement") {
+        expect(f.commitEffects).toHaveLength(1);
+        expect(details()).toEqual([0, 0]);
+        return;
+      }
+      expect(f.commitEffects).toHaveLength(2);
+      f.commitEffects[1]!(vi.fn());
+      await f.paintFrame();
+      await f.paintFrame();
+      expect(details()).toEqual([1, 1]);
+    } finally {
+      bootstrap.reset();
+      vi.useRealTimers();
+    }
+  },
+);

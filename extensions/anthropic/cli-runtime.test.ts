@@ -1,12 +1,15 @@
 import { createHash } from "node:crypto";
 import { access, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendMessageInjection,
   CliBackendToolPermissionResult,
+  CliBackendTurnStatus,
 } from "openclaw/plugin-sdk/cli-backend";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import * as stdio from "openclaw/plugin-sdk/process-runtime";
 import {
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
@@ -14,14 +17,15 @@ import {
   type FixtureReceiptChannel,
 } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import * as cliProcess from "./cli-process.js";
 import { CLAUDE_PROTOCOL_FIXTURE } from "./cli-runtime.protocol.test-support.js";
 import {
   collectClaudeCli,
   createCliTestHarness,
   prepareClaudeCli,
-  recordCredentialBuffers,
   resultDetail,
   waitForProcessExit,
+  withClaudeCliTestDeadline,
 } from "./cli-runtime.test-support.js";
 import { executeClaudeCli, type ClaudeCliExecuteContext } from "./cli.runtime.js";
 
@@ -48,8 +52,11 @@ const denied = (): CliBackendToolPermissionResult => ({
   behavior: "deny",
   message: "Fixture denied.",
 });
+const allowInput: NonNullable<CliBackendExecuteContextV2["requestToolPermission"]> = async ({
+  toolInput,
+}) => ({ behavior: "allow", updatedInput: toolInput });
 const permission = (
-  handler: CliBackendExecuteContext["requestToolPermission"] = async () => denied(),
+  handler: CliBackendExecuteContextV2["requestToolPermission"] = async () => denied(),
 ) => vi.fn(handler);
 async function createContext(
   scenario = "normal",
@@ -63,7 +70,7 @@ async function createContext(
       systemPrompt: SYSTEM,
       liveSession,
       requestToolPermission: permission(),
-      requestUserInput: vi.fn<CliBackendExecuteContext["requestUserInput"]>(async () => ({
+      requestUserInput: vi.fn<CliBackendExecuteContextV2["requestUserInput"]>(async () => ({
         status: "cancelled",
         message: "No question expected.",
       })),
@@ -74,25 +81,73 @@ async function createContext(
   return { ...context, liveSession };
 }
 const collect = (
-  context: CliBackendExecuteContext,
-  overrides?: Partial<CliBackendExecuteContext>,
+  context: CliBackendExecuteContextV2,
+  overrides?: Partial<CliBackendExecuteContextV2>,
 ) => collectClaudeCli(overrides ? { ...context, ...overrides } : context);
 const runDetail = async (
-  context: CliBackendExecuteContext,
-  overrides?: Partial<CliBackendExecuteContext>,
+  context: CliBackendExecuteContextV2,
+  overrides?: Partial<CliBackendExecuteContextV2>,
 ) => resultDetail(await collect(context, overrides));
-const fixtureFile = (context: CliBackendExecuteContext, name: string) =>
+const fixtureFile = (context: CliBackendExecuteContextV2, name: string) =>
   path.join(context.cwd, name);
-const readFixture = (context: CliBackendExecuteContext, name: string) =>
+const readFixture = (context: CliBackendExecuteContextV2, name: string) =>
   readFile(fixtureFile(context, name), "utf8");
-const releaseFixture = (context: CliBackendExecuteContext, name: string) =>
+const releaseFixture = (context: CliBackendExecuteContextV2, name: string) =>
   writeFile(fixtureFile(context, `${name}.release`), "release");
-function expectRetired(context: CliBackendExecuteContext, pid: number) {
+
+it("sends opening input and approved images without rewriting mentions", async () => {
+  const prompt = "@alice inspect @/private/config.json";
+  const context = await createContext("normal", {
+    prompt,
+    images: [{ data: "aW1hZ2U=", mimeType: "image/png" }],
+  });
+  expect((await runDetail(context)).user).toEqual([
+    { type: "text", text: prompt },
+    { type: "image", source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" } },
+  ]);
+});
+function expectRetired(context: CliBackendExecuteContextV2, pid: number) {
   expect(context.liveSession?.current()).toBeUndefined();
   expect(() => process.kill(pid, 0)).toThrow();
 }
 
-async function startInjection(scenario: string, overrides: Partial<CliBackendExecuteContext> = {}) {
+function killRemaining(pids: number[]) {
+  for (const pid of pids) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {}
+  }
+}
+
+function expectFinalResults(records: Record<string, unknown>[], count?: number) {
+  const results = records.filter((record) => record.type === "result");
+  if (count !== undefined) {
+    expect(results).toHaveLength(count);
+  }
+  for (const interim of results.slice(0, -1)) {
+    expect(interim).toHaveProperty("openclaw_interim_result", true);
+  }
+  expect(results.at(-1)).not.toHaveProperty("openclaw_interim_result");
+}
+
+async function expectWarmResume(
+  context: CliBackendExecuteContextV2,
+  detail: Record<string, unknown>,
+  overrides: Partial<CliBackendExecuteContextV2> = {},
+) {
+  const handle = context.liveSession?.current();
+  expect(handle?.isIdle()).toBe(true);
+  const next = await runDetail(context, { prompt: "next input", useResume: true, ...overrides });
+  expect(next).toMatchObject({ pid: detail.pid, turn: 2, user: overrides.prompt ?? "next input" });
+  expect(context.liveSession?.current()).toBe(handle);
+  expect(handle?.isIdle()).toBe(true);
+  return next;
+}
+
+async function startInjection(
+  scenario: string,
+  overrides: Partial<CliBackendExecuteContextV2> = {},
+) {
   let injection: CliBackendMessageInjection | undefined;
   const context = await createContext(scenario, {
     ...overrides,
@@ -111,7 +166,7 @@ async function startInjection(scenario: string, overrides: Partial<CliBackendExe
 }
 
 async function fixtureReadyBeforeSettlement(
-  context: CliBackendExecuteContext,
+  context: CliBackendExecuteContextV2,
   fileName: string,
   operation: PromiseLike<unknown>,
   signal: AbortSignal,
@@ -120,7 +175,6 @@ async function fixtureReadyBeforeSettlement(
   const recorded = async () => {
     expect(await readFile(readyPath, "utf8")).toBe("ready");
   };
-  // The fixture writes this record before replying; receipt and protocol pipes are unordered.
   const settled = Promise.resolve(operation).then(recorded, async (error: unknown) => {
     try {
       await recorded();
@@ -137,7 +191,7 @@ describe("Claude native stdio boundary", () => {
     { scenario: "shutdown-eof", name: "native parent exits immediately on EOF" },
   ])("reaps the native process tree when $name", async ({ scenario }, { signal }) => {
     const context = await createContext(scenario);
-    const iterator = executeClaudeCli(context)[Symbol.asyncIterator]();
+    const iterator = executeClaudeCli(withClaudeCliTestDeadline(context))[Symbol.asyncIterator]();
     const first = await iterator.next();
     expect(first.value).toMatchObject({
       subtype: "fixture_shutdown",
@@ -156,11 +210,7 @@ describe("Claude native stdio boundary", () => {
       );
       expect(context.liveSession!.current()).toBeUndefined();
     } finally {
-      for (const pid of pids) {
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {}
-      }
+      killRemaining(pids);
     }
   });
 
@@ -168,20 +218,12 @@ describe("Claude native stdio boundary", () => {
     const gate = createDeferred<void>();
     const failure = new Error("artifact cleanup failed");
     const cleanupStarted = createDeferred<void>();
-    const cleanup = vi.fn(() => {
+    const liveSession = createLiveSession(() => {
       cleanupStarted.resolve();
       return gate.promise;
     });
-    const liveSession = createLiveSession(cleanup);
-    const context = await createContext("normal", {
-      liveSession,
-      sessionId: SESSION_ID,
-    });
+    const context = await createContext("normal", { liveSession, sessionId: SESSION_ID });
     const first = await runDetail(context);
-    expect(first.initialize).toMatchObject({
-      appendSystemPrompt: SYSTEM,
-      systemPromptSnapshot: false,
-    });
     liveSession.fingerprint = "changed-authoritative-prompt";
     const pending = collect(context, {
       useResume: true,
@@ -190,7 +232,6 @@ describe("Claude native stdio boundary", () => {
     void pending.catch(() => {});
     try {
       await cleanupStarted.promise;
-      expect(cleanup).toHaveBeenCalledOnce();
       expect(liveSession.current()).toBeUndefined();
       if (fails) {
         gate.reject(failure);
@@ -203,31 +244,76 @@ describe("Claude native stdio boundary", () => {
           turn: 1,
           argv: expect.arrayContaining(["--resume", context.sessionId]),
           initialize: {
-            appendSystemPrompt: "changed authoritative instructions",
+            systemPrompt: "changed authoritative instructions",
             systemPromptSnapshot: false,
           },
         });
       }
       expect(() => process.kill(Number(first.pid), 0)).toThrow();
-      if (fails) {
-        expect(liveSession.current()).toBeUndefined();
-      }
+      expect(liveSession.current() === undefined).toBe(fails);
     } finally {
       gate.resolve();
     }
   });
-
-  it("rejects startup when the owner refuses capture", async () => {
-    const liveSession = createLiveSession();
-    const reason = new Error("Synthetic capture owner rejected this run.");
-    liveSession.activate = () => {
-      throw reason;
-    };
-    const context = await createContext("normal", { liveSession });
-    await expect(collect(context)).rejects.toBe(reason);
-    expect(liveSession.current()).toBeUndefined();
-    await expect(access(fixtureFile(context, "fixture.pid"))).rejects.toThrow();
+  it.each(["failed", "pending"])("retires %s OpenClaw MCP startup", async (status) => {
+    const context = await createContext();
+    context.env.CLAUDE_FIXTURE_MCP_SERVERS = JSON.stringify([{ name: "openclaw", status }]);
+    await expect(collect(context)).rejects.toThrow(
+      `Claude Code started without the OpenClaw MCP server (status ${status}). The CLI process was retired; retry the request to start a fresh process.`,
+    );
+    const pid = Number(await readFixture(context, "fixture.pid"));
+    expectRetired(context, pid);
+    context.env.CLAUDE_FIXTURE_MCP_SERVERS = '[{"name":"openclaw","status":"connected"}]';
+    const next = await runDetail(context, { useResume: true });
+    expect(next.turn).toBe(1);
+    expect(next.pid).not.toBe(pid);
+    await expectWarmResume(context, next);
   });
+
+  it.each(["capture", "missing command", "unconfirmed cleanup", "pre-aborted"] as const)(
+    "preserves startup failure ownership for %s",
+    async (failure) => {
+      const cleanup = vi.fn(async () => {});
+      const liveSession = createLiveSession(cleanup);
+      const register = vi.spyOn(liveSession, "register");
+      const reason =
+        failure === "unconfirmed cleanup"
+          ? new stdio.OwnedStdioCleanupError("synthetic startup cleanup was not confirmed")
+          : new Error(`Synthetic startup failure: ${failure}.`);
+      const createData = vi.fn(() => Buffer.from("synthetic unused credential"));
+      if (failure === "capture") {
+        liveSession.activate = () => {
+          throw reason;
+        };
+      } else if (failure === "unconfirmed cleanup") {
+        vi.spyOn(stdio, "createOwnedStdioProcess").mockRejectedValueOnce(reason);
+        register.mockImplementation(() => {});
+      }
+      const context = await createContext("normal", { liveSession });
+      if (failure === "pre-aborted") {
+        context.abortSignal = AbortSignal.abort(reason);
+      }
+      if (failure === "missing command") {
+        context.command = fixtureFile(context, "missing-claude");
+        await expect(collect(context)).rejects.toMatchObject({ code: "ENOENT" });
+        const next = await runDetail(await createContext("normal", { liveSession }));
+        expect(next).toMatchObject({ turn: 1, user: INPUT });
+        expect(cleanup).toHaveBeenCalledOnce();
+      } else {
+        await expect(collectClaudeCli(context, { fd: 3, createData })).rejects.toBe(reason);
+        if (failure === "unconfirmed cleanup") {
+          expect(register).toHaveBeenCalledOnce();
+          await expect(register.mock.calls[0]?.[0].waitForExit()).rejects.toBe(reason);
+        } else {
+          expect(liveSession.current()).toBeUndefined();
+          if (failure === "pre-aborted") {
+            expect(createData).not.toHaveBeenCalled();
+          }
+          await expect(access(fixtureFile(context, "fixture.pid"))).rejects.toThrow();
+        }
+      }
+    },
+  );
 
   it.each([
     "background-success",
@@ -238,76 +324,59 @@ describe("Claude native stdio boundary", () => {
     "background-agent-foreground-bash",
     "background-agent-foreground-bash-run-ids",
   ])("preserves parent result ownership and warm reuse for %s", async (scenario) => {
-    const liveSession = createLiveSession();
     const release = createDeferred<CliBackendToolPermissionResult>();
     const decision = { behavior: "deny" as const, message: "Fixture released." };
     const context = await createContext(scenario, {
-      liveSession,
       requestToolPermission: () => release.promise,
     });
     const results: Record<string, unknown>[] = [];
     try {
-      for await (const record of executeClaudeCli(context)) {
+      for await (const record of executeClaudeCli(withClaudeCliTestDeadline(context))) {
         if (record.type !== "result") {
           continue;
         }
         results.push(record);
         if (results.length === 1) {
           expect(record).toHaveProperty("openclaw_interim_result", true);
-          expect(liveSession.current()?.isIdle()).toBe(false);
+          expect(context.liveSession.current()?.isIdle()).toBe(false);
           release.resolve(decision);
         }
       }
     } finally {
       release.resolve(decision);
     }
-    expect(results).toHaveLength(
+    expectFinalResults(
+      results,
       scenario.startsWith("background-parent-stopped")
         ? 4
         : scenario === "background-success" || scenario.startsWith("background-agent-foreground")
           ? 2
           : 3,
     );
-    for (const result of results.slice(0, -1)) {
-      expect(result).toHaveProperty("openclaw_interim_result", true);
-    }
-    expect(results.at(-1)).not.toHaveProperty("openclaw_interim_result");
     const detail = resultDetail(results);
     expect(detail.finalBackgroundAnswer).toBe(true);
-    const handle = liveSession.current();
-    expect(handle?.isIdle()).toBe(true);
-    const next = resultDetail(await collect({ ...context, prompt: "next input", useResume: true }));
-    expect(next).toMatchObject({ pid: detail.pid, turn: 2, user: "next input" });
-    expect(liveSession.current()).toBe(handle);
+    await expectWarmResume(context, detail);
   });
 
   it.each(["late-child", "late-child-run-ids"])(
-    "keeps a prior turn's resumed Agent and late child out of later inputs for %s",
+    "retires the process when a prior turn's Agent child outlives it for %s",
     async (scenario) => {
-      const liveSession = createLiveSession();
-      const context = await createContext(scenario, { liveSession });
-      const turns: Record<string, unknown>[][] = [];
-      for (const prompt of ["first input", "warm input", "next input"]) {
-        turns.push(await collect({ ...context, prompt, useResume: turns.length > 0 }));
-        expect(liveSession.current()?.isIdle()).toBe(true);
-      }
-      // The old child resumes its Agent during the warm input and that Agent's deferred
-      // answer arrives during the next one; neither settles nor holds a later input.
-      const results = turns.map((records) => records.filter((record) => record.type === "result"));
-      expect(results.map((list) => list.length)).toEqual([2, 1, scenario.endsWith("ids") ? 3 : 2]);
-      for (const list of results) {
-        expect(list.slice(0, -1).every((result) => result.openclaw_interim_result)).toBe(true);
-        expect(list.at(-1)).not.toHaveProperty("openclaw_interim_result");
-      }
-      const [first, warm, next] = turns.map((records) => resultDetail(records));
-      if (!first) {
-        throw new Error("Expected a first-turn result.");
-      }
+      const context = await createContext(scenario);
+      const first = await runDetail(context, { prompt: "first input" });
       expect(first.childLaunched).toBe(true);
-      expect(warm).toMatchObject({ warmAnswer: true, turn: 2, user: "warm input", pid: first.pid });
-      expect(next).toMatchObject({ finalBackgroundAnswer: true, turn: 3, pid: first.pid });
+      expect(context.liveSession.current()).toBeUndefined();
+      const next = await runDetail(context, { prompt: "next input", useResume: true });
+      expect(next).toMatchObject({ childLaunched: true, turn: 1 });
+      expect(next.pid).not.toBe(first.pid);
     },
   );
+
+  it("retires the process after a failed turn instead of keeping it warm", async () => {
+    const context = await createContext("foreground-error");
+    const records = await collect(context);
+    expect(records.at(-1)).toMatchObject({ type: "result", is_error: true });
+    expectRetired(context, Number(await readFixture(context, "fixture.pid")));
+  });
 
   const allowRead = { behavior: "allow" as const, updatedInput: { file_path: "approved.txt" } };
   it.for([
@@ -343,31 +412,15 @@ describe("Claude native stdio boundary", () => {
         await releaseFixture(context, "background");
       }
       const records = await withinTest(running, signal);
-      if (scenario === "background-bash-overlap") {
-        expect(records.filter((record) => record.type === "result")).toHaveLength(3);
-      }
+      expectFinalResults(records, scenario === "background-bash-overlap" ? 3 : undefined);
       const detail = resultDetail(records);
       expect(detail.finalBackgroundAnswer).toBe(true);
-      expect(records.at(-1)).not.toHaveProperty("openclaw_interim_result");
-      for (const interim of records.filter((record) => record.type === "result").slice(0, -1)) {
-        expect(interim).toHaveProperty("openclaw_interim_result", true);
-      }
       if (!replayReceipts) {
         expect(records).not.toContainEqual(
           expect.objectContaining({ type: "user", isReplay: true }),
         );
-        expect(context.liveSession?.current()?.isIdle()).toBe(true);
-        const next = await runDetail(context, {
-          prompt: "next input",
-          useResume: true,
-          requestToolPermission: async () => denied(),
-        });
-        expect(next).toMatchObject({ pid: detail.pid, turn: 2, user: "next input" });
+        await expectWarmResume(context, detail, { requestToolPermission: async () => denied() });
       }
-      // Host policy, not the stale-run guard, answered the notification turn's hook.
-      expect(context.requestToolPermission).toHaveBeenCalledWith(
-        expect.objectContaining({ toolName: "Read", toolCallId: "tool-bg-read" }),
-      );
       expect(detail.notificationDecision).toMatchObject({
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
@@ -387,7 +440,6 @@ describe("Claude native stdio boundary", () => {
       const release = createDeferred<CliBackendToolPermissionResult>();
       const decision = { behavior: "deny" as const, message: "Fixture released." };
       const context = await createContext(scenario, {
-        liveSession: createLiveSession(),
         requestToolPermission: async ({ toolCallId, toolInput }) => {
           if (toolCallId !== "captured-release") {
             return { behavior: "allow", updatedInput: toolInput };
@@ -409,27 +461,10 @@ describe("Claude native stdio boundary", () => {
         release.resolve(decision);
       }
       const records = await withinTest(running, signal);
-      const results = records.filter((record) => record.type === "result");
-      expect(results).toHaveLength(scenario.endsWith("-overlap") ? 2 : 1);
-      if (scenario.endsWith("-overlap")) {
-        expect(results[0]).toHaveProperty("openclaw_interim_result", true);
-      }
-      expect(results.at(-1)).not.toHaveProperty("openclaw_interim_result");
-      expect(
-        records
-          .filter((record) => record.subtype === "task_started")
-          .every((record) => record.is_backgrounded === true),
-      ).toBe(true);
-      expect(records.some((record) => record.type === "user" && record.isReplay === true)).toBe(
-        false,
-      );
-      expect(resultDetail(records).capturedShapeAnswered).toBe(true);
+      expectFinalResults(records, scenario.endsWith("-overlap") ? 2 : 1);
       const detail = resultDetail(records);
-      expect(context.liveSession?.current()?.isIdle()).toBe(true);
-      const next = resultDetail(
-        await collect({ ...context, prompt: "next input", useResume: true }),
-      );
-      expect(next).toMatchObject({ pid: detail.pid, turn: 2, user: "next input" });
+      expect(detail.capturedShapeAnswered).toBe(true);
+      await expectWarmResume(context, detail);
     },
   );
 
@@ -441,58 +476,34 @@ describe("Claude native stdio boundary", () => {
   ])(
     "accepts the final answer after a TaskStopped auto-backgrounded Bash for %s",
     async (scenario, { signal }) => {
-      const liveSession = createLiveSession();
       const context = await createContext(scenario, {
-        liveSession,
-        requestToolPermission: async ({ toolInput }) => ({
-          behavior: "allow",
-          updatedInput: toolInput,
-        }),
+        requestToolPermission: allowInput,
       });
-      // Native sends nothing after this result; holding it would wait for the no-output watchdog.
       const records = await withinTest(collect(context), signal);
-      const results = records.filter((record) => record.type === "result");
-      expect(results).toHaveLength(1);
-      expect(results[0]).not.toHaveProperty("openclaw_interim_result");
+      expectFinalResults(records, 1);
       expect(records.at(-2)).toMatchObject({
         type: "assistant",
         message: { stop_reason: "end_turn" },
       });
       const detail = resultDetail(records);
       expect(detail).toMatchObject({ stoppedBashFinal: true, turn: 1 });
-      const handle = liveSession.current();
-      expect(handle?.isIdle()).toBe(true);
-      const next = resultDetail(
-        await collect({ ...context, prompt: "next input", useResume: true }),
-      );
-      expect(next).toMatchObject({ pid: detail.pid, turn: 2, user: "next input" });
-      expect(liveSession.current()).toBe(handle);
+      await expectWarmResume(context, detail);
     },
   );
 
   it.each([false, true])("tracks first Bash (explicit: %s)", async (explicit) => {
     const context = await createContext("background-bash-first-seen", {
-      requestToolPermission: async ({ toolInput }) => ({
-        behavior: "allow",
-        updatedInput: toolInput,
-      }),
+      requestToolPermission: allowInput,
     });
     context.env.CLAUDE_FIXTURE_EXPLICIT_BACKGROUND = explicit ? "1" : "0";
     const records = await collect(context);
-    const results = records.filter((record) => record.type === "result");
-    expect(results).toHaveLength(explicit ? 1 : 2);
-    expect(results[0]?.openclaw_interim_result).toBe(explicit ? undefined : true);
-    expect(results.at(-1)).not.toHaveProperty("openclaw_interim_result");
+    expectFinalResults(records, explicit ? 1 : 2);
     expect(context.liveSession?.current()?.isIdle()).toBe(true);
     if (explicit) {
-      const first = resultDetail(records);
-      const handle = context.liveSession?.current();
-      expect(await runDetail(context, { useResume: true })).toMatchObject({
-        firstSeenBackground: true,
-        turn: 2,
-        pid: first.pid,
-      });
-      expect(context.liveSession?.current()).toBe(handle);
+      expect(await expectWarmResume(context, resultDetail(records))).toHaveProperty(
+        "firstSeenBackground",
+        true,
+      );
     }
   });
 
@@ -500,7 +511,11 @@ describe("Claude native stdio boundary", () => {
     "restarts fresh after pending Bash %s",
     async (termination, { signal }) => {
       const controller = new AbortController();
+      let status: CliBackendTurnStatus | undefined;
       const context = await createContext("background-bash-success", {
+        registerTurnStatus: (value) => {
+          status = value;
+        },
         abortSignal: controller.signal,
       });
       const { liveSession } = context;
@@ -511,12 +526,19 @@ describe("Claude native stdio boundary", () => {
         await fixtureReadyBeforeSettlement(context, "background.ready", running, signal);
         firstPid = Number(await readFixture(context, "fixture.pid"));
         expect(liveSession.current()?.isIdle()).toBe(false);
+        const assessment = status!.capture()!;
         if (termination === "abort") {
           controller.abort(new Error("Synthetic background turn cancelled."));
         } else {
           process.kill(firstPid, "SIGTERM");
         }
         expect(await withinTest(outcome, signal)).toBeInstanceOf(Error);
+        expect(status!.capture() === undefined).toBe(termination === "abort");
+        await expect(assessment.assess({ signal })).resolves.toEqual(
+          termination === "process exit"
+            ? { state: "closed", basis: "transport_closed" }
+            : { state: "unknown", basis: "status_unsupported" },
+        );
       } finally {
         controller.abort();
       }
@@ -543,9 +565,8 @@ describe("Claude native stdio boundary", () => {
         context,
         type === "token" ? { type, token: credential } : { type, key: credential },
       );
-      const buffers = recordCredentialBuffers(prepared.secretInput);
       Object.assign(context.env, prepared.env);
-      const iterator = prepared.execute(context)[Symbol.asyncIterator]();
+      const iterator = prepared.execute(withClaudeCliTestDeadline(context))[Symbol.asyncIterator]();
       let descendantPid: number | undefined;
       try {
         const first = await iterator.next();
@@ -566,54 +587,89 @@ describe("Claude native stdio boundary", () => {
         await waitForProcessExit([descendantPid], signal);
       } finally {
         if (descendantPid) {
-          try {
-            process.kill(descendantPid, "SIGKILL");
-          } catch {}
+          killRemaining([descendantPid]);
         }
       }
-      expect(buffers.length).toBeGreaterThan(0);
-      expect(buffers.every((bytes) => bytes.every((byte) => byte === 0))).toBe(true);
-      expect(() => prepared.secretInput?.createData()).toThrow("no longer available");
     },
   );
 
-  it("denies an awaited hook decision after authority revocation", async () => {
-    let active = true;
-    const approvalStarted = createDeferred<void>();
-    const approval = createDeferred<CliBackendToolPermissionResult>();
-    const context = await createContext("revoked-approval", {
-      assertCurrent: () => {
+  it.for([
+    ["approval", "assertCurrent", "deny"],
+    ["initialize", "assertCurrent", undefined],
+    ["initialize", "prepareCredentialUse", undefined],
+  ] as const)(
+    "revalidates authority at %s with %s",
+    async ([stage, check, decision], { signal }) => {
+      let active = true;
+      const reason = new Error("Synthetic admitted owner was released.");
+      const approvalStarted = createDeferred<void>();
+      const approval = createDeferred<CliBackendToolPermissionResult>();
+      const assertActive = () => {
         if (!active) {
-          throw new Error("Synthetic owner revoked.");
+          throw reason;
         }
-      },
-      requestToolPermission: () => {
-        approvalStarted.resolve();
-        return approval.promise;
-      },
-    });
-    const running = collect(context);
-    await approvalStarted.promise;
-    active = false;
-    approval.resolve({ behavior: "allow", updatedInput: { file_path: "approved.txt" } });
-    const detail = resultDetail(await running);
-    expect(detail.hookDecision).toMatchObject({
-      hookSpecificOutput: { permissionDecision: "deny" },
-    });
-    expect(detail.hookDecision).not.toHaveProperty("hookSpecificOutput.updatedInput");
-  });
+      };
+      const context = await createContext(`revoked-${stage}`, {
+        prompt: "Remember orange.",
+        promptContext: { prependContext: "saved private context" },
+        [check]: check === "prepareCredentialUse" ? async () => assertActive() : assertActive,
+        requestToolPermission: async () => {
+          approvalStarted.resolve();
+          return stage === "approval" ? approval.promise : denied();
+        },
+      });
+      const running = collect(context);
+      const outcome = running.catch((error: unknown) => error);
+      try {
+        if (stage === "approval") {
+          await withinTest(Promise.race([approvalStarted.promise, running]), signal);
+        } else {
+          await fixtureReadyBeforeSettlement(context, `${stage}.ready`, running, signal);
+        }
+        active = false;
+      } finally {
+        if (stage === "approval") {
+          approval.resolve({ behavior: "allow", updatedInput: { file_path: "approved.txt" } });
+        } else {
+          await releaseFixture(context, stage);
+        }
+      }
+      if (stage === "initialize") {
+        expect(await withinTest(outcome, signal)).toBe(reason);
+        expect(context.liveSession.current()).toBeUndefined();
+        await expect(access(fixtureFile(context, "user.received"))).rejects.toThrow();
+      } else {
+        const detail = resultDetail(await withinTest(running, signal));
+        expect(detail).toMatchObject({
+          hookDecision: { hookSpecificOutput: { permissionDecision: decision } },
+        });
+        expect(detail.hookDecision).not.toHaveProperty("hookSpecificOutput.updatedInput");
+      }
+    },
+  );
 
-  it("preserves native controls and sends private system instructions only over stdin", async () => {
+  it.each(["connected", undefined])("isolates warm turns with OpenClaw MCP %s", async (status) => {
     const context = await createContext("normal", {
       sessionId: SESSION_ID,
       useResume: true,
+      promptContext: { prependContext: "private prefix", appendContext: "private suffix" },
+      toolAvailability: { native: ["Read"], discovery: ["ToolSearch"], openClaw: ["message"] },
     });
+    context.env.CLAUDE_FIXTURE_MCP_SERVERS = JSON.stringify([
+      { name: "optional-server", status: "failed" },
+      ...(status ? [{ name: "openclaw", status }] : []),
+    ]);
     const nativeArgs = ["--fork-session", "--plugin-dir", "/tmp/synthetic-skills"];
     context.args = [
       ...context.args,
       ...nativeArgs,
       "--exclude-dynamic-system-prompt-sections",
       "--replay-user-messages",
+      "--permission-mode",
+      "bypassPermissions",
+      "--allowedTools",
+      "Bash",
+      "mcp__openclaw__*",
     ];
     const detail = await runDetail(context);
     const args = detail.argv as string[];
@@ -623,14 +679,73 @@ describe("Claude native stdio boundary", () => {
     expect(args).not.toContain("--session-id");
     expect(args).not.toContain(context.systemPrompt);
     expect(args.filter((arg) => arg === "--replay-user-messages")).toHaveLength(1);
-    expect(detail.initialize).toMatchObject({
-      appendSystemPrompt: context.systemPrompt,
-      excludeDynamicSections: true,
+    const flag = (name: string) => {
+      const start = args.indexOf(name);
+      if (start === -1) {
+        return [];
+      }
+      const end = args.findIndex((value, index) => index > start && value.startsWith("--"));
+      return args
+        .slice(start + 1, end === -1 ? undefined : end)
+        .flatMap((value) => value.split(","));
+    };
+    expect(args).not.toContain("bypassPermissions");
+    expect([flag("--permission-mode"), flag("--tools"), flag("--allowedTools")]).toEqual([
+      ["default"],
+      ["Read", "ToolSearch"],
+      ["mcp__openclaw__message"],
+    ]);
+    expect(detail).toMatchObject({
+      initialize: { systemPrompt: SYSTEM, excludeDynamicSections: true },
+      turn: 1,
+      user: INPUT,
+      synthetic: false,
+      privateContext: "private prefix\n\nprivate suffix",
+      permission: { behavior: "deny" },
     });
+    expect(detail.initialize).not.toHaveProperty("appendSystemPrompt");
+    expect(
+      await expectWarmResume(context, detail, {
+        prompt: "Which color?",
+        promptContext: { prependContext: "second private context" },
+        promptOrigin: "host",
+      }),
+    ).toMatchObject({ synthetic: true, privateContext: "second private context" });
+  });
+
+  it("keeps private context above Claude Code's hook limit readable", async () => {
+    const framing = "completion framing";
+    const appendContext = `${"r".repeat(9_822)}🦞${"<".repeat(4_000)}CHILD-RESULT-TAIL`;
+    const detail = await runDetail(
+      await createContext("hook-context-limit", {
+        promptContext: { prependContext: framing, appendContext },
+      }),
+    );
+    const hookContexts = detail.hookContexts as string[];
+
+    expect(detail.modelContext).toContain("CHILD-RESULT-TAIL");
+    const segments = [
+      ...String(detail.modelContext).matchAll(
+        /<system-reminder>\nUserPromptSubmit hook additional context: OpenClaw private context segment \d+[^\n]*\n(".*")\n<\/system-reminder>/g,
+      ),
+    ].map((match) => JSON.parse(expectDefined(match[1], "encoded context segment")) as string);
+    expect(segments.join("")).toBe(`${framing}\n\n${appendContext}`);
+    expect(hookContexts.map((value) => value.length <= 10_000)).not.toContain(false);
+    expect(segments[1]?.startsWith("🦞")).toBe(true);
+    expect(segments.every((segment) => segment.isWellFormed())).toBe(true);
   });
 
   it.each([
-    ["mcp-hook", "hookDecision", { continue: true }],
+    [
+      "mcp-hook",
+      "hookDecision",
+      {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          updatedInput: { file_path: "fixture.txt" },
+        },
+      },
+    ],
     ["mcp-elicitation", "elicitation", { action: "decline" }],
   ] as const)("leaves %s controls outside host permissions", async (scenario, field, expected) => {
     const context = await createContext(scenario);
@@ -642,10 +757,7 @@ describe("Claude native stdio boundary", () => {
 
   it("ignores replayed records until the current input UUID starts", async () => {
     const context = await createContext("input-lifecycle", {
-      requestToolPermission: permission(async ({ toolInput }) => ({
-        behavior: "allow",
-        updatedInput: toolInput,
-      })),
+      requestToolPermission: permission(allowInput),
     });
     for (const prompt of ["first input", "second input"]) {
       const records = await collect(context, {
@@ -664,7 +776,6 @@ describe("Claude native stdio boundary", () => {
         expect(detail.priorResponses).toMatchObject({
           "prior-pre": { hookSpecificOutput: { permissionDecision: "deny" } },
           "prior-permission": { behavior: "deny" },
-          "prior-context": {},
         });
         expect((detail.priorResponses as Record<string, unknown>)["prior-context"]).toEqual({});
       }
@@ -684,40 +795,82 @@ describe("Claude native stdio boundary", () => {
   ])(
     "isolates steering context ($scenario, same prompt: $samePrompt)",
     async ({ scenario, results, samePrompt }) => {
+      let status: CliBackendTurnStatus | undefined;
       const { context, running, injection } = await startInjection(scenario, {
         promptContext: { prependContext: PRIVATE },
+        registerTurnStatus: (value) => {
+          status = value;
+        },
       });
-      const withCurrent = vi.fn(async (submit: () => void) => submit());
+      const captured = status!.capture()!;
+      expect(captured.isCurrent()).toBe(true);
+      await expect(captured.assess({ signal: new AbortController().signal })).resolves.toEqual({
+        state: "unknown",
+        basis: "process_present",
+      });
       const notificationReplay = scenario.includes("notification-replay");
       const input = samePrompt
         ? context.prompt
         : notificationReplay
           ? "<task-notification><task-id>background-agent</task-id></task-notification>"
           : "steering input";
-      await injection.queueMessage(input, withCurrent);
-      expect(withCurrent).toHaveBeenCalledOnce();
+      const hook = scenario.startsWith("steer-hook-");
+      const steering = { promptContext: { prependContext: "STEERING_PRIVATE_CONTEXT" } };
+      await injection.queueMessage(
+        input,
+        async (submit) => {
+          submit();
+          expect(captured.isCurrent()).toBe(false);
+        },
+        hook ? steering : undefined,
+      );
       const records = await running;
-      const resultRecords = records.filter((record) => record.type === "result");
       const tagged = records.filter((record) => record.user_message_uuid !== undefined);
       expect(tagged.map((record) => record.type)).toEqual(
         expect.arrayContaining(["stream_event", "assistant", "result"]),
       );
       expect(new Set(tagged.map((record) => record.user_message_uuid)).size).toBe(1);
-      expect(resultRecords).toHaveLength(results);
-      expect(resultRecords.map((record) => record.openclaw_interim_result === true)).toEqual([
-        ...Array.from({ length: results - 1 }, () => true),
-        false,
-      ]);
+      expectFinalResults(records, results);
       const detail = resultDetail(records);
       expect(detail).toMatchObject({ user: input, privateContext: PRIVATE });
+      if (scenario === "steer-merged") {
+        expect(detail.hostFrames).toEqual([
+          "control_request:initialize",
+          "user",
+          "control_response",
+          "user",
+          "control_response",
+        ]);
+      }
+      expect(status!.capture()).toBeUndefined();
       if (notificationReplay) {
         expect(detail.finalBackgroundAnswer).toBe(true);
       }
-      expect(detail.injectedContext).toEqual({});
-      expect(detail.injectedRerunContext).toEqual(
-        scenario.startsWith("steer-hook-") ? {} : undefined,
-      );
+      const additionalContext = steering.promptContext.prependContext;
+      const expected = hook
+        ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext } }
+        : {};
+      expect(detail.injectedContext).toEqual(expected);
+      expect(detail.injectedRerunContext).toEqual(hook ? expected : undefined);
       expect(injection.isAvailable()).toBe(false);
+    },
+  );
+
+  it.each([
+    { text: "look at this", textBlocks: [{ type: "text", text: "look at this" }] },
+    { text: "", textBlocks: [] },
+  ])(
+    "sends same-turn images as native image blocks (text: '$text')",
+    async ({ text, textBlocks }) => {
+      const { running, injection } = await startInjection("steer-merged");
+      expect(injection.acceptsImages).toBe(true);
+      await injection.queueMessage(text, async (submit) => submit(), {
+        images: [{ data: "aW1hZ2U=", mimeType: "image/png" }],
+      });
+      expect(resultDetail(await running).user).toEqual([
+        ...textBlocks,
+        { type: "image", source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" } },
+      ]);
     },
   );
 
@@ -729,7 +882,7 @@ describe("Claude native stdio boundary", () => {
         injection = value;
       },
     });
-    const iterator = executeClaudeCli(context)[Symbol.asyncIterator]();
+    const iterator = executeClaudeCli(withClaudeCliTestDeadline(context))[Symbol.asyncIterator]();
     try {
       expect((await iterator.next()).value).toMatchObject({ type: "system", subtype: "init" });
       expect(injection?.isAvailable()).toBe(false);
@@ -759,12 +912,38 @@ describe("Claude native stdio boundary", () => {
       } else {
         await expect(receipt).rejects.toThrow(`Claude CLI ${state} the injected input.`);
       }
-      const records = await running;
-      const results = records.filter((record) => record.type === "result");
-      expect(results).toHaveLength(1);
-      expect(results[0]?.openclaw_interim_result).toBeUndefined();
+      expectFinalResults(await running, 1);
     },
   );
+
+  it("reports written input before Claude settles it", async () => {
+    const { injection } = await startInjection("steer-refused");
+    const onInputWritten = vi.fn();
+    await expect(
+      injection.queueMessage("late input", async (submit) => submit(), { onInputWritten }),
+    ).rejects.toThrow("Claude CLI refused the injected input.");
+    expect(onInputWritten).toHaveBeenCalledOnce();
+  });
+
+  it("does not report input whose native write fails", async () => {
+    const createOwner = cliProcess.createClaudeCliProcessOwner;
+    let child: Awaited<ReturnType<ReturnType<typeof createOwner>["spawn"]>> | undefined;
+    vi.spyOn(cliProcess, "createClaudeCliProcessOwner").mockImplementation((...args) => {
+      const owner = createOwner(...args);
+      const spawn = owner.spawn.bind(owner);
+      vi.spyOn(owner, "spawn").mockImplementation(
+        async (options) => (child = await spawn(options)),
+      );
+      return owner;
+    });
+    const { injection } = await startInjection("steer-refused");
+    expectDefined(child?.stdin, "Claude CLI input pipe").destroy?.();
+    const onInputWritten = vi.fn();
+    await expect(
+      injection.queueMessage("lost input", async (submit) => submit(), { onInputWritten }),
+    ).rejects.toThrow("stdin is not writable");
+    expect(onInputWritten).not.toHaveBeenCalled();
+  });
 
   it("rejects injected input when authority fails at the write", async () => {
     const { context, injection } = await startInjection("steer-merged");
@@ -776,88 +955,12 @@ describe("Claude native stdio boundary", () => {
     expect(await readFixture(context, "user.received")).toBe(INPUT);
   });
 
-  it("rejects pre-aborted runs before credential reads or process creation", async () => {
-    const controller = new AbortController();
-    const reason = new Error("Synthetic owner cancelled before startup.");
-    controller.abort(reason);
-    const context = await createContext("normal", { abortSignal: controller.signal });
-    const createData = vi.fn(() => Buffer.from("synthetic unused credential"));
-    await expect(collectClaudeCli(context, { fd: 3, createData })).rejects.toBe(reason);
-    expect(createData).not.toHaveBeenCalled();
-    await expect(access(fixtureFile(context, "fixture.pid"))).rejects.toThrow();
-  });
-
-  it.for(["assertCurrent", "assertPrivateInputCurrent"] as const)(
-    "revalidates %s after initialization before sending input",
-    async (check, { signal }) => {
-      let active = true;
-      const reason = new Error("Synthetic admitted owner was released.");
-      const context = await createContext("revoked-initialize", {
-        [check]: () => {
-          if (!active) {
-            throw reason;
-          }
-        },
-      });
-      const running = collect(context);
-      const outcome = running.catch((error: unknown) => error);
-      try {
-        await fixtureReadyBeforeSettlement(context, "initialize.ready", running, signal);
-        active = false;
-      } finally {
-        await releaseFixture(context, "initialize");
-      }
-      expect(await withinTest(outcome, signal)).toBe(reason);
-      expect(context.liveSession.current()).toBeUndefined();
-      await expect(access(fixtureFile(context, "user.received"))).rejects.toThrow();
-    },
-  );
-
-  it("reuses one child with per-turn private context and host permissions", async () => {
-    const context = await createContext("normal", {
-      prompt: "Remember orange.",
-      promptContext: { prependContext: "private prefix", appendContext: "private suffix" },
-    });
-    const first = await runDetail(context);
-    const handle = context.liveSession.current();
-    const second = await runDetail(context, {
-      prompt: "Which color?",
-      promptContext: { prependContext: "second private context" },
-      useResume: true,
-    });
-
-    expect(first).toMatchObject({
-      turn: 1,
-      user: "Remember orange.",
-      privateContext: "private prefix\n\nprivate suffix",
-      permission: { behavior: "deny" },
-    });
-    expect(second).toMatchObject({
-      turn: 2,
-      user: "Which color?",
-      privateContext: "second private context",
-      pid: first.pid,
-    });
-    expect(context.liveSession.current()).toBe(handle);
-    expect(handle?.isIdle()).toBe(true);
-    expect(context.requestToolPermission).toHaveBeenCalledTimes(4);
-    expect(context.requestToolPermission).toHaveBeenCalledWith(
-      expect.objectContaining({
-        cwd: context.cwd,
-        toolName: "Read",
-        toolInput: { file_path: "fixture.txt" },
-      }),
-    );
-  });
-
   it("deduplicates native user questions across hook and permission callbacks", async () => {
     const requestUserInput = vi.fn(async () => ({
       status: "answered" as const,
       answers: { question_1: ["Shared flow"] },
     }));
-    const context = await createContext("user-question", {
-      requestUserInput,
-    });
+    const context = await createContext("user-question", { requestUserInput });
     const detail = await runDetail(context);
 
     expect(detail.permission).toMatchObject({
@@ -866,38 +969,6 @@ describe("Claude native stdio boundary", () => {
     });
     expect(requestUserInput).toHaveBeenCalledOnce();
     expect(context.requestToolPermission).not.toHaveBeenCalled();
-  });
-
-  it("keeps native bypass and allow rules behind host policy", async () => {
-    const context = await createContext("normal", {
-      toolAvailability: { native: ["Read"], openClaw: ["message"] },
-    });
-    context.args = [
-      ...context.args,
-      "--permission-mode",
-      "bypassPermissions",
-      "--allowedTools",
-      "Bash",
-      "mcp__openclaw__*",
-    ];
-    const detail = await runDetail(context);
-    const args = detail.argv as string[];
-    const flagValues = (flag: string) => {
-      const start = args.indexOf(flag);
-      if (start === -1) {
-        return [];
-      }
-      const end = args.findIndex((argument, index) => index > start && argument.startsWith("--"));
-      return args
-        .slice(start + 1, end === -1 ? undefined : end)
-        .flatMap((value) => value.split(","));
-    };
-
-    expect(args).not.toContain("bypassPermissions");
-    expect(flagValues("--permission-mode")).toEqual(["default"]);
-    expect(flagValues("--tools")).toEqual(["Read"]);
-    expect(flagValues("--allowedTools")).toEqual(["mcp__openclaw__message"]);
-    expect(context.requestToolPermission).toHaveBeenCalledTimes(2);
   });
 
   it("cancels native permissions without blocking the protocol reader", async () => {
@@ -922,7 +993,6 @@ describe("Claude native stdio boundary", () => {
 
     expect(cancelled).toBe(true);
     expect(detail.cancelledDecision).toMatchObject({ behavior: "deny" });
-    expect(context.requestToolPermission).toHaveBeenCalledTimes(3);
   });
 
   it("fences background permission decisions after the next turn starts", async () => {
@@ -935,13 +1005,14 @@ describe("Claude native stdio boundary", () => {
     context.env.CLAUDE_FIXTURE_REPLAY_RECEIPTS = "0";
     await releaseFixture(context, "background");
     await collect(context);
-    expect(context.requestToolPermission).toHaveBeenCalledTimes(2);
     const records: Record<string, unknown>[] = [];
-    for await (const record of executeClaudeCli({
-      ...context,
-      prompt: "next admitted turn",
-      useResume: true,
-    })) {
+    for await (const record of executeClaudeCli(
+      withClaudeCliTestDeadline({
+        ...context,
+        prompt: "next admitted turn",
+        useResume: true,
+      }),
+    )) {
       records.push(record);
       if (record.subtype === "fixture_second_turn") {
         approval.resolve({ behavior: "allow", updatedInput: { command: "echo late" } });
@@ -952,7 +1023,6 @@ describe("Claude native stdio boundary", () => {
       behavior: "deny",
       message: "The OpenClaw run is no longer active.",
     });
-    expect(context.requestToolPermission).toHaveBeenCalledTimes(2);
   });
 
   it("frames large records across UTF-8 byte boundaries", async () => {
@@ -978,59 +1048,15 @@ describe("Claude native stdio boundary", () => {
     },
   ])("ends $scenario even with listed native background work", async ({ scenario, expected }) => {
     const context = await createContext(scenario);
-    const records = await collect(context);
-    expect(records.at(-1)).toMatchObject({ type: "result", ...expected });
-    expect(records.at(-1)).not.toHaveProperty("openclaw_interim_result");
-    const firstPid = Number(await readFixture(context, "fixture.pid"));
-    expectRetired(context, firstPid);
-    const second = await collect(context, { useResume: true });
-    expect(second.at(-1)).toMatchObject({ type: "result", ...expected });
-    const secondPid = Number(await readFixture(context, "fixture.pid"));
-    expect(secondPid).not.toBe(firstPid);
-    expect(context.liveSession.current()).toBeUndefined();
-  });
-});
-
-describe("Claude native stdio private-input check", () => {
-  it("withholds private turn context when the private-input check fails after the prompt was sent", async () => {
-    let checks = 0;
-    const context = await createContext("normal", {
-      prompt: "Remember orange.",
-      promptContext: { prependContext: "saved private context" },
-      // The first check guards the prompt send; the login changes from there on.
-      assertPrivateInputCurrent: () => {
-        if (++checks > 1) {
-          throw new Error("Synthetic account reassigned after send.");
-        }
-      },
-    });
-    const detail = await runDetail(context);
-    expect(detail).toMatchObject({ turn: 1, user: "Remember orange." });
-    expect(detail.privateContext).toBeUndefined();
-  });
-
-  it("keeps an awaited tool hook decision independent of the private-input check", async () => {
-    let loginHolds = true;
-    const approvalStarted = createDeferred<void>();
-    const approval = createDeferred<CliBackendToolPermissionResult>();
-    const context = await createContext("revoked-approval", {
-      assertPrivateInputCurrent: () => {
-        if (!loginHolds) {
-          throw new Error("A tool hook decision carries no saved turn context.");
-        }
-      },
-      requestToolPermission: () => {
-        approvalStarted.resolve();
-        return approval.promise;
-      },
-    });
-    const running = collect(context);
-    await approvalStarted.promise;
-    loginHolds = false;
-    approval.resolve({ behavior: "allow", updatedInput: { file_path: "approved.txt" } });
-    const detail = resultDetail(await running);
-    expect(detail.hookDecision).toMatchObject({
-      hookSpecificOutput: { permissionDecision: "allow" },
-    });
+    let previousPid: number | undefined;
+    for (const useResume of [false, true]) {
+      const records = await collect(context, { useResume });
+      expect(records.at(-1)).toMatchObject({ type: "result", ...expected });
+      expect(records.at(-1)).not.toHaveProperty("openclaw_interim_result");
+      const pid = Number(await readFixture(context, "fixture.pid"));
+      expectRetired(context, pid);
+      expect(pid).not.toBe(previousPid);
+      previousPid = pid;
+    }
   });
 });

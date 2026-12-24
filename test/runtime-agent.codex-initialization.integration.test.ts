@@ -1,9 +1,9 @@
-import { StatementSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import { createCodexSessionInitializationFixtureForTest } from "../extensions/codex/test-api.js";
+import { setRuntimeConfigSnapshot } from "../src/config/runtime-snapshot.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
@@ -111,7 +111,8 @@ it.each([
       let readinessPublicationRefused = false;
       let readyAtPublication: ReturnType<typeof loadSessionEntry>;
       let stopReadinessPublication: (() => void) | undefined;
-      const reads = observeMainThreadReads();
+      const readSql: string[] = [];
+      observeMainThreadReads((sql) => readSql.push(sql));
       const upsertLink = upstreamLinks.upsertSessionUpstreamLinkWithCurrentSource;
       const deleteLink = upstreamLinks.deleteSessionUpstreamLinkAsync;
       const trackLink =
@@ -159,20 +160,14 @@ it.each([
               rollbackCommitRefused = true;
               throw new Error("injected rollback failure");
             }
-            const offsets = reads.calls.map((call) => call.mock.contexts.length);
+            const readOffset = readSql.length;
             try {
               admit(request, grant);
             } finally {
               if (operation && (request.stage === "transaction" || request.stage === "commit")) {
-                for (const [index, call] of reads.calls.entries()) {
-                  linkGrantReads += call.mock.contexts
-                    .slice(offsets[index])
-                    .filter(
-                      (statement) =>
-                        statement instanceof StatementSync &&
-                        statement.sourceSQL.includes("session_upstream_links"),
-                    ).length;
-                }
+                linkGrantReads += readSql
+                  .slice(readOffset)
+                  .filter((sql) => sql.includes("session_upstream_links")).length;
               }
             }
           }, attachment);
@@ -183,6 +178,8 @@ it.each([
       registry.agentHarnesses.push({ pluginId: "codex", source: "runtime", harness });
       markPluginRegistryActive(registry);
       const invokeFork = async () => {
+        const config = {};
+        setRuntimeConfigSnapshot(config);
         writeLink({
           sessionKey: params.source.sessionKey,
           agentId: "main",
@@ -199,7 +196,7 @@ it.each([
           { sessionKey: params.source.sessionKey, entryId: params.source.entryId },
           {
             context: {
-              getRuntimeConfig: () => ({}),
+              getRuntimeConfig: () => config,
               getSessionEventSubscriberConnIds: () => new Set(),
               broadcastToConnIds: vi.fn(),
             },
@@ -245,7 +242,6 @@ it.each([
               patch = await input.afterCreate!(context);
             } finally {
               if (failure === "import") {
-                // The import fault must not alter schema admission during rollback.
                 openOpenClawAgentDatabase({ agentId: "main" }).db.exec(
                   "DROP TRIGGER reject_import",
                 );
@@ -342,7 +338,6 @@ it.each([
       });
 
       if (failure === "import") {
-        // Allow the child header so the callback captures identity before imported messages fail.
         openOpenClawAgentDatabase({ agentId: "main" }).db.exec(
           "CREATE TRIGGER reject_import BEFORE INSERT ON transcript_events WHEN NEW.navigation_type = 'message' BEGIN SELECT RAISE(ABORT, 'injected import failure'); END",
         );
@@ -368,9 +363,7 @@ it.each([
         expect(readyAtPublication?.initializationPending).toBeUndefined();
       }
       expect(linkGrantReads).toBe(0);
-      expect(result).toMatchObject({
-        status: failure === "readiness publication" ? "created" : "failed",
-      });
+      expect(result.status).toBe(failure === "readiness publication" ? "created" : "failed");
       const identity = {
         kind: "session" as const,
         agentId: "main",
@@ -397,9 +390,7 @@ it.each([
         );
         expect(link?.threadId).toBe(flow === "fork" ? forkedThread.id : undefined);
         expect(native.archiveThread).not.toHaveBeenCalled();
-        expect(result).toMatchObject({
-          message: expect.stringContaining("guarded rollback did not complete"),
-        });
+        expect(result.message).toContain("guarded rollback did not complete");
       } else {
         expect(deletion).toHaveBeenCalledOnce();
         expect(child).toBeUndefined();
@@ -418,9 +409,7 @@ it.each([
         }
         if (failure === "native cleanup") {
           expect(native.control.retireConnection).toHaveBeenCalledOnce();
-          expect(result).toMatchObject({
-            message: expect.stringContaining("guarded rollback did not complete"),
-          });
+          expect(result.message).toContain("guarded rollback did not complete");
         }
       }
       for (const method of ["assertCurrent", "assertRollbackCurrent"] as const) {

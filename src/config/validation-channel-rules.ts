@@ -4,26 +4,30 @@ import {
   resolveChannelDmAllowFrom,
   resolveChannelDmPolicy,
 } from "../channels/plugins/dm-access.js";
-import { validateJsonSchemaValue } from "../plugins/schema-validator.js";
+import {
+  type JsonSchemaValidationError,
+  validateJsonSchemaValue,
+} from "../plugins/schema-validator.js";
 import { isRecord } from "../utils.js";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "./bundled-channel-config-metadata.generated.js";
 import type { ChannelDmPolicyMetadata } from "./channel-config-metadata.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "./types.js";
+import { mapJsonSchemaIssueToConfigIssue } from "./validation-issues.js";
 import { evaluateDmPolicyAllowFromDependency } from "./zod-schema.core.js";
 
-const bundledChannelSchemaById = new Map<string, unknown>(
-  GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.filter((entry) => entry.configurable !== false).map(
-    (entry) => [entry.channelId, entry.schema] as const,
-  ),
+const configurableBundledChannels = GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.filter(
+  (entry) => entry.configurable !== false,
+);
+const bundledChannelsById = new Map(
+  configurableBundledChannels.map((entry) => [entry.channelId, entry]),
 );
 
 export const bundledChannelIds = Object.freeze(
-  GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.filter((entry) => entry.configurable !== false)
+  configurableBundledChannels
     .map((entry) => normalizeLowercaseStringOrEmpty(entry.channelId))
     .filter((channelId) => channelId.length > 0),
 );
 
-// Channel map keys that are not channels and must be skipped while scanning DM policy.
 const DM_POLICY_PSEUDO_CHANNEL_KEYS = new Set(["defaults", "modelByChannel", "tools"]);
 
 function hasDefinedConfigValue(record: Record<string, unknown>, key: string): boolean {
@@ -50,18 +54,6 @@ export function hasChannelDmPolicyDependencyWarningCandidates(config: OpenClawCo
   );
 }
 
-/**
- * Surface dmPolicy/allowFrom dependency problems generically for every channel that
- * exposes DM policy via the canonical top-level `dmPolicy`/`allowFrom` fields. These
- * configs parse fine but drop every DM at runtime, so we warn (rather than reject) to
- * stay consistent with `security audit`/`doctor` and avoid breaking existing-but-usable
- * configs on upgrade.
- *
- * Resolution goes through the shared DM-access helpers so the warning matches the
- * effective policy/allowFrom the runtime sees, including the legacy `dm.*` aliases and
- * account->channel inheritance. `nestedOnly` channels (canonical fields under `dm.*`)
- * are skipped because their config shape does not match this warning's top-level paths.
- */
 export function collectChannelDmPolicyDependencyWarnings(
   config: OpenClawConfig,
   options: {
@@ -83,42 +75,60 @@ export function collectChannelDmPolicyDependencyWarnings(
     const metadata = options.dmPolicyMetadata?.get(channelId);
     const mode: ChannelDmAllowFromMode = metadata?.dmAllowFromMode ?? "topOnly";
     const openDmRequiresAllowFromWildcard = metadata?.openDmRequiresAllowFromWildcard !== false;
-    if (mode === "nestedOnly") {
-      continue;
-    }
+    const nested = mode === "nestedOnly";
+    const policyKey = nested ? "dm.policy" : "dmPolicy";
+    const customAllowFromKey = !nested ? metadata?.dmAllowFromKey : undefined;
+    const allowFromKey = customAllowFromKey ?? (nested ? "dm.allowFrom" : "allowFrom");
+    const policyAlternatives =
+      metadata?.dmSupportsPairing === false ? '"allowlist"' : '"pairing"/"allowlist"';
     const appendWarning = (account: Record<string, unknown>, accountId?: string) => {
       const parent = accountId === undefined ? undefined : channelValue;
-      const access = { account, parent, mode };
+      const accountDm = isRecord(account.dm) ? account.dm : undefined;
+      const parentDm = parent && isRecord(parent.dm) ? parent.dm : undefined;
+      if (nested && (accountDm?.enabled ?? parentDm?.enabled) === false) {
+        return;
+      }
+      const access = {
+        account: nested ? { dm: accountDm } : account,
+        parent: nested ? { dm: parentDm } : parent,
+        mode,
+      };
+      const configured = customAllowFromKey ? account[customAllowFromKey] : undefined;
+      const allowFrom = resolveChannelDmAllowFrom({
+        ...access,
+        dmAllowFromKey: customAllowFromKey,
+      });
+      if (customAllowFromKey && allowFrom === undefined) {
+        return;
+      }
       const violation = evaluateDmPolicyAllowFromDependency({
         policy: resolveChannelDmPolicy(access),
-        allowFrom: resolveChannelDmAllowFrom(access),
+        allowFrom,
       });
       if (
         violation &&
         (violation !== "open_requires_wildcard" || openDmRequiresAllowFromWildcard)
       ) {
-        const allowFromSource =
-          accountId === undefined
-            ? undefined
-            : hasConfiguredDmAllowFrom(account)
-              ? "explicit"
-              : "inherited";
         const channelBase = `channels.${channelId}`;
         const scope = accountId ? `${channelBase}.accounts.${accountId}` : channelBase;
-        const allowFromPath = `${scope}.allowFrom`;
-        const inherited = accountId && allowFromSource === "inherited";
+        const allowFromPath = `${scope}.${allowFromKey}`;
+        const channelAllowFromPath = `${channelBase}.${allowFromKey}`;
+        const policyPath = `${scope}.${policyKey}`;
+        const inherited =
+          Boolean(accountId) &&
+          !(customAllowFromKey ? configured != null : hasConfiguredDmAllowFrom(access.account));
         const allowFromSubject = inherited
-          ? `${allowFromPath} is unset and ${channelBase}.allowFrom`
+          ? `${allowFromPath} is unset and ${channelAllowFromPath}`
           : allowFromPath;
-        const accountInheritedTarget = inherited ? ` or ${channelBase}.allowFrom` : "";
+        const accountInheritedTarget = inherited ? ` or ${channelAllowFromPath}` : "";
         const accountOverrideFix =
           accountId && !inherited
-            ? `, remove ${allowFromPath} to inherit ${channelBase}.allowFrom,`
+            ? `, remove ${allowFromPath} to inherit ${channelAllowFromPath},`
             : "";
         const message =
           violation === "open_requires_wildcard"
-            ? `${scope}.dmPolicy="open" but ${allowFromSubject} does not include "*"; all DMs will be dropped. Add "*" to ${allowFromPath}${accountInheritedTarget}${accountOverrideFix} or set ${scope}.dmPolicy to "pairing"/"allowlist".`
-            : `${scope}.dmPolicy="allowlist" but ${allowFromSubject} is empty; all DMs will be dropped. Add at least one sender ID to ${allowFromPath}${accountInheritedTarget}${accountOverrideFix} or change ${scope}.dmPolicy.`;
+            ? `${policyPath}="open" but ${allowFromSubject} does not include "*"; DMs from unlisted senders will be dropped. Add "*" to ${allowFromPath}${accountInheritedTarget}${accountOverrideFix} or set ${policyPath} to ${policyAlternatives}.`
+            : `${policyPath}="allowlist" but ${allowFromSubject} is empty; all DMs will be dropped. Add at least one sender ID to ${allowFromPath}${accountInheritedTarget}${accountOverrideFix} or change ${policyPath}.`;
         warnings.push({ path: allowFromPath, message });
       }
     };
@@ -136,6 +146,24 @@ export function collectChannelDmPolicyDependencyWarnings(
   return warnings;
 }
 
+export function appendChannelSchemaEnumHint(
+  message: string,
+  error: JsonSchemaValidationError,
+  hints: Readonly<Record<string, unknown>> | undefined,
+): string {
+  if (!hints || !error.allowedValues || !error.valuePath) {
+    return message;
+  }
+  const path = error.valuePath;
+  const hintPath =
+    path[0] === "accounts" && path.length > 2
+      ? [path[0], "*", ...path.slice(2)].join(".")
+      : path.join(".");
+  const hint = hints[hintPath];
+  const help = isRecord(hint) && typeof hint.help === "string" ? hint.help : undefined;
+  return help ? message + ". " + help : message;
+}
+
 export function collectRawBundledChannelConfigIssues(
   config: OpenClawConfig,
 ): ConfigValidationIssue[] {
@@ -143,12 +171,12 @@ export function collectRawBundledChannelConfigIssues(
     return [];
   }
   const issues: ConfigValidationIssue[] = [];
-  for (const [channelId, schema] of bundledChannelSchemaById) {
+  for (const [channelId, entry] of bundledChannelsById) {
     if (!Object.hasOwn(config.channels, channelId)) {
       continue;
     }
     const result = validateJsonSchemaValue({
-      schema: schema as Record<string, unknown>,
+      schema: entry.schema,
       cacheKey: `raw-channel:${channelId}`,
       value: config.channels[channelId],
       applyDefaults: false,
@@ -160,14 +188,14 @@ export function collectRawBundledChannelConfigIssues(
       const message = error.additionalProperty
         ? `${error.message}: "${error.additionalProperty}"`
         : error.message;
-      const path =
-        error.path === "<root>" ? `channels.${channelId}` : `channels.${channelId}.${error.path}`;
-      issues.push({
-        path,
-        message: `invalid config: ${message}`,
-        allowedValues: error.allowedValues,
-        allowedValuesHiddenCount: error.allowedValuesHiddenCount,
-      });
+      issues.push(
+        mapJsonSchemaIssueToConfigIssue(
+          error,
+          ["channels", channelId],
+          config.channels[channelId],
+          appendChannelSchemaEnumHint("invalid config: " + message, error, entry.uiHints),
+        ),
+      );
     }
   }
   return issues;

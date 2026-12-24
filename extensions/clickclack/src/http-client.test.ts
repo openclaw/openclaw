@@ -3,29 +3,30 @@ import { Readable } from "node:stream";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
+import { waitForEffectPreparation } from "../../test-support/effect-preparation.test-support.js";
+import { listenOnLoopback as listenLoopbackServer } from "../../test-support/hanging-loopback-server.js";
 import { createClickClackClient, normalizeClickClackCorrelationId } from "./http-client.js";
 
-const effectGate = vi.hoisted((): { prepare: (() => Promise<void>) | undefined } => ({
-  prepare: undefined,
-}));
-vi.mock("openclaw/plugin-sdk/fetch-runtime", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/fetch-runtime")>();
-  return {
-    ...actual,
-    captureEffectAuthority: () => {
-      const authority = actual.captureEffectAuthority();
-      const prepare = effectGate.prepare;
-      return prepare
-        ? {
-            ...authority,
-            initiate: async <T>(effect: () => T | Promise<T>) => {
-              await prepare();
-              return authority.initiate(effect);
-            },
-          }
-        : authority;
+const effectGate = await vi.hoisted(async () =>
+  (
+    await import("../../test-support/effect-preparation.test-support.js")
+  ).createEffectPreparationGate(),
+);
+// mock-isolation: Share the export-preserving factory, but keep the preparation gate suite-local.
+vi.mock("openclaw/plugin-sdk/fetch-runtime", effectGate.mockRuntime);
+
+const dnsGate = vi.hoisted(() => ({ prepare: undefined as (() => Promise<void>) | undefined }));
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:dns/promises") & { default: typeof import("node:dns/promises") }
+  >();
+  const overrides = {
+    lookup: async (...args: Parameters<typeof actual.lookup>) => {
+      await dnsGate.prepare?.();
+      return actual.lookup(...args);
     },
   };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
 });
 
 const LOOPBACK_RESPONSE_BYTES = 18 * 1024 * 1024;
@@ -115,21 +116,6 @@ function requestBodyJson(init: unknown): unknown {
   return JSON.parse(body);
 }
 
-async function listenLoopbackServer(server: Server): Promise<number> {
-  return await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      server.off("error", reject);
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        reject(new Error("expected loopback TCP address"));
-        return;
-      }
-      resolve(address.port);
-    });
-  });
-}
-
 function createOversizedJsonServer(): { server: Server; closed: Promise<number> } {
   const closed = createDeferred<number>();
   const server = createServer((req, res) => {
@@ -158,7 +144,6 @@ function createOversizedJsonServer(): { server: Server; closed: Promise<number> 
       closed.resolve(sentBytes);
     });
     req.on("aborted", () => res.destroy());
-    // pipe owns backpressure; response closure stops the remaining generator.
     stream.pipe(res);
   });
   return { server, closed: closed.promise };
@@ -337,6 +322,41 @@ describe("ClickClack HTTP client", () => {
       expect(sentBytes).toBeLessThan(LOOPBACK_RESPONSE_BYTES);
     } finally {
       server.close();
+    }
+  });
+
+  it("follows same-origin API redirects but never reaches another private origin", async () => {
+    const internalHits: string[] = [];
+    const internal = createServer((req, res) => {
+      internalHits.push(req.url ?? "");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ user: { id: "metadata" } }));
+    });
+    const internalPort = await listenLoopbackServer(internal);
+    const api = createServer((req, res) => {
+      if (req.url === "/api/me") {
+        res.writeHead(302, { location: "/api/v2/me" }).end();
+      } else if (req.url === "/api/v2/me") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ user: { id: "bot" } }));
+      } else {
+        res.writeHead(302, { location: `http://127.0.0.1:${internalPort}/latest/meta-data/` });
+        res.end();
+      }
+    });
+    const apiPort = await listenLoopbackServer(api);
+    const client = createClickClackClient({
+      baseUrl: `http://127.0.0.1:${apiPort}`,
+      token: "fake",
+    });
+
+    try {
+      await expect(client.me()).resolves.toEqual({ id: "bot" });
+      await expect(client.workspaces()).rejects.toThrow(/blocked/i);
+      expect(internalHits).toEqual([]);
+    } finally {
+      api.close();
+      internal.close();
     }
   });
 
@@ -590,7 +610,6 @@ describe("createClickClackClient websocket", () => {
     ["accepts a valid frame above the request limit", CLICKCLACK_REQUEST_BODY_LIMIT_BYTES, true],
     ["rejects a frame above the inbound limit", CLICKCLACK_INBOUND_JSON_LIMIT_BYTES + 1, false],
   ] as const)("%s", async (_label, size, delivered) => {
-    // Accepted request payloads grow when the server wraps them as events.
     const frame = delivered
       ? JSON.stringify({
           id: "evt-1",
@@ -611,6 +630,68 @@ describe("createClickClackClient websocket", () => {
     }
   });
 });
+
+it.each([
+  { hop: 0, retired: false },
+  { hop: 0, retired: true },
+  { hop: 1, retired: false },
+  { hop: 1, retired: true },
+])(
+  "rechecks caller after DNS preparation (hop=$hop, retired=$retired)",
+  async ({ hop, retired }) => {
+    const preparing = createDeferred();
+    const prepared = createDeferred();
+    const caller = new AbortController();
+    const failure = new Error("ClickClack caller retired");
+    const requests: string[] = [];
+    const initialPath = "/api/channels/chn_1/messages";
+    const api = createServer((req, res) => {
+      requests.push(`${req.method} ${req.url}`);
+      if (hop === 1 && req.url === initialPath) {
+        res.writeHead(307, { location: "/redirected-message" }).end();
+      } else {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ message: { id: "msg_1" } }));
+      }
+    });
+    const port = await listenLoopbackServer(api);
+    let lookups = 0;
+    dnsGate.prepare = async () => {
+      if (lookups++ === hop) {
+        preparing.resolve();
+        await prepared.promise;
+      }
+    };
+    const client = createClickClackClient({
+      baseUrl: `http://127.0.0.1:${port}`,
+      token: "fake",
+      beforeRequest: () => caller.signal.throwIfAborted(),
+    });
+    const sending = client.createChannelMessage("chn_1", "hello").then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    );
+    try {
+      await waitForEffectPreparation(preparing.promise, sending);
+      if (retired) {
+        caller.abort(failure);
+      }
+      prepared.resolve();
+      expect(await sending).toEqual(retired ? { error: failure } : { value: { id: "msg_1" } });
+      const allowedPaths = hop === 0 ? [] : [`POST ${initialPath}`];
+      expect(requests).toEqual(
+        retired
+          ? allowedPaths
+          : [...allowedPaths, `POST ${hop === 0 ? initialPath : "/redirected-message"}`],
+      );
+    } finally {
+      prepared.resolve();
+      await sending;
+      dnsGate.prepare = undefined;
+      api.close();
+    }
+  },
+);
 
 it.each([false, true])(
   "rechecks the message caller after effect preparation (retired=%s)",
@@ -637,12 +718,7 @@ it.each([false, true])(
       (error: unknown) => ({ error }),
     );
     try {
-      await Promise.race([
-        preparing.promise,
-        dispatched.promise.then(() => {
-          throw new Error("dispatched before preparation");
-        }),
-      ]);
+      await waitForEffectPreparation(preparing.promise, dispatched.promise);
       expect(fetch).not.toHaveBeenCalled();
       if (retired) {
         caller.abort(failure);

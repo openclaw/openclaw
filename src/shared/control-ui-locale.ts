@@ -23,13 +23,12 @@ export const SUPPORTED_LOCALES = [
   "fa",
   "ru",
   "sv",
+  "ca",
 ] as const;
 
 export type Locale = (typeof SUPPORTED_LOCALES)[number];
 export const RTL_LOCALES: readonly Locale[] = ["ar", "fa"];
 
-// Ordered, serializable policy shared with the standalone public reader. Script
-// subtags take precedence over regions, including Hant before Hans when both occur.
 export const LOCALE_MATCH_RULES: ReadonlyArray<readonly [string, Locale]> = [
   ["^zh.*-hant(?:-|$)", "zh-TW"],
   ["^zh.*-hans(?:-|$)", "zh-CN"],

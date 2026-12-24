@@ -1,6 +1,5 @@
 import {
   ErrorCodes,
-  errorShape,
   formatValidationErrors,
   validateSessionDiscussionInfoParams,
   validateSessionDiscussionInfoResult,
@@ -16,6 +15,7 @@ import { hasExplicitSessionName } from "../session-title-state.js";
 import { withGatewaySessionStoreTarget } from "../session-utils-store-lookup.js";
 import { resolveCanonicalSessionEntryFromStoreKeys } from "../session-utils-store.js";
 import { formatForLog } from "../ws-log.js";
+import { respondError } from "./response.js";
 import { emitSessionTitleChanged } from "./session-change-event.js";
 import { measureSessionCollaborationPhase } from "./sessions-collaboration-diagnostics.js";
 import type {
@@ -58,8 +58,6 @@ async function maybeGenerateTitleBeforeDiscussionOpen(params: {
       agentId: resolved.target.agentId,
       entry,
       sessionId,
-      // Canonical key keeps metadata writes and request dedup consistent when
-      // the open request addresses the session through an alias key.
       sessionKey: resolved.canonicalKey,
       storePath: resolved.storePath,
       userMessage: "",
@@ -73,12 +71,10 @@ async function maybeGenerateTitleBeforeDiscussionOpen(params: {
       warn(error);
       return false;
     });
-    // Late titles remain owned by generation; discussion open bounds only its wait.
     await raceWithTimeout(observedTitleRequest, DISCUSSION_TITLE_TIMEOUT_MS, () => false, {
       ref: false,
     });
   } catch (error) {
-    // Titling is best-effort; provider open remains the authoritative operation.
     warn(error);
   }
 }
@@ -128,26 +124,19 @@ function sessionDiscussionHandler(operation: "info" | "open"): GatewayRequestHan
           provider[operation]({ sessionKey, agentId: requestedAgent.agentId }),
         );
         if (!validateResult(result)) {
-          respond(
-            false,
-            undefined,
-            errorShape(
-              ErrorCodes.UNAVAILABLE,
-              `invalid ${method} result: ${formatValidationErrors(validateResult.errors)}`,
-            ),
+          respondError(
+            respond,
+            ErrorCodes.UNAVAILABLE,
+            `invalid ${method} result: ${formatValidationErrors(validateResult.errors)}`,
           );
           return;
         }
         respond(true, result, undefined);
       } catch (error) {
-        // Only an absent provider means "none"; hiding a failed provider would suppress retries.
-        respond(
-          false,
-          undefined,
-          errorShape(
-            ErrorCodes.UNAVAILABLE,
-            error instanceof Error ? error.message : "session discussion provider failed",
-          ),
+        respondError(
+          respond,
+          ErrorCodes.UNAVAILABLE,
+          error instanceof Error ? error.message : "session discussion provider failed",
         );
       }
     },

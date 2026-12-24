@@ -1,5 +1,3 @@
-// Verifies command explanation spans are reduced to executable highlights and
-// suppressed for unsupported shell-wrapper grammars.
 import { describe, expect, it } from "vitest";
 import { explainShellCommand } from "./extract.js";
 import { formatCommandSpans } from "./format.js";
@@ -38,7 +36,6 @@ describe("formatCommandSpans", () => {
   it("ignores invalid executable spans", () => {
     const explanation: CommandExplanation = {
       ok: true,
-      source: "echo hi",
       shapes: [],
       topLevelCommands: [
         {

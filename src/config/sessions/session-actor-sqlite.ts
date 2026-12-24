@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import type { SqliteWorkerStore } from "../../infra/sqlite-worker-contract.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
@@ -11,12 +12,16 @@ import type {
 } from "../../infra/sqlite-worker-operation-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import { createSqliteWorkerTransferCollector } from "../../infra/sqlite-worker-transfer.js";
+import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
+import { freezeTrustedJsonSnapshot } from "../../shared/immutable-data.js";
 import {
   parseConversationPublications,
   retainConversationWorkerPublication,
 } from "./session-accessor.sqlite-conversation-publication.js";
 import { publishRetainedSessionEntryChange } from "./session-accessor.sqlite-entry-cache-publication-state.js";
 import { projectSessionSharingEntry } from "./session-accessor.sqlite-entry-cache.types.js";
+import { retainSessionEntryWorkerPublication } from "./session-accessor.sqlite-entry-worker-publication.js";
+import { publishCommittedSessionIdentity } from "./session-accessor.sqlite-identity.js";
 import {
   captureSessionEntryMaintenanceAgeChange,
   publishSessionEntryMaintenanceAgeChanges,
@@ -26,17 +31,23 @@ import type {
   SessionActorAuthorityFacts,
   SessionActorCommandContext,
   SessionActorCommitObserver,
-  SessionActorHotState,
   SessionActorOperations,
   SessionActorOutcome,
   SessionActorPhase,
   SessionActorPhaseInputs,
   SessionActorPhaseResults,
   SessionActorTarget,
+  SessionActorWorkerInput,
 } from "./session-actor-contract.js";
 import type { SessionActorExecutor, SessionActorExecutorGuards } from "./session-actor-executor.js";
 import { SessionActorReadInvalidatedError } from "./session-actor-read-error.js";
+import {
+  restoreSessionActorCommittedOutcome,
+  type SessionActorCommittedWireOutcome,
+  type SessionActorEntryReference,
+} from "./session-actor-receipt.js";
 import type { createSessionActorReplica } from "./session-actor-replica.js";
+import { sessionMemberAccessFacts } from "./session-member-access-facts.js";
 import { publishCommittedSessionTranscriptReceipts } from "./session-transcript-authority.js";
 
 type NativeAdmission = {
@@ -46,7 +57,7 @@ type NativeAdmission = {
 };
 
 export type SessionActorTransport = {
-  /** The existing physical writer queue owns serialization, including warm reads. */
+  readonly agentId: string;
   run<T>(
     operation: (scope: {
       execute: SqliteWorkerStore<SessionActorOperations>["execute"];
@@ -57,12 +68,11 @@ export type SessionActorTransport = {
       grant: () => boolean,
     ) => void,
     concurrentBoardReads?: "transcript-only",
+    source?: Pick<SessionActorAuthority, "readCustody" | "workspaceEvidence">,
   ): Promise<T>;
-  /** Read-only committed evidence; follow-up work runs after releasing the command FIFO. */
   afterCommitted?<Value extends SessionActorPhaseResults[SessionActorPhase]>(
     outcome: Extract<SessionActorOutcome<Value>, { kind: "committed" }>,
   ): Promise<{ value: Value } | void>;
-  /** Backend lifetime retention is independent of its per-command writer FIFO. */
   retain?<T>(operation: () => Promise<T>): Promise<T>;
   release(): Promise<void>;
 };
@@ -72,8 +82,7 @@ type TransportScope = Parameters<Parameters<SessionActorTransport["run"]>[0]>[0]
 const executePhase: {
   [Phase in SessionActorPhase]: (
     scope: TransportScope,
-    input: SessionActorCommandContext &
-      SessionActorPhaseInputs[Phase] & { target: SessionActorTarget },
+    input: SessionActorWorkerInput<Phase>,
   ) => Promise<SessionActorOperations[`session.actor.${Phase}`]["output"]>;
 } = {
   acceptInput: (scope, input) => scope.execute({ type: "session.actor.acceptInput", input }),
@@ -83,8 +92,6 @@ const executePhase: {
   appendTranscriptEvent: (scope, input) =>
     scope.execute({ type: "session.actor.appendTranscriptEvent", input }),
   completeTurn: (scope, input) => scope.execute({ type: "session.actor.completeTurn", input }),
-  deliveryPending: (scope, input) =>
-    scope.execute({ type: "session.actor.deliveryPending", input }),
   deliverySettled: (scope, input) =>
     scope.execute({ type: "session.actor.deliverySettled", input }),
   patch: (scope, input) => scope.execute({ type: "session.actor.patch", input }),
@@ -96,7 +103,6 @@ function errorFacts(error: unknown) {
     : { name: "Error", message: "Session actor operation failed" };
 }
 
-/** SQLite admission and settlement stay with the durable transport. */
 export function createSqliteSessionActorExecutor(
   params: {
     target: SessionActorTarget;
@@ -112,9 +118,11 @@ export function createSqliteSessionActorExecutor(
       native: NativeAdmission,
       publication: unknown,
       stage: "transaction" | "commit",
-      snapshot: SessionActorAuthorityFacts,
+      snapshot: SessionActorAuthorityFacts & { writeToken?: string },
     ) => void,
     beforeFinalGrant?: (conversationPublication: unknown) => void,
+    entryReference?: () => SessionActorEntryReference | undefined,
+    admitted?: (native: NativeAdmission) => void,
   ) => {
     let actorAdmissionSeen = false;
     return (
@@ -122,6 +130,7 @@ export function createSqliteSessionActorExecutor(
       native: NativeAdmission,
       grant: () => boolean,
     ) => {
+      admitted?.(native);
       params.assertAccepted();
       authority.assertCurrent();
       const facts =
@@ -131,20 +140,42 @@ export function createSqliteSessionActorExecutor(
           ? request.facts.publication
           : request.facts;
       if (isRecord(facts) && facts.kind === "session-actor-admission") {
-        actorAdmissionSeen = true;
-        if (
-          (request.stage !== "transaction" && request.stage !== "commit") ||
-          !isRecord(facts.snapshot) ||
-          !isDeepStrictEqual(facts.snapshot.target, target)
-        ) {
+        const stage = request.stage;
+        if (stage !== "transaction" && stage !== "commit") {
           throw new Error("Session actor admission belongs to another target");
         }
-        // SAFETY: The private MessagePort already detached this snapshot from the paired kernel.
-        const snapshot = facts.snapshot as SessionActorAuthorityFacts;
+        const resolveSnapshot = (projected: unknown, referenceAllowed: boolean) => {
+          if (
+            projected !== true &&
+            (!isRecord(projected) || !isDeepStrictEqual(projected.target, target))
+          ) {
+            throw new Error("Session actor admission belongs to another target");
+          }
+          if (projected === true) {
+            const preimage = entryReference?.();
+            if (!preimage || !referenceAllowed) {
+              throw new Error("Session actor admission entry reference is unavailable");
+            }
+            return { target: preimage.target, entry: preimage.entry };
+          }
+          // SAFETY: The paired worker constructs the snapshot for the checked target.
+          return projected as SessionActorAuthorityFacts & { writeToken?: string };
+        };
+        if (facts.preimage !== undefined) {
+          if (actorAdmissionSeen) {
+            throw new Error("Session actor repeated its admission preimage");
+          }
+          const preimage = resolveSnapshot(facts.preimage, true);
+          actorAdmissionSeen = true;
+          observe?.(native, undefined, "transaction", preimage);
+          authority.authorize("transaction", preimage, undefined);
+        }
+        const snapshot = resolveSnapshot(facts.snapshot, actorAdmissionSeen || stage !== "commit");
+        actorAdmissionSeen = true;
         const publication = facts.publication;
-        observe?.(native, publication, request.stage, snapshot);
+        observe?.(native, publication, stage, snapshot);
         authority.authorize(
-          request.stage,
+          stage,
           snapshot,
           isRecord(publication) && publication.kind === "session-actor-outcome"
             ? publication.publication
@@ -174,33 +205,33 @@ export function createSqliteSessionActorExecutor(
   const read = async (authority: SessionActorAuthority) => {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        return await params.transport.run(async (scope) => {
-          params.assertReadable();
-          authority.assertCurrent();
-          let snapshot = params.replica.read();
-          if (!snapshot) {
-            const install = params.replica.beginRead();
-            snapshot = await scope.execute({ type: "session.actor.read", input: { target } });
-            install(snapshot);
-            // Disclose the immutable installed revision, including a superseding receipt.
-            snapshot = params.replica.read();
-          }
-          if (!snapshot) {
-            throw new SessionActorReadInvalidatedError();
-          }
-          fenced = undefined;
-          params.assertReadable();
-          authority.assertCurrent();
-          authority.authorize("commit", snapshot);
-          authority.assertCurrent();
-          params.assertReadable();
-          // Policy callbacks do not write session state. A synchronous bookkeeping
-          // change during authorization is visible to the next read.
-          return snapshot;
-        }, authorize(authority));
+        return await params.transport.run(
+          async (scope) => {
+            params.assertReadable();
+            authority.assertCurrent();
+            let snapshot = params.replica.read();
+            if (!snapshot) {
+              const install = params.replica.beginRead();
+              snapshot = await scope.execute({ type: "session.actor.read", input: { target } });
+              install(snapshot);
+              snapshot = params.replica.read();
+            }
+            if (!snapshot) {
+              throw new SessionActorReadInvalidatedError();
+            }
+            fenced = undefined;
+            params.assertReadable();
+            authority.assertCurrent();
+            authority.authorize("commit", snapshot);
+            authority.assertCurrent();
+            params.assertReadable();
+            return snapshot;
+          },
+          authorize(authority),
+          undefined,
+          authority,
+        );
       } catch (error) {
-        // No command was accepted. Reenter the physical FIFO once with fresh
-        // caller authority after a newer publication revoked the read.
         if (attempt > 0 || !(error instanceof SessionActorReadInvalidatedError)) {
           throw error;
         }
@@ -218,6 +249,7 @@ export function createSqliteSessionActorExecutor(
     let native: NativeAdmission | undefined;
     let previousEntry: SessionActorAuthorityFacts["entry"];
     let capturedPreviousEntry = false;
+    let entryReference: SessionActorEntryReference | undefined;
     let running: Promise<Outcome> | undefined;
     let committed: Extract<Outcome, { kind: "committed" }> | undefined;
     let candidate: unknown;
@@ -272,6 +304,7 @@ export function createSqliteSessionActorExecutor(
       outcome = await params.transport.run(
         (scope) => {
           running = (async (): Promise<Outcome> => {
+            using phase = observeDiagnosticsTimelinePhases("session.actor.command.commit");
             if (fenced) {
               return unknown(
                 new Error("Session actor requires reconciliation before another command", {
@@ -280,7 +313,17 @@ export function createSqliteSessionActorExecutor(
               );
             }
             const pending = params.replica.beginCommand();
-            const reply = await executePhase[name](scope, { ...captured, target }).then(
+            entryReference = pending.preimage;
+            const reply = await executePhase[name](scope, {
+              ...captured,
+              target,
+              entryReference: entryReference?.writeToken,
+              hotStateReference:
+                entryReference && "transcript" in entryReference ? (true as const) : undefined,
+              reusePreparedAppendMessage: observer?.preparedAppendMessage
+                ? (true as const)
+                : undefined,
+            }).then(
               (value) => ({ ok: true as const, value }),
               (error: unknown) => ({ ok: false as const, error }),
             );
@@ -322,17 +365,22 @@ export function createSqliteSessionActorExecutor(
                 receipt.phaseId === captured.phaseId &&
                 receipt.phase === name
               ) {
-                // SAFETY: The paired worker constructs the typed result; native admission validates its settlement envelope.
-                committed = evidence as Extract<Outcome, { kind: "committed" }>;
+                committed = restoreSessionActorCommittedOutcome(
+                  // SAFETY: The paired worker constructs the typed result; native admission validates its settlement envelope.
+                  evidence as SessionActorCommittedWireOutcome<SessionActorPhaseResults[Phase]>,
+                  capturedPreviousEntry ? entryReference : undefined,
+                  observer?.preparedAppendMessage,
+                );
                 if (!reply.ok) {
                   preserveFailure(reply.error, "response");
                 } else if (reply.value.kind === "committed" && reply.value.failure) {
                   committed = { ...committed, failure: reply.value.failure };
                 }
                 result = committed;
+                phase.mark("session.actor.command.publication");
                 try {
                   conversation?.settle(committed.receipt.conversationPublication);
-                  // Retained effect predicates must observe this commit before its callbacks.
+                  const metadata = committed.receipt.entryMetadata;
                   if (target.database.kind === "file") {
                     const entry = committed.receipt.postimage.entry;
                     publishRetainedSessionEntryChange(
@@ -343,9 +391,12 @@ export function createSqliteSessionActorExecutor(
                       true,
                       entry,
                       entry,
+                      new Set(
+                        committed.receipt.postimage.members.map((member) => member.identityId),
+                      ),
+                      sessionMemberAccessFacts(committed.receipt.postimage.members),
                     );
-                    if (entry) {
-                      // Actor delivery settlement can release the last durable recovery claim.
+                    if (entry && (previousEntry || !metadata?.length)) {
                       const change = captureSessionEntryMaintenanceAgeChange({
                         sessionKey: target.sessionKey,
                         entry,
@@ -358,11 +409,40 @@ export function createSqliteSessionActorExecutor(
                       }
                     }
                   }
-                  // Partial transcript publication precedes installation of the full actor replica.
                   publishCommittedSessionTranscriptReceipts(
                     committed.receipt.transcript.authorityReceipts,
                   );
-                  observer?.committed(committed);
+                  try {
+                    if (target.database.kind === "file" && metadata?.length) {
+                      const databaseIdentity = target.database.physicalIdentity;
+                      const agentId = resolveAgentIdFromSessionKey(
+                        target.sessionKey,
+                        params.transport.agentId,
+                      );
+                      const publication = retainSessionEntryWorkerPublication({
+                        agentId,
+                        storePath: target.database.nativeLocation,
+                        databaseIdentity,
+                      });
+                      publication.beginChanges(
+                        metadata.flatMap((entryReceipt) => [...entryReceipt.facts.keys()]),
+                      );
+                      try {
+                        publication.settleMetadata(metadata, [], (previous, current) =>
+                          publishCommittedSessionIdentity(
+                            agentId,
+                            databaseIdentity,
+                            previous,
+                            current,
+                          ),
+                        );
+                      } finally {
+                        publication.settle(undefined, false);
+                      }
+                    }
+                  } finally {
+                    observer?.committed(committed);
+                  }
                 } catch (error) {
                   result = preserveFailure(error);
                 }
@@ -388,9 +468,10 @@ export function createSqliteSessionActorExecutor(
                 );
               }
             } else if (!reply.ok) {
-              // Actor mutations require host admission after hydration. A worker
-              // lost before that grant cannot have applied this command.
-              result = { kind: "rolled-back", error: errorFacts(reply.error) };
+              result = {
+                kind: "rolled-back",
+                error: reply.error instanceof Error ? reply.error : errorFacts(reply.error),
+              };
             } else if (reply.value.kind === "rolled-back") {
               result = reply.value;
             } else {
@@ -400,7 +481,6 @@ export function createSqliteSessionActorExecutor(
               conversation?.settle(undefined, result.kind === "unknown");
             }
             if (result.kind === "unknown") {
-              // Fence the FIFO with the initiating failure, not a later reconciliation refusal.
               fenced ??= result.error;
             }
             if (result.kind === "stale-version") {
@@ -418,8 +498,6 @@ export function createSqliteSessionActorExecutor(
                 params.replica.invalidate();
               }
               if (!native) {
-                // Rejected before transaction admission can mean eviction or a new
-                // worker epoch; a retained old version must not mask that miss.
                 params.replica.invalidate();
               }
             } catch (error) {
@@ -434,10 +512,16 @@ export function createSqliteSessionActorExecutor(
           authority,
           (admission, publication, stage, snapshot) => {
             native = admission;
-            // Compound phases and transfer frames carry later snapshots of the same transaction.
             if (stage === "transaction" && !capturedPreviousEntry) {
               previousEntry = snapshot.entry;
               capturedPreviousEntry = true;
+              if (snapshot.writeToken !== undefined) {
+                entryReference = {
+                  target: snapshot.target,
+                  entry: freezeTrustedJsonSnapshot(snapshot.entry),
+                  writeToken: snapshot.writeToken,
+                };
+              }
             }
             if (isRecord(publication) && publication.kind === "session-actor-outcome") {
               transfer.accept(publication.transfer);
@@ -450,6 +534,10 @@ export function createSqliteSessionActorExecutor(
             }
             conversation?.begin(receipts);
           },
+          () => entryReference,
+          (admission) => {
+            native = admission;
+          },
         ),
         (name === "appendTranscriptEvent" || name === "appendToolResult") &&
           "append" in captured &&
@@ -458,10 +546,9 @@ export function createSqliteSessionActorExecutor(
           !captured.reducers?.length
           ? "transcript-only"
           : undefined,
+        authority,
       );
     } catch (error) {
-      // A transport timeout is not native settlement. The accepted callback keeps
-      // custody through its actual drain, even if the surrounding transport fails.
       if (running) {
         try {
           outcome = await running;
@@ -504,10 +591,13 @@ export function createSqliteSessionActorExecutor(
     }
     return outcome;
   };
-  const snapshot = (authority: SessionActorAuthority): SessionActorHotState | undefined => {
+  const snapshot = <State extends SessionActorAuthorityFacts>(
+    authority: SessionActorAuthority,
+    readFacts: () => State | undefined,
+  ): State | undefined => {
     params.assertReadable();
     authority.assertCurrent();
-    const installed = fenced ? undefined : params.replica.read();
+    const installed = fenced ? undefined : readFacts();
     if (installed) {
       authority.authorize("commit", installed);
       authority.assertCurrent();
@@ -516,7 +606,8 @@ export function createSqliteSessionActorExecutor(
     return installed;
   };
   return {
-    snapshot,
+    snapshot: (authority) => snapshot(authority, params.replica.read),
+    snapshotEntry: (authority) => snapshot(authority, params.replica.readEntry),
     read,
     command,
     retain: params.transport.retain?.bind(params.transport),

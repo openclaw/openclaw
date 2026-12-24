@@ -1,17 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildReplyUsageState } from "../../auto-reply/reply/reply-usage-state.js";
+import { prepareSessionUsageUpdate } from "../../auto-reply/reply/session-usage.js";
 import * as runtimeConfig from "../../config/runtime-snapshot.js";
-import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as runRegistry from "../../infra/agent-run-registry.js";
+import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
+import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
+import { FailoverError } from "../failover-error.js";
+import { LiveSessionModelSwitchError } from "../live-model-switch-error.js";
+import type { NormalizedUsage } from "../usage.js";
+import { makeModel } from "./model.test-harness.js";
 import { registerRunEntryFailureTests } from "./run-entry.failures.test-support.js";
 import { runEmbeddedAgentEntry, setupRunEntryTestState } from "./run-entry.test-harness.js";
 import {
+  fallbackAttemptOptions,
   createDirectHarness,
   makeResult,
   recordTurnAttempt,
   initialAttemptOptions,
   type FallbackRunnerParams,
 } from "./run-entry.test-support.js";
+import type { EmbeddedAgentMeta } from "./types.js";
 
 const state = setupRunEntryTestState();
 
@@ -85,6 +94,35 @@ function receiptFor(runId: string, provider: string, model: string, responseMode
   };
 }
 
+const visibleReply = (text: string) => ({
+  finalAssistantVisibleText: text,
+  finalAssistantRawText: text,
+  terminalReply: { disposition: "visible" as const, text },
+});
+
+function runReceipt(
+  runId: string,
+  selection: EntryParams["selection"],
+  effectiveModel: string,
+  responseModel: string,
+) {
+  usePrimaryFallback();
+  return runEntry({
+    selection,
+    runId,
+    runCandidate: async (provider, model) => {
+      const candidate = makeResult({ provider, model, meta: visibleReply("done") });
+      candidate.meta.agentMeta!.terminalReceipt = receiptFor(
+        runId,
+        provider,
+        effectiveModel,
+        responseModel,
+      );
+      return candidate;
+    },
+  });
+}
+
 describe("runEmbeddedAgentEntry", () => {
   registerRunEntryFailureTests(state);
 
@@ -122,9 +160,8 @@ describe("runEmbeddedAgentEntry", () => {
           if (options.isFallbackRetry) {
             candidate.meta = {
               ...candidate.meta,
-              finalAssistantVisibleText: "fallback complete",
-              finalAssistantRawText: "fallback complete",
-              terminalReply: { disposition: "visible", text: "fallback complete" },
+              ...visibleReply("NO_REPLY"),
+              finalAssistantRawText: "NO_REPLY\nNO_REPLY",
               executionTrace: {
                 winnerProvider: provider,
                 winnerModel: model,
@@ -154,21 +191,14 @@ describe("runEmbeddedAgentEntry", () => {
     const command = await runMode("command-rpc");
 
     expect(channel.candidateCalls).toEqual(command.candidateCalls);
-    expect(channel.result).toMatchObject({
-      outcome: "completed",
-      ...fallbackRoute,
-    });
+    expect(channel.result).toMatchObject({ outcome: "completed", ...fallbackRoute });
     expect(channel.result.attempts).toEqual(command.result.attempts);
     expect(channel.result.terminal).toEqual(command.result.terminal);
     expect(channel.result.result.meta.executionTrace).toEqual({
-      winnerProvider: "fallback-provider",
-      winnerModel: "fallback-model",
+      winnerProvider: fallbackRoute.provider,
+      winnerModel: fallbackRoute.model,
       attempts: [
-        {
-          ...primaryRoute,
-          result: "candidate_failed",
-          reason: "format",
-        },
+        { ...primaryRoute, result: "candidate_failed", reason: "format" },
         { ...fallbackRoute, ...sameModelRetry },
         { ...fallbackRoute, result: "success" },
       ],
@@ -187,41 +217,86 @@ describe("runEmbeddedAgentEntry", () => {
     });
     expect(channel.result.terminal.metadata.terminalReply).toEqual({
       disposition: "visible",
-      text: "fallback complete",
+      text: "NO_REPLY",
       modelRouteChange:
         "Model route changed: primary-provider/primary-model → fallback-provider/producer-model.",
     });
     expect(channel.candidateLeases[0]).toBe(channel.candidateLeases[1]);
-    expect(state.selectAgentHarness).toHaveBeenCalledWith(
-      expect.objectContaining({
-        provider: "fallback-provider",
-        modelId: "fallback-model",
-      }),
-    );
     expect(channel.reconciled).toEqual(command.reconciled);
     expect(channel.reconciled).toEqual([fallbackRoute]);
   });
 
-  it("preflights caller-resolved CLI hosts instead of the model harness", async () => {
-    const resolveContextEngineHost = vi.fn((provider: string) => ({
-      id: `cli:${provider}`,
-      label: `CLI backend "${provider}"`,
-      capabilities: [],
-    }));
+  it("routes CLI candidates once and preflights their backend instead of the model harness", async () => {
+    state.cliBackends.add("fallback-provider");
+    const routes: unknown[] = [];
 
     await runEntry({
       runId: "cli-host-preflight",
-      harness: {
-        ...createDirectHarness(),
-        resolveContextEngineHost,
+      runCandidate: async (provider, model, options) => {
+        routes.push(options.route);
+        return makeResult({
+          provider,
+          model,
+          classification: options.isFallbackRetry ? undefined : "empty",
+        });
       },
     });
 
-    expect(resolveContextEngineHost.mock.calls).toEqual([
-      ["primary-provider", "primary-model", undefined],
-      ["fallback-provider", "fallback-model", undefined],
+    expect(routes).toEqual([{ kind: "embedded" }, { kind: "cli", backend: "fallback-provider" }]);
+    expect(state.selectAgentHarness.mock.calls.map(([call]) => call.provider)).toEqual([
+      "primary-provider",
     ]);
-    expect(state.selectAgentHarness).not.toHaveBeenCalled();
+  });
+
+  it("returns a switch from a worker backup to its starting model to the retry owner", async () => {
+    const actual = await vi.importActual<typeof import("../model-fallback-runner.js")>(
+      "../model-fallback-runner.js",
+    );
+    state.runWithModelFallback.mockImplementationOnce(actual.runWithModelFallback);
+    const change = new LiveSessionModelSwitchError(primaryRoute);
+    const runCandidate = vi
+      .fn()
+      .mockRejectedValueOnce(new FailoverError("primary unavailable", { reason: "rate_limit" }))
+      .mockRejectedValueOnce(change)
+      .mockResolvedValue(makeResult({ provider: "paid", model: "api" }));
+    await expect(
+      runEntry({
+        identity: { ...identity, runId: "switch-back", sessionKey: "agent:main:subagent:worker" },
+        selection: {
+          cfg: {},
+          ...primaryRoute,
+          fallbacksOverride: ["fallback-provider/fallback-model", "paid/api"],
+        },
+        runCandidate,
+      }),
+    ).rejects.toBe(change);
+    expect(runCandidate).toHaveBeenCalledTimes(2);
+  });
+
+  it("restarts a live CLI selection before it can inherit a paid backup", async () => {
+    const actual = await vi.importActual<typeof import("../model-fallback-runner.js")>(
+      "../model-fallback-runner.js",
+    );
+    state.runWithModelFallback.mockImplementationOnce(actual.runWithModelFallback);
+    state.cliBackends.add(fallbackRoute.provider);
+    const change = new LiveSessionModelSwitchError(fallbackRoute);
+    const runCandidate = vi
+      .fn()
+      .mockRejectedValueOnce(change)
+      .mockRejectedValueOnce(new Error("CLI offline"))
+      .mockResolvedValue(makeResult({ provider: "paid", model: "api" }));
+    await expect(
+      runEntry({
+        behavior: channelDelivery,
+        selection: {
+          cfg: {},
+          ...primaryRoute,
+          fallbacksOverride: ["fallback-provider/fallback-model", "paid/api"],
+        },
+        runCandidate,
+      }),
+    ).rejects.toBe(change);
+    expect(runCandidate).toHaveBeenCalledOnce();
   });
 
   it("registers lazy harness plugins before selecting preflight hosts", async () => {
@@ -443,120 +518,347 @@ describe("runEmbeddedAgentEntry", () => {
     expect(result.result.payloads).toEqual([]);
   });
 
-  it.each([true, false])(
-    "announces an endpoint-resolved model unless its row declares it (declared: %s)",
-    async (declared) => {
-      const runId = `endpoint-resolved-${declared}`;
-      const modelRow: ModelDefinitionConfig = {
-        id: "team/chat",
-        name: "Team chat",
-        reasoning: false,
-        input: ["text"],
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: 128_000,
-        maxTokens: 8_192,
-        ...(declared ? { responseModelEquivalent: true } : {}),
-      };
-      const broker = { baseUrl: "https://broker.example/v1", models: [modelRow] };
-      const cfg: OpenClawConfig = { models: { providers: { broker } } };
-      usePrimaryFallback();
-      const result = await runEntry({
-        selection: { cfg, provider: "broker", model: "team/chat" },
-        runId,
-        runCandidate: async (provider, model) => {
+  it("honors configured endpoint equivalence when publishing a receipt", async () => {
+    const row = { ...makeModel("team/chat"), responseModelEquivalent: true };
+    const cfg: OpenClawConfig = {
+      models: { providers: { broker: { baseUrl: "https://broker.example/v1", models: [row] } } },
+    };
+    const result = await runReceipt(
+      "declared-endpoint",
+      { cfg, provider: "broker", model: row.id },
+      row.id,
+      "upstream-model",
+    );
+    expect(result.terminal.metadata.terminalReceipt).toMatchObject({
+      effective: { provider: "broker", model: row.id, responseModel: "upstream-model" },
+      rerouted: false,
+    });
+    expect(result.terminal.metadata.terminalReply).toEqual({
+      disposition: "visible",
+      text: "done",
+    });
+  });
+
+  const selected = "openai/gpt-5.6-sol";
+  it.each([
+    [selected, "gpt-5.6-sol", false],
+    [selected, "gpt-5.6-luna", true],
+    [selected, "anthropic/gpt-5.6-sol", true],
+    ["openai/gpt-5.6-luna", "gpt-5.6-luna", true],
+  ] as const)("classifies router receipt %s → %s", async (model, responseModel, rerouted) => {
+    const route = { provider: "clawrouter", model: selected };
+    const result = await runReceipt("router-receipt", { cfg: {}, ...route }, model, responseModel);
+    expect(result.terminal.metadata.terminalReceipt).toMatchObject({
+      requested: route,
+      effective: { provider: route.provider, model, responseModel },
+      rerouted,
+    });
+  });
+
+  it("records a silent CLI delivery using the entry's session identity", async () => {
+    const runId = "terminal-cli-delivery";
+    usePrimaryFallback();
+    const result = await runEntry({
+      selection: { cfg: {}, provider: "provider", model: "model" },
+      runId,
+      runCandidate: async (provider, model) => {
+        const candidate = makeResult({
+          provider,
+          model,
+          meta: { finalAssistantRawText: "NO_REPLY", terminalReply: { disposition: "silent" } },
+        });
+        candidate.sourceReplyDelivered = true;
+        candidate.meta.agentMeta!.sessionId = "native-cli-session";
+        return candidate;
+      },
+    });
+
+    expect(result.terminal.metadata.terminalReply).toEqual({ disposition: "silent" });
+    expect(result.terminal.metadata.terminalReceipt).toMatchObject({
+      runId,
+      terminalDisposition: "not-visible",
+      sourceReplyDelivered: true,
+      sessionId: "session-1",
+      requested: { provider: "provider", model: "model" },
+      successfulToolNames: ["message"],
+    });
+  });
+});
+
+describe("fallback usage accounting", () => {
+  it.each([
+    {
+      name: "started missing report",
+      primaryCli: false,
+      fallbackCli: false,
+      started: true,
+      primary: undefined,
+      expected: undefined,
+    },
+    {
+      name: "explicit preflight",
+      primaryCli: false,
+      fallbackCli: false,
+      started: false,
+      primary: undefined,
+      expected: 12,
+    },
+    {
+      name: "CLI missing aggregate despite context",
+      primaryCli: true,
+      fallbackCli: false,
+      started: true,
+      primary: undefined,
+      expected: undefined,
+    },
+    {
+      name: "CLI then built-in",
+      primaryCli: true,
+      fallbackCli: false,
+      started: true,
+      primary: { input: 90, output: 10, total: 100 },
+      expected: 112,
+    },
+    {
+      name: "built-in then CLI",
+      primaryCli: false,
+      fallbackCli: true,
+      started: true,
+      primary: { input: 90, output: 10, total: 100 },
+      expected: 112,
+    },
+    {
+      name: "unmarked zero is not a measurement",
+      primaryCli: false,
+      fallbackCli: false,
+      started: true,
+      primary: { input: 0, output: 0, total: 0 },
+      expected: undefined,
+    },
+    {
+      name: "empty report is not a measurement",
+      primaryCli: false,
+      fallbackCli: false,
+      started: true,
+      primary: {},
+      expected: undefined,
+    },
+    {
+      name: "measured zero",
+      primaryCli: false,
+      fallbackCli: false,
+      started: true,
+      primary: { input: 0, output: 0, total: 0, usageReport: { state: "available" } },
+      expected: 12,
+    },
+  ] as const)("preserves complete candidate accounting for $name", async (sample) => {
+    if (sample.primaryCli) {
+      state.cliBackends.add(primaryRoute.provider);
+    }
+    if (sample.fallbackCli) {
+      state.cliBackends.add(fallbackRoute.provider);
+    }
+    const entry = await runEntry({
+      harness: createDirectHarness(undefined, "openclaw"),
+      runCandidate: async (provider, model, options) => {
+        const selected = options.isFallbackRetry
+          ? { input: 10, output: 2, total: 12 }
+          : sample.primary;
+        const cli = state.cliBackends.has(provider);
+        const candidate = makeResult({
+          provider,
+          model,
+          classification: options.isFallbackRetry ? undefined : "empty",
+        });
+        candidate.meta.providerStarted = options.isFallbackRetry ? true : sample.started;
+        candidate.meta.agentMeta = {
+          ...candidate.meta.agentMeta!,
+          usage: cli ? { input: 3, output: 1, total: 4 } : selected,
+          ...(cli ? { diagnosticUsage: selected } : {}),
+          lastCallUsage: { input: 3, output: 1, total: 4 },
+        };
+        return candidate;
+      },
+    });
+    const meta = entry.result.meta.agentMeta!;
+    expect(entry.goalTokens).toBe(sample.expected);
+    expect(entry.goalUsageUnavailable).toBe(sample.expected === undefined ? true : undefined);
+    expect(JSON.stringify(entry.result)).not.toMatch(/goalTokens|goalUsageUnavailable/);
+    const primaryTotal =
+      sample.primary && "total" in sample.primary ? (sample.primary.total ?? 0) : 0;
+    expect(meta.usage?.total).toBe(
+      (sample.primaryCli ? 4 : primaryTotal) + (sample.fallbackCli ? 4 : 12),
+    );
+    expect(meta.diagnosticUsage?.total).toBe(
+      (sample.primaryCli && !sample.primary ? 4 : primaryTotal) + 12,
+    );
+    expect(meta.lastCallUsage).toEqual({ input: 3, output: 1, total: 4 });
+  });
+
+  it.each(["openclaw", "codex"])(
+    "keeps earlier eligible work when the %s winner is preflight",
+    async (winner) => {
+      state.cliBackends.add(primaryRoute.provider);
+      const entry = await runEntry({
+        harness: createDirectHarness(undefined, winner),
+        runCandidate: async (provider, model, { isFallbackRetry }) => {
           const candidate = makeResult({
+            provider,
+            model,
+            classification: isFallbackRetry ? undefined : "empty",
+          });
+          candidate.meta.providerStarted = !isFallbackRetry;
+          candidate.meta.agentMeta!.usage = isFallbackRetry ? undefined : { total: 4 };
+          candidate.meta.agentMeta!.diagnosticUsage = isFallbackRetry ? undefined : { total: 90 };
+          return candidate;
+        },
+      });
+      expect(entry.goalTokens).toBe(90);
+      expect(entry.goalUsageUnavailable).toBeUndefined();
+      expect(entry.result.meta.agentMeta?.usage?.total).toBe(4);
+      expect(entry.result.meta.agentMeta?.diagnosticUsage?.total).toBe(90);
+    },
+  );
+
+  it("does not meter an unsupported primary before a measured-zero CLI winner", async () => {
+    state.cliBackends.add(fallbackRoute.provider);
+    const entry = await runEntry({
+      harness: createDirectHarness(undefined, "codex"),
+      runCandidate: async (provider, model, { isFallbackRetry }) => {
+        const result = makeResult({
+          provider,
+          model,
+          classification: isFallbackRetry ? undefined : "empty",
+        });
+        result.meta.agentMeta!.usage = { total: 90 };
+        result.meta.agentMeta!.diagnosticUsage = isFallbackRetry
+          ? { total: 0, usageReport: { state: "available" } }
+          : undefined;
+        return result;
+      },
+    });
+    expect(entry.goalTokens).toBe(0);
+    expect(entry.goalUsageUnavailable).toBeUndefined();
+    expect(entry.result.meta.agentMeta?.usage?.total).toBe(180);
+  });
+
+  it.each([false, true])(
+    "distinguishes a failed result without a start verdict from concrete metered work (%s)",
+    async (started) => {
+      usePrimaryFallback(undefined, "exhausted");
+      const entry = await runEntry({
+        harness: createDirectHarness(undefined, "openclaw"),
+        runCandidate: async (provider, model, options) => {
+          if (started) {
+            options.observeMeteredPhase?.("model_call_started");
+          }
+          return makeResult({
             provider,
             model,
             meta: {
-              finalAssistantVisibleText: "done",
-              finalAssistantRawText: "done",
-              terminalReply: { disposition: "visible", text: "done" },
+              providerStarted: undefined,
+              stopReason: "error",
+              error: { kind: "role_ordering", message: "Invalid history" },
             },
           });
-          candidate.meta.agentMeta!.terminalReceipt = receiptFor(
-            runId,
-            provider,
-            model,
-            "upstream-model",
-          );
-          return candidate;
         },
       });
-
-      expect(result.terminal.metadata.terminalReceipt).toMatchObject({
-        effective: { provider: "broker", model: "team/chat", responseModel: "upstream-model" },
-        rerouted: !declared,
-      });
-      expect(result.terminal.metadata.terminalReply).toEqual({
-        disposition: "visible",
-        text: "done",
-        ...(declared
-          ? {}
-          : { modelRouteChange: "Model route changed: broker/team/chat → broker/upstream-model." }),
-      });
+      expect(entry.goalUsageUnavailable).toBe(started ? true : undefined);
+      expect(entry.goalTokens).toBeUndefined();
     },
   );
 
-  it.each([
-    {
-      name: "CLI delivered source reply",
-      meta: { finalAssistantRawText: "NO_REPLY" },
-      sourceReplyDelivered: true as const,
-      expected: { disposition: "silent" as const },
-    },
-    {
-      name: "final internal source reply after silence",
-      meta: { finalAssistantRawText: "NO_REPLY" },
-      sourceReplies: [{ text: "forward this reply", sourceReplyFinal: true }],
-      expected: { disposition: "visible" as const, text: "forward this reply" },
-    },
-    {
-      name: "prepared visible literal NO_REPLY",
-      meta: { finalAssistantRawText: "NO_REPLY\nNO_REPLY" },
-      sourceReplies: [{ text: "NO_REPLY", sourceReplyFinal: true }],
-      expected: { disposition: "visible" as const, text: "NO_REPLY" },
-    },
-  ])(
-    "records the producer-owned terminal snapshot for $name",
-    async ({ name, meta, expected, sourceReplies, sourceReplyDelivered }) => {
-      const runId = `terminal-${name}`;
-      usePrimaryFallback();
-      const result = await runEntry({
-        selection: { cfg: {}, provider: "provider", model: "model" },
-        runId,
-        runCandidate: async (provider, model) => {
-          const candidate = makeResult({
-            provider,
-            model,
-            meta: { ...meta, terminalReply: expected },
-          });
-          candidate.messagingToolSourceReplyPayloads = sourceReplies;
-          candidate.sourceReplyDelivered = sourceReplyDelivered;
-          if (sourceReplyDelivered) {
-            candidate.meta.agentMeta!.sessionId = "native-cli-session";
-          } else {
-            candidate.meta.agentMeta!.terminalReceipt = {
-              ...receiptFor(runId, provider, model),
-              successfulToolNames: ["read"],
-            };
-          }
-          return candidate;
-        },
-      });
-
-      expect(result.terminal.metadata.terminalReply).toEqual(expected);
-      expect(result.terminal.metadata.terminalReceipt).toMatchObject({
-        runId,
-        terminalDisposition: expected.disposition === "visible" ? "visible" : "not-visible",
-      });
-      if (sourceReplyDelivered) {
-        expect(result.terminal.metadata.terminalReceipt).toMatchObject({
-          sourceReplyDelivered: true,
-          sessionId: "session-1",
-          requested: { provider: "provider", model: "model" },
-          successfulToolNames: ["message"],
+  async function accounted(primary: NormalizedUsage | Error, fallback: NormalizedUsage) {
+    const { result } = await runEntry({
+      runCandidate: async (provider, model, options) => {
+        const usage = options.isFallbackRetry ? fallback : primary;
+        if (usage instanceof Error) {
+          throw usage;
+        }
+        const candidate = makeResult({
+          provider,
+          model,
+          classification: options.isFallbackRetry ? undefined : "empty",
         });
-      }
+        candidate.meta.agentMeta = {
+          ...candidate.meta.agentMeta!,
+          usage,
+          lastCallUsage: options.isFallbackRetry
+            ? { input: 20, output: 2 }
+            : { input: 90, output: 2 },
+        };
+        return candidate;
+      },
+    });
+    return result.meta.agentMeta!;
+  }
+  async function costs(meta: Partial<EmbeddedAgentMeta>) {
+    const turnUsd = await estimateAggregateUsageCostAsync({
+      usage: meta.usage,
+      prepareCost: () =>
+        resolveModelCostConfig({
+          config: {},
+          agentDir: "/nonexistent-fallback-accounting",
+          provider: meta.provider,
+          model: meta.model,
+        }),
+    });
+    const reply = buildReplyUsageState({
+      ...meta,
+      config: {},
+      turnUsd,
+      agentId: "main",
+      sessionId: "session-1",
+      winnerProvider: meta.provider,
+      winnerModel: meta.model,
+    });
+    const session = prepareSessionUsageUpdate({
+      ...meta,
+      estimatedCostUsd: turnUsd,
+      providerUsed: meta.provider,
+      modelUsed: meta.model,
+    });
+    return { reply, session };
+  }
+  it.each([
+    [
+      "provider-billed zero",
+      { total: 0, totalOrigin: "provider-billed" as const },
+      { total: 0, totalOrigin: "provider-billed" as const },
+      0,
+    ],
+    ["unknown price before known price", { total: 0 }, { total: 0.7 }, undefined],
+  ] as const)(
+    "retains discarded work and %s across reply and session accounting",
+    async (_name, primary, fallback, expected) => {
+      const meta = await accounted(
+        { input: 100, output: 10, cost: primary },
+        { input: 200, output: 20, cost: fallback },
+      );
+      expect(meta).toMatchObject({
+        usage: { input: 300, output: 30, total: 330 },
+        ...fallbackRoute,
+        lastCallUsage: { input: 20, output: 2 },
+      });
+      const { reply, session } = await costs(
+        expected === undefined ? { ...meta, lastCallUsage: undefined } : meta,
+      );
+      expect(reply.usage).toMatchObject({ input: 300, output: 30 });
+      expect(reply.contextUsedTokens).toBe(expected === undefined ? undefined : 20);
+      expect([reply.turnUsd, session?.estimatedCostUsd]).toEqual([expected, expected]);
     },
   );
+  it("does not invent usage for an attempt that throws before returning", async () => {
+    state.runWithModelFallback.mockImplementationOnce(async (params) => {
+      await expect(
+        params.run(params.provider, params.model, initialAttemptOptions(params)),
+      ).rejects.toThrow("before result");
+      const { provider, model } = fallbackRoute;
+      const result = await params.run(provider, model, fallbackAttemptOptions(params, "unknown"));
+      return { outcome: "completed", result, provider, model, attempts: [] };
+    });
+    expect(
+      (await accounted(new Error("before result"), { input: 7, cost: { total: 0.25 } })).usage,
+    ).toEqual({ input: 7, cost: { total: 0.25 } });
+  });
 });

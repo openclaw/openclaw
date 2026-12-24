@@ -51,7 +51,7 @@ export function createGithubCopilotDynamicModelHooks() {
   async function loadCatalog(
     ctx: GithubCopilotCatalogContext,
     auth: Awaited<ReturnType<typeof resolveFirstGithubToken>>,
-    headers: ReturnType<typeof buildCopilotRuntimeHeaders>,
+    headers: Record<string, string>,
   ) {
     const { resolveCopilotRuntimeAuth } = await import("./register.runtime.js");
     const { apiKey: copilotApiToken, baseUrl } = await resolveCopilotRuntimeAuth({
@@ -111,8 +111,6 @@ export function createGithubCopilotDynamicModelHooks() {
       authProfileMode: ctx.authProfileMode,
     };
     const auth = await resolveFirstGithubToken(catalogContext);
-    // Request preparation can fall back to forward-compatible metadata without
-    // claiming that live catalog discovery succeeded.
     const catalog = auth.githubToken
       ? await loadCatalog(
           catalogContext,

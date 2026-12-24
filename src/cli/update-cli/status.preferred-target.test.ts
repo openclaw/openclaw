@@ -2,11 +2,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { traceStarts } from "../../infra/git-worker-lifecycle.test-support.js";
 import * as updateCheck from "../../infra/update-check.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
-import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import * as shared from "./shared.js";
 import { updateStatusCommand } from "./status.js";
+import { cleanupUpdateCommandTest } from "./update-command-cleanup.test-support.js";
 
 const runtime = vi.hoisted(() => ({
   log: vi.fn(),
@@ -27,11 +29,7 @@ vi.mock("../../daemon/service.js", () => ({
   resolveGatewayService: () => ({ readCommand: async () => null }),
 }));
 
-afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(cleanupUpdateCommandTest);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 it("reports fresh native release preferences without changing the source checkout", async () => {
@@ -55,7 +53,6 @@ it("reports fresh native release preferences without changing the source checkou
   const nextSha = await git(source, "rev-parse", "HEAD");
   await git(base, "clone", "--origin", "upstream", source, root);
   await git(root, "checkout", "--detach", sha);
-  // Refresh a moved annotated tag privately; the installed tag stays unchanged.
   await git(source, "tag", "-f", "-a", "v2026.9.1", sha, "-m", "corrected release");
   vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(root);
   const checkUpdateStatus = updateCheck.checkUpdateStatus;
@@ -83,7 +80,15 @@ it("reports fresh native release preferences without changing the source checkou
       sha: targetSha,
     });
   for (const channel of ["stable", "beta"] as const) {
-    expect(await read({ update: { channel } })).toMatchObject({
+    const trace = path.join(base, `status-${channel}.trace`);
+    const result = await withEnvAsync(
+      { GIT_TRACE2_EVENT: trace, GIT_CONFIG_PARAMETERS: "'maintenance.auto=true'" },
+      () => read({ update: { channel } }),
+    );
+    expect(await traceStarts(trace, "fetch")).not.toHaveLength(0);
+    expect(await traceStarts(trace, "maintenance")).toHaveLength(0);
+    expect(await traceStarts(trace, "gc")).toHaveLength(0);
+    expect(result).toMatchObject({
       channel: { config: channel, value: channel },
       update: { git: { preferredTarget: { channel, tag: "v2026.9.1", sha } } },
     });

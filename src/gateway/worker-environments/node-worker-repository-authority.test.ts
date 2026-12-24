@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
 import {
   nodeWorkspaceTransferManifestPath,
   nodeWorkspaceTransferReconcilePath,
@@ -51,7 +52,6 @@ function repositoryFixture(closeAt?: ClosingBoundary) {
       if (!authorized) {
         effectsAfterClosure += 1;
       }
-      // Model revocation while remote I/O is outstanding, not an aborted tunnel.
       await Promise.resolve();
       const boundary = Object.entries({
         seed: command.seed?.action === "apply",
@@ -192,9 +192,9 @@ it.each(["before upload", "after upload"])(
         return;
       }
       expect(h.observed().downloadStatus).toBe(200);
-      const staged = (await fs.readdir(h.temporaryRoot, { recursive: true })).filter((entry) =>
-        path.basename(entry).startsWith("upload-"),
-      );
+      const staged = (await listDirectoryTreeStrict(h.temporaryRoot))
+        .map((walkEntry) => walkEntry.relativePath)
+        .filter((entry) => path.basename(entry).startsWith("upload-"));
       expect(staged).toHaveLength(1);
       h.closeInvocation();
       expect(() => h.transfer.takeUpload("environment-1", baseManifestRef)).toThrow();
@@ -205,7 +205,6 @@ it.each(["before upload", "after upload"])(
         code: "ENOENT",
       });
       await h.transfer.revoke("environment-1", fresh);
-      // Completed repository custody outlives its initiating turn; invocation-bound uploads do not.
       const retained = h.transfer.prepareUpload("environment-1", synced.manifestRef);
       expect(retained).toBeTruthy();
       await h.transfer.revoke("environment-1", retained);

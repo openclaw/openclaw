@@ -1,44 +1,31 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ProviderModelRouteAuthRequirement } from "../plugin-sdk/provider-model-types.js";
+import { FailoverError } from "../agents/failover/error.js";
+import type { CronStoredJob } from "./types.js";
 
-/** Scheduler-owned identity, not a user model pin or a copy of credential material. */
-export type CronInferenceBinding = {
-  version: 1;
-  provider: string;
-  profileId: string;
-  authorizationId: string;
-  authRequirement: ProviderModelRouteAuthRequirement;
-  source: "auto" | "user";
-};
+export type CronInferenceBinding = Readonly<Record<string, unknown>>;
 
-/** Stored bindings are private scheduler state, never accepted from public job input. */
 export function normalizeCronInferenceBinding(value: unknown): CronInferenceBinding | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (!isRecord(value)) {
-    throw new Error("Invalid automation inference binding.");
-  }
-  const binding = value;
-  if (
-    binding.version !== 1 ||
-    typeof binding.provider !== "string" ||
-    !binding.provider.trim() ||
-    typeof binding.profileId !== "string" ||
-    !binding.profileId.trim() ||
-    typeof binding.authorizationId !== "string" ||
-    !/^[a-f0-9]{64}$/.test(binding.authorizationId) ||
-    (binding.authRequirement !== "api-key" && binding.authRequirement !== "subscription") ||
-    (binding.source !== "auto" && binding.source !== "user")
-  ) {
-    throw new Error("Invalid automation inference binding; explicitly select an account again.");
-  }
-  return {
-    version: 1,
-    provider: binding.provider,
-    profileId: binding.profileId,
-    authorizationId: binding.authorizationId,
-    authRequirement: binding.authRequirement,
-    source: binding.source,
-  };
+  return isRecord(value) ? value : undefined;
+}
+
+export function resolveCronLegacyPinnedProfileId(
+  job: Pick<CronStoredJob, "inferenceBinding"> | undefined,
+  provider: string,
+): string | undefined {
+  const binding = job?.inferenceBinding;
+  return binding?.source === "user" &&
+    binding.provider === provider &&
+    typeof binding.profileId === "string" &&
+    binding.profileId.trim()
+    ? binding.profileId
+    : undefined;
+}
+
+export function isMissingCronPinnedProfile(error: unknown, profileId: string | undefined): boolean {
+  return (
+    profileId !== undefined &&
+    error instanceof FailoverError &&
+    error.code === "selected_auth_profile_unavailable" &&
+    error.profileId === profileId
+  );
 }

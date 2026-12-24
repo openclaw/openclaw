@@ -1,47 +1,27 @@
 import http from "node:http";
-import type { AddressInfo } from "node:net";
 import { assert, describe, expect, it } from "vitest";
+import * as httpFixtures from "../../../../test/helpers/gateway-integration-fixtures.js";
+import { withinTest } from "../../../../test/helpers/promise.js";
 import { createBoundedMistralFetcher, streamMistral } from "./mistral.js";
 import { makeProviderModel } from "./provider-model.test-support.js";
-import { serializeSse } from "./provider-stream.test-support.js";
+import { makeStallingStream, serializeSse } from "./provider-stream.test-support.js";
 
 const MAX = 16 * 1024 * 1024;
 const TOTAL = 18 * 1024 * 1024;
 
 async function withServer<T>(handler: http.RequestListener, run: (url: string) => Promise<T>) {
   const server = http.createServer(handler);
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
+  const url = await httpFixtures.listenLoopback(server);
   try {
-    return await run(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+    return await run(url);
   } finally {
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()));
-    });
-  }
-}
-
-async function settleWithin<T>(promise: Promise<T>, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} did not settle`)), 250);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
+    await httpFixtures.closeHttpServer(server);
   }
 }
 
 describe("Mistral bounded-stream-read real wire proof (loopback http.createServer)", () => {
   it("caps an oversized body streamed chunked over real wire", async () => {
     const fetcher = createBoundedMistralFetcher(fetch);
-    // Pending writes may retain this buffer, so keep its bytes unchanged.
     const chunk = Buffer.alloc(1024 * 1024);
     await withServer(
       (_req, res) => {
@@ -58,19 +38,13 @@ describe("Mistral bounded-stream-read real wire proof (loopback http.createServe
         }, 1);
       },
       async (url) => {
-        let captured: unknown;
         const response = await fetcher(url);
-        try {
-          await response.arrayBuffer();
-        } catch (err) {
-          captured = err;
-        }
+        const captured = await response.arrayBuffer().catch((error: unknown) => error);
         assert.instanceOf(captured, Error);
         const match = captured.message.match(
           /mistral: stream body exceeds \d+ bytes \(got (\d+)\)/,
         );
         expect(match).not.toBeNull();
-        // TCP framing can merge chunks, but the cap must fire before the full body.
         const got = Number(match?.[1]);
         expect(got).toBeGreaterThan(MAX);
         expect(got).toBeLessThan(TOTAL);
@@ -80,13 +54,13 @@ describe("Mistral bounded-stream-read real wire proof (loopback http.createServe
 });
 
 describe("Mistral bounded-stream-read direct (synthetic ReadableStream)", () => {
-  it("finishes wrapped response cancellation after handing cleanup upstream", async () => {
+  it("finishes wrapped response cancellation after handing cleanup upstream", async ({
+    signal,
+  }) => {
     let cancelStarted = false;
-    const upstreamBody = new ReadableStream<Uint8Array>({
-      cancel() {
-        cancelStarted = true;
-        return new Promise<void>(() => {});
-      },
+    const upstreamBody = makeStallingStream([], () => {
+      cancelStarted = true;
+      return new Promise<void>(() => {});
     });
     const fetcher = createBoundedMistralFetcher(
       async () => new Response(upstreamBody, { status: 200 }),
@@ -95,9 +69,7 @@ describe("Mistral bounded-stream-read direct (synthetic ReadableStream)", () => 
     const reader = wrapped.body?.getReader();
     assert(reader, "bounded Mistral response did not expose a body reader");
 
-    await expect(
-      settleWithin(reader.cancel("done"), "wrapped response cancel"),
-    ).resolves.toBeUndefined();
+    await expect(withinTest(reader.cancel("done"), signal)).resolves.toBeUndefined();
     expect(cancelStarted).toBe(true);
     reader.releaseLock();
   });
@@ -199,19 +171,11 @@ describe("Mistral terminal ownership through the installed SDK and real HTTP/SSE
       { type: "text", text: "after" },
     ]);
     expect(textIndexes).toEqual([0, 2]);
-    expect(events).toEqual([
-      "start",
-      "text_start",
-      "text_delta",
-      "text_end",
-      "toolcall_start",
-      "toolcall_delta",
-      "text_start",
-      "text_delta",
-      "text_end",
-      "toolcall_end",
-      "done",
-    ]);
+    expect(events).toEqual(
+      "start text_start text_delta text_end toolcall_start toolcall_delta text_start text_delta text_end toolcall_end done".split(
+        " ",
+      ),
+    );
   });
 
   const partial = { type: "text", text: "Safe partial answer" };

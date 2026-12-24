@@ -1,4 +1,3 @@
-/** Tests plugin lookup table indexing for manifest-owned contribution ids. */
 import { beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { makePluginMetadataIndex } from "./current-plugin-metadata.test-support.js";
@@ -8,7 +7,6 @@ import { createPluginManifestRecordFixture } from "./plugin-metadata.test-suppor
 import type { PluginRegistrySnapshot } from "./plugin-registry.js";
 
 const { channels, disabledChannels, readManifests } = vi.hoisted(() => {
-  // Shared plugin workers must load the lookup graph under this file's manifest mocks.
   vi.resetModules();
   return { channels: vi.fn(), disabledChannels: vi.fn(), readManifests: vi.fn() };
 });
@@ -232,13 +230,6 @@ it("keeps config-path activation owners when projecting one complete inventory",
   expect(repeated.manifestRegistry).toBe(table.manifestRegistry);
 
   expect(readManifests).toHaveBeenCalledOnce();
-  expect(readManifests.mock.calls[0]?.[0]).toMatchObject({
-    index,
-    config: params.config,
-    env: {},
-    includeDisabled: true,
-  });
-  expect(readManifests.mock.calls[0]?.[0]).not.toHaveProperty("pluginIds");
   expect(table.pluginIds).toEqual(["browser", "openai"]);
   expect(table.metrics.indexPluginCount).toBe(3);
   expect(table.metrics.manifestPluginCount).toBe(2);

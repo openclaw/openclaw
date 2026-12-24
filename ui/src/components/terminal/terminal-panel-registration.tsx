@@ -16,8 +16,8 @@ import terminalStyles from "./terminal-panel.css?inline";
 
 type Host = SolidBridgeElement<TerminalInputs, TerminalPanelMethods>;
 
-// Native calls can arrive before the bridge's first microtask mount.
 const owners = new WeakMap<HTMLElement, TerminalPanelOwner>();
+const connections = new WeakMap<HTMLElement, () => void>();
 function ownerFor(host: Host) {
   const retained = owners.get(host);
   if (retained) {
@@ -33,14 +33,6 @@ function ownerFor(host: Host) {
   ] as const) {
     Object.defineProperty(host, key, { configurable: true, get: () => owner[key] });
   }
-  const bridgePrototype = Object.getPrototypeOf(host);
-  Object.defineProperty(host, "updateComplete", {
-    configurable: true,
-    get: () =>
-      Promise.resolve(Reflect.get(bridgePrototype, "updateComplete", host)).then(
-        () => owner.updateComplete,
-      ),
-  });
   return owner;
 }
 const styles = `${dockStyles}\n${tabStyles}\n${terminalStyles}`;
@@ -56,6 +48,7 @@ export const TerminalPanelHost = defineSolidBridge<TerminalInputs, TerminalPanel
     );
   },
   {
+    connected: (host) => connections.get(host)?.(),
     properties: {
       mobile: { default: false, type: Boolean },
       client: { default: null, attribute: false },
@@ -68,12 +61,14 @@ export const TerminalPanelHost = defineSolidBridge<TerminalInputs, TerminalPanel
       basePath: { default: "", attribute: false },
       fullscreen: { default: false, type: Boolean, reflect: true },
       embedded: { default: false, type: Boolean, reflect: true },
+      openingInput: { default: undefined, attribute: false },
       onClose: { default: undefined, attribute: false },
       tabsInHeader: { default: false, type: Boolean },
       page: { default: false, type: Boolean },
       routeTarget: { default: null, attribute: false },
     },
     propertyChanged: (host, key) => owners.get(host)?.inputsChanged(key),
+    updateComplete: (host) => owners.get(host)?.updateComplete,
     methods: {
       activateTerminalHost: (host) => ownerFor(host).activateTerminalHost(),
       toggle: (host) => ownerFor(host).toggle(),
@@ -83,7 +78,7 @@ export const TerminalPanelHost = defineSolidBridge<TerminalInputs, TerminalPanel
       restoreTerminalPanelOpenState: (host) => ownerFor(host).restoreTerminalPanelOpenState(),
       resetTerminalSessionPicker: (host) => ownerFor(host).resetTerminalSessionPicker(),
       findTerminalPanelViewport: (host) => ownerFor(host).findTerminalPanelViewport(),
-      selectHostedTab: (host, id) => ownerFor(host).selectHostedTab(id),
+      selectHostedTab: (host, id, event) => ownerFor(host).selectHostedTab(id, event),
       closeHostedTab: (host, id) => ownerFor(host).closeHostedTab(id),
       handleToggleRequest: (host, event) => ownerFor(host).handleToggleRequest(event),
     },
@@ -95,25 +90,21 @@ function terminalPanel(owner: TerminalPanelOwner) {
   owner.bindPresentation();
   const state = projectOwner(owner, (current) => current.viewState);
   onSettled(() => {
-    let disposed = false;
+    let attached = false;
     let detach: (() => void) | undefined;
     const connect = () => {
-      if (!disposed && owner.inputs.isConnected) {
+      if (!attached && owner.inputs.isConnected) {
+        attached = true;
         detach = owner.attach(application);
       }
     };
-    // Direct Solid hosts settle before their parent inserts them.
-    if (owner.inputs.isConnected) {
-      connect();
-    } else {
-      queueMicrotask(connect);
-    }
+    connections.set(owner.inputs, connect);
+    connect();
     return () => {
-      disposed = true;
+      connections.delete(owner.inputs);
       detach?.();
     };
   });
-  // The side-panel header moves this Solid-owned node outside the panel's host.
   <TerminalPanelHostedActions
     view={state.read}
     ref={(element) => {

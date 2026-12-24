@@ -28,7 +28,7 @@ type AgentCommandFn = (
   ...args: unknown[]
 ) => Promise<AgentCommandResult | void>;
 type SendWhatsAppFn = (...args: unknown[]) => Promise<{ messageId: string; toJid: string }>;
-export type RunBtwSideQuestionFn = (...args: unknown[]) => Promise<unknown>;
+export type RunSessionSideForkFn = (...args: unknown[]) => Promise<unknown>;
 type DispatchInboundMessageFn = (
   ...args: Parameters<typeof import("../auto-reply/dispatch.js").dispatchInboundMessage>
 ) => Promise<unknown>;
@@ -36,7 +36,6 @@ type CompactEmbeddedAgentSessionFn = (...args: unknown[]) => Promise<unknown>;
 
 const GATEWAY_TEST_CONFIG_ROOT_KEY = Symbol.for("openclaw.gatewayTestHelpers.configRoot");
 
-// Typed defaults keep mutable fixture fields wide without duplicating their full shape.
 const initial = <T>(value: T): T => value;
 
 const mutableValue = <T>(value: T) => ({ value });
@@ -59,8 +58,6 @@ export function createGatewayTestState() {
     hooksConfig: initial<HooksConfig | undefined>(undefined),
     legacyIssues: new Array<{ path: string; message: string }>(),
     legacyParsed: initial<Record<string, unknown>>({}),
-    migrationConfig: initial<Record<string, unknown> | null>(null),
-    migrationChanges: new Array<string>(),
   };
 }
 
@@ -75,7 +72,7 @@ const gatewayTestHoisted = resolveGatewayTestFileFixture(
     },
     cronIsolatedRun: vi.fn<CronIsolatedRunFn>(async () => ({ status: "ok", summary: "ok" })),
     agentCommand: vi.fn<AgentCommandFn>().mockResolvedValue(undefined),
-    runBtwSideQuestion: vi.fn<RunBtwSideQuestionFn>().mockResolvedValue(undefined),
+    runSessionSideFork: vi.fn<RunSessionSideForkFn>().mockResolvedValue(undefined),
     dispatchInboundMessage: vi.fn<DispatchInboundMessageFn>(),
     testIsNixMode: { value: false },
     embeddedRunMock: {
@@ -86,16 +83,9 @@ const gatewayTestHoisted = resolveGatewayTestFileFixture(
       endWaitCalls: new Array<string>(),
       endWaiters: new Map<string, (ended: boolean) => void>(),
       resolveEndBeforeTimeoutIds: new Set<string>(),
-      compactEmbeddedAgentSession: vi.fn<CompactEmbeddedAgentSessionFn>().mockResolvedValue({
-        ok: true,
-        compacted: true,
-        result: {
-          summary: "summary",
-          firstKeptEntryId: "entry-1",
-          tokensBefore: 120,
-          tokensAfter: 80,
-        },
-      }),
+      compactEmbeddedAgentSession: vi
+        .fn<CompactEmbeddedAgentSessionFn>()
+        .mockResolvedValue(createCompactionResult()),
     },
     testTailscaleWhois: {
       ...mutableValue<TailscaleWhoisIdentity | null>(null),
@@ -138,4 +128,17 @@ export const testConfigRoot = resolveGatewayTestFileFixture(GATEWAY_TEST_CONFIG_
 export function setTestConfigRoot(root: string): void {
   testConfigRoot.value = root;
   process.env.OPENCLAW_CONFIG_PATH = path.join(root, "openclaw.json");
+}
+
+export function createCompactionResult() {
+  return {
+    ok: true as const,
+    compacted: true as const,
+    result: {
+      summary: "summary",
+      firstKeptEntryId: "entry-1",
+      tokensBefore: 120,
+      tokensAfter: 80,
+    },
+  };
 }

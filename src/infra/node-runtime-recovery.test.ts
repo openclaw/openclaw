@@ -14,13 +14,29 @@ import {
   findUsableNodeRuntime,
   isUsableNode,
   recoverNodeRuntime,
+  recoverWindowsNpmLauncherRuntime,
 } from "../../node-runtime-recovery.mjs";
-import { SQLITE_CAPABILITY_PROBE } from "../../node-sqlite.mjs";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import { buildTaskScript } from "../daemon/schtasks-layout.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { encodeWindowsLauncherScript } from "./windows-launcher-encoding.js";
+
+vi.mock("../../runtime-process-scripts.generated.mjs", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../runtime-process-scripts.generated.mjs")>();
+  return {
+    ...actual,
+    createRuntimeProcessScriptFile: (
+      name: Parameters<typeof actual.createRuntimeProcessScriptFile>[0],
+      options?: Parameters<typeof actual.createRuntimeProcessScriptFile>[1],
+    ) =>
+      name === "daemonRuntimeProbe"
+        ? { url: new URL("file:///qa/daemon-runtime-probe.mjs"), dispose() {} }
+        : actual.createRuntimeProcessScriptFile(name, options),
+  };
+});
 
 const mocks = vi.hoisted(() => ({
   currentAdmitted: false,
@@ -74,14 +90,12 @@ const probeResult = (text: boolean): SpawnSyncReturns<string> => ({
   signal: null,
   output: [],
   stderr: "",
-  stdout: JSON.stringify({ version: "24.22.1", probe: sqlite(text) }),
+  stdout: JSON.stringify({ nodeVersion: "24.22.1", sqliteProbe: sqlite(text) }),
 });
 
 const originalArgv = process.argv;
 const originalExecArgv = process.execArgv;
-const stdinTtyDescriptor = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
-const stdoutTtyDescriptor = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
-// Exercise the Node-only recovery branch when Bun owns Vitest; process-boundary cases still launch Node.
+const ttyMock = createCliTtyMock();
 const bunVersionDescriptor = Object.getOwnPropertyDescriptor(process.versions, "bun");
 const nodeVersionDescriptor = Object.getOwnPropertyDescriptor(process.versions, "node")!;
 const execPathDescriptor = Object.getOwnPropertyDescriptor(process, "execPath")!;
@@ -104,7 +118,7 @@ beforeEach(async () => {
   home = "";
   if (bunVersionDescriptor) {
     Object.defineProperty(process.versions, "bun", { value: undefined, configurable: true });
-    Object.defineProperty(process.versions, "node", { value: "26.12.1", configurable: true });
+    Object.defineProperty(process.versions, "node", { value: "26.15.1", configurable: true });
     Object.defineProperty(process, "execPath", { value: testNodeExecPath, configurable: true });
   }
   mockProcessPlatform("linux");
@@ -116,8 +130,8 @@ beforeEach(async () => {
   mocks.spawn.mockReset();
   mocks.probe.mockImplementation((filename) => probeResult(mocks.admissible.has(filename)));
   child = new ChildProcess();
-  originalExitCode = process.exitCode;
-  process.exitCode = undefined;
+  originalExitCode = process.exitCode ?? 0;
+  process.exitCode = 0;
   spawned = createDeferred();
   mocks.spawn.mockImplementation(() => {
     spawned.resolve();
@@ -145,6 +159,7 @@ beforeEach(async () => {
     vi.stubEnv(name, value);
   }
   for (const key of [
+    "XDG_CONFIG_HOME",
     "OPENCLAW_NODE_UPDATE_RESPAWNED",
     "OPENCLAW_PROFILE",
     "OPENCLAW_LAUNCHD_LABEL",
@@ -161,21 +176,13 @@ afterEach(async () => {
   process.exitCode = originalExitCode;
   process.argv = originalArgv;
   process.execArgv = originalExecArgv;
-  for (const [stream, descriptor] of [
-    [process.stdin, stdinTtyDescriptor],
-    [process.stdout, stdoutTtyDescriptor],
-  ] as const) {
-    if (descriptor) {
-      Object.defineProperty(stream, "isTTY", descriptor);
-    } else {
-      Reflect.deleteProperty(stream, "isTTY");
-    }
-  }
+  ttyMock.restore();
   if (bunVersionDescriptor) {
     Object.defineProperty(process.versions, "bun", bunVersionDescriptor);
-    Object.defineProperty(process.versions, "node", nodeVersionDescriptor);
-    Object.defineProperty(process, "execPath", execPathDescriptor);
   }
+  Object.defineProperty(process, "execPath", execPathDescriptor);
+  Object.defineProperty(process.versions, "node", nodeVersionDescriptor);
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   if (home) {
@@ -191,7 +198,10 @@ async function writeFixture(relative: string, text = "") {
 }
 
 async function expectRecoveryStarted(options: Parameters<typeof recoverNodeRuntime>[0] = {}) {
-  const completion = recoverNodeRuntime(options);
+  return expectReplacement(recoverNodeRuntime(options));
+}
+
+async function expectReplacement(completion: Promise<boolean>) {
   recoveries.push(completion);
   await awaitGateBeforeSettlement(
     spawned.promise,
@@ -203,6 +213,104 @@ async function expectRecoveryStarted(options: Parameters<typeof recoverNodeRunti
 }
 
 describe("runtime recovery discovery", () => {
+  it.each([undefined, "custom-prefix"])(
+    "uses a patched Node for the Windows npm release launcher and preserves the prefix (%s)",
+    async (override) => {
+      mockProcessPlatform("win32");
+      mocks.currentAdmitted = true;
+      Object.defineProperty(process.versions, "node", { value: "26.12.1", configurable: true });
+      const portable = await writeFixture("portable-node/node.exe");
+      const launcher = await writeFixture("install/launcher.mjs");
+      const candidate = await writeFixture("bin/node.exe");
+      const alias = path.join(home, "linked-install");
+      await fs.symlink(path.dirname(launcher), alias, "junction");
+      const marker = await writeFixture(
+        "portable-node/node_modules/openclaw/.openclaw-launcher",
+        path.join(alias, "launcher.mjs"),
+      );
+      const entry = path.join(home, "install/openclaw/dist/entry.js");
+      process.argv = [portable, entry, "update", "status"];
+      Object.defineProperty(process, "execPath", { value: portable, configurable: true });
+      vi.stubGlobal(Symbol.for("openclaw.gitReleaseLauncher"), launcher);
+      const env = {
+        HOME: home,
+        Path: path.dirname(candidate),
+        ...(override && { npm_config_prefix: override }),
+      };
+      mocks.probe.mockReturnValue({
+        ...probeResult(true),
+        stdout: JSON.stringify({ nodeVersion: "26.15.1", sqliteProbe: sqlite(true) }),
+      });
+      const { completion } = await expectReplacement(recoverWindowsNpmLauncherRuntime(env));
+      const [command, args, options] = expectDefined(mocks.spawn.mock.calls[0], "replacement");
+      expect(command).toBe(candidate);
+      expect(args.slice(-3)).toEqual([entry, "update", "status"]);
+      expect(options.env?.NPM_CONFIG_PREFIX).toBe(override ? undefined : path.dirname(portable));
+      expect(options.env?.npm_config_prefix).toBe(override);
+      expect(env).not.toHaveProperty("NPM_CONFIG_PREFIX");
+      child.emit("close", 17, null);
+      expect(await completion).toBe(true);
+      expect(process.exitCode).toBe(17);
+
+      await fs.writeFile(marker, await writeFixture("other/launcher.mjs"));
+      expect(await recoverWindowsNpmLauncherRuntime(env)).toBe(false);
+      expect(mocks.spawn).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([true, false])(
+    "selects only an installed security-patched Node for a certificate-only gap (patched=%s)",
+    async (patched) => {
+      mocks.currentAdmitted = true;
+      Object.defineProperty(process.versions, "node", { value: "24.21.0", configurable: true });
+      const candidate = await writeFixture("bin/node");
+      mocks.admissible.add(candidate);
+      mocks.probe.mockReturnValue({
+        ...probeResult(true),
+        stdout: JSON.stringify({
+          nodeVersion: patched ? "24.24.0" : "24.21.0",
+          sqliteProbe: sqlite(true),
+        }),
+      });
+      if (patched) {
+        await expectRecoveryStarted({ homeDir: home, allowInstall: true });
+        expect(mocks.spawn.mock.calls[0]?.[0]).toBe(candidate);
+      } else {
+        expect(await recoverNodeRuntime({ homeDir: home, allowInstall: true })).toBe(false);
+        expect(mocks.spawn).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each([
+    { platform: "win32", quote: '"', relative: false, selected: true },
+    { platform: "win32", quote: "", relative: false, selected: true },
+    { platform: "win32", quote: '"', relative: true, selected: false },
+    { platform: "linux", quote: '"', relative: false, selected: false },
+  ] as const)(
+    "recovers from $platform PATH (quote=$quote, relative=$relative)",
+    async ({ platform, quote, relative, selected }) => {
+      mockProcessPlatform(platform);
+      const candidate = await writeFixture(
+        path.join("Node Runtime", platform === "win32" ? "node.exe" : "node"),
+      );
+      mocks.admissible.add(candidate);
+      const directory = relative ? "Node Runtime" : path.dirname(candidate);
+      const env = {
+        HOME: home,
+        PATH: `${quote}${directory}${quote}${platform === "win32" ? ";" : ":"}`,
+      };
+
+      if (selected) {
+        await expectRecoveryStarted({ homeDir: home, env });
+        expect(mocks.spawn.mock.calls[0]?.[0]).toBe(candidate);
+      } else {
+        expect(await recoverNodeRuntime({ homeDir: home, env })).toBe(false);
+        expect(mocks.spawn).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it.each(["HOME", "OPENCLAW_HOME"])(
     "reuses a private runtime when cwd equals %s",
     async (homeVariable) => {
@@ -334,7 +442,7 @@ describe("runtime recovery discovery", () => {
         childProcess.spawnSync = (command) => {
           result.probes.push(command);
           return { status: [${JSON.stringify(installedNode)}, ${JSON.stringify(workspaceNode)}].includes(command) ? 0 : 1,
-            stdout: JSON.stringify({ version: "24.22.1", probe: { available: true, version: "3.53.4", text: true, blob: true, json: true } }) };
+            stdout: JSON.stringify({ nodeVersion: "24.22.1", sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true } }) };
         };
         childProcess.spawn = (command) => {
           result.selected = command;
@@ -616,16 +724,18 @@ describe("runtime recovery discovery", () => {
   );
 
   it.each([
-    [0, "cached OpenClaw runtime", undefined],
-    [1, "managed Gateway service", undefined],
-    [7, "Homebrew node@24", undefined],
+    [0, "cached OpenClaw runtime", undefined, undefined],
+    [1, "managed Gateway service", undefined, undefined],
+    [1, "managed Gateway service", undefined, "relative"],
+    [7, "Homebrew node@24", undefined, undefined],
     ...(hostPlatform === "win32"
       ? []
       : ([
-          [1, "managed Gateway service", "/"],
-          [7, "Homebrew node@24", "/"],
+          [1, "managed Gateway service", "/", undefined],
+          [1, "managed Gateway service", "/", "absolute"],
+          [7, "Homebrew node@24", "/", undefined],
         ] as const)),
-  ] as const)("selects runtime %s: %s (cwd=%s)", async (index, source, cwd) => {
+  ] as const)("selects runtime %s: %s (cwd=%s, config=%s)", async (index, source, cwd, config) => {
     const candidates = await Promise.all(
       [
         ".openclaw/tools/cli-node/tools/node/bin/node",
@@ -638,8 +748,15 @@ describe("runtime recovery discovery", () => {
         "brew24/bin/node",
       ].map((relative) => writeFixture(relative)),
     );
+    const configDir = config === "absolute" ? "custom-config" : ".config";
+    if (config) {
+      vi.stubEnv(
+        "XDG_CONFIG_HOME",
+        config === "absolute" ? path.join(home, configDir) : "relative-config",
+      );
+    }
     await writeFixture(
-      ".config/systemd/user/openclaw-gateway.service",
+      `${configDir}/systemd/user/openclaw-gateway.service`,
       `[Service]\nExecStart="${expectDefined(candidates[1], "service candidate").replaceAll("\\", "\\\\")}" /fixture/dist/index.js gateway run\n`,
     );
     await writeFixture(".nvm/alias/default", "lts/test\n");
@@ -802,9 +919,9 @@ describe("runtime recovery discovery", () => {
         },
       );
       expect(process.cwd()).toBe(originalCwd);
-      expect(process.exitCode).toBeUndefined();
+      expect(process.exitCode).toBe(0);
       child.emit("exit", exitCode, null);
-      expect(process.exitCode).toBeUndefined();
+      expect(process.exitCode).toBe(0);
       child.emit("close", exitCode, null);
       await expect(completion).resolves.toBe(true);
       expect(process.exitCode).toBe(exitCode);
@@ -841,7 +958,7 @@ describe("candidate admission probe", () => {
 
     expect(mocks.probe).toHaveBeenCalledOnce();
     const [, args, options] = expectDefined(mocks.probe.mock.calls[0], "runtime probe call");
-    expect(args).toEqual(["-e", expect.stringContaining(SQLITE_CAPABILITY_PROBE)]);
+    expect(args).toEqual([expect.stringMatching(/daemon-runtime-probe\.mjs$/), "node"]);
     expect(options).toMatchObject({
       timeout: 5_000,
       maxBuffer: 65_536,
@@ -896,7 +1013,7 @@ it("selects a target-compatible inherited runtime even when the current CLI is s
   mocks.probe.mockImplementation((filename, args, options) => {
     const result = probe(filename, args, options);
     const payload = JSON.parse(result.stdout);
-    payload.version = filename === newNode ? "26.12.1" : "24.22.1";
+    payload.nodeVersion = filename === newNode ? "26.12.1" : "24.22.1";
     return { ...result, stdout: JSON.stringify(payload) };
   });
   const selected = await findUsableNodeRuntime({

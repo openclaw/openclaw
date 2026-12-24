@@ -1,5 +1,3 @@
-// Temporary #174343 upgrade dead-end repair; remove after 2026-11-29 with
-// Doctor compat record doctor-pre-july-retired-state.
 import os from "node:os";
 import path from "node:path";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
@@ -25,6 +23,7 @@ import {
 import { listExistingRetiredStateFiles } from "./state-migrations.retired-files.js";
 import { backupLegacyStateSource } from "./state-migrations.source-backup.js";
 import type { MigrationMessages } from "./state-migrations.types.js";
+import { decodeUtf8Input } from "./utf8-input.js";
 
 type RetiredRuntimeMigrationParams = {
   stateDir: string;
@@ -74,7 +73,6 @@ function normalizeLegacyBinding(input: unknown): SessionBindingRecord {
   };
 }
 
-/** Doctor-only import; ordinary runtime readers never open these retired sources. */
 export async function migrateRetiredRuntimeState(
   params: RetiredRuntimeMigrationParams,
 ): Promise<MigrationMessages> {
@@ -93,7 +91,7 @@ export async function migrateRetiredRuntimeState(
     await importRetiredStateSource({
       source: await backupLegacyStateSource({ filePath, assertCurrent: params.assertCurrent }),
       label: relative,
-      parse: (bytes) => parse(JSON.parse(bytes.toString("utf8"))),
+      parse: (bytes) => parse(JSON.parse(decodeUtf8Input(bytes, `Legacy ${relative}`))),
       commit,
       recoveryInstructions,
       result,
@@ -126,7 +124,6 @@ export async function migrateRetiredRuntimeState(
       }
       return routing;
     },
-    // The canonical Voice Wake reader owns route normalization, including legacy defaults.
     (routing) => {
       updateConfigMachineState(
         "voicewake.routing",
@@ -134,7 +131,7 @@ export async function migrateRetiredRuntimeState(
         { env },
       );
     },
-    "Restore the archived defaultTarget and routes through Voice Wake routing settings.",
+    "Voice Wake routing is read-only. Valid legacy routing is imported only when no routing is already stored; there is no supported routing editor. Consult the archive for defaultTarget and routes.",
   );
   await migrate(
     "bindings/current-conversations.json",
@@ -150,7 +147,6 @@ export async function migrateRetiredRuntimeState(
         ({ db }) => {
           params.assertCurrent();
           for (const record of records) {
-            // An expired canonical binding still supersedes this older source.
             const existing = executeSqliteQueryTakeFirstSync(
               db,
               getNodeSqliteKysely<
@@ -174,7 +170,6 @@ export async function migrateRetiredRuntimeState(
     },
     "Use /focus in each archived conversation to reconnect its target session.",
   );
-  // The old approvals writer used the default home even when a profile was selected.
   const defaultStateDir = path.join(resolveRequiredHomeDir(env, os.homedir), ".openclaw");
   if (path.resolve(params.stateDir) === path.resolve(defaultStateDir)) {
     await migrate(

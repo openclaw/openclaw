@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { createComponent } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -7,6 +8,7 @@ import { resolveControlUiAuthToken } from "../../../app/control-ui-auth.ts";
 import { currentThemeBranding, setCurrentThemeBranding } from "../../../app/theme-branding.ts";
 import { resolveAvatarHat } from "../../../components/agent-avatar-hat.ts";
 import type { BoardProvider } from "../../../lib/board/provider.ts";
+import * as draftStore from "../../../lib/chat/composer-draft-store.runtime.ts";
 import * as messageNormalizer from "../../../lib/chat/message-normalizer.ts";
 import * as videoPoster from "../../../lib/media/video-poster.ts";
 import { PRESENTATION_CHANGED_EVENT } from "../../../lib/presentation.ts";
@@ -15,15 +17,14 @@ import { createApplicationContextProvider } from "../../../test-helpers/applicat
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import {
-  activePlacementSession,
   createInitializationContext,
   createGatewayBrowserClientFixture,
-  createSessionCapabilityFixture,
-  createTestChatPane,
-} from "../chat-pane.test-support.ts";
+} from "../chat-application-context.test-support.ts";
+import { activePlacementSession, createTestChatPane } from "../chat-pane.test-support.ts";
+import { createSessionCapabilityFixture } from "../chat-session-capability.test-support.ts";
 import * as chatThreadBuild from "../chat-thread-build.ts";
+import { openAIMessage } from "../chat-thread-fixtures.test-support.ts";
 import {
-  buildCachedChatItems,
   getExpandedToolCards,
   getExpandedUserMessages,
   getExpansionStateVersion,
@@ -31,35 +32,34 @@ import {
 } from "../chat-thread.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { saveChatSessionScrollPosition } from "../scroll.ts";
+import { settleChatMount } from "../test-helpers/chat-mount-frames.ts";
 import {
   render,
   renderChatThread,
   renderTranscriptSearch,
 } from "../test-helpers/chat-transcript-native.tsx";
+import { createAsyncQuestionPresentation } from "./chat-async-question.ts";
 import * as chatMessage from "./chat-message-group-frame.ts";
 import { releaseChatMediaResourceOwner } from "./chat-message-media.ts";
 import { createAttachmentBlock } from "./chat-message.test-support.ts";
-import { resetTranscriptSession, toggleTranscriptSearch } from "./chat-thread-interactions.ts";
+import {
+  getTranscriptState,
+  resetTranscriptSession,
+  toggleTranscriptSearch,
+} from "./chat-thread-interactions.ts";
 import { ChatThread } from "./chat-thread-view.tsx";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 import { transcriptContainer, threadFixture } from "./chat-transcript-fixture.test-support.tsx";
 import { projectChatTranscript } from "./chat-transcript-projection.ts";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
+  requireElement as required,
   threadProps,
+  transcriptMessage as msg,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
-const msg = <Content>(role: string, content: Content, timestamp = 1_000, extra = {}) => ({
-  role,
-  content,
-  timestamp,
-  ...extra,
-});
 const find = (root: ParentNode, selector: string) => root.querySelector<HTMLElement>(selector);
-const required = (root: ParentNode, selector: string) =>
-  expectDefined(find(root, selector), selector);
 const click = (root: ParentNode, selector: string) => required(root, selector).click();
 const pending = (id: string, runId: string, content: unknown) => ({
   id,
@@ -93,12 +93,11 @@ function updatingThread(props: ReturnType<typeof threadProps>) {
 }
 
 describe("chat transcript invalidation", () => {
-  beforeEach(installTranscriptDomMocks);
-  afterEach(resetTranscriptTestDom);
+  useTranscriptDom();
 
   it.each(["ready", "delayed"])(
     "updates settled avatars when only the theme hat changes with a %s palette",
-    (palette) => {
+    async (palette) => {
       const branding = resolveThemeBranding({ mascot: "claw", critters: [], avatarHat: "fedora" });
       const agentId = Array.from({ length: 100 }, (_, index) => `agent-${index}`).find((id) =>
         resolveAvatarHat(id, branding),
@@ -114,7 +113,7 @@ describe("chat transcript invalidation", () => {
       try {
         setCurrentThemeBranding(props.branding);
         rerender();
-        expect(find(container, ".identity-avatar--agent")).not.toBeNull();
+        await waitForSolid(() => expect(find(container, ".identity-avatar--agent")).not.toBeNull());
         expect(find(container, ".identity-avatar__hat")).toBeNull();
         props.branding = branding;
         setCurrentThemeBranding(branding);
@@ -203,8 +202,9 @@ describe("chat transcript invalidation", () => {
         }
 
         toggleTranscriptSearch(paneId);
-        flush();
-        const input = expectDefined(searchContainer.querySelector("input"), "search input");
+        const input = await waitForSolid(() =>
+          expectDefined(searchContainer.querySelector("input"), "search input"),
+        );
         input.value = ownMessage.content;
         input.dispatchEvent(new Event("input", { bubbles: true }));
         await flushDeferredRowPrune();
@@ -226,6 +226,7 @@ describe("chat transcript invalidation", () => {
     let container: HTMLDivElement;
 
     beforeEach(() => {
+      vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
       vi.spyOn(videoPoster, "requestVideoPoster").mockResolvedValue(new Blob(["poster"]));
       onOpenSidebar.mockClear();
       revokeObjectURL.mockClear();
@@ -262,7 +263,7 @@ describe("chat transcript invalidation", () => {
       await flushDeferredRowPrune();
     }
 
-    it("places mixed user media above text and opens the video in Files without inline playback", async () => {
+    it("places mixed user media above text and starts inline playback only on activation", async () => {
       await renderPreview();
       const bubble = find(container, ".chat-bubble--with-images");
       const gallery = bubble?.querySelector(":scope > .chat-message-images");
@@ -270,32 +271,37 @@ describe("chat transcript invalidation", () => {
       expect(gallery?.nextElementSibling?.textContent).toContain("Check this recording.");
       expect(find(container, "video, openclaw-chat-video-player")).toBeNull();
       gallery?.querySelector<HTMLButtonElement>(".chat-video-preview button")?.click();
-      expect(onOpenSidebar).toHaveBeenCalledWith(
-        expect.objectContaining({ kind: "attachment", attachmentKind: "video", src: videoUrl }),
+      await waitForSolid(() =>
+        expect(find(container, "openclaw-chat-video-player")).not.toBeNull(),
       );
+      expect(find(container, ".chat-video-preview--active")).not.toBeNull();
+      expect(onOpenSidebar).not.toHaveBeenCalled();
     });
 
     it.each(["video", "image"])(
-      "keeps an openable gallery card when %s decoding fails",
+      "keeps inline playback and download available when %s decoding fails",
       async (stage) => {
         if (stage === "video") {
           vi.mocked(videoPoster.requestVideoPoster).mockResolvedValue(null);
         }
         await renderPreview();
-        const frame = find(container, ".chat-video-preview");
+        const frame = required(container, ".chat-video-preview");
         if (stage === "image") {
-          expectDefined(frame?.querySelector("img"), "loaded video poster").dispatchEvent(
+          expectDefined(frame.querySelector("img"), "loaded video poster").dispatchEvent(
             new Event("error"),
           );
           flush();
         }
-        expect(frame?.querySelector(".chat-assistant-attachment-card--compact")).toBeInstanceOf(
-          HTMLElement,
+        const play = required(frame, 'button[aria-label="Play: Recording.mp4"]');
+        const download = required(frame, 'a[aria-label="Download Recording.mp4"]');
+        expect(download.getAttribute("href")).toBe(videoUrl);
+        expect(download.getAttribute("download")).toBe("Recording.mp4");
+        expect(find(container, "openclaw-chat-video-player")).toBeNull();
+        play.click();
+        await waitForSolid(() =>
+          expect(find(container, "openclaw-chat-video-player")).not.toBeNull(),
         );
-        frame?.querySelector<HTMLButtonElement>(".chat-assistant-attachment-card__expand")?.click();
-        expect(onOpenSidebar).toHaveBeenCalledWith(
-          expect.objectContaining({ kind: "attachment", src: videoUrl }),
-        );
+        expect(onOpenSidebar).not.toHaveBeenCalled();
       },
     );
 
@@ -331,7 +337,7 @@ describe("chat transcript invalidation", () => {
     );
   });
 
-  it("keeps explicit destinations stable as history, catalog rows, and sessions change", () => {
+  it("keeps explicit destinations stable as history, catalog rows, and sessions change", async () => {
     const { pane } = createTestChatPane({ client: createGatewayBrowserClientFixture() });
     const original = {
       role: "assistant",
@@ -349,7 +355,7 @@ describe("chat transcript invalidation", () => {
       "https://github.com/other/project/issues/126",
     ];
     rerender();
-    expect(links()).toEqual(expected);
+    await waitForSolid(() => expect(links()).toEqual(expected));
     for (const type of ["toolResult", "toolCall", "reasoning"] as const) {
       const catalogMessage = pane.catalogItemMessage({
         id: type,
@@ -372,7 +378,7 @@ describe("chat transcript invalidation", () => {
     props.sessionKey = "agent:main:another-checkout";
     props.messages = [original];
     rerender();
-    expect(links()).toEqual(expected);
+    await waitForSolid(() => expect(links()).toEqual(expected));
   });
 
   it("does not renormalize projected historical messages", () => {
@@ -415,7 +421,7 @@ describe("chat transcript invalidation", () => {
           toolName: "read",
           runId: completedRunId,
         }),
-        msg("assistant", "Workspace checked", 3_000, {
+        openAIMessage("Workspace checked", 3_000, {
           phase: "final_answer",
           stopReason: "stop",
           runId: completedRunId,
@@ -437,8 +443,9 @@ describe("chat transcript invalidation", () => {
     try {
       rerender();
       transcript.start();
-      await flushDeferredRowPrune();
-      const finalBubble = required(container, '[data-entry-id="settled-final"]');
+      const finalBubble = await waitForSolid(() =>
+        required(container, '[data-entry-id="settled-final"]'),
+      );
       const workToggle = expectDefined(
         finalBubble.closest(".chat-group")?.querySelector(".chat-work-group button"),
         "completed work disclosure",
@@ -454,42 +461,147 @@ describe("chat transcript invalidation", () => {
       expect(find(container, '[data-entry-id="settled-final"]')).toBe(finalBubble);
       expect(finalBubble.textContent).toContain("Workspace checked");
       expect(workToggle.getAttribute("aria-expanded")).toBe("false");
-      expect(prepareFrame.mock.calls.filter(([group]) => group.runId === completedRunId)).toEqual(
-        [],
-      );
+      expect(prepareFrame.mock.calls.some(([group]) => group.runId === completedRunId)).toBe(false);
     } finally {
       transcript.dispose();
     }
   });
 
-  it("keeps built row identities across an A to B to A presentation reset", () => {
-    const paneId = "pane-session-items";
-    const messagesA = [{ role: "assistant", content: "session A", timestamp: 1_000 }];
-    const messagesB = [{ role: "assistant", content: "session B", timestamp: 2_000 }];
-    const stableInputs = {
-      paneId,
-      runId: null,
-      toolMessages: [],
-      streamSegments: [],
-      stream: null,
-      streamStartedAt: null,
-      showToolCalls: true,
+  it("keeps message rows prepared and refreshes failure actions when a retained transcript returns", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(60_000);
+    const owner = new EventTarget();
+    let visible = true;
+    const props = {
+      ...threadProps("pane-retained-rows", "agent:main:retained-rows", [
+        msg("user", "Keep this question", 1_000),
+        msg("assistant", "Keep this answer", 2_000),
+        msg("custom", "The service is unavailable.", 3_000, {
+          openclawRunError: { runId: "run-a", summary: "The service is unavailable." },
+        }),
+      ]),
+      transcriptVisible: { owner, isPresented: () => visible },
+      presented: true,
+      failureActionsRunId: "run-a",
+      onRetryRun: vi.fn(),
     };
-    const buildSpy = vi.spyOn(chatThreadBuild, "buildChatItems");
-    const build = (sessionKey: string, messages: unknown[]) =>
-      buildCachedChatItems({
-        ...stableInputs,
-        sessionKey,
-        messages,
-      });
-    const itemsA = build("agent:main:session-a", messagesA);
-    resetTranscriptSession(paneId);
-    build("agent:main:session-b", messagesB);
-    resetTranscriptSession(paneId);
-    const restoredItemsA = build("agent:main:session-a", messagesA);
-    expect(buildSpy).toHaveBeenCalledTimes(2);
-    expect(restoredItemsA).toBe(itemsA);
+    const { transcript, container, rerender } = updatingThread(props);
+    const prepare = vi.spyOn(chatMessage, "prepareMessageGroupFrame");
+    try {
+      rerender();
+      transcript.start();
+      await flushDeferredRowPrune();
+      await waitForSolid(() => expect(find(container, ".chat-run-failure__retry")).not.toBeNull());
+      const bubble = required(container, ".chat-bubble");
+      expect(prepare).toHaveBeenCalled();
+      prepare.mockClear();
+      const previousRetry = props.onRetryRun;
+
+      visible = false;
+      props.presented = false;
+      owner.dispatchEvent(new Event(PRESENTATION_CHANGED_EVENT));
+      resetTranscriptSession(props.paneId, container);
+      rerender();
+      flush();
+      visible = true;
+      props.presented = true;
+      props.subagentSessions = [{ key: "agent:main:child", kind: "direct", updatedAt: 3_000 }];
+      owner.dispatchEvent(new Event(PRESENTATION_CHANGED_EVENT));
+      props.onRetryRun = vi.fn();
+      rerender();
+      await flushDeferredRowPrune();
+
+      expect(required(container, ".chat-bubble")).toBe(bubble);
+      expect(container.textContent).toContain("Keep this answer");
+      expect(prepare).not.toHaveBeenCalled();
+      click(container, ".chat-run-failure__retry");
+      expect(props.onRetryRun).toHaveBeenCalledExactlyOnceWith("run-a");
+      expect(previousRetry).not.toHaveBeenCalled();
+
+      props.failureActionsRunId = "run-b";
+      rerender();
+      await flushDeferredRowPrune();
+      expect(find(container, ".chat-run-failure__retry")).toBeNull();
+      expect(prepare).not.toHaveBeenCalled();
+    } finally {
+      render(null, container);
+      transcript.dispose();
+    }
   });
+
+  it.each([false, true])(
+    "refreshes a retained question's Answer action (durable=%s)",
+    async (durable) => {
+      vi.spyOn(draftStore, "readDurableComposerDraft").mockResolvedValue({ status: "not-found" });
+      vi.spyOn(draftStore, "writeDurableComposerDraft").mockResolvedValue({ status: "persisted" });
+      const props = threadProps("pane-retained-question", "agent:main:retained-question", [
+        msg("assistant", "Which audience?", 1_000, {
+          runId: "question-run",
+          openclawAsyncDelivery: {
+            itemId: "audience-question",
+            questions: [{ title: "Which audience?", options: ["Engineers", "Everyone"] }],
+          },
+        }),
+        msg("assistant", "First turn finished.", 1_500, {
+          runId: "question-run",
+          phase: "final_answer",
+          stopReason: "stop",
+          __openclaw: { id: "question-completed", runId: "question-run", runTerminal: true },
+        }),
+        msg("assistant", "Finished the requested work.", 2_000, {
+          runId: "completed-run",
+          phase: "final_answer",
+          stopReason: "stop",
+          __openclaw: { id: "completed", runId: "completed-run", runTerminal: true },
+        }),
+      ]);
+      const state = getTranscriptState(props.paneId);
+      const onReopen = vi.fn();
+      const presentQuestions = () => {
+        props.asyncQuestions = createAsyncQuestionPresentation(state, {
+          sessionKey: props.sessionKey,
+          messages: props.messages,
+          onAsyncQuestionSubmit: vi.fn(async () => true),
+          asyncQuestionStorage: durable
+            ? { gatewayOwner: "ws://fixture", recoveryScope: "viewer", scopeKey: props.sessionKey }
+            : null,
+          onReopen,
+        });
+      };
+      presentQuestions();
+      for (const session of state.asyncQuestionSessions?.values() ?? []) {
+        await session.load;
+      }
+      const { transcript, container, rerender } = updatingThread(props);
+      const project = () =>
+        transcript.renderSession(props.sessionKey, (session) =>
+          projectChatTranscript({ ...props }, session),
+        );
+      try {
+        rerender();
+        transcript.start();
+        await flushDeferredRowPrune();
+        expect(required(container, ".chat-question-summary button").textContent).toBe("Answer");
+
+        const previous = project();
+        resetTranscriptSession(props.paneId, container);
+        presentQuestions();
+        const current = project();
+        render(previous.renderRows(), container);
+        flush();
+        render(current.renderRows(), container);
+        await flushDeferredRowPrune();
+        click(container, ".chat-question-summary button");
+
+        expect(onReopen).toHaveBeenCalledWith("audience-question", expect.any(String));
+      } finally {
+        for (const session of state.asyncQuestionSessions?.values() ?? []) {
+          await session.write;
+        }
+        render(null, container);
+        transcript.dispose();
+      }
+    },
+  );
 
   it("keeps history cached during worker setup and clears its notice when placement becomes active", async () => {
     const props = threadProps("pane-worker-setup", "agent:main:worker-setup", [
@@ -509,13 +621,15 @@ describe("chat transcript invalidation", () => {
       rerender();
       transcript.start();
       await flushDeferredRowPrune();
-      expect(container.textContent).toContain("Received · waiting for worker setup");
+      await waitForSolid(() =>
+        expect(container.textContent).toContain("Received · setting up device"),
+      );
       expect(container.querySelectorAll('[data-message-text="Queued follow-up"]')).toHaveLength(1);
       expect(buildSpy).toHaveBeenCalledOnce();
 
       rerender();
       expect(buildSpy).toHaveBeenCalledOnce();
-      expect(container.textContent).toContain("Received · waiting for worker setup");
+      expect(container.textContent).toContain("Received · setting up device");
 
       props.selectedSession = {
         ...props.selectedSession,
@@ -526,7 +640,7 @@ describe("chat transcript invalidation", () => {
       };
       rerender();
       expect(buildSpy).toHaveBeenCalledTimes(2);
-      expect(container.textContent).not.toContain("Received · waiting for worker setup");
+      expect(container.textContent).not.toContain("Received · setting up device");
       expect(container.querySelectorAll('[data-message-text="Queued follow-up"]')).toHaveLength(1);
     } finally {
       transcript.dispose();
@@ -543,6 +657,7 @@ describe("chat transcript invalidation", () => {
     const { container, rerender } = threadFixture(props);
     const prepareFrame = vi.spyOn(chatMessage, "prepareMessageGroupFrame");
     rerender();
+    await flushDeferredRowPrune();
     const userRow = required(container, ".chat-group.user");
     expect(userRow.querySelector(".chat-avatar")).toBeNull();
     expect(prepareFrame.mock.calls.some(([group]) => group.role === "user")).toBe(true);
@@ -635,9 +750,7 @@ describe("chat transcript invalidation", () => {
     const source = `/api/chat/media/outgoing/agent%3Amain%3Amain/${crypto.randomUUID()}/full`;
     const transcript = createTestTranscript();
     const container = transcriptContainer();
-    const client = {
-      request: vi.fn(async () => null),
-    } as unknown as Parameters<typeof createTestChatPane>[0]["client"];
+    const client = createGatewayBrowserClientFixture({ request: vi.fn(async () => null) });
     const sessions = createSessionCapabilityFixture();
     const { pane, state } = createTestChatPane({ client, sessions });
     const applyToken = (deviceToken: string) =>
@@ -653,25 +766,27 @@ describe("chat transcript invalidation", () => {
     applyToken("test-auth-token");
     const messages = [msg("assistant", [{ type: "image", url: source }])];
     const mediaOwner = {};
-    const view = mountSolid(
-      () => {
-        const gateway = projectOwner(
-          pane.context.gateway,
-          (owner) => owner.snapshot.hello,
-          Object.is,
-        );
-        return createComponent(ChatThread, {
-          get props() {
-            return {
-              ...threadProps("pane-gateway-media-auth", state.sessionKey, messages),
-              assistantAttachmentAuthToken: resolveControlUiAuthToken({ hello: gateway.read() }),
-              mediaOwner,
-            };
-          },
-          transcript,
-        });
-      },
-      { container },
+    const view = settleChatMount(() =>
+      mountSolid(
+        () => {
+          const gateway = projectOwner(
+            pane.context.gateway,
+            (owner) => owner.snapshot.hello,
+            Object.is,
+          );
+          return createComponent(ChatThread, {
+            get props() {
+              return {
+                ...threadProps("pane-gateway-media-auth", state.sessionKey, messages),
+                assistantAttachmentAuthToken: resolveControlUiAuthToken({ hello: gateway.read() }),
+                mediaOwner,
+              };
+            },
+            transcript,
+          });
+        },
+        { container },
+      ),
     );
     onTestFinished(view.unmount);
     transcript.start();
@@ -783,7 +898,10 @@ describe("chat transcript invalidation", () => {
     };
     const controller = createTestTranscript();
     const retainedPane = transcriptContainer();
+    controller.start();
     render(renderChatThread(props, controller), retainedPane);
+    controller.update();
+    await flushDeferredRowPrune();
     await settleToolBridges(retainedPane);
     const staleTools = getExpandedToolCards(sessionKey);
     const staleUsers = getExpandedUserMessages(sessionKey);

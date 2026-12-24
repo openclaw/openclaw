@@ -37,6 +37,7 @@ function createHarness(overrides: Partial<GatewayConfig> = {}) {
   };
   const { bridge } = createGatewayHarness({
     ...callbacks,
+    audioFormat: { encoding: "g711_ulaw", sampleRateHz: 8_000, channels: 1 },
     mediaSocketFactory: fakeQuicksilverMediaSocket(webSocketFactory),
     ...overrides,
   });
@@ -50,10 +51,7 @@ function createHarness(overrides: Partial<GatewayConfig> = {}) {
     start: async () => {
       const connection = bridge.connect();
       await vi.waitFor(() => expect(socket?.sent).toHaveLength(1));
-      if (!socket) {
-        throw new Error("expected direct socket");
-      }
-      return { socket, connection };
+      return { socket: socket!, connection };
     },
   };
 }
@@ -141,7 +139,6 @@ describe("GPT-Live Gateway direct transport", () => {
           expect(boundAttempts).toEqual([2]);
           expect(Atomics.load(new Int32Array(state), 0)).toBe(0);
         }
-        // The other row replays readiness buffered in the open handoff.
         emitSideband(adopted, { type: "session.started", session: {} });
         await connecting;
         expect(onReady).toHaveBeenCalledOnce();
@@ -173,38 +170,19 @@ describe("GPT-Live Gateway direct transport", () => {
     },
   );
 
-  it("paces buffered public microphone audio and silence until transport error", async () => {
-    const { bridge, start, onReady } = createHarness();
+  it("stops public microphone audio on transport error and rejects unconfirmed finalization", async () => {
+    const { bridge, start } = createHarness();
     const { socket: connectedSocket, connection } = await start();
-    const frames = [1, 2].map(frame);
-    const capture = Buffer.concat([...frames, Buffer.from([3, 4])]);
-    bridge.sendAudio(capture);
-    capture.fill(0);
-    const audio = () => readAudio(connectedSocket);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-    const timerNow = performance.now.bind(performance);
-    let suspensionMs = 0;
-    const now = vi.spyOn(performance, "now").mockImplementation(() => timerNow() + suspensionMs);
     try {
-      expect(audio()).toEqual([]);
+      bridge.sendAudio(Buffer.alloc(16_000, 0x80));
       emitSideband(connectedSocket, { type: "session.started", session: {} });
       await connection;
-      expect(bridge.pacesInputAudio).toBe(true);
-      expect(onReady).toHaveBeenCalledOnce();
-      expect(audio()).toEqual([frames[0]]);
-      suspensionMs = 5_000;
-      await vi.advanceTimersByTimeAsync(20);
-      expect(audio()).toEqual(frames);
-      await vi.advanceTimersByTimeAsync(20);
-      const partial = frame();
-      partial.set([3, 4]);
-      expect(audio()).toEqual([...frames, partial]);
-      await vi.advanceTimersByTimeAsync(40);
-      expect(audio()).toEqual([...frames, partial, frame(), frame()]);
+      expect(Buffer.concat(readAudio(connectedSocket)).length).toBeGreaterThan(95_000);
       connectedSocket.emit("error", new Error("synthetic transport failure"));
       const closing = bridge.close();
       const beforeClose = connectedSocket.sent.length;
-      bridge.sendAudio(frames[0]!);
+      bridge.sendAudio(frame(1));
       await vi.advanceTimersByTimeAsync(100);
       expect(connectedSocket.sent).toHaveLength(beforeClose);
       closeReceipt(connectedSocket);
@@ -212,42 +190,56 @@ describe("GPT-Live Gateway direct transport", () => {
     } finally {
       closeReceipt(connectedSocket);
       await Promise.allSettled([bridge.close()]);
-      now.mockRestore();
       vi.useRealTimers();
     }
   });
 
-  it("keeps a public provider error authoritative through reentrant transcript cleanup", async () => {
-    const { bridge, start, webSocketFactory, onClose, logger, createPeer } = createHarness({
-      onTranscript: (_role, _text, final) => {
-        if (final) {
-          void bridge.close();
-        }
-      },
-    });
-    try {
-      const { socket, connection } = await start();
-      expect(webSocketFactory).toHaveBeenCalledWith(
-        "wss://api.openai.com/v1/live/sessions",
-        expect.any(Object),
-      );
-      expect(parseSent(socket!)[0]).toMatchObject({
-        type: "session.start",
-        session: { model: "gpt-live-1", delegation: { type: "client" } },
+  it.each([
+    ["gpt-live-1", "connection_lost", "error"],
+    ["gpt-live-1.2", "connection_lost", "error"],
+    ["gpt-live-1", "expired", "completed"],
+    ["gpt-live-1", "remote_hangup", "completed"],
+  ] as const)(
+    "preserves the %s close reason %s through reentrant transcript cleanup",
+    async (model, reason, expected) => {
+      const { bridge, start, webSocketFactory, onClose, logger } = createHarness({
+        model,
+        voice: "alloy",
+        onTranscript: (_role, _text, final) => {
+          if (final) {
+            void bridge.close();
+          }
+        },
       });
-      emitSideband(socket!, { type: "session.started", session: {} });
-      await connection;
-      transcript(socket, "Received before disconnection.", 0, 1_000);
-      closeReceipt(socket, "connection_lost");
-      expect(onClose).toHaveBeenCalledExactlyOnceWith("error");
-      expect(createPeer).not.toHaveBeenCalled();
-      expect(socket?.closed).toBe(true);
-      expect(parseSent(socket!).some((event) => event.type === "session.close")).toBe(false);
-      expect(logger.warn).not.toHaveBeenCalled();
-    } finally {
-      await bridge.close();
-    }
-  });
+      try {
+        const { socket, connection } = await start();
+        expect(webSocketFactory).toHaveBeenCalledWith(
+          "wss://api.openai.com/v1/live/sessions",
+          expect.any(Object),
+        );
+        expect(parseSent(socket!)[0]).toMatchObject({
+          type: "session.start",
+          session: {
+            model,
+            audio: { output: { voice: "alloy" } },
+            delegation: { type: "client" },
+            instructions: expect.not.stringContaining("fresh video"),
+          },
+        });
+        emitSideband(socket!, { type: "session.started", session: {} });
+        await connection;
+        transcript(socket, "Received before disconnection.", 0, 1_000);
+        closeReceipt(socket, reason);
+        expect(onClose).toHaveBeenCalledExactlyOnceWith(expected);
+        expect(bridge.expired).toBe(reason === "expired");
+        expect(socket?.closed).toBe(true);
+        expect(parseSent(socket!).some((event) => event.type === "session.close")).toBe(false);
+        expect(logger.warn).not.toHaveBeenCalled();
+      } finally {
+        await bridge.close();
+      }
+    },
+  );
 
   it("keeps public capacity and transcript ownership until connection-lost finalization", async () => {
     const runAgentConsult = vi.fn(async () => ({ text: "must not start" }));
@@ -323,23 +315,12 @@ describe("GPT-Live Gateway direct transport", () => {
 
     try {
       const { socket: connectedSocket, connection } = await start();
-      expect(parseSent(connectedSocket)[0]).toMatchObject({
-        type: "session.update",
-        session: {
-          audio: { output: { voice: "marin" } },
-          delegation: { type: "client", ack_filler: false },
-        },
-      });
-      expect(JSON.stringify(parseSent(connectedSocket)[0])).toContain(
-        "Wait for the host control result",
-      );
       expect(onReady).not.toHaveBeenCalled();
       expect(createPeer).not.toHaveBeenCalled();
       expect(fetchImpl).not.toHaveBeenCalled();
 
       bridge.sendAudio(Buffer.from([0x01, 0x02]));
       vi.useFakeTimers();
-      // Keep the second-granularity expiry a full second away during delegation.
       vi.setSystemTime(new Date("2026-09-12T00:00:00Z"));
       emitSideband(connectedSocket, {
         type: "session.started",
@@ -364,6 +345,7 @@ describe("GPT-Live Gateway direct transport", () => {
       );
       await vi.advanceTimersByTimeAsync(1_000);
       expect(onClose).toHaveBeenCalledExactlyOnceWith("completed");
+      expect(bridge.expired).toBe(true);
     } finally {
       vi.useRealTimers();
       await bridge.close();

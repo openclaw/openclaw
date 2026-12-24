@@ -2,27 +2,13 @@ import { createServer, type RequestListener, type Server } from "node:http";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { withFetchPreconnect, type FetchMock } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { listenOnLoopback as listenLoopbackServer } from "../../test-support/hanging-loopback-server.js";
 import { cancelTrackedTextResponse } from "../../test-support/streaming-error-response.js";
 import { DiscordApiError, fetchDiscord, requestDiscord } from "./api.js";
 import { jsonResponse } from "./test-http-helpers.js";
 
 const DISCORD_SUCCESS_RESPONSE_LIMIT_BYTES = 4 * 1024 * 1024;
 const servers: Server[] = [];
-
-async function listenLoopbackServer(server: Server): Promise<number> {
-  return await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      server.off("error", reject);
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        reject(new Error("expected loopback TCP address"));
-        return;
-      }
-      resolve(address.port);
-    });
-  });
-}
 
 async function mockDiscordServer(
   handler: RequestListener,
@@ -61,14 +47,7 @@ describe("fetchDiscord", () => {
   beforeEach(() => vi.useRealTimers());
   afterEach(async () => {
     vi.useRealTimers();
-    await Promise.all(
-      servers.splice(0).map(
-        (server) =>
-          new Promise<void>((resolve) => {
-            server.close(() => resolve());
-          }),
-      ),
-    );
+    await Promise.all(servers.splice(0).map((server) => server[Symbol.asyncDispose]()));
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -136,6 +115,40 @@ describe("fetchDiscord", () => {
 
     expect(result).toHaveLength(1);
     expect(calls).toBe(2);
+  });
+
+  it("returns the original 429 without sleeping when the server minimum exceeds the limit", async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn(async () => jsonResponse({ message: "slow down", retry_after: 4 }, 429));
+    const result = requestDiscord("/users/@me/guilds", "test", {
+      fetcher: withFetchPreconnect(fetcher),
+      retry: { attempts: 2, minDelayMs: 0, maxDelayMs: 50, jitter: 0 },
+    }).catch((error: unknown) => error);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+    const error = await result;
+    expect(error).toBeInstanceOf(DiscordApiError);
+    expect(error).toMatchObject({ status: 429, retryAfter: 4 });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits out an uncapped Retry-After longer than one timer", async () => {
+    vi.useFakeTimers();
+    const seconds = MAX_TIMER_TIMEOUT_MS / 1000 + 1;
+    const fetcher = successfulFetch().mockResolvedValueOnce(
+      new Response(null, { status: 429, headers: { "Retry-After": String(seconds) } }),
+    );
+    const request = requestDiscord("/users/@me/guilds", "test", {
+      fetcher,
+      retry: { attempts: 2, minDelayMs: 0, maxDelayMs: 0, jitter: 0 },
+    });
+
+    await vi.advanceTimersByTimeAsync(seconds * 1000 - 1);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(request).resolves.toEqual({ id: "42" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it("sends JSON request bodies through the shared retry helper", async () => {

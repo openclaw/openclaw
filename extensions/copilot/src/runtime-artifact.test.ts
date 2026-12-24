@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { RuntimeConnection } from "@github/copilot-sdk";
+import { RuntimeConnection } from "@microsoft/copilot-sdk";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -27,43 +27,32 @@ afterEach(() => {
 async function fixture() {
   const root = tempDirs.make("copilot-runtime-artifact-");
   const sdkRoot = path.join(root, "sdk");
-  // Public platform package names published by @github/copilot-sdk.
   const report = process.report.getReport() as { header: { glibcVersionRuntime?: string } };
   const os =
     process.platform === "linux" && !report.header.glibcVersionRuntime
       ? "linuxmusl"
       : process.platform;
   const platform = `${os}-${process.arch}`;
-  const packageName = `@github/copilot-sdk-${platform}`;
+  const packageName = `@microsoft/copilot-sdk-${platform}`;
   const runtimeRoot = path.join(root, "runtime");
   const prebuild = path.join(runtimeRoot, "prebuilds", platform);
   const installedRuntime = path.join(sdkRoot, "node_modules", packageName);
+  const write = async (file: string, contents: unknown) => {
+    await fs.writeFile(file, typeof contents === "string" ? contents : JSON.stringify(contents));
+    return file;
+  };
   await fs.mkdir(prebuild, { recursive: true });
   await fs.mkdir(path.dirname(installedRuntime), { recursive: true });
-  await fs.writeFile(
-    path.join(runtimeRoot, "package.json"),
-    JSON.stringify({ name: packageName, version: "1.0.14" }),
-  );
+  await write(path.join(runtimeRoot, "package.json"), { name: packageName, version: "1.0.14" });
   await fs.symlink(runtimeRoot, installedRuntime, "junction");
-  await fs.writeFile(
-    path.join(sdkRoot, "package.json"),
-    JSON.stringify({
-      name: "@github/copilot-sdk",
-      version: "1.0.14",
-      optionalDependencies: { [packageName]: "1.0.14" },
-    }),
+  const sdkEntry = await write(path.join(sdkRoot, "index.js"), "export const sdk = 'original';");
+  const executable = await write(
+    path.join(prebuild, process.platform === "win32" ? "copilot-runtime.exe" : "copilot-runtime"),
+    "packaged runtime launcher",
   );
-  const sdkEntry = path.join(sdkRoot, "index.js");
-  await fs.writeFile(sdkEntry, "export const sdk = 'original';");
-  const executable = path.join(
-    prebuild,
-    process.platform === "win32" ? "copilot-runtime.exe" : "copilot-runtime",
-  );
-  await fs.writeFile(executable, "packaged runtime launcher");
-  const nativeRuntime = path.join(prebuild, "runtime.node");
-  await fs.writeFile(nativeRuntime, "original native runtime");
+  const nativeRuntime = await write(path.join(prebuild, "runtime.node"), "original native runtime");
   vi.mocked(loadCopilotSdkWithIdentity).mockResolvedValue({
-    sdk: { RuntimeConnection } as typeof import("@github/copilot-sdk"),
+    sdk: { RuntimeConnection } as typeof import("@microsoft/copilot-sdk"),
     identity: {
       entryPath: sdkEntry,
       packageRoot: sdkRoot,
@@ -77,7 +66,7 @@ describe("Copilot runtime artifacts", () => {
   it("preserves native links across equivalent captures and invalidates changed bytes", async () => {
     const files = await fixture();
     const original = await captureCopilotRuntimeArtifact();
-    expect(original.connection).toMatchObject({ kind: "stdio", path: files.executable });
+    expect(original.connection).toMatchObject({ kind: "spawned-stdio", path: files.executable });
     const nativeCapture = path.join(files.root, "native-capture");
     await fs.rename(files.nativeRuntime, nativeCapture);
     await fs.symlink(nativeCapture, files.nativeRuntime, "file");
@@ -103,18 +92,15 @@ describe("Copilot runtime artifacts", () => {
     await expect(captureCopilotRuntimeArtifact()).rejects.toThrow("Restart OpenClaw");
   });
 
-  it.each(["inprocess", "invalid"])(
-    "refuses to replace the SDK default transport %s",
-    async (transport) => {
-      await fixture();
-      vi.stubEnv("COPILOT_SDK_DEFAULT_CONNECTION", transport);
-      await expect(captureCopilotRuntimeArtifact()).rejects.toThrow("stdio transport");
-      vi.stubEnv("COPILOT_SDK_DEFAULT_CONNECTION", "STDIO");
-      await expect(captureCopilotRuntimeArtifact()).resolves.toMatchObject({
-        connection: { kind: "stdio" },
-      });
-    },
-  );
+  it("refuses a non-stdio default transport and accepts stdio case-insensitively", async () => {
+    await fixture();
+    vi.stubEnv("COPILOT_SDK_DEFAULT_CONNECTION", "inprocess");
+    await expect(captureCopilotRuntimeArtifact()).rejects.toThrow("stdio transport");
+    vi.stubEnv("COPILOT_SDK_DEFAULT_CONNECTION", "STDIO");
+    await expect(captureCopilotRuntimeArtifact()).resolves.toMatchObject({
+      connection: { kind: "spawned-stdio" },
+    });
+  });
 
   it("refuses to replace an explicitly selected external runtime", async () => {
     const files = await fixture();

@@ -1,18 +1,24 @@
 import fsNode, { existsSync } from "node:fs";
 import fs from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import { createPreUpdateConfigSnapshot } from "../../config/backup-rotation.js";
 import { createConfigIO } from "../../config/io.factory.js";
 import {
   containsConfigIncludeDirective,
   hashConfigRaw,
   parseConfigJson5,
+  normalizeConfigIoDeps,
+  resolveConfigForRead,
+  resolveConfigIncludesForRead,
 } from "../../config/io.read-helpers.js";
+import type { ConfigFileWritePathSnapshot } from "../../config/io.write-path.types.js";
 import {
   captureConfigFileWritePathProof,
-  type ConfigFileWritePathSnapshot,
+  assertConfigFileWritePathSnapshot,
 } from "../../config/io.write-safety.js";
 import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
 import { resolveConfigPath } from "../../config/paths.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   BackupConfigCaptureError,
   readBackupConfigCaptureFile,
@@ -37,7 +43,6 @@ export async function readUpdateConfigSnapshot(path: string): Promise<UpdateConf
   return { path, raw, hash: hashConfigRaw(raw) };
 }
 
-/** Keep the authored include graph with the root's existing rollback snapshot. */
 export async function captureUpdateConfigSnapshot(
   configPath: string,
   env: NodeJS.ProcessEnv,
@@ -52,10 +57,8 @@ export async function captureUpdateConfigSnapshot(
       configPath,
       env,
       observe: false,
-      // Capture authored files only; candidate Doctor owns state verification.
       pluginValidation: "core-only",
     }).readConfigFileSnapshotForWrite();
-    // Doctor can repair an unresolved include; incomplete preimages cannot authorize rollback.
     if (selected.snapshot.includeProvenance === undefined) {
       return { ...root, doctorOwned: false };
     }
@@ -107,6 +110,63 @@ export async function createUpdateConfigSnapshot(
 ): Promise<void> {
   await createPreUpdateConfigSnapshot({
     configPath: resolveConfigPath(env),
-    fs: { writeFile: fs.writeFile, readFile: fs.readFile, existsSync },
+    fs: {
+      writeFile: fs.writeFile,
+      rename: fs.rename,
+      rm: fs.rm,
+      readFile: fs.readFile,
+      existsSync,
+    },
   });
+}
+
+export async function isUpdateConfigRollbackUnchanged(params: {
+  files: readonly UpdateConfigFileSnapshot[];
+  expectedHashes: ReadonlyMap<string, string>;
+  cohortPaths: ReadonlySet<string>;
+  cohortSettled: boolean;
+  legacySnapshot: Pick<ConfigFileSnapshot, "path" | "parsed" | "includedPaths"> | undefined;
+  baseline: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
+  assertCurrent: () => void;
+}): Promise<boolean> {
+  const { assertCurrent } = params;
+  assertCurrent();
+  let unchanged = params.files.every(
+    (file) => params.cohortPaths.has(file.path) || file.doctorOwned !== false,
+  );
+  for (const file of params.files) {
+    if (!unchanged) {
+      break;
+    }
+    try {
+      if (file.pathSnapshot) {
+        assertConfigFileWritePathSnapshot(file.pathSnapshot, fsNode);
+      }
+      if (params.cohortSettled || !params.cohortPaths.has(file.path)) {
+        unchanged =
+          (await readUpdateConfigSnapshot(file.path)).hash === params.expectedHashes.get(file.path);
+      }
+      if (file.pathSnapshot) {
+        assertConfigFileWritePathSnapshot(file.pathSnapshot, fsNode);
+      }
+    } catch (error) {
+      if (!(error instanceof ConfigMutationConflictError)) {
+        throw error;
+      }
+      unchanged = false;
+    }
+    assertCurrent();
+  }
+  const legacy = params.legacySnapshot;
+  if (unchanged && legacy?.includedPaths?.length) {
+    const deps = normalizeConfigIoDeps({ env: { ...params.env } });
+    const included = resolveConfigIncludesForRead(legacy.parsed, legacy.path, deps);
+    unchanged = isDeepStrictEqual(
+      params.baseline,
+      resolveConfigForRead(included, deps.env).resolvedConfigRaw,
+    );
+  }
+  assertCurrent();
+  return unchanged;
 }

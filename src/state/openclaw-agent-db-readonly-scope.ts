@@ -1,9 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
-import type { EngineConnection } from "../infra/sql-connection.js";
+import { beginPostgresReadOnlyTransaction } from "../infra/postgres-sync/transaction.js";
+import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { SQLITE_IDLE_HANDLE_TTL_MS } from "../infra/sqlite-handle-lifecycle.js";
 import { runSqliteReadOperationSync } from "../infra/sqlite-schema-facts.js";
-import { registerSqliteCacheExitClose } from "../infra/sqlite-wal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -26,13 +27,14 @@ import { registerOpenClawAgentDatabaseSyncResource } from "./openclaw-agent-db-r
 import { assertAgentDatabaseTerminalOpenAllowed } from "./openclaw-agent-db-terminal.js";
 import {
   adoptOpenClawAgentDatabaseValidation,
+  getOpenClawAgentDatabaseValidation,
   type OpenClawAgentDatabaseReadValidation,
 } from "./openclaw-agent-db-validation-cache.js";
+import { describeAgentDatabaseValidationMismatch } from "./openclaw-agent-db-validation-facts.js";
 import { observeOpenClawDatabaseMaintenanceResource } from "./openclaw-state-db-async-lifecycle.js";
 
 export type OpenClawAgentDatabaseReadOnlyBehavior = {
   allowExtension?: boolean;
-  /** Consume admission and read kernels in one synchronous deferred transaction. */
   snapshot?: boolean;
 };
 
@@ -41,8 +43,17 @@ type ReadScopeTarget = {
   agentId: string;
   path: string;
   validation?: OpenClawAgentDatabaseReadValidation;
+  assertSourceCurrent?: () => void;
 };
-const readOnlyScope = new AsyncLocalStorage<OpenClawAgentDatabaseReadOnlyScope>();
+type SnapshotHold = { database?: OpenClawAgentReadOnlyDatabaseHandle; end?: () => void };
+const readOnlyScope = resolveGlobalSingleton(
+  Symbol.for("openclaw.agentDatabaseReadOnlyScopeStorage"),
+  () =>
+    new AsyncLocalStorage<{
+      scope: OpenClawAgentDatabaseReadOnlyScope;
+      target: ReadScopeTarget;
+    }>(),
+);
 const log = createSubsystemLogger("state/agent-db");
 type ReadOnlyScopes = {
   paths: Map<string, OpenClawAgentDatabaseReadOnlyScope>;
@@ -54,13 +65,14 @@ const retainedScopes = resolveGlobalSingleton<ReadOnlyScopes>(
   () => ({ paths: new Map(), active: new Set() }),
 );
 
-/** One retained connection, revoked by its caller, database lifecycle, or idle expiry. */
 export class OpenClawAgentDatabaseReadOnlyScope {
   private database?: OpenClawAgentReadOnlyDatabaseHandle;
+  private retainedValidation?: OpenClawAgentDatabaseReadValidation;
   private target?: ReadScopeTarget;
   private idleTimer?: ReturnType<typeof setTimeout>;
   private unregisterResource?: () => void;
   private borrowers = 0;
+  private snapshotHold?: SnapshotHold;
 
   constructor(private readonly cached = false) {}
 
@@ -91,11 +103,11 @@ export class OpenClawAgentDatabaseReadOnlyScope {
     this.idleTimer = undefined;
     this.database?.close();
     this.database = undefined;
+    this.retainedValidation = undefined;
     this.borrowers = 0;
     if (this.target && retainedScopes.paths.get(this.target.path) === this) {
       retainedScopes.paths.delete(this.target.path);
     }
-    // Descendant async contexts retain this object after run returns. Revoke reuse first.
     this.target = undefined;
     this.unregisterResource?.();
     this.unregisterResource = undefined;
@@ -109,7 +121,6 @@ export class OpenClawAgentDatabaseReadOnlyScope {
   private discardConnection(): void {
     const target = this.target;
     this.close();
-    // Replacing a connection does not end the caller's still-active read scope.
     if (!this.cached) {
       this.target = target;
     }
@@ -146,11 +157,38 @@ export class OpenClawAgentDatabaseReadOnlyScope {
       this.close();
     }
     this.target = target;
-    return readOnlyScope.run(this, operation);
+    return readOnlyScope.run({ scope: this, target }, operation);
   }
 
   matches(agentId: string, pathname: string): boolean {
     return this.target?.agentId === agentId && this.target.path === pathname;
+  }
+
+  private requestTarget(): ReadScopeTarget | undefined {
+    const request = readOnlyScope.getStore();
+    return request?.scope === this && this.matches(request.target.agentId, request.target.path)
+      ? request.target
+      : this.target;
+  }
+
+  async runInSnapshot<T>(operation: () => Promise<T>): Promise<T> {
+    const hold: SnapshotHold = {};
+    this.snapshotHold = hold;
+    try {
+      return await operation();
+    } finally {
+      this.snapshotHold = undefined;
+      this.endSnapshotHold(hold);
+    }
+  }
+
+  private endSnapshotHold(hold: SnapshotHold): void {
+    const { database, end } = hold;
+    hold.database = hold.end = undefined;
+    if (database) {
+      end?.();
+      this.releaseBorrow(database);
+    }
   }
 
   private acquire(options: OpenClawAgentDatabaseOptions) {
@@ -165,7 +203,12 @@ export class OpenClawAgentDatabaseReadOnlyScope {
       this.touch();
       return { found: true, database } as const;
     };
-    if (this.database && !isOpenClawAgentDatabasePathCurrent(this.database)) {
+    if (
+      this.database &&
+      ((this.retainedValidation &&
+        Atomics.load(new Int32Array(this.retainedValidation.valid), 0) !== 1) ||
+        !isOpenClawAgentDatabasePathCurrent(this.database))
+    ) {
       this.discardConnection();
     }
     if (this.database) {
@@ -190,7 +233,7 @@ export class OpenClawAgentDatabaseReadOnlyScope {
         if (this.cached) {
           retainedScopes.paths.set(this.database.path, this);
         }
-        retainedScopes.unregisterExit ??= registerSqliteCacheExitClose(() => {
+        retainedScopes.unregisterExit ??= registerProcessExitCleanup(() => {
           for (const scope of retainedScopes.active) {
             scope.close();
           }
@@ -201,11 +244,13 @@ export class OpenClawAgentDatabaseReadOnlyScope {
       }
     }
     const database = this.database;
-    const validation = this.target?.validation;
+    const validation = this.requestTarget()?.validation;
     if (validation && !adoptOpenClawAgentDatabaseValidation(database, validation)) {
-      throw new Error("Session reader validation does not match its current physical owner");
+      throw new Error(
+        `Session reader validation does not match its current physical owner: ${describeAgentDatabaseValidationMismatch(database, validation)}`,
+      );
     }
-    // The open owner validates the schema once; runtime reads retain that admission.
+    this.retainedValidation ??= getOpenClawAgentDatabaseValidation(database);
     return finish(database);
   }
 
@@ -214,6 +259,9 @@ export class OpenClawAgentDatabaseReadOnlyScope {
       return;
     }
     this.borrowers--;
+    if (this.borrowers === 0 && isPostgresSqlConnection(database.db)) {
+      database.db.releaseIdleTransport();
+    }
     if (
       this.cached &&
       this.borrowers === 0 &&
@@ -227,6 +275,7 @@ export class OpenClawAgentDatabaseReadOnlyScope {
   }
 
   retain(options: OpenClawAgentDatabaseOptions) {
+    this.requestTarget()?.assertSourceCurrent?.();
     const opened =
       this.database?.db.isOpen && this.database.db.isTransaction
         ? openOpenClawAgentDatabaseReadOnly(options)
@@ -257,7 +306,13 @@ export class OpenClawAgentDatabaseReadOnlyScope {
     options: OpenClawAgentDatabaseOptions,
     behavior: OpenClawAgentDatabaseReadOnlyBehavior = {},
   ): OpenClawAgentDatabaseReadOnlyResult<T> {
-    if (this.database?.db.isOpen && this.database.db.isTransaction) {
+    this.requestTarget()?.assertSourceCurrent?.();
+    const hold = this.snapshotHold;
+    if (
+      this.database?.db.isOpen &&
+      this.database.db.isTransaction &&
+      hold?.database !== this.database
+    ) {
       return withFreshOpenClawAgentDatabaseReadOnly(operation, options, behavior);
     }
     const opened = this.acquire(options);
@@ -267,12 +322,21 @@ export class OpenClawAgentDatabaseReadOnlyScope {
     const { database } = opened;
     this.borrowers++;
     try {
+      if (hold && hold.database !== database && isPostgresSqlConnection(database.db)) {
+        this.endSnapshotHold(hold);
+        hold.end = beginPostgresReadOnlyTransaction(database.db);
+        hold.database = database;
+        this.borrowers++;
+      }
       return behavior.snapshot
         ? readOpenClawAgentDatabaseSnapshot(database, operation)
         : runSqliteReadOperationSync(database.db, () =>
             readOpenClawAgentDatabase(database, operation),
           );
     } catch (error) {
+      if (hold?.database === database) {
+        this.endSnapshotHold(hold);
+      }
       if (this.cached && this.borrowers === 1) {
         this.discardConnection();
       }
@@ -293,7 +357,6 @@ function cachedScope(options: ReadTarget): OpenClawAgentDatabaseReadOnlyScope {
   return scope;
 }
 
-/** Committed worker receipts invalidate projections on retained readers without running SQL. */
 export function invalidateOpenClawAgentReadOnlyProjections(
   databaseIdentity: string,
   invalidate: (database: EngineConnection) => void,
@@ -303,16 +366,29 @@ export function invalidateOpenClawAgentReadOnlyProjections(
   }
 }
 
-/** Writable admission retires an idle reader before opening the same physical file. */
 export function closeIdleOpenClawAgentDatabaseReadOnly(pathname: string): void {
   retainedScopes.paths.get(pathname)?.closeIfIdle();
 }
 
-export function retainCachedOpenClawAgentDatabaseReadOnly(options: ReadTarget) {
-  return cachedScope(options).retain(options);
+export function getMatchingOpenClawAgentDatabaseReadOnlyScope(
+  agentId: string,
+  pathname: string,
+): OpenClawAgentDatabaseReadOnlyScope | undefined {
+  const scope = readOnlyScope.getStore()?.scope;
+  return scope?.matches(agentId, pathname) ? scope : undefined;
 }
 
-/** Reuse the caller's matching read scope, or this thread's idle-expiring reader. */
+export function retainCachedOpenClawAgentDatabaseReadOnly(options: ReadTarget) {
+  return (
+    getMatchingOpenClawAgentDatabaseReadOnlyScope(options.agentId, options.path) ??
+    cachedScope(options)
+  ).retain(options);
+}
+
+export function runInScopedOpenClawAgentReadSnapshot<T>(operation: () => Promise<T>): Promise<T> {
+  return readOnlyScope.getStore()?.scope.runInSnapshot(operation) ?? operation();
+}
+
 export function withScopedOpenClawAgentDatabaseReadOnly<T>(
   operation: (database: OpenClawAgentReadOnlyDatabase) => T,
   options: ReadTarget,
@@ -321,10 +397,8 @@ export function withScopedOpenClawAgentDatabaseReadOnly<T>(
   if (behavior.allowExtension) {
     return withFreshOpenClawAgentDatabaseReadOnly(operation, options, behavior);
   }
-  const scope = readOnlyScope.getStore();
-  return (scope?.matches(options.agentId, options.path) ? scope : cachedScope(options)).read(
-    operation,
-    options,
-    behavior,
-  );
+  return (
+    getMatchingOpenClawAgentDatabaseReadOnlyScope(options.agentId, options.path) ??
+    cachedScope(options)
+  ).read(operation, options, behavior);
 }

@@ -1,13 +1,15 @@
 import { AgentHarnessProjectionSettlement } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
+  AgentHarnessModelRequestPolicyError,
+  AgentHarnessRuntimeUpdateRequiredError,
   classifyAgentHarnessTerminalOutcome,
   prepareAgentRunTerminalReply,
   type AgentMessage,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { AgentHarnessToolResultTelemetry } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { resolveCodexTtsProvenanceTransfer } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   attemptTerminal,
   type AttemptFailureSource,
@@ -52,17 +54,19 @@ export type CodexAppServerToolTelemetry = Partial<
     >;
   } & Pick<EmbeddedRunAttemptResult, "acceptedSessionSpawns">;
 
-class CodexProjectionSettlement extends AgentHarnessProjectionSettlement<EmbeddedRunAttemptParams> {
+class CodexProjectionSettlement extends AgentHarnessProjectionSettlement<CodexRunAttemptParams> {
   terminalReceipt: CodexTurn | undefined;
   turnTainted = false;
 
-  constructor(params: EmbeddedRunAttemptParams, isActive: () => boolean) {
+  constructor(params: CodexRunAttemptParams, isActive: () => boolean) {
     super(params, isActive, { label: "codex app-server" });
   }
 
   get completedAnswer() {
-    const turn = this.terminalReceipt;
-    // Codex 0.153.0 turn/completed carries the last assistant item as a summary.
+    return this.projectCompletedAnswer(this.terminalReceipt);
+  }
+
+  projectCompletedAnswer(turn: CodexTurn | undefined) {
     const answer = turn?.items?.findLast(
       (item) =>
         item.type === "agentMessage" &&
@@ -70,11 +74,22 @@ class CodexProjectionSettlement extends AgentHarnessProjectionSettlement<Embedde
         item.delivery !== "async" &&
         item.text.trim().length > 0,
     );
-    return turn?.status === "completed" && answer ? { turn, answer } : undefined;
+    if (turn?.status !== "completed" || !answer) {
+      return undefined;
+    }
+    const format = this.params.toolBindings?.knowledge_memory_import_report;
+    const text: unknown = typeof format === "function" ? format(answer.text) : undefined;
+    if (typeof text !== "string") {
+      return { turn, answer };
+    }
+    const report = { ...answer, text };
+    return {
+      turn: { ...turn, items: turn.items.map((item) => (item === answer ? report : item)) },
+      answer: report,
+    };
   }
 }
 
-/** Owns per-turn projection state and builds results from the same state. */
 export abstract class CodexTurnProjection {
   readonly transcriptCheckpoint: CodexTranscriptCheckpoint;
   protected readonly asyncDeliveryProjection: CodexAsyncDeliveryProjection;
@@ -94,20 +109,70 @@ export abstract class CodexTurnProjection {
   protected readonly toolTranscriptProjection: CodexToolTranscriptProjection;
   protected completedTurn: CodexTurn | undefined;
   protected readonly projectionController = new AbortController();
-  /** Structured overloads may continue once the exact settled transcript is captured. */
   settledTurnFailureFinalizationAllowed = false;
   protected promptError: unknown;
+  private hostPromptErrorMessage: string | undefined;
   protected promptErrorSource: AttemptFailureSource | null = null;
   protected providerRefusal: CodexProviderRefusal | undefined;
   protected synthesizedMissingToolResultError: string | null = null;
+  locallyReleasedYieldCallId?: string;
   protected aborted = false;
   protected contextTokens: number | undefined;
   protected contextTokensSource: "runtime" | "runtime-configured" | "resolved" | undefined;
   protected readonly usageProjection = new CodexUsageProjection();
   protected completedCompactionCount = 0;
 
+  readonly rawToolName = (callId: string) => this.toolTranscriptProjection.rawToolName(callId);
+
+  prepareTerminalToolResultCheckpoint(
+    toolTelemetry: CodexAppServerToolTelemetry,
+    options?: { readRetainedNativeCommands?: () => ReadonlyMap<string, string> },
+  ): void {
+    const retainedCommands = new Map<string, string>();
+    if (
+      !this.aborted &&
+      !this.options.runAbortSignal?.aborted &&
+      this.completedTurn?.status === "completed" &&
+      !this.promptError
+    ) {
+      const pending = this.nativeToolLifecycleProjector.pendingCommands();
+      for (const [id, processId] of options?.readRetainedNativeCommands?.() ?? []) {
+        if (pending.has(id) && (pending.get(id) === null || pending.get(id) === processId)) {
+          retainedCommands.set(id, processId);
+        }
+      }
+    }
+    this.nativeToolLifecycleProjector.finalizeActive(undefined, retainedCommands);
+    const rawAssistantTexts = toolTelemetry.finalSourceReplyDelivered
+      ? []
+      : this.assistantProjection.collectAssistantTexts();
+    const hasDeliverableAssistantOnCompletedTurn =
+      this.completedTurn?.status === "completed" &&
+      rawAssistantTexts.some(
+        (text) =>
+          prepareAgentRunTerminalReply({ rawText: text }).terminalReply.disposition === "visible",
+      );
+    const synthesized = this.toolTranscriptProjection.synthesizeMissingToolResults({
+      locallyReleasedYieldCallId: this.locallyReleasedYieldCallId,
+      synthesize:
+        !this.completedTurn ||
+        this.completedTurn.status !== "completed" ||
+        this.assistantProjection.hasAssistantItemTextForSynthesis(),
+      retainedCommands,
+      terminalDisposition: this.aborted
+        ? "tool_error"
+        : hasDeliverableAssistantOnCompletedTurn
+          ? "diagnostic_only"
+          : "prompt_error",
+    });
+    if (synthesized) {
+      this.synthesizedMissingToolResultError = synthesized;
+      this.promptErrorSource ??= "prompt";
+    }
+  }
+
   constructor(
-    protected readonly params: EmbeddedRunAttemptParams,
+    protected readonly params: CodexRunAttemptParams,
     protected readonly threadId: string,
     protected readonly turnId: string,
     protected readonly options: CodexAppServerEventProjectorOptions = {},
@@ -122,7 +187,9 @@ export abstract class CodexTurnProjection {
     );
     this.contextTokens = options.initialContextTokens;
     this.contextTokensSource = options.initialContextTokens === undefined ? undefined : "resolved";
-    this.diagnostics = new CodexProjectionDiagnostics(threadId, turnId);
+    this.diagnostics = new CodexProjectionDiagnostics(threadId, turnId, (data) =>
+      emitCodexAgentEvent(this.params, { stream: "codex_app_server.diagnostic", data }),
+    );
     this.nativeToolLifecycleProjector = new CodexNativeToolLifecycleProjector(
       params,
       threadId,
@@ -139,7 +206,9 @@ export abstract class CodexTurnProjection {
         ? AbortSignal.any([options.runAbortSignal, this.projectionController.signal])
         : this.projectionController.signal,
     });
-    this.toolProgressProjection = new CodexToolProgressProjection(params);
+    this.toolProgressProjection = new CodexToolProgressProjection(params, (event) =>
+      this.emitAgentEvent(event),
+    );
     this.toolTranscriptProjection = new CodexToolTranscriptProjection(
       params,
       threadId,
@@ -168,9 +237,9 @@ export abstract class CodexTurnProjection {
     );
     this.assistantProjection = new CodexAssistantProjection(
       this.settlement.params,
-      (event) => {
+      (event, clearedOccurrenceId) => {
         if (!options.hasDeliveredFinalSourceReply?.()) {
-          this.emitAgentEvent(event);
+          this.emitAgentEvent(event, clearedOccurrenceId);
         }
       },
       (text) => this.toolProgressProjection.matchesEcho(text),
@@ -181,7 +250,12 @@ export abstract class CodexTurnProjection {
     this.reasoningProjection = new CodexReasoningProjection(
       this.settlement.params,
       (event) => this.emitAgentEvent(event),
-      options.onNativePlanUpdate,
+      {
+        turnId,
+        nextTimestamp: this.transcriptCheckpoint.nextTimestamp,
+        checkpointMessage: this.transcriptCheckpoint.enqueue,
+        onNativePlanUpdate: options.onNativePlanUpdate,
+      },
     );
   }
 
@@ -198,7 +272,7 @@ export abstract class CodexTurnProjection {
     },
   ): EmbeddedRunAttemptResult & { terminalTurnId: string } {
     this.eventProjection.flushPendingGuardianWarning();
-    // Finalizing native tools may invoke callbacks; retain this result's terminal snapshot.
+    this.prepareTerminalToolResultCheckpoint(toolTelemetry, options);
     const {
       params: runParams,
       turnId,
@@ -207,7 +281,7 @@ export abstract class CodexTurnProjection {
       contextTokens,
       contextTokensSource,
       completedCompactionCount,
-      synthesizedMissingToolResultError: previousMissingToolResultError,
+      synthesizedMissingToolResultError,
       promptError: initialPromptError,
       promptErrorSource: initialPromptErrorSource,
       providerRefusal,
@@ -219,24 +293,6 @@ export abstract class CodexTurnProjection {
     const completedItemCount = this.completedItemIds.size;
     const guardianReviewCount = this.eventProjection.guardianReviewCount;
     const yieldDetected = options?.yieldDetected;
-    const retainedCommands = new Map<string, string>();
-    if (
-      !aborted &&
-      !this.options.runAbortSignal?.aborted &&
-      completedTurn?.status === "completed" &&
-      !initialPromptError
-    ) {
-      const pending = this.nativeToolLifecycleProjector.pendingCommands();
-      for (const [id, processId] of options?.readRetainedNativeCommands?.() ?? []) {
-        // A queued native completion wins over the earlier inventory snapshot.
-        if (pending.has(id) && (pending.get(id) === null || pending.get(id) === processId)) {
-          retainedCommands.set(id, processId);
-        }
-      }
-    }
-    // Close this turn's audit scope without inventing process completion. The
-    // existing unknown-outcome diagnostic remains distinct from execution failure.
-    this.nativeToolLifecycleProjector.finalizeActive(undefined, retainedCommands);
     const rawAssistantTexts = toolTelemetry.finalSourceReplyDelivered
       ? []
       : this.assistantProjection.collectAssistantTexts();
@@ -277,35 +333,11 @@ export abstract class CodexTurnProjection {
     const commentaryMessages = this.assistantProjection.collectCommentaryMessages();
     const reasoningText = this.reasoningProjection.reasoningText();
     const planText = this.reasoningProjection.planText();
-    // Timeout recovery may still adopt a completed answer. Mask context freshness
-    // until then, retaining all observed response counts for billing.
     const usage = this.usageProjection.usage;
     const projectedUsage =
       aborted && usage ? { ...usage, contextUsage: { state: "unavailable" } as const } : usage;
-    const hasAssistantItemText = this.assistantProjection.hasAssistantItemTextForSynthesis();
-    const legacyFailClosed =
-      !completedTurn || completedTurn.status !== "completed" || hasAssistantItemText;
-    const hasDeliverableAssistantOnCompletedTurn =
-      completedTurn?.status === "completed" && visibleReplies.length > 0;
-    const synthesizedMissingToolResultError =
-      this.toolTranscriptProjection.synthesizeMissingToolResults({
-        synthesize: legacyFailClosed,
-        retainedCommands,
-        // Preserve audit synthesis on every path, but completed answers must not
-        // promote bookkeeping gaps into user-visible terminal failure evidence.
-        terminalDisposition: aborted
-          ? "tool_error"
-          : hasDeliverableAssistantOnCompletedTurn
-            ? "diagnostic_only"
-            : "prompt_error",
-      });
-    const storedMissingToolResultError =
-      synthesizedMissingToolResultError ?? previousMissingToolResultError;
-    let promptErrorSource = initialPromptErrorSource;
-    if (synthesizedMissingToolResultError) {
-      this.synthesizedMissingToolResultError = synthesizedMissingToolResultError;
-      promptErrorSource = promptErrorSource ?? "prompt";
-    }
+    const storedMissingToolResultError = synthesizedMissingToolResultError;
+    const promptErrorSource = initialPromptErrorSource;
     const assistantMessageOptions = {
       tokenUsage: projectedUsage,
       aborted,
@@ -314,7 +346,7 @@ export abstract class CodexTurnProjection {
     };
     const lastAssistant = providerRefusal
       ? this.assistantProjection.createAssistantMessage("", assistantMessageOptions)
-      : rawTranscriptTexts.length
+      : rawTranscriptTexts.length || (yieldDetected && projectedUsage?.total !== undefined)
         ? this.assistantProjection.createAssistantMessage(
             rawTranscriptTexts.join("\n\n"),
             assistantMessageOptions,
@@ -325,8 +357,6 @@ export abstract class CodexTurnProjection {
       : providerRefusal
         ? lastAssistant
         : this.assistantProjection.createCurrentAttemptAssistantMessage(assistantMessageOptions);
-    // Tool-authored completion belongs to this native turn, not another input's
-    // projected answer. Preserve the same identity even for a tool-only turn.
     if (
       toolTelemetry.messagingToolSourceReplyPayloads?.some(
         (reply) => reply.toolAuthoredForTurnId === turnId,
@@ -341,14 +371,11 @@ export abstract class CodexTurnProjection {
         lastAssistant.turnId = turnId;
       }
     }
-    // Stable turn/item identities deduplicate retries and cross-turn replays
-    // without collapsing identical text from distinct turns. Codex owns history;
-    // this mirror supports OpenClaw history, search, and harness switching.
     const messagesSnapshot = buildCodexMessagesSnapshot({
       runParams,
       turnId,
       upstreamUserText,
-      reasoningText,
+      reasoningMessages: this.reasoningProjection.collectMessages(),
       asyncMessages,
       commentaryMessages,
       toolMessages: this.toolTranscriptProjection.transcriptMessages,
@@ -422,6 +449,9 @@ export abstract class CodexTurnProjection {
       toolAudioAsVoice: toolTelemetry.toolAudioAsVoice,
       successfulCronAdds: toolTelemetry.successfulCronAdds,
       acceptedSessionSpawns: toolTelemetry.acceptedSessionSpawns,
+      ...(toolTelemetry.latestMcpConnectAction
+        ? { latestMcpConnectAction: toolTelemetry.latestMcpConnectAction }
+        : {}),
       cloudCodeAssistFormatError: false,
       contextTokens,
       contextTokensSource,
@@ -443,6 +473,12 @@ export abstract class CodexTurnProjection {
     for (const toolResult of toolTelemetry.coreTtsToolResults ?? []) {
       transferTtsProvenance?.(toolResult, result, toolAutoDeliveryMediaUrls ?? []);
     }
+    this.diagnostics.recordNoAnswer(
+      runParams.runId,
+      result,
+      completedTurn,
+      toolTelemetry.finalSourceReplyDelivered === true,
+    );
     return result;
   }
 
@@ -457,8 +493,6 @@ export abstract class CodexTurnProjection {
     promptErrorSource: AttemptFailureSource;
   }): void {
     const refusal = readCodexProviderRefusal(params.message, params.codexErrorInfo, params);
-    // Error notifications can precede a richer terminal snapshot for this same turn.
-    // Explicitly changed details also retire a previously valid continuation.
     if (
       !this.providerRefusal ||
       (refusal?.category === "misalignment" &&
@@ -468,22 +502,44 @@ export abstract class CodexTurnProjection {
       this.providerRefusal = refusal;
     }
     if (this.providerRefusal) {
+      if (this.promptError instanceof AgentHarnessModelRequestPolicyError) {
+        this.promptError = undefined;
+        this.promptErrorSource = null;
+        this.hostPromptErrorMessage = undefined;
+      }
+      return;
+    }
+    if (
+      (this.promptError instanceof AgentHarnessModelRequestPolicyError ||
+        this.promptError instanceof AgentHarnessRuntimeUpdateRequiredError) &&
+      params.codexErrorInfo == null &&
+      (!params.message || params.message === this.hostPromptErrorMessage)
+    ) {
       return;
     }
     this.promptError =
-      resolveCodexPromptError({
-        message: params.message,
-        codexErrorInfo: params.codexErrorInfo,
-        rateLimits: params.rateLimits,
-      }) ?? params.fallbackMessage;
+      resolveCodexPromptError(
+        {
+          message: params.message,
+          codexErrorInfo: params.codexErrorInfo,
+          rateLimits: params.rateLimits,
+        },
+        { model: this.params.modelId, ...this.options.codexRuntime },
+      ) ?? params.fallbackMessage;
+    this.hostPromptErrorMessage =
+      this.promptError instanceof AgentHarnessModelRequestPolicyError ||
+      this.promptError instanceof AgentHarnessRuntimeUpdateRequiredError
+        ? params.message
+        : undefined;
     this.promptErrorSource = params.promptErrorSource;
   }
 
   protected emitAgentEvent(
-    event: Parameters<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>[0],
+    event: Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0],
+    clearedOccurrenceId?: string,
   ): void {
     if (!this.projectionClosed) {
-      emitCodexAgentEvent(this.params, event);
+      emitCodexAgentEvent(this.params, event, clearedOccurrenceId);
     }
   }
 }

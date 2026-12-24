@@ -49,8 +49,6 @@ export function createMatrixQaE2eeObservedEventRecorder(params: {
         replacedEvent: target,
       });
       if (rehydrated !== replacement) {
-        // Waiters scan append-only history from a cursor, so relation enrichment
-        // must be observable as a new record rather than an in-place mutation.
         append(rehydrated);
       }
     }
@@ -87,11 +85,7 @@ export function createMatrixQaE2eeObservedEventRecorder(params: {
   };
 }
 
-function buildMatrixQaE2eeStoragePaths(params: {
-  actorId: MatrixQaE2eeActorId;
-  outputDir: string;
-  scenarioId: string;
-}) {
+function buildMatrixQaE2eeStoragePaths(params: Parameters<typeof prepareMatrixQaE2eeStorage>[0]) {
   const rootDir = path.join(params.outputDir, "matrix-e2ee", "accounts", params.actorId);
   const accountDir = path.join(rootDir, "account");
   const runKey = path

@@ -1,9 +1,11 @@
 import { EventEmitter } from "node:events";
-import type { SessionEvent } from "@github/copilot-sdk";
+import type { SessionEvent } from "@microsoft/copilot-sdk";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { describe, expect, it, vi } from "vitest";
+import { buildAssistantMessage } from "./event-bridge-transcript.js";
 import { attachEventBridge, type SessionLike } from "./event-bridge.js";
 import { registerCopilotToolEventTests } from "./event-bridge.tools.test-support.js";
+import { expectLiveDispatchMetadata } from "./live-dispatch.test-support.js";
 
 type EventData = Record<string, unknown>;
 type EventMeta = Partial<SessionEvent>;
@@ -42,33 +44,27 @@ function planEvent(title: string, data: EventData) {
   return { stream: "plan", data: { phase: "update", source: "copilot-sdk", title, ...data } };
 }
 
-function expectedUsage(output: number) {
+function expectedUsage(output: number, input = 0) {
   return {
     cacheRead: 0,
     cacheWrite: 0,
-    input: 0,
+    input,
     output,
     totalTokens: output,
     cost: { cacheRead: 0, cacheWrite: 0, input: 0, output: 0, total: 0 },
   };
 }
 
-function makeAssistantMessageEvent(
-  content = "assistant text",
+const makeAssistantMessageEvent = (
+  content: string,
   overrides: EventData = {},
   metadata: EventMeta = {},
-): SessionEvent {
-  return makeEvent(
+) =>
+  makeEvent(
     "assistant.message",
-    {
-      content,
-      messageId: "msg-1",
-      model: "gpt-5",
-      ...overrides,
-    },
+    { content, messageId: "msg-1", model: "gpt-5", ...overrides },
     metadata,
   );
-}
 
 function createFakeSession(
   options: {
@@ -79,9 +75,7 @@ function createFakeSession(
   return {
     abort: vi.fn().mockResolvedValue(undefined),
     disconnect: vi.fn().mockResolvedValue(undefined),
-    emit: (type, event) => {
-      events.emit(type, event);
-    },
+    emit: (type, event) => events.emit(type, event),
     id: "session-id",
     listenerCount: (type) => events.listenerCount(type),
     on: vi.fn((type: string, handler: (event: SessionEvent) => void) => {
@@ -127,6 +121,17 @@ function emitDelta(session: FakeSession, deltaContent: string, messageId: string
 }
 
 describe("attachEventBridge", () => {
+  it("defaults missing usage fields to zero in the rich assistant block only", () => {
+    expect(
+      buildAssistantMessage({
+        assistantTexts: [],
+        modelRef: MODEL_REF,
+        now: () => 9,
+        usage: { input: 4 },
+      }).usage,
+    ).toEqual(expectedUsage(0, 4));
+  });
+
   it("ignores child assistant and usage events but keeps child tool side effects", async () => {
     const onAssistantDelta = vi.fn();
     const onAgentEvent = vi.fn();
@@ -165,10 +170,11 @@ describe("attachEventBridge", () => {
     emit(session, "assistant.usage", { inputTokens: 99, outputTokens: 99 }, { agentId: "child-1" });
 
     expect(bridge.finalizeAssistantTexts()).toEqual(["root"]);
-    expect(bridge.snapshot().startedCount).toBe(0);
-    expect(bridge.snapshot().toolMetas).toEqual([
-      { meta: "child write", toolName: "write", isError: false },
-    ]);
+    const { startedCount, toolMetas } = bridge.snapshot();
+    expect({ startedCount, toolMetas }).toEqual({
+      startedCount: 0,
+      toolMetas: [{ meta: "child write", toolName: "write", isError: false }],
+    });
     expect(
       bridge.recordSendResult(makeAssistantMessageEvent("child final", {}, { agentId: "child-1" })),
     ).toBe(false);
@@ -380,6 +386,39 @@ describe("attachEventBridge", () => {
 
   registerCopilotToolEventTests({ createFakeSession, makeEvent });
 
+  it.each(["plain text", "structured", "wrong tool", "failed"] as const)(
+    "checks the live smoke dispatch result from a %s SDK completion",
+    (format) => {
+      const { bridge, emit: send } = setup();
+      const text = "copilot-live-smoke:phase-1-green";
+      const detailedContent = JSON.stringify({
+        tool: { name: "live_echo" },
+        result: { content: [{ type: "text", text }] },
+      });
+      send("tool.execution_start", {
+        toolCallId: "dispatch-1",
+        toolName: format === "wrong tool" ? "other_tool" : "dispatch_action",
+      });
+      send("tool.execution_complete", {
+        toolCallId: "dispatch-1",
+        ...(format === "failed"
+          ? { success: false, error: { message: text } }
+          : {
+              success: true,
+              result:
+                format === "plain text" ? { content: text } : { content: text, detailedContent },
+            }),
+      });
+
+      const assertDispatch = () => expectLiveDispatchMetadata(bridge.snapshot().toolMetas, text);
+      if (format === "wrong tool" || format === "failed") {
+        expect(assertDispatch).toThrow();
+      } else {
+        expect(assertDispatch).not.toThrow();
+      }
+    },
+  );
+
   it("tool.execution_complete updates one tool meta per call and marks failures", () => {
     const { session, bridge } = setup();
 
@@ -411,8 +450,8 @@ describe("attachEventBridge", () => {
       toolCallId: "missing",
     });
 
-    expect(bridge.snapshot().completedCount).toBe(1);
-    expect(bridge.snapshot().toolMetas).toEqual([]);
+    const { completedCount, toolMetas } = bridge.snapshot();
+    expect({ completedCount, toolMetas }).toEqual({ completedCount: 1, toolMetas: [] });
   });
 
   it("serializes compaction callbacks and clears active compaction state on completion", async () => {

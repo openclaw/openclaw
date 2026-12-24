@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  createApiKeyCredential,
+  createOAuthRefreshCredential,
+} from "./credential-fixtures.test-support.js";
+import {
   DEFAULT_OAUTH_REFRESH_MARGIN_MS,
   evaluateStoredCredentialEligibility,
   hasUsableOAuthCredential,
   resolveTokenExpiryState,
 } from "./credential-state.js";
+import { resolveAuthProfileEligibility } from "./order.js";
 
 describe("resolveTokenExpiryState", () => {
   const now = 1_700_000_000_000;
@@ -41,14 +46,32 @@ describe("evaluateStoredCredentialEligibility", () => {
   const now = 1_700_000_000_000;
 
   it.each([
+    [now - 1, false, "expired"],
+    [now + 600_000, true, "ok"],
+    [undefined, true, "ok"],
+  ] as const)(
+    "resolves refresh grant expiry %s without changing access expiry",
+    (refreshExpiresAt, eligible, reasonCode) => {
+      const credential = createOAuthRefreshCredential({
+        expires: now + 600_000,
+        refreshExpiresAt,
+      });
+      expect(
+        resolveAuthProfileEligibility({
+          store: { version: 1, profiles: { "openai:default": credential } },
+          provider: "openai",
+          profileId: "openai:default",
+          now,
+        }),
+      ).toEqual({ eligible, reasonCode });
+      expect(hasUsableOAuthCredential(credential, { now })).toBe(eligible);
+    },
+  );
+  it.each([
     "openclaw onboard --non-interactive --auth-choice=zai-coding-global --zai-api-key $ZAI_API_KEY",
   ])("marks pasted OpenClaw onboarding command %p as a malformed api key", (key) => {
     const result = evaluateStoredCredentialEligibility({
-      credential: {
-        type: "api_key",
-        provider: "zai",
-        key,
-      },
+      credential: createApiKeyCredential("zai", key),
       now,
     });
     expect(result).toEqual({ eligible: false, reasonCode: "malformed_api_key" });

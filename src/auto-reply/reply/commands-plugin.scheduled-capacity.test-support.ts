@@ -1,21 +1,14 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect } from "vitest";
 import {
-  enqueueSwarmRun,
   isSwarmRunActive,
   listSwarmRunReservationIds,
   releaseSwarmRun,
 } from "../../agents/subagents/swarm/swarm-scheduler.js";
+import { enqueueSwarmRun } from "../../agents/subagents/swarm/swarm-scheduler.lifecycle.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { CronAgentExecutionStarted } from "../../cron/types.js";
 
-/**
- * Occupies the scheduled occurrence's swarm lane so its native children stay queued.
- *
- * The lane limit comes from the configured swarm concurrency: every reservation re-applies
- * it, so a blocker alone cannot narrow the lane. Pinning the configured limit to one keeps
- * the hold deterministic instead of depending on module-load timing.
- */
 export function holdScheduledChildCapacity(fixture: {
   cfg: OpenClawConfig;
   onExecutionStarted?: (info: CronAgentExecutionStarted) => void;
@@ -40,7 +33,6 @@ export function holdScheduledChildCapacity(fixture: {
   };
   return {
     occurrenceRunId: () => occurrenceRunId,
-    /** The child holds a reservation but has not launched, so no agent turn has started. */
     expectWaiting: (childRunId: string) => {
       expect(listSwarmRunReservationIds()).toContain(childRunId);
       expect(isSwarmRunActive(childRunId)).toBe(false);

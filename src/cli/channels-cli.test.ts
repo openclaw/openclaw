@@ -1,4 +1,3 @@
-// Channels CLI tests cover channel command registration and option parsing.
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChannelPluginCatalogEntry } from "../channels/plugins/catalog.js";
@@ -38,8 +37,10 @@ const runtimeMock = vi.hoisted(() => ({
   exit: vi.fn(),
 }));
 
-vi.mock("../plugins/bundled-package-channel-metadata.js", () => ({
-  listBundledPackageChannelMetadata: listBundledPackageChannelMetadataMock,
+vi.mock("../plugins/channel-catalog-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/channel-catalog-registry.js")>()),
+  listChannelCatalogEntries: () =>
+    listBundledPackageChannelMetadataMock().map((channel) => ({ channel })),
 }));
 
 vi.mock("../channels/plugins/catalog.js", () => ({
@@ -243,7 +244,6 @@ describe("registerChannelsCli", () => {
     expect(await registeredFlags("telegram")).toContain("--use-env");
     expect(await registeredFlags("signal")).not.toContain("--use-env");
     expect(await registeredFlags("irc")).toContain("--use-env");
-    // Unknown or unselected channels retain the generic hint.
     expect(channelOmitsEnvBackedSetupOption("signal")).toBe(true);
     expect(channelOmitsEnvBackedSetupOption("telegram")).toBe(false);
     expect(channelOmitsEnvBackedSetupOption("irc")).toBe(false);

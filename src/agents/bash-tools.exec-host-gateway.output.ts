@@ -1,12 +1,24 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { emitAgentEvent } from "../infra/agent-events.js";
+import type { ExecAllowlistAnalysis } from "../infra/exec-approvals-allowlist.js";
+import { resolveKnownPackageManagerExecInvocation } from "../infra/package-manager-exec-wrapper.js";
+import {
+  APPROVAL_CWD_CHANGE_DENIED_MESSAGE,
+  formatSystemRunBindingRecovery,
+} from "../infra/system-run-approval-binding.js";
 import { tail } from "./bash-process-registry.js";
 import { formatExecApprovalContinuationSourceOutput } from "./bash-tools.exec-approval-output.js";
+import type {
+  ProcessGatewayAllowlistParams,
+  ProcessGatewayAllowlistResult,
+} from "./bash-tools.exec-host-gateway.types.js";
 import { appendExecTimeoutRetryGuidance, normalizeNotifyOutput } from "./bash-tools.exec-output.js";
 import type {
-  ExecApprovalFollowupFactory,
   ExecApprovalFollowupOutcome,
   ExecToolDetails,
-} from "./bash-tools.exec-types.js";
+  ExecToolApprovalReview,
+} from "./bash-tools.exec-result.types.js";
+import type { ExecApprovalFollowupFactory } from "./bash-tools.exec-types.js";
 import { formatExecDeniedReasonMessage } from "./exec-approval-result.js";
 import type { AgentToolResult } from "./runtime/index.js";
 
@@ -124,8 +136,33 @@ export function buildGatewayExecApprovalFollowupSummary(params: {
   return appendExecTimeoutRetryGuidance(summary, params.outcome.exitReason);
 }
 
+export function buildGatewayExecAllowlistDeniedMessage(evaluation: ExecAllowlistAnalysis): string {
+  const unresolved = evaluation.authorizationPlan?.groups
+    .flatMap((group) => group.candidates)
+    .some(
+      ({ trustMode, sourceSegment: { resolution } }, index) =>
+        trustMode === "executable" &&
+        evaluation.segmentSatisfiedBy[index] === null &&
+        resolution !== null &&
+        !resolution.execution.resolvedPath,
+    );
+  if (unresolved) {
+    return "exec denied: executable could not be resolved; check command spelling and Gateway PATH or use an absolute executable path";
+  }
+  const packageManagerMiss = evaluation.segments.some(
+    (segment, index) =>
+      evaluation.segmentSatisfiedBy[index] === null &&
+      resolveKnownPackageManagerExecInvocation(segment.resolution?.effectiveArgv ?? segment.argv)
+        .kind === "unwrapped",
+  );
+  return packageManagerMiss
+    ? "exec denied: allowlist miss; package-manager commands need their own approval. Ask the operator to approve this command or add an appropriate package-manager allowlist entry."
+    : "exec denied: allowlist miss";
+}
+
 export function buildGatewayExecApprovalDeniedToolResult(params: {
   approvalId?: string;
+  policyDenied?: boolean;
   deniedReason: string;
   command: string;
   cwd: string;
@@ -133,12 +170,20 @@ export function buildGatewayExecApprovalDeniedToolResult(params: {
   const denialContext = params.approvalId
     ? `gateway id=${params.approvalId}, ${params.deniedReason}`
     : params.deniedReason;
-  const text = `Exec denied (${denialContext}): ${params.command}\n${formatExecDeniedReasonMessage(params.deniedReason)}`;
+  const bindingRecovery =
+    params.deniedReason === APPROVAL_CWD_CHANGE_DENIED_MESSAGE
+      ? "If all steps should run in the same directory, retry without `cd` or `pushd` and pass that directory as `workdir`. If steps need different directories, split them into separate exec calls and set `workdir` for each."
+      : formatSystemRunBindingRecovery(params.deniedReason);
+  const recovery = bindingRecovery
+    ? `\nNo approval request was created for this attempt; this is not a user denial. ${bindingRecovery}`
+    : "";
+  const text = `Exec denied (${denialContext}): ${params.command}\n${formatExecDeniedReasonMessage(params.deniedReason)}${recovery}`;
   return {
     content: [{ type: "text", text }],
     details: {
       status: "failed",
       exitCode: null,
+      ...(params.policyDenied === false ? {} : { code: "SYSTEM_RUN_DENIED" }),
       durationMs: 0,
       aggregated: text,
       timedOut: params.deniedReason.includes("timeout"),
@@ -168,4 +213,51 @@ export async function resolveGatewayExecApprovalFollowupText(params: {
     const message = error instanceof Error ? error.message : String(error);
     return `Diagnostics follow-up failed: ${message}`;
   }
+}
+
+export function publishGatewayGuardianReview(
+  params: ProcessGatewayAllowlistParams,
+  review: ExecToolApprovalReview | undefined,
+): void {
+  if (!review || !params.runId) {
+    return;
+  }
+  const approvalReviewOutcome =
+    review.status === "in_progress"
+      ? "reviewing"
+      : review.status === "approved"
+        ? "approved"
+        : "denied";
+  emitAgentEvent({
+    runId: params.runId,
+    sessionKey: params.sessionKey,
+    sessionId: params.sessionId,
+    stream: "tool",
+    data: {
+      phase: "review",
+      name: "exec",
+      toolCallId: params.toolCallId,
+      hideFromChannelProgress: true,
+      approvalReviewOutcome,
+      review: { ...review },
+    },
+  });
+}
+
+export function createGatewayExecDenial(
+  params: Pick<ProcessGatewayAllowlistParams, "command" | "workdir">,
+) {
+  return (
+    deniedReason: string,
+    approvalId?: string,
+    { policyDenied = true } = {},
+  ): ProcessGatewayAllowlistResult => ({
+    deniedResult: buildGatewayExecApprovalDeniedToolResult({
+      approvalId,
+      policyDenied,
+      deniedReason,
+      command: params.command,
+      cwd: params.workdir,
+    }),
+  });
 }

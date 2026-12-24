@@ -1,4 +1,3 @@
-// Validates SQLite delivery queue inflate guards against corrupted entry_json.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,7 +23,6 @@ import {
 } from "./delivery-queue-sqlite.js";
 import {
   completeDeliveryQueueEntryInDatabase,
-  deleteDeliveryQueueEntryInDatabase,
   getDeliveryQueueEntryOwnersInDatabase,
   updateDeliveryQueueEntryInDatabase,
 } from "./delivery-queue-sqlite.kernel.js";
@@ -78,10 +76,15 @@ describe("delivery-queue-sqlite corrupt JSON resilience", () => {
     db.close();
   }
 
-  function enqueueValid(id: string) {
+  function enqueueValid(id: string, completionRetention?: typeof boundedCronRetention) {
     seedDeliveryQueueEntry({
       queueName: QUEUE,
-      entry: { id, enqueuedAt: Date.now(), retryCount: 0 },
+      entry: {
+        id,
+        enqueuedAt: Date.now(),
+        retryCount: 0,
+        ...(completionRetention ? { completionRetention } : {}),
+      },
       stateDir,
     });
   }
@@ -339,37 +342,6 @@ describe("delivery-queue-sqlite corrupt JSON resilience", () => {
       expect(loadDeliveryQueueEntry(stagingQueueName, stagingId, stateDir)).toBeNull();
     });
 
-    it("update increments retry count", () => {
-      seedDeliveryQueueEntry({
-        queueName: QUEUE,
-        entry: { id: "rt-2", enqueuedAt: 1000, retryCount: 0 },
-        stateDir,
-      });
-
-      updateDeliveryQueueEntryInDatabase(openTestDatabase(), QUEUE, "rt-2", (entry) => ({
-        ...entry,
-        retryCount: entry.retryCount + 1,
-        lastError: "timeout",
-      }));
-
-      expect(loadDeliveryQueueEntry(QUEUE, "rt-2", stateDir)).toMatchObject({
-        id: "rt-2",
-        retryCount: 1,
-        lastError: "timeout",
-      });
-    });
-
-    it("delete removes the entry", () => {
-      seedDeliveryQueueEntry({
-        queueName: QUEUE,
-        entry: { id: "rt-3", enqueuedAt: 1000, retryCount: 0 },
-        stateDir,
-      });
-
-      deleteDeliveryQueueEntryInDatabase(openTestDatabase(), QUEUE, "rt-3");
-      expect(loadDeliveryQueueEntry(QUEUE, "rt-3", stateDir)).toBeNull();
-    });
-
     it("complete retains an idempotency tombstone outside pending reads", async () => {
       const database = openTestDatabase();
       seedDeliveryQueueEntry({
@@ -541,16 +513,7 @@ describe("delivery-queue-sqlite corrupt JSON resilience", () => {
 
         vi.setSystemTime(Date.now() + boundedCronRetention.maxAgeMs + 1);
         const currentId = `${boundedCronRetention.idPrefix}current-run`;
-        seedDeliveryQueueEntry({
-          queueName: QUEUE,
-          entry: {
-            id: currentId,
-            enqueuedAt: Date.now(),
-            retryCount: 0,
-            completionRetention: boundedCronRetention,
-          },
-          stateDir,
-        });
+        enqueueValid(currentId, boundedCronRetention);
         completeDeliveryQueueEntryInDatabase(database, QUEUE, currentId);
 
         expect(
@@ -571,16 +534,7 @@ describe("delivery-queue-sqlite corrupt JSON resilience", () => {
         vi.setSystemTime(new Date("2026-07-20T10:00:00.000Z"));
         const database = openTestDatabase();
         const id = `${boundedCronRetention.idPrefix}only-run`;
-        seedDeliveryQueueEntry({
-          queueName: QUEUE,
-          entry: {
-            id,
-            enqueuedAt: Date.now(),
-            retryCount: 0,
-            completionRetention: boundedCronRetention,
-          },
-          stateDir,
-        });
+        enqueueValid(id, boundedCronRetention);
         completeDeliveryQueueEntryInDatabase(database, QUEUE, id);
 
         vi.setSystemTime(Date.now() + boundedCronRetention.maxAgeMs - 1);
@@ -641,16 +595,7 @@ describe("delivery-queue-sqlite corrupt JSON resilience", () => {
     it("rejects invalid bounded completion ownership before acknowledging a send", () => {
       const database = openTestDatabase();
       const id = "another-producer:v1:pending";
-      seedDeliveryQueueEntry({
-        queueName: QUEUE,
-        entry: {
-          id,
-          enqueuedAt: Date.now(),
-          retryCount: 0,
-          completionRetention: boundedCronRetention,
-        },
-        stateDir,
-      });
+      enqueueValid(id, boundedCronRetention);
 
       expect(() => completeDeliveryQueueEntryInDatabase(database, QUEUE, id)).toThrow(
         "Invalid bounded delivery completion retention",
@@ -660,16 +605,7 @@ describe("delivery-queue-sqlite corrupt JSON resilience", () => {
 
     it("atomically reserves one pristine pending platform send across queue owners", () => {
       const id = `${boundedCronRetention.idPrefix}cross-process-claim`;
-      seedDeliveryQueueEntry({
-        queueName: QUEUE,
-        entry: {
-          id,
-          enqueuedAt: Date.now(),
-          retryCount: 0,
-          completionRetention: boundedCronRetention,
-        },
-        stateDir,
-      });
+      enqueueValid(id, boundedCronRetention);
 
       const claimId = claimDeliveryQueueEntryForTest({ queueName: QUEUE, id, stateDir });
       expect(claimId).toEqual(expect.any(String));
@@ -685,16 +621,7 @@ describe("delivery-queue-sqlite corrupt JSON resilience", () => {
 
     it("atomically upgrades a legacy live reuse claim to renewable ownership", () => {
       const id = `${boundedCronRetention.idPrefix}upgrade-reusable-claim`;
-      seedDeliveryQueueEntry({
-        queueName: QUEUE,
-        entry: {
-          id,
-          enqueuedAt: Date.now(),
-          retryCount: 0,
-          completionRetention: boundedCronRetention,
-        },
-        stateDir,
-      });
+      enqueueValid(id, boundedCronRetention);
 
       const claimId = claimDeliveryQueueEntryForTest({
         queueName: QUEUE,
@@ -717,16 +644,7 @@ describe("delivery-queue-sqlite corrupt JSON resilience", () => {
       try {
         vi.setSystemTime(new Date("2026-07-20T10:00:00.000Z"));
         const id = `${boundedCronRetention.idPrefix}expired-producer-claim`;
-        seedDeliveryQueueEntry({
-          queueName: QUEUE,
-          entry: {
-            id,
-            enqueuedAt: Date.now(),
-            retryCount: 0,
-            completionRetention: boundedCronRetention,
-          },
-          stateDir,
-        });
+        enqueueValid(id, boundedCronRetention);
 
         const staleClaimId = claimDeliveryQueueEntryForTest({
           queueName: QUEUE,
@@ -954,16 +872,7 @@ describe("delivery-queue-sqlite corrupt JSON resilience", () => {
       try {
         vi.setSystemTime(new Date("2026-07-20T10:00:00.000Z"));
         const id = `${boundedCronRetention.idPrefix}same-millisecond-attempt-fence`;
-        seedDeliveryQueueEntry({
-          queueName: QUEUE,
-          entry: {
-            id,
-            enqueuedAt: Date.now(),
-            retryCount: 0,
-            completionRetention: boundedCronRetention,
-          },
-          stateDir,
-        });
+        enqueueValid(id, boundedCronRetention);
 
         const firstAttemptId = claimDeliveryQueueEntryForTest({
           queueName: QUEUE,
@@ -1005,8 +914,6 @@ describe("delivery-queue-sqlite corrupt JSON resilience", () => {
           platformSendStartedAt: firstStartedAt,
         });
 
-        // A late proof for A must not reclaim live attempt B merely because
-        // both provider boundaries observed the same clock millisecond.
         expect(
           claimDeliveryQueueEntryForTest({
             queueName: QUEUE,

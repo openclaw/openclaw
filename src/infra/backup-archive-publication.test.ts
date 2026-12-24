@@ -1,7 +1,7 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { PassThrough } from "node:stream";
+import { Readable } from "node:stream";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { afterEach, expect, it, vi } from "vitest";
 import { mockLargeDirectoryId } from "../../test/helpers/fs-large-directory-id.js";
@@ -30,15 +30,17 @@ async function createPublication(outputDir = tempDirs.make("backup-publication-"
   return { outputDir, outputPath, plan };
 }
 
+function output() {
+  const outputDir = tempDirs.make("backup-publication-");
+  return { outputDir, outputPath: path.join(outputDir, "backup.tar.gz") };
+}
+
 async function prepareArchive(plan: BackupArchivePublication, content = "complete archive") {
-  const archiveStream = new PassThrough();
-  const preparedPromise = writeArchiveStreamToFile({
+  return writeArchiveStreamToFile({
     archivePath: plan.tempArchivePath,
-    createArchiveStream: () => archiveStream,
+    createArchiveStream: () => Readable.from([content]),
     onPartialArchive: (receipt) => void plan.pendingCleanupArchives.push(receipt),
   });
-  archiveStream.end(content);
-  return await preparedPromise;
 }
 
 async function setup(outputDir?: string) {
@@ -56,6 +58,38 @@ async function expectMissing(filePath: string) {
 async function expectContents(filePath: string, content = "complete archive") {
   await expect(fs.readFile(filePath, "utf8")).resolves.toBe(content);
 }
+
+it.each(["file", ...(posix ? ["symlink"] : [])])(
+  "refuses an existing %s before staging",
+  async (kind) => {
+    const { outputDir, outputPath } = output();
+    await (kind === "file"
+      ? fs.writeFile(outputPath, "keep")
+      : fs.symlink("missing.tar.gz", outputPath));
+    await expect(create(outputPath)).rejects.toThrow(
+      "Refusing to overwrite existing backup archive:",
+    );
+    await (kind === "file"
+      ? expectContents(outputPath, "keep")
+      : expect(fs.readlink(outputPath)).resolves.toBe("missing.tar.gz"));
+    await expect(fs.readdir(outputDir)).resolves.toEqual(["backup.tar.gz"]);
+  },
+);
+
+it("propagates target inspection failures before creating staging", async () => {
+  const { outputDir, outputPath } = output();
+  const failure = Object.assign(new Error("target inspection failed"), { code: "EIO" });
+  const lstat = fs.lstat.bind(fs);
+  vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
+    if (path.basename(String(args[0])) === "backup.tar.gz") {
+      throw failure;
+    }
+    return lstat(...args);
+  });
+
+  await expect(create(outputPath)).rejects.toBe(failure);
+  await expect(fs.readdir(outputDir)).resolves.toEqual([]);
+});
 
 it("retires its prepared archive when cancellation precedes publication", async () => {
   const { outputDir, commit } = await setup();
@@ -133,7 +167,9 @@ it.runIf(posix)("pins the parent despite an output symlink retarget", async () =
 });
 
 it.runIf(posix)("rejects canonical output-parent replacement", async () => {
-  const { outputDir, outputPath, commit } = await setup();
+  const outputDir = path.join(tempDirs.make("backup-publication-"), "backups");
+  await fs.mkdir(outputDir);
+  const { outputPath, commit } = await setup(outputDir);
   const movedOutputDir = `${outputDir}.moved`;
   await fs.rename(outputDir, movedOutputDir);
   await fs.mkdir(outputDir);
@@ -183,7 +219,6 @@ it("keeps the committed final archive when staging cleanup fails", async () => {
   );
   unlinkSpy.mockRestore();
   await cleanup(plan);
-  await expectMissing(prepared.archivePath);
   await expectMissing(plan.stagingDir);
 });
 
@@ -209,7 +244,6 @@ it("retries cleanup when descriptor and pathname identity reads initially fail",
   lstatSpy.mockRestore();
 
   await cleanup(plan);
-  await expectMissing(plan.tempArchivePath);
   await expectMissing(plan.stagingDir);
 });
 

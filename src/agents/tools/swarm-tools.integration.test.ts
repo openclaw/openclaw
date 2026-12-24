@@ -217,7 +217,7 @@ it("spawns text and structured collectors with explicit collection guidance and 
     runIds.push(details.runId ?? "");
   }
   await waitsStarted.promise;
-  expect(modelStructuredCalls).toEqual([1, 3]);
+  expect(modelStructuredCalls.toSorted((a, b) => a - b)).toEqual([1, 3]);
 
   const pending = new Set(runIds);
   const completionOrder: string[] = [];
@@ -249,7 +249,6 @@ it("spawns text and structured collectors with explicit collection guidance and 
   for (const runId of runIds) {
     expect(peekSwarmStructuredOutput(runId)).toBeUndefined();
   }
-  // Inspect the real spawn builders, not the mock model's own response.
   for (const note of guidance) {
     expect.soft(note).toMatch(/Collector run: no completion notification/);
     expect.soft(note).not.toMatch(/auto-announce|auto-reported|push-based/);

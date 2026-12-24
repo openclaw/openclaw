@@ -33,23 +33,7 @@ const DISCORD_MODEL_PICKER_PAGE_INDICATOR_CUSTOM_ID = "mdlpk:nav-indicator";
 
 type DiscordModelPickerCustomIdState = Parameters<typeof buildDiscordModelPickerCustomId>[0];
 
-type DiscordModelPickerCurrentModelRef = {
-  provider: string;
-  model: string;
-};
-
 type DiscordModelPickerRow = APIActionRowComponent<APIButtonComponent | APIStringSelectComponent>;
-type DiscordModelPickerRenderShellParams = {
-  title: string;
-  refreshWarning?: string;
-  detailLines: string[];
-  rows: DiscordModelPickerRow[];
-  footer?: string;
-  /** Text shown after the divider but before the interactive rows. */
-  preRowText?: string;
-  /** Extra rows appended after the main rows, preceded by a divider. */
-  trailingRows?: DiscordModelPickerRow[];
-};
 
 type DiscordModelPickerRenderedView = {
   components: TopLevelComponents[];
@@ -64,18 +48,10 @@ type DiscordModelPickerProviderViewParams = {
   currentModel?: string;
 };
 
-type DiscordModelPickerModelViewParams = DiscordModelPickerProviderViewParams & {
+function parseCurrentModelRef(raw?: string): {
   provider: string;
-  providerPage?: number;
-  modelBucket?: string;
-  currentRuntime?: string;
-  pendingModel?: string;
-  pendingModelIndex?: number;
-  pendingRuntime?: string;
-  quickModels?: string[];
-};
-
-function parseCurrentModelRef(raw?: string): DiscordModelPickerCurrentModelRef | null {
+  model: string;
+} | null {
   const match = raw?.trim().match(/^([^/]+)\/(.+)$/u);
   if (!match) {
     return null;
@@ -83,8 +59,6 @@ function parseCurrentModelRef(raw?: string): DiscordModelPickerCurrentModelRef |
   const providerText = match[1];
   const model = match[2];
   const provider = providerText ? normalizeProviderId(providerText) : "";
-  // Preserve the model suffix exactly as entered after "/" so select defaults
-  // continue to mirror the stored ref for Discord interactions.
   if (!provider || !model) {
     return null;
   }
@@ -154,8 +128,6 @@ function buildBucketSelectRow(params: {
     value: bucket.id,
     default: bucket.id === currentBucketId,
   }));
-  // The select value carries the bucket; derive the provider bucket on interaction
-  // to keep long provider and user IDs within Discord's 100-character custom-id cap.
   return createModelSelectRow(
     {
       ...state,
@@ -175,9 +147,15 @@ function getActiveBucketId(
   return bucket && bucket.id !== "all" ? bucket.id : undefined;
 }
 
-function buildRenderedShell(
-  params: DiscordModelPickerRenderShellParams,
-): DiscordModelPickerRenderedView {
+function buildRenderedShell(params: {
+  title: string;
+  refreshWarning?: string;
+  detailLines: string[];
+  rows: DiscordModelPickerRow[];
+  footer?: string;
+  preRowText?: string;
+  trailingRows?: DiscordModelPickerRow[];
+}): DiscordModelPickerRenderedView {
   const containerComponents: APIContainerComponent["components"] = [
     { type: ComponentType.TextDisplay, content: `## ${params.title}` },
   ];
@@ -220,7 +198,7 @@ function buildProviderSelectRow(params: {
 }): DiscordModelPickerRow {
   const { page, currentProvider, showModelCounts, ...state } = params;
   const options: APISelectMenuOption[] = page.items.map((provider) => ({
-    label: provider.id,
+    label: provider.name ?? provider.id,
     value: provider.id,
     default: provider.id === currentProvider,
     ...(showModelCounts
@@ -357,7 +335,16 @@ export function renderDiscordModelPickerProvidersView(
 }
 
 export function renderDiscordModelPickerModelsView(
-  params: DiscordModelPickerModelViewParams,
+  params: DiscordModelPickerProviderViewParams & {
+    provider: string;
+    providerPage?: number;
+    modelBucket?: string;
+    currentRuntime?: string;
+    pendingModel?: string;
+    pendingModelIndex?: number;
+    pendingRuntime?: string;
+    quickModels?: string[];
+  },
 ): DiscordModelPickerRenderedView {
   const requestedProviderPage = normalizeModelPickerPage(params.providerPage);
   const modelPage = getDiscordModelPickerModelPage({
@@ -402,7 +389,6 @@ export function renderDiscordModelPickerModelsView(
     : undefined;
   const modelRows: DiscordModelPickerRow[] = [];
 
-  // Keep the provider switcher in the letter range used to enter this model view.
   const providerPage = getDiscordModelPickerProviderPage({
     data: params.data,
     page: requestedProviderPage,
@@ -410,8 +396,6 @@ export function renderDiscordModelPickerModelsView(
   });
   const activeProviderBucket = getActiveBucketId(providerPage.bucket);
   const activeModelBucket = getActiveBucketId(modelPage.bucket);
-  // Discord caps messages at 5 action rows. Model bucketing adds its own row,
-  // so the in-view provider switcher has to yield to the Providers button.
   const modelBucketingActive = modelPage.buckets.length > 1;
   if (!modelBucketingActive) {
     modelRows.push(
@@ -436,7 +420,6 @@ export function renderDiscordModelPickerModelsView(
   );
   const currentRuntime =
     parsedCurrentModel?.provider === modelPage.provider ? params.currentRuntime : undefined;
-  // Keep an unavailable explicit choice visible until the user confirms an eligible runtime.
   const runtime = params.pendingRuntime?.trim() || currentRuntime?.trim();
   const explicitRuntime =
     runtime && runtime !== "auto" && runtime !== "default" ? runtime : undefined;
@@ -460,8 +443,6 @@ export function renderDiscordModelPickerModelsView(
     runtimeChoices &&
     (runtimeChoices.length > 1 || (runtimeChoices.length === 1 && selectedRuntime === undefined))
   ) {
-    // The selected runtime travels in the select interaction value; omitting
-    // it here leaves enough customId budget to preserve the browse bucket.
     modelRows.push(
       createModelSelectRow(
         {
@@ -493,7 +474,6 @@ export function renderDiscordModelPickerModelsView(
       : false,
   }));
 
-  // Derive both buckets from the selected provider/model to preserve custom-id budget.
   modelRows.push(
     createModelSelectRow(
       {
@@ -501,7 +481,7 @@ export function renderDiscordModelPickerModelsView(
         action: "pick",
       },
       modelOptions,
-      `Select ${modelPage.provider} model`,
+      `Select ${params.data.providerNames?.get(modelPage.provider) ?? modelPage.provider} model`,
     ),
   );
 
@@ -512,8 +492,6 @@ export function renderDiscordModelPickerModelsView(
     hasNext: modelPage.hasNext,
     modelIndex: params.pendingModelIndex,
     modelToken: pendingModelToken,
-    // Model navigation derives providerBucket from provider on interaction;
-    // carrying it here can exceed Discord's 100-char customId limit.
     modelBucket: activeModelBucket,
   });
   if (modelNavRow) {
@@ -522,8 +500,9 @@ export function renderDiscordModelPickerModelsView(
 
   const resolvedDefault = params.data.resolvedDefault;
   const shouldDisableReset =
-    parsedCurrentModel?.provider === resolvedDefault.provider &&
-    parsedCurrentModel?.model === resolvedDefault.model;
+    !resolvedDefault ||
+    (parsedCurrentModel?.provider === resolvedDefault.provider &&
+      parsedCurrentModel?.model === resolvedDefault.model);
 
   const hasPendingSelection =
     parsedPendingModel?.provider === modelPage.provider &&
@@ -590,12 +569,13 @@ export function renderDiscordModelPickerModelsView(
     buckets: modelPage.buckets,
     currentBucketId: modelPage.bucket?.id,
     provider: modelPage.provider,
-    // Keep the runtime identity stable when the current choice list changes.
     runtimeToken: pendingRuntime ? createDiscordModelPickerRuntimeToken(pendingRuntime) : undefined,
     providerPage: requestedProviderPage,
   });
 
-  const defaultModel = `${params.data.resolvedDefault.provider}/${params.data.resolvedDefault.model}`;
+  const defaultModel = resolvedDefault
+    ? `${resolvedDefault.provider}/${resolvedDefault.model}`
+    : "not configured";
   const selectedRuntimeLabel = runtimeChoices?.find(
     (choice) => choice.id === selectedRuntime,
   )?.label;
@@ -612,7 +592,7 @@ export function renderDiscordModelPickerModelsView(
   const detailLines = [formatCurrentModelLine(params.currentModel), `Default: ${defaultModel}`];
   if (modelPage.totalPages > 1) {
     detailLines.push(
-      `${modelPage.provider}: page ${modelPage.page}/${modelPage.totalPages} · ${modelPage.totalItems} models`,
+      `${params.data.providerNames?.get(modelPage.provider) ?? modelPage.provider}: page ${modelPage.page}/${modelPage.totalPages} · ${modelPage.totalItems} models`,
     );
   }
 
@@ -626,7 +606,7 @@ export function renderDiscordModelPickerModelsView(
   });
 }
 
-type DiscordModelPickerRecentsViewParams = {
+export function renderDiscordModelPickerRecentsView(params: {
   command: DiscordModelPickerCommandContext;
   userId: string;
   data: ModelsProviderData;
@@ -638,11 +618,7 @@ type DiscordModelPickerRecentsViewParams = {
   page?: number;
   providerPage?: number;
   modelBucket?: string;
-};
-
-export function renderDiscordModelPickerRecentsView(
-  params: DiscordModelPickerRecentsViewParams,
-): DiscordModelPickerRenderedView {
+}): DiscordModelPickerRenderedView {
   const { data, quickModels, currentModel, modelBucket, ...navigationState } = params;
   const recentModels = getDiscordModelPickerRecentModelRefs(data, quickModels);
   const rows = recentModels.map((modelRef, index) => {

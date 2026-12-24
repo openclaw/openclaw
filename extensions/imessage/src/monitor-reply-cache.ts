@@ -1,7 +1,7 @@
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
-import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveIMessageChatMatch, type IMessageChatContext } from "./chat-context.js";
+import { createPersistenceFailureReporter } from "./persistence-failure.js";
 import { getIMessageRuntime } from "./runtime.js";
 import {
   IMESSAGE_REPLY_CACHE_NAMESPACE,
@@ -15,23 +15,14 @@ import {
 
 export type { IMessageChatContext } from "./chat-context.js";
 
-/** Recency window for the "react to the latest message" fallback. */
 const LATEST_FALLBACK_MS = 10 * 60 * 1000;
-let persistenceFailureLogged = false;
-function reportPersistenceFailure(scope: string, err: unknown): void {
-  if (persistenceFailureLogged) {
-    return;
-  }
-  persistenceFailureLogged = true;
-  logVerbose(`imessage reply-cache: ${scope} disabled after first failure: ${String(err)}`);
-}
+const reportPersistenceFailure = createPersistenceFailureReporter("reply-cache");
 
 type IMessageReplyCacheEntry = IMessageChatContext & {
   accountId: string;
   messageId: string;
   shortId: string;
   timestamp: number;
-  // Edit/unsend require an outbound record; missing persisted provenance is untrusted.
   isFromMe?: boolean;
 };
 
@@ -196,7 +187,6 @@ export async function rememberIMessageReplyCache(
   );
 
   const counter = imessageShortIdCounter;
-  // Publish memory without yielding, then persist each admitted mutation in order.
   persistence = persistence.then(async () => {
     if (isNewMessage) {
       await persistReplyCacheCounter(counter);
@@ -263,7 +253,6 @@ export async function resolveIMessageMessageId(
   shortOrUuid: string,
   opts?: {
     chatContext?: IMessageChatContext;
-    /** Reject inbound, uncached, or provenance-free records for edit/unsend. */
     requireFromMe?: boolean;
   },
 ): Promise<string> {
@@ -341,7 +330,6 @@ function buildFromMeError(inputId: string, inputKind: "short" | "uuid"): Error {
   );
 }
 
-/** Latest recent entry with a positive same-account conversation match; never guess a chat. */
 export function findLatestIMessageEntryForChat(
   ctx: IMessageChatContext & { accountId?: string },
 ): IMessageReplyCacheEntry | undefined {

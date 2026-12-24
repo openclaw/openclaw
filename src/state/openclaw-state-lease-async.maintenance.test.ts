@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
+import { SqliteWorkerAdmissionTimeoutError } from "../infra/sqlite-worker-contract.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   getOpenClawDatabaseMaintenanceScope,
@@ -47,16 +48,16 @@ function fixture(
   options: {
     pauseAcquisition?: boolean;
     failure?: { phase: "heartbeat" | "release"; error: Error };
-    startupContention?: boolean;
+    startup?: { renewal: "success" | "busy" | "timeout"; readyMs: number };
   } = {},
 ) {
   const f = {
     ...leaseTestContext(),
-    events: new Array<string>(),
     registered: new Set<AsyncResource>(),
     acquiring: createDeferredCore(),
     allowAcquire: createDeferredCore(),
     started: createDeferredCore(),
+    verified: vi.fn<(expiresAt: number) => void>(),
     ready: createDeferredCore(),
     cleanupStarted: createDeferredCore(),
     allowCleanup: createDeferredCore(),
@@ -64,7 +65,9 @@ function fixture(
     allowRetry: createDeferredCore(),
     acquired: new Array<OpenClawStateLeaseIdentity>(),
     released: new Array<OpenClawStateLeaseIdentity>(),
-    closeActor: vi.fn(() => void f.events.push("actor-close")),
+    closeActor: vi.fn((): void => {
+      expect(f.released).toEqual(f.acquired);
+    }),
     closeResources(identity?: Parameters<AsyncResource["close"]>[0]): Promise<void[]> {
       return Promise.all([...f.registered].map((resource) => resource.close(identity)));
     },
@@ -89,7 +92,7 @@ function fixture(
   let cleanupAttempts = 0;
   let cleanupAttempt: Promise<void> | undefined;
   let expiresAt = 0;
-  const startup = options.startupContention !== undefined;
+  const { startup } = options;
   const busy = Object.assign(new Error("Synthetic startup write contention"), {
     code: "ERR_SQLITE_ERROR",
     errcode: 5,
@@ -100,7 +103,6 @@ function fixture(
     context.admission.assertCurrent();
   };
   leaseMocks.registerResource.mockImplementation((resource) => {
-    f.events.push("register");
     f.registered.add(resource);
     return () => f.registered.delete(resource);
   });
@@ -113,6 +115,7 @@ function fixture(
         ? (owner) =>
             owner.runLifecycle("verify", async (scope) => {
               scope.assertCurrent();
+              f.verified(expiresAt);
               return publishExpiry(scope, expiresAt);
             })
         : leaseMocks.forbidden,
@@ -120,9 +123,14 @@ function fixture(
         ? (owner, leaseMs) =>
             owner.runLifecycle("renew", async (scope) => {
               scope.assertCurrent();
+              if (startup.renewal === "timeout") {
+                await new Promise<void>((resolve) => {
+                  setTimeout(resolve, 1_001);
+                });
+                throw new SqliteWorkerAdmissionTimeoutError();
+              }
               expiresAt = Date.now() + leaseMs;
-              // The independent child can renew while the actor is denied its writer turn.
-              if (options.startupContention) {
+              if (startup.renewal === "busy") {
                 throw busy;
               }
               return publishExpiry(scope, expiresAt);
@@ -137,7 +145,7 @@ function fixture(
       acquire: (owner, leaseMs) =>
         owner.runLifecycle("acquire", async (scope) => {
           scope.assertCurrent();
-          f.events.push("acquire");
+          expect(f.registered.size).toBe(1);
           f.acquiring.resolve();
           if (options.pauseAcquisition) {
             await f.allowAcquire.promise;
@@ -151,7 +159,6 @@ function fixture(
         owner.runLifecycle("release", async (scope) => {
           scope.assertCurrent();
           expect(cleanupComplete).toBe(true);
-          f.events.push("release");
           if (releaseAttempts++ === 0 && options.failure?.phase === "release") {
             throw options.failure.error;
           }
@@ -174,7 +181,6 @@ function fixture(
             f.cleanupStarted.resolve();
             await f.allowCleanup.promise;
             if (options.failure?.phase === "heartbeat") {
-              f.events.push("heartbeat-cleanup-failed");
               throw options.failure.error;
             }
           } else {
@@ -182,7 +188,6 @@ function fixture(
             await f.allowRetry.promise;
           }
           cleanupComplete = true;
-          f.events.push("heartbeat-cleanup-complete");
         })
         .catch((error: unknown) => {
           cleanupAttempt = undefined;
@@ -192,6 +197,7 @@ function fixture(
   };
   mocks.startHeartbeat.mockImplementation((params) => {
     expect(params.startupContext).toBe(context);
+    assert(params.expiryObservation);
     params.retainCleanup?.(cleanup);
     f.started.resolve();
     if (startup) {
@@ -204,10 +210,11 @@ function fixture(
         } else {
           f.ready.resolve();
         }
-      }, 1_100);
+      }, startup.readyMs);
     }
     return {
       ready: f.ready.promise,
+      expiryObservation: params.expiryObservation,
       assertRunning: assertCurrent,
       verify: async () => Date.now() + params.leaseMs,
       renew: async () => Date.now() + params.leaseMs,
@@ -219,26 +226,33 @@ function fixture(
       },
     };
   });
-  // Insert first: phase ordering, rather than insertion ordering, must protect it.
   maintenance.own({}, "shared-resources", f.closeActor);
   return f;
 }
 
 describe("async lease maintenance ownership", () => {
-  it.each([false, true])(
-    "bridges a short lease across delayed independent-heartbeat startup (contention: %s)",
-    async (contention) => {
+  it.each([
+    { renewal: "success", leaseMs: 1_000, readyMs: 1_100 },
+    { renewal: "busy", leaseMs: 1_000, readyMs: 1_100 },
+    { renewal: "timeout", leaseMs: 3_000, readyMs: 2_100 },
+  ] as const)(
+    "bridges delayed independent-heartbeat startup after $renewal",
+    async ({ leaseMs, ...startup }) => {
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-      const f = fixture({ startupContention: contention });
+      const originalExpiry = Date.now() + leaseMs;
+      const f = fixture({ startup });
       f.allowCleanup.resolve();
       const callback = vi.fn(async () => "completed");
       const observed = observe(
-        withOpenClawStateLeaseAsync({ ...f.options, leaseMs: 1_000 }, f.context, callback),
+        withOpenClawStateLeaseAsync({ ...f.options, leaseMs }, f.context, callback),
       );
       try {
         await waitUntil(f.started.promise, observed);
-        await f.maintenance.run(() => vi.advanceTimersByTimeAsync(1_100));
+        await f.maintenance.run(() => vi.advanceTimersByTimeAsync(startup.readyMs));
         expect(await observed.outcome).toEqual({ ok: true, value: "completed" });
+        if (startup.renewal === "timeout") {
+          expect(f.verified).toHaveBeenCalledExactlyOnceWith(originalExpiry);
+        }
         expect(callback).toHaveBeenCalledOnce();
         expect(f.released).toEqual(f.acquired);
       } finally {
@@ -259,7 +273,6 @@ describe("async lease maintenance ownership", () => {
       await finishCallback.promise;
       return "completed";
     });
-    // The caller borrows the captured context without enrolling its Promise in the other scope.
     const { operation } = other.run(() => ({
       operation: withOpenClawStateLeaseAsync(f.options, f.context, callback),
     }));
@@ -280,13 +293,7 @@ describe("async lease maintenance ownership", () => {
       f.allowCleanup.resolve();
       expect(await observed.outcome).toEqual({ ok: true, value: "completed" });
       expect(await closing.outcome).toEqual({ ok: true, value: undefined });
-      expect(f.events).toEqual([
-        "register",
-        "acquire",
-        "heartbeat-cleanup-complete",
-        "release",
-        "actor-close",
-      ]);
+      expect(f.closeActor).toHaveBeenCalledOnce();
       expect(f.released).toEqual(f.acquired);
       expect(f.registered.size).toBe(0);
     } finally {
@@ -349,15 +356,6 @@ describe("async lease maintenance ownership", () => {
         expect(f.released).toEqual(f.acquired);
         expect(f.closeActor).toHaveBeenCalledOnce();
         expect(f.registered.size).toBe(0);
-        expect(f.events).toEqual([
-          "register",
-          "acquire",
-          ...(phase === "heartbeat" ? ["heartbeat-cleanup-failed"] : []),
-          "heartbeat-cleanup-complete",
-          "release",
-          ...(phase === "release" ? ["release"] : []),
-          "actor-close",
-        ]);
       } finally {
         await f.dispose(observed.outcome);
       }
@@ -372,7 +370,6 @@ describe("async lease maintenance ownership", () => {
       const observed = observe(withOpenClawStateLeaseAsync(f.options, f.context, callback));
       try {
         await f.acquiring.promise;
-        expect(f.events).toEqual(["register", "acquire"]);
         expect(f.registered.size).toBe(1);
         await f.closeResources({
           key: "file:sibling",

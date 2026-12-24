@@ -30,7 +30,6 @@ const COPY_TIMEOUT_MS = 120_000;
 const INSPECT_TIMEOUT_MS = 30_000;
 const activeInstalls = new Map<string, Promise<"source_missing" | void>>();
 
-type CopyServiceApp = (sourcePath: string, targetPath: string) => Promise<void>;
 type InspectServiceApp = (appPath: string) => Promise<CodexComputerUseServiceIdentity | undefined>;
 
 type CodexComputerUseServiceIdentity = {
@@ -44,7 +43,6 @@ type CodexComputerUseServiceIdentity = {
   clientTeamId: string;
 };
 
-/** Finds the first signed native service from one ordered desktop owner set. */
 export async function resolveCodexComputerUseServiceAppSourcePath(params: {
   platform?: NodeJS.Platform;
   sourceAppCandidates?: readonly string[];
@@ -61,14 +59,12 @@ export async function resolveCodexComputerUseServiceAppSourcePath(params: {
   )?.path;
 }
 
-/** Synchronizes the CODEX_HOME native client with the selected signed desktop distribution. */
 export async function ensureCodexComputerUseServiceApp(params: {
   codexHome: string;
   ownershipRoot?: string;
   platform?: NodeJS.Platform;
   appServerCommand?: string;
   sourceAppCandidates?: readonly string[];
-  copyServiceApp?: CopyServiceApp;
   inspectServiceApp?: InspectServiceApp;
   assertCurrent?: () => void;
 }): Promise<"source_missing" | void> {
@@ -87,7 +83,6 @@ export async function ensureCodexComputerUseServiceApp(params: {
     resolveMacOSDesktopCodexComputerUseServiceAppCandidates(platform, params.appServerCommand);
   const active = activeInstalls.get(targetPath);
   if (active) {
-    // A source change during an install is picked up by the next acquisition.
     return await active;
   }
   const install = ensureCodexComputerUseServiceAppOnce({
@@ -110,7 +105,6 @@ async function ensureCodexComputerUseServiceAppOnce(params: {
   ownershipRoot: string;
   targetParent: string;
   sourceAppCandidates: readonly string[];
-  copyServiceApp?: CopyServiceApp;
   inspectServiceApp?: InspectServiceApp;
   assertCurrent?: () => void;
 }): Promise<"source_missing" | void> {
@@ -145,7 +139,10 @@ async function ensureCodexComputerUseServiceAppOnce(params: {
   );
   let backupCreated = false;
   try {
-    await (params.copyServiceApp ?? copyServiceAppWithDitto)(sourcePath, stagedPath);
+    await runExec("/usr/bin/ditto", ["--noqtn", sourcePath, stagedPath], {
+      logOutput: false,
+      timeoutMs: COPY_TIMEOUT_MS,
+    });
     assertDirectoryIdentityStable(ownedParent, SERVICE_PARENT_LABEL);
     assertDirectoryIdentityStable(stagingRootIdentity, "Computer Use service staging directory");
     await assertNotSymlink(stagedPath, "Copied Computer Use service app");
@@ -327,11 +324,4 @@ function readCodeSignField(output: string, field: string): string {
   const prefix = `${field}=`;
   const line = output.split(/\r?\n/u).find((candidate) => candidate.startsWith(prefix));
   return line?.slice(prefix.length).trim() ?? "";
-}
-
-async function copyServiceAppWithDitto(sourcePath: string, targetPath: string): Promise<void> {
-  await runExec("/usr/bin/ditto", ["--noqtn", sourcePath, targetPath], {
-    logOutput: false,
-    timeoutMs: COPY_TIMEOUT_MS,
-  });
 }

@@ -13,6 +13,7 @@ import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.j
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { refreshPersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
+import { writeFixtureJson } from "./loader-fixture-builders.test-support.js";
 import { clearPluginRegistryLoadCache, loadOpenClawPlugins } from "./loader.js";
 import {
   cleanupPluginLoaderFixturesForTest,
@@ -34,6 +35,16 @@ const agentMailIntegrity = normalizeClawHubSha256Integrity(
 );
 if (!agentMailIntegrity) {
   throw new Error("Expected a valid AgentMail catalog integrity");
+}
+
+function communityClawHubOverride(packageName: string): Partial<PluginInstallRecord> {
+  return {
+    source: "clawhub",
+    spec: `clawhub:${packageName}@1.0.0`,
+    clawhubPackage: packageName,
+    clawhubUrl: "https://clawhub.ai",
+    clawhubChannel: "community",
+  };
 }
 
 afterEach(async () => {
@@ -158,6 +169,12 @@ describe("recorded plugin trust diagnostics", () => {
       trusted: false,
     },
     {
+      name: "matching local archive install",
+      override: { source: "archive" },
+      reason: "origin-path",
+      trusted: false,
+    },
+    {
       name: "official AgentMail ClawHub install",
       pluginId: "agentmail",
       packageName: "@agentmail/agentmail",
@@ -217,6 +234,45 @@ describe("recorded plugin trust diagnostics", () => {
     {
       name: "official package recorded under another plugin id",
       pluginId: "third-party-demo",
+      reason: "provenance-invalid",
+      trusted: false,
+    },
+    {
+      name: "consistent community ClawHub install",
+      pluginId: "community-demo",
+      packageName: "@vendor/community-demo",
+      version: "1.0.0",
+      override: communityClawHubOverride("@vendor/community-demo"),
+      reason: "community-clawhub",
+      trusted: false,
+    },
+    {
+      name: "conflicting community ClawHub identity",
+      pluginId: "community-demo",
+      packageName: "@vendor/community-demo",
+      version: "1.0.0",
+      override: {
+        ...communityClawHubOverride("@vendor/community-demo"),
+        resolvedName: "@vendor/other",
+      },
+      reason: "provenance-invalid",
+      trusted: false,
+    },
+    {
+      name: "community ClawHub install from another registry",
+      pluginId: "community-demo",
+      packageName: "@vendor/community-demo",
+      version: "1.0.0",
+      override: {
+        ...communityClawHubOverride("@vendor/community-demo"),
+        clawhubUrl: "https://example.invalid",
+      },
+      reason: "provenance-invalid",
+      trusted: false,
+    },
+    {
+      name: "official package recorded as a community ClawHub install",
+      override: communityClawHubOverride(defaultPackageName),
       reason: "provenance-invalid",
       trusted: false,
     },
@@ -323,23 +379,23 @@ describe("recorded plugin trust diagnostics", () => {
           origin: "global",
         });
         expect(loaded.status).toBe("loaded");
-        if (reason === "third-party-npm") {
+        if (reason === "third-party-npm" || reason === "community-clawhub") {
           const refusal = new PluginTrustRefusalError({
             pluginId,
             source: plugin.file,
             trust: loaded.trust,
           });
-          expect(refusal.message).toContain("Reinstalling the same package will not change that");
+          expect(refusal.message).toContain(
+            reason === "third-party-npm"
+              ? "Reinstalling the same package will not change that"
+              : "Reinstalling the same listing will not change that",
+          );
           expect(refusal.message).not.toContain("Reinstall from the official");
         }
         const warnings = warn.mock.calls.filter(([message]) =>
           String(message).includes("OpenClaw can't verify where this plugin came from"),
         );
-        if (
-          reason === "record-missing" ||
-          reason === "provenance-missing" ||
-          reason === "provenance-invalid"
-        ) {
+        if (reason === "provenance-missing" || reason === "provenance-invalid") {
           expect(warnings).toHaveLength(1);
           expect(warnings[0]![0]).toContain(`reason=${reason}`);
           expect(warnings[0]![0]).toContain(`openclaw plugins inspect ${plugin.id}`);
@@ -412,14 +468,11 @@ describe("recorded plugin trust diagnostics", () => {
       }),
     );
     for (const plugin of plugins) {
-      fs.writeFileSync(
-        path.join(plugin.dir, "openclaw.plugin.json"),
-        JSON.stringify({
-          id: plugin.id,
-          configSchema: { type: "object" },
-          contracts: { tools: [plugin.id] },
-        }),
-      );
+      writeFixtureJson(plugin.dir, "openclaw.plugin.json", {
+        id: plugin.id,
+        configSchema: { type: "object" },
+        contracts: { tools: [plugin.id] },
+      });
     }
     await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
       const dispatchHookAgentTurn = vi.fn(async () => ({

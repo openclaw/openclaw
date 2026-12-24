@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../test/helpers/record.js";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
+import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import { sessionsResult } from "../lib/sessions/session-capability.test-support.ts";
 import { loadChatHistory } from "../pages/chat/chat-history.ts";
 import { createTestChatPane } from "../pages/chat/chat-pane.test-support.ts";
@@ -11,7 +12,6 @@ import { refreshPageChat } from "../pages/chat/chat-state-refresh.ts";
 import { buildSessionsListQuery } from "../pages/sessions/list-query.ts";
 import { activateSessionMenuValue } from "../test-helpers/app-sidebar-menu.ts";
 import "../test-helpers/app-sidebar-suite.ts";
-import type { GatewayRequestMock } from "../test-helpers/gateway-client.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
 import {
   childToggle,
@@ -24,13 +24,13 @@ import {
   disposeRoster,
   human,
 } from "./app-sidebar-freshness.test-support.ts";
+import {
+  findActiveSidebarLineageRow,
+  findSidebarHovercardRow,
+} from "./app-sidebar-session-lookup.ts";
 import "./app-sidebar.tsx";
 
 const requireRecord = createRequireRecord("object", "expected-label");
-const requestParams = (request: GatewayRequestMock, method: string) =>
-  request.mock.calls
-    .filter(([name]) => name === method)
-    .map(([, params]) => requireRecord(params, `${method} params`));
 const page = (rows: GatewaySessionRow[], offset = 0): SessionsListResult => ({
   ...sessionsResult(rows, 10),
   offset,
@@ -39,7 +39,68 @@ const page = (rows: GatewaySessionRow[], offset = 0): SessionsListResult => ({
   nextOffset: offset === 0 ? 100 : null,
 });
 
-it("keeps folded child failures in the parent hovercard and own failures in child cards", async () => {
+it("resolves lineage once and skips child lists for selected and root hits", async () => {
+  const selected = sessionRow("agent:main:selected", "selected", {});
+  const root = sessionRow("agent:main:root", "root", {});
+  const child = sessionRow("agent:main:child", "first", { agentId: "main" });
+  const { data } = await mountRoster(async () => sessionsResult([root, selected], 10));
+  const context = vi.fn(() => data.context);
+  const children = vi.fn(() => ({
+    first: [{ ...child, agentId: "other" }, { ...root }],
+    second: [child, { ...child, sessionId: "duplicate" }],
+  }));
+  const lookup = {
+    get context() {
+      return context();
+    },
+    activeSessionLineageSelectedRow: selected,
+    activeSessionLineageRoot: root,
+    get childSessionRowsByParent() {
+      return children();
+    },
+    sessionResultsByAgent: {},
+  };
+  expect(findActiveSidebarLineageRow(lookup, selected.key)).toBe(selected);
+  expect(findActiveSidebarLineageRow(lookup, root.key)).toBe(root);
+  expect(children).not.toHaveBeenCalled();
+
+  context.mockClear();
+  expect(findActiveSidebarLineageRow(lookup, child.key)).toBe(child);
+  expect(context).toHaveBeenCalledTimes(1);
+});
+
+it("skips lower-priority hovercard lookups after a match", async () => {
+  const row = sessionRow("agent:main:chat", "session", { label: "Navigation" });
+  const { sidebar, data } = await mountRoster(async () => sessionsResult([row], 10));
+  const navigation = { ...sidebar.getSessionNavigationState(), visibleSessionRows: [row] };
+  const projected = { ...navigation.toSidebarSession(row), label: "Projected" };
+  const children = vi.fn(() => ({ parent: [{ ...row, label: "Child" }] }));
+  const source = {
+    sessionData: {
+      context: data.context,
+      activeSessionLineageSelectedRow: null,
+      activeSessionLineageRoot: null,
+      get childSessionRowsByParent() {
+        return children();
+      },
+      sessionResultsByAgent: {},
+    },
+    getSessionNavigationState: vi.fn(() => navigation),
+    visibleSessionCatalogs: vi.fn(() => []),
+  };
+
+  expect(findSidebarHovercardRow(source, row.key, [projected])).toBe(projected);
+  expect(source.getSessionNavigationState).not.toHaveBeenCalled();
+  expect(findSidebarHovercardRow(source, row.key, [])?.label).toBe("Navigation");
+  expect(children).not.toHaveBeenCalled();
+
+  source.getSessionNavigationState.mockReturnValue({ ...navigation, visibleSessionRows: [] });
+  expect(findSidebarHovercardRow(source, row.key, [])?.label).toBe("Child");
+  expect(children).toHaveBeenCalledTimes(1);
+  expect(source.visibleSessionCatalogs).toHaveBeenCalledTimes(3);
+});
+
+it("keeps failures on the owning child hovercard, not its parent", async () => {
   const parent: GatewaySessionRow = { key: "agent:main:parent", kind: "direct", label: "Parent" };
   const child: GatewaySessionRow = {
     key: "agent:main:child",
@@ -54,10 +115,7 @@ it("keeps folded child failures in the parent hovercard and own failures in chil
     method === "sessions.list" ? sessionsResult([parent, child], 100) : {},
   );
   const attention = { kind: "error", reason: child.lastRunError, sourceSessionKey: child.key };
-  expect(sidebar.findSidebarHovercardRowByKey(parent.key)?.attention).toEqual({
-    ...attention,
-    childLabel: child.label,
-  });
+  expect(sidebar.findSidebarHovercardRowByKey(parent.key)?.attention).toEqual({ kind: "none" });
   expect(sidebar.findSidebarHovercardRowByKey(child.key)?.attention).toEqual(attention);
 });
 
@@ -89,7 +147,6 @@ it.each(["away and back", "during publication"] as const)(
     const listed = sessionsResult(reentrant ? [refreshedFirst] : [refreshedFirst, second], 20);
     const childRead = deferred<SessionsListResult>();
     const secondDescribe = deferred<{ session: GatewaySessionRow }>();
-    const unexpectedMethods: string[] = [];
     const request = vi.fn(async (method, params) => {
       if (method === "sessions.list") {
         const query = requireRecord(params, "sessions.list params");
@@ -107,7 +164,6 @@ it.each(["away and back", "during publication"] as const)(
       if (method === "sessions.subscribe") {
         return { subscribed: true };
       }
-      unexpectedMethods.push(method);
       throw new Error(`Unexpected Gateway method: ${method}`);
     });
     const { sidebar, provider, sessions, data } = await mountRoster(request);
@@ -179,7 +235,6 @@ it.each(["away and back", "during publication"] as const)(
         expect(sessions.state.result?.sessions.map((row) => row.key)).toEqual(primaryKeys);
         expect(data.sessionsResult?.sessions.map((row) => row.key)).toEqual(primaryKeys);
       }
-      expect(unexpectedMethods).toEqual([]);
     } finally {
       stopReentry();
       disposeRoster({ provider, sessions });
@@ -244,7 +299,7 @@ it.each([
       pending.push(data.loadActiveSessionLineage(key));
       const children = data.loadChildSessions(parentKey);
       pending.push(children);
-      await waitForRequest(request, "sessions.list", { spawnedBy: parentKey, limit: 100 }, true);
+      await waitForRequest(request, "sessions.list", { spawnedBy: parentKey, limit: 10_000 }, true);
       const canonicalRevision = sessions.canonicalListRevision;
       const loaded = refreshPageChat(state, {
         historyLoad: loadChatHistory(state, { deferBranches: true }),
@@ -259,11 +314,6 @@ it.each([
       firstPage.resolve(page(firstRows, 0));
       await children;
       await sidebar.updateComplete;
-      expect(
-        requestParams(request, "sessions.list")
-          .filter((params) => params.spawnedBy === parentKey)
-          .map((params) => params.offset ?? 0),
-      ).toEqual([0, 100]);
       expect(data.childSessionRowsByParent[parentKey]).toHaveLength(101);
       const { label, placement } = selectedPage === 1 ? historyRow : selected;
       expect(findRow(sessions.state.result, key)).toMatchObject({ label, placement });
@@ -318,12 +368,12 @@ it.each([
       }
       return sessionsResult(query.search === child.key ? [fresh] : [parent], 10);
     });
-    const { sidebar, provider, sessions, context, data } = await mountRoster(request, {
-      defaultId: "main",
-      mainKey: "main",
-      scope: "per-sender",
-      agents: [{ id: "main" }, { id: "worker" }],
-    });
+    const { sidebar, provider, sessions, context, data } = await mountRoster(
+      request,
+      makeBootRoster({
+        agents: [{ id: "main" }, { id: "worker" }],
+      }),
+    );
     const query = buildSessionsListQuery(
       context.agentSelection.state.scopeId,
       { includeGlobal: true, includeUnknown: true, statusFilter: "active" },
@@ -336,7 +386,7 @@ it.each([
       await sidebar.updateComplete;
       childLoad = data.loadChildSessions(parentKey);
       childToggle(sidebar)!.click();
-      await waitForRequest(request, "sessions.list", { spawnedBy: parentKey, limit: 100 }, true);
+      await waitForRequest(request, "sessions.list", { spawnedBy: parentKey, limit: 10_000 }, true);
       const primary = sessions.state.result;
       const canonicalRevision = sessions.canonicalListRevision;
       if (firstPageLoaded) {
@@ -354,10 +404,16 @@ it.each([
       await sidebar.updateComplete;
       expect(data.childSessionRowsByParent[parentKey]?.map((row) => row.key)).toEqual(childKeys);
       expect.soft(rowElement(sidebar, child.key)?.textContent).toContain(fresh.label);
-      expect.soft(sidebar.findSidebarHovercardRowByKey(child.key)).toMatchObject(fresh);
+      expect.soft(sidebar.findSidebarHovercardRowByKey(child.key)).toMatchObject({
+        key: fresh.key,
+        label: fresh.label,
+        status: fresh.status,
+        hasActiveRun: fresh.hasActiveRun,
+        updatedAt: fresh.updatedAt,
+      });
       expect(
-        childToggle(sidebar)?.classList.contains("sidebar-child-session-toggle--running"),
-      ).toBe(true);
+        rowElement(sidebar, child.key)?.querySelector(".session-glyph--running"),
+      ).not.toBeNull();
       expect(sessions.state.result).toBe(primary);
     } finally {
       unsubscribe();
@@ -460,7 +516,6 @@ it.each([
         expect(data.sessionsLoading).toBe(false);
         expect(data.sessionsResult?.sessions.map((row) => row.key)).toEqual([initial.key]);
       });
-      // Finish the initial filter request before opening the held successor read.
       await data.refreshSidebarSessions();
       holdFiltered = true;
       if (first === "filtered list") {
@@ -477,9 +532,6 @@ it.each([
         await waitForFast(() => expect(rowElement(sidebar, describedParentKey)).not.toBeNull());
       }
       await waitForRequest(request, "sessions.describe", { key: describedParentKey });
-      expect(requestParams(request, "sessions.describe").filter((p) => p.key === key)).toHaveLength(
-        1,
-      );
       if (first === "describe") {
         refresh = data.refreshSidebarSessions();
         await waitForFast(() => expect(heldReads).toBe(1));

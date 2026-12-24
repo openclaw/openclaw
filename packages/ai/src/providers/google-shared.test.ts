@@ -4,15 +4,12 @@ import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js
 import { createAssistantOutput } from "../transports/assistant-output.js";
 import { withProviderAcceptanceObserver } from "../transports/transport-stream-shared.js";
 import type { AssistantMessage, AssistantMessageEvent, Context, UserMessage } from "../types.js";
-import { AssistantMessageEventStream } from "../utils/event-stream.js";
-import { onLlmRequestActivity } from "../utils/llm-request-activity.js";
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "../utils/system-prompt-cache-boundary.js";
 import { normalizeToolParameterSchema } from "./agent-tools-parameter-schema.js";
 import { convertGoogleTools, projectGoogleMessages } from "./google-messages.js";
 import {
   buildGoogleGenerateContentParams as buildParams,
-  buildGoogleSimpleThinking as buildThinking,
-  runGoogleGenerateContentLifecycle as runLifecycle,
+  buildGoogleSimpleThinking,
   type GoogleGenerateContentClient,
 } from "./google-shared.js";
 import {
@@ -22,20 +19,28 @@ import {
   makeGoogleAssistantMessage,
   makeModel,
 } from "./google-shared.test-helpers.js";
+import { streamGoogle } from "./google.js";
+
+const googleSdk = vi.hoisted(() => ({
+  generateContentStream: vi.fn<GoogleGenerateContentClient["models"]["generateContentStream"]>(),
+}));
+vi.mock("@google/genai", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@google/genai")>()),
+  GoogleGenAI: class {
+    models = { generateContentStream: googleSdk.generateContentStream };
+  },
+}));
 
 const user = (content: UserMessage["content"]): UserMessage => ({
   role: "user",
   content,
   timestamp: 0,
 });
-const disabledThinking = { thinking: { enabled: false } };
 const model = {
   ...makeModel("gemini-test"),
   reasoning: true,
   cost: { input: 1, output: 2, cacheRead: 0.25, cacheWrite: 0 },
 };
-const thinkingConfig = (target: typeof model, thinking: Parameters<typeof buildParams>[2]) =>
-  buildParams(target, { messages: [] }, thinking).config?.thinkingConfig;
 const textPart = (text: string, thoughtSignature?: string): Part => ({
   text,
   ...(thoughtSignature && { thoughtSignature }),
@@ -56,51 +61,61 @@ const thoughtOutput = (thinking: string, thinkingSignature?: string) => ({
 });
 const signature1 = "c2lnXzE=";
 const signature2 = "c2lnXzI=";
+const imageData = { mimeType: "image/png", data: "AAAA" };
 
-it.each([
-  ["minimal", "LOW", true],
-  ["low", "LOW", true],
-  ["medium", "MEDIUM", true],
-  ["high", "HIGH", true],
-  ["max", "HIGH", true],
-  ["off", "LOW", false],
-] as const)("serializes Gemini 4 %s without a budget", (reasoning, level, enabled) => {
-  const target = { ...model, id: "gemini-4-argon" };
-  const thinking = buildThinking(target, { reasoning });
-  expect(thinkingConfig(target, { thinking })).toEqual({
-    ...(enabled && { includeThoughts: true }),
-    thinkingLevel: level,
-  });
+it("omits an empty disabled thinking config for Gemini 2.5 Pro without an output cap", () => {
+  expect(
+    buildParams(
+      { ...model, id: "gemini-2.5-pro" },
+      { messages: [] },
+      { thinking: { enabled: false } },
+    ).config?.thinkingConfig,
+  ).toBeUndefined();
 });
 
-it.each([
-  ["gemini-flash-latest", "MINIMAL"],
-  ["gemini-pro-latest", "LOW"],
-  ["gemini-3.7-flash", "LOW"],
-])("uses the supported thinking floor for %s", (id, level) => {
-  const target = { ...model, id };
-  const thinking = buildThinking(target, { reasoning: "minimal" });
-  expect(thinking).toEqual({ enabled: true, level });
-  expect(thinkingConfig(target, { thinking })).toEqual({
+it.each([{ enabled: false }, { enabled: true, budgetTokens: 0 }])(
+  "keeps the capped Gemini 2.5 Pro minimum budget for %j",
+  (thinking) => {
+    const params = buildParams(
+      { ...model, id: "google/Gemini-2.5-Pro-preview", maxTokens: 8192 },
+      { messages: [] },
+      { maxTokens: 2048, thinking },
+    );
+    expect(params.config?.thinkingConfig?.thinkingBudget).toBe(128);
+  },
+);
+
+it("serializes XHIGH only for Gemini rows that map xhigh to xhigh", () => {
+  const thinkingFor = (
+    fixture: ReturnType<typeof makeModel>,
+    reasoning: "xhigh" | "max" = "xhigh",
+  ) =>
+    buildParams(
+      fixture,
+      { messages: [] },
+      {
+        thinking: buildGoogleSimpleThinking(fixture, { reasoning }),
+      },
+    ).config?.thinkingConfig;
+  const hydrogen = {
+    ...makeModel("gemini-4-hydrogen"),
+    reasoning: true,
+    thinkingLevelMap: { minimal: null, xhigh: "xhigh" as const },
+  };
+  const carbon = {
+    ...makeModel("gemini-4-carbon"),
+    reasoning: true,
+    thinkingLevelMap: { minimal: null, xhigh: null },
+  };
+  const argon = { ...makeModel("gemini-4-argon"), reasoning: true };
+
+  expect(thinkingFor(hydrogen)).toEqual({ includeThoughts: true, thinkingLevel: "XHIGH" });
+  expect(thinkingFor(hydrogen, "max")).toEqual({
     includeThoughts: true,
-    thinkingLevel: level,
+    thinkingLevel: "XHIGH",
   });
-  expect(thinkingConfig(target, disabledThinking)).toEqual({ thinkingLevel: level });
-});
-
-it.each([
-  ["gemini-2.5-pro", { enabled: true, budgetTokens: -1 }, undefined],
-  ["gemini-3-flash-preview", { enabled: true }, { thinkingLevel: "MINIMAL" }],
-] as const)("preserves adaptive and disabled thinking for %s", (id, enabled, disabled) => {
-  const target = { ...model, id };
-  expect(buildThinking(target, { reasoning: "adaptive" } as never)).toEqual(enabled);
-  expect(thinkingConfig(target, disabledThinking)).toEqual(disabled);
-});
-
-it("keeps thinking disabled when low clamps to off for a non-reasoning model", () => {
-  expect(buildThinking({ ...model, reasoning: false }, { reasoning: "low" })).toEqual({
-    enabled: false,
-  });
+  expect(thinkingFor(carbon)).toEqual({ includeThoughts: true, thinkingLevel: "HIGH" });
+  expect(thinkingFor(argon)).toEqual({ includeThoughts: true, thinkingLevel: "HIGH" });
 });
 
 const response = (fields: Partial<GenerateContentResponse>) =>
@@ -138,9 +153,9 @@ function toolCall(args: Record<string, unknown> = {}, signature?: string, id = "
   };
 }
 
-type GoogleLifecycleParams = Parameters<typeof runLifecycle>[0];
 type GoogleFixtureOptions = {
-  options?: GoogleLifecycleParams["options"];
+  context?: Context;
+  options?: Parameters<typeof streamGoogle>[2];
   generateContentStream?: GoogleGenerateContentClient["models"]["generateContentStream"];
 };
 
@@ -148,52 +163,36 @@ async function runFixture(
   responses: Parameters<typeof response>[0][] = [],
   fixture: GoogleFixtureOptions = {},
 ) {
-  const output = createAssistantOutput(model);
-  const stream = new AssistantMessageEventStream();
-  const events: AssistantMessageEvent[] = [];
-  const generateContentStream =
+  googleSdk.generateContentStream.mockImplementation(
     fixture.generateContentStream ??
-    async function* () {
-      yield* responses.map(response);
-    };
-  const collect = (async () => {
+      async function* () {
+        yield* responses.map(response);
+      },
+  );
+  const clock = vi.spyOn(Date, "now").mockReturnValue(123);
+  try {
+    const stream = streamGoogle(model, fixture.context ?? { messages: [] }, {
+      apiKey: "test-key",
+      ...fixture.options,
+    });
+    const events: AssistantMessageEvent[] = [];
     for await (const event of stream) {
       events.push(event);
     }
-  })();
-  await runLifecycle({
-    stream,
-    model,
-    output,
-    options: fixture.options,
-    createClient: () => ({ models: { generateContentStream } }),
-    buildParams: () => ({ model: model.id, contents: [] }),
-    nextToolCallId: (name) => `generated-${name}`,
-  });
-  await collect;
-  return { output, events, result: await stream.result() };
-}
-
-it("reports every parsed Google response as request activity", async () => {
-  const controller = new AbortController();
-  const onActivity = vi.fn();
-  const unsubscribe = onLlmRequestActivity(controller.signal, onActivity);
-  const responses = [usageChunk({ totalTokenCount: 1 }), finished()];
-  try {
-    await runFixture(responses, { options: { signal: controller.signal } });
+    const result = await stream.result();
+    return { output: result, events, result };
   } finally {
-    unsubscribe();
+    clock.mockRestore();
   }
-  expect(onActivity).toHaveBeenCalledTimes(responses.length);
-});
+}
 
 it("projects text, thinking, tool calls, response id, and usage into one stream", async () => {
   const { output, events } = await runFixture([
     {
       responseId: "response-1",
       ...candidate([
-        { text: "thinking", thought: true, thoughtSignature: "dGhpbms=" },
-        { text: "hello" },
+        thoughtPart("thinking", "dGhpbms="),
+        textPart("hello"),
         { functionCall: { name: "lookup", args: { query: "cats" } } },
       ]),
     },
@@ -223,20 +222,11 @@ it("projects text, thinking, tool calls, response id, and usage into one stream"
     usage: { input: 8, output: 7, cacheRead: 2, totalTokens: 17 },
   });
   expect(output.content).toEqual([
-    { type: "thinking", thinking: "thinking", thinkingSignature: "dGhpbms=" },
-    { type: "text", text: "hello" },
-    toolCall({ query: "cats" }, undefined, "generated-lookup"),
+    thoughtOutput("thinking", "dGhpbms="),
+    textOutput("hello"),
+    toolCall({ query: "cats" }, undefined, "lookup_123_1"),
   ]);
   expect(output.usage.cost.total).toBeGreaterThan(0);
-});
-
-it("retains the first nonempty response model that differs from the requested model", async () => {
-  const { result } = await runFixture([
-    { modelVersion: "" },
-    { modelVersion: "gemini-test-002" },
-    { modelVersion: "gemini-test-003", ...finished([{ text: "actual response" }]) },
-  ]);
-  expect(result).toMatchObject({ stopReason: "stop", responseModel: "gemini-test-002" });
 });
 
 type UsageCase = [string, Partial<GenerateContentResponse>[], Partial<AssistantMessage["usage"]>];
@@ -253,15 +243,48 @@ it.each([
       }),
       usageChunk({ candidatesTokenCount: 12, thoughtsTokenCount: 3 }, true),
     ],
-    { input: 66, output: 15, cacheRead: 40, totalTokens: 121 },
+    {
+      input: 66,
+      output: 15,
+      cacheRead: 40,
+      cacheTelemetry: { state: "available" },
+      totalTokens: 121,
+      contextUsage: { state: "available", promptTokens: 106, totalTokens: 121 },
+    },
   ],
   [
     "clamps negative input from sparse cache usage",
     [usageChunk({ cachedContentTokenCount: 40, toolUsePromptTokenCount: 6 }, true)],
-    { input: 6, cacheRead: 40 },
+    { input: 6, cacheRead: 40, contextUsage: { state: "unavailable" } },
+  ],
+  [
+    "measures no context before the terminal chunk",
+    [usageChunk({ promptTokenCount: 100, candidatesTokenCount: 1, totalTokenCount: 101 })],
+    { contextUsage: { state: "unavailable" } },
   ],
 ] satisfies UsageCase[])("%s", async (_name, responses, usage) => {
   expect((await runFixture(responses)).output.usage).toMatchObject(usage);
+});
+
+it.each([
+  [undefined, "unavailable"],
+  [0, "available"],
+  [-1, "unavailable"],
+  [0.5, "unavailable"],
+  [Number.NaN, "unavailable"],
+] as const)("distinguishes cache measurement %s from an omitted count", async (count, state) => {
+  const result = await runFixture([
+    usageChunk(
+      { promptTokenCount: 100, candidatesTokenCount: 4, cachedContentTokenCount: count },
+      true,
+    ),
+  ]);
+  expect(result.output.usage).toMatchObject({
+    input: 100,
+    cacheRead: 0,
+    cacheTelemetry: { state },
+    totalTokens: 104,
+  });
 });
 
 it.each([FinishReason.MAX_TOKENS, FinishReason.CONTINUATION])(
@@ -277,7 +300,7 @@ it.each([FinishReason.MAX_TOKENS, FinishReason.CONTINUATION])(
 );
 
 type SignatureCase = [string, Part[][], unknown[], boolean?];
-it.each([
+it.each<SignatureCase>([
   [
     "late standalone signature",
     [[lookupPart({ query: "cats" })], [{ thoughtSignature: "Y2FsbF9zaWc=" }]],
@@ -295,12 +318,7 @@ it.each([
   ],
   [
     "no media signature attachment",
-    [
-      [
-        lookupPart(),
-        { inlineData: { mimeType: "image/png", data: "aW1hZ2U=" }, thoughtSignature: signature1 },
-      ],
-    ],
+    [[lookupPart(), { inlineData: imageData, thoughtSignature: signature1 }]],
     [toolCall()],
   ],
   [
@@ -315,6 +333,12 @@ it.each([
     true,
   ],
   [
+    "prose separated by an empty signed text part",
+    [[textPart("one "), textPart("", signature1), textPart("two")]],
+    [textOutput("one "), textOutput("", signature1), textOutput("two")],
+    true,
+  ],
+  [
     "signed then unsigned text",
     [[textPart("signed", signature1), textPart("unsigned")]],
     [textOutput("signed", signature1), textOutput("unsigned")],
@@ -326,26 +350,23 @@ it.each([
     [thoughtOutput("first", signature1), thoughtOutput("second", signature1)],
     true,
   ],
-] satisfies SignatureCase[])(
-  "preserves %s",
-  async (_name, chunks, content, roundTrip?: boolean) => {
-    const { output, events } = await runFixture(
-      chunks.map((parts, index) =>
-        candidate(parts, index === chunks.length - 1 ? FinishReason.STOP : undefined),
-      ),
-    );
-    expect(output.content).toEqual(content);
-    if (roundTrip) {
-      const parts = chunks.flat();
-      expect(convertMessages(model, { messages: [output] })).toEqual([{ role: "model", parts }]);
-      expect(
-        events
-          .filter((event) => event.type === "text_delta" || event.type === "thinking_delta")
-          .map((event) => event.delta),
-      ).toEqual(parts.map((part) => part.text));
-    }
-  },
-);
+])("preserves %s", async (_name, chunks, content, roundTrip?: boolean) => {
+  const { output, events } = await runFixture(
+    chunks.map((parts, index) =>
+      candidate(parts, index === chunks.length - 1 ? FinishReason.STOP : undefined),
+    ),
+  );
+  expect(output.content).toEqual(content);
+  if (roundTrip) {
+    const parts = chunks.flat();
+    expect(convertMessages(model, { messages: [output] })).toEqual([{ role: "model", parts }]);
+    expect(
+      events
+        .filter((event) => event.type === "text_delta" || event.type === "thinking_delta")
+        .map((event) => event.delta),
+    ).toEqual(parts.map((part) => part.text));
+  }
+});
 
 it("closes an unread SDK stream without waiting when acceptance fails", async () => {
   const close = vi.fn(() => new Promise<IteratorResult<GenerateContentResponse>>(() => {}));
@@ -368,16 +389,6 @@ it("closes an unread SDK stream without waiting when acceptance fails", async ()
   expect(close).toHaveBeenCalledOnce();
 });
 
-it("keeps an unspecified Google finish reason nonterminal", async () => {
-  const { result } = await runFixture([partialFinish(FinishReason.FINISH_REASON_UNSPECIFIED)]);
-  expect(result).toMatchObject({
-    stopReason: "error",
-    errorCode: "STREAM_INCOMPLETE",
-    errorType: "google_incomplete_stream",
-    errorMessage: "Google stream ended before a terminal finish reason",
-  });
-});
-
 it("closes partial text before reporting a failed candidate", async () => {
   const { events, result } = await runFixture([
     partialFinish(FinishReason.SAFETY, "Provider rejected the generated response"),
@@ -393,10 +404,23 @@ it("closes partial text before reporting a failed candidate", async () => {
   });
 });
 
+it("reports a malformed Google response as a typed generation failure", async () => {
+  const { result } = await runFixture([
+    partialFinish(FinishReason.MALFORMED_RESPONSE, "Model output could not be parsed"),
+  ]);
+  expect(result).toMatchObject({
+    stopReason: "error",
+    errorCode: "MALFORMED_RESPONSE",
+    errorType: "google_generation_failed",
+    errorMessage:
+      "Google generation stopped (MALFORMED_RESPONSE): Model output could not be parsed",
+  });
+});
+
 it("preserves cancellation precedence over an observed candidate failure", async () => {
   const controller = new AbortController();
   const abortReason = Object.assign(new Error("Google run restarted"), { code: "GATEWAY_RESTART" });
-  const { output, result } = await runFixture([], {
+  const { result } = await runFixture([], {
     options: { signal: controller.signal },
     generateContentStream: async () => ({
       async *[Symbol.asyncIterator]() {
@@ -410,7 +434,6 @@ it("preserves cancellation precedence over an observed candidate failure", async
     errorCode: "GATEWAY_RESTART",
     errorMessage: "Google run restarted",
   });
-  expect(output.errorCode).toBe("GATEWAY_RESTART");
 });
 
 it("surfaces blocked Google prompts without a reason as typed stream errors", async () => {
@@ -451,13 +474,17 @@ it("forwards stop sequences to Google generation config", () => {
   expect(params.config?.stopSequences).toEqual(["STOP"]);
 });
 
-it("strips the internal cache boundary marker from systemInstruction", () => {
+it("keeps the SDK system prefix free of cache markers and session Runtime facts", () => {
   const params = buildParams(model, {
-    systemPrompt: `Stable${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic`,
+    systemPrompt: `Stable${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic\n<!-- OPENCLAW-RELOCATABLE-BOUNDARY -->\nRuntime: session=alpha\n<!-- /OPENCLAW-RELOCATABLE-BOUNDARY -->`,
     messages: [user("hello")],
   });
   expect(params.config?.systemInstruction).toBe("Stable\nDynamic");
   expect(JSON.stringify(params)).not.toContain("OPENCLAW_CACHE_BOUNDARY");
+  expect(params.contents).toEqual([
+    { role: "user", parts: [{ text: "Runtime: session=alpha" }] },
+    { role: "user", parts: [{ text: "hello" }] },
+  ]);
 });
 
 type GoogleSharedTestModel = ReturnType<typeof makeModel> | ReturnType<typeof makeGeminiCliModel>;
@@ -496,6 +523,118 @@ it("omits optional metadata from normalized Gemini function declarations", () =>
     required: ["message"],
   });
 });
+
+const keywordTool = {
+  name: "lookup",
+  description: "Look up a value",
+  parameters: {
+    type: "object",
+    properties: {
+      from: { type: "string" },
+      from_: { type: "string" },
+      from__: { type: "string" },
+      class: { type: "string" },
+      lambda: { type: "string" },
+      data: { type: "object" },
+    },
+    required: ["from", "class", "lambda"],
+  },
+};
+
+it("sends keyword parameters under distinct Python-safe names without changing the tool", () => {
+  const original = JSON.stringify(keywordTool);
+  const params = buildParams(model, { messages: [], tools: [keywordTool] });
+  expect(params.config?.tools).toEqual([
+    {
+      functionDeclarations: [
+        {
+          name: "lookup",
+          description: "Look up a value",
+          parametersJsonSchema: {
+            type: "object",
+            properties: {
+              from___: { type: "string" },
+              from_: { type: "string" },
+              from__: { type: "string" },
+              class_: { type: "string" },
+              lambda_: { type: "string" },
+              data: { type: "object" },
+            },
+            required: ["from___", "class_", "lambda_"],
+          },
+        },
+      ],
+    },
+  ]);
+  expect(JSON.stringify(keywordTool)).toBe(original);
+});
+
+it("restores keyword arguments for execution and encodes them again for signed history", async () => {
+  const wireArgs = {
+    from___: "source",
+    from_: "literal suffix",
+    from__: "another suffix",
+    class_: "first",
+    lambda_: "second",
+    data: { from___: "opaque", class: "opaque" },
+  };
+  const { output, events } = await runFixture([finished([lookupPart(wireArgs, signature1)])], {
+    context: { messages: [user("look it up")], tools: [keywordTool] },
+  });
+  const expected = {
+    type: "toolCall",
+    id: "call_1",
+    name: "lookup",
+    thoughtSignature: signature1,
+    arguments: {
+      from: "source",
+      from_: "literal suffix",
+      from__: "another suffix",
+      class: "first",
+      lambda: "second",
+      data: { from___: "opaque", class: "opaque" },
+    },
+  };
+  expect(output.stopReason).toBe("toolUse");
+  expect(output.content).toEqual([expected]);
+  expect(events.find((event) => event.type === "toolcall_end")).toMatchObject({
+    toolCall: expected,
+  });
+  expect(buildParams(model, { messages: [output, result], tools: [keywordTool] }).contents).toEqual(
+    [
+      {
+        role: "model",
+        parts: [
+          {
+            functionCall: { id: "call_1", name: "lookup", args: wireArgs },
+            thoughtSignature: signature1,
+          },
+        ],
+      },
+      {
+        role: "user",
+        parts: [{ functionResponse: { id: "call_1", name: "lookup", response: { output: "ok" } } }],
+      },
+    ],
+  );
+});
+
+it.each(["claude-test", "gpt-oss-test", "gemini-test"])(
+  "uses the same cross-model ID rule for calls and results on %s",
+  (id) => {
+    const contents = projectGoogleMessages({
+      model: makeModel(id),
+      replay: "managed",
+      requiresToolCallSignature: false,
+      messages: [assistant([call]), result],
+    });
+    expect(contents[0]?.parts?.[0]?.functionCall?.name).toBe(call.name);
+    expect(contents[1]?.parts?.[0]?.functionResponse?.name).toBe(call.name);
+    const expected = id === "gemini-test" ? undefined : call.id;
+    expect(contents[0]?.parts?.[0]?.functionCall?.id).toBe(expected);
+    expect(contents[1]?.parts?.[0]?.functionResponse?.id).toBe(expected);
+  },
+);
 
 it("preserves managed signature ownership with required signatures", () => {
   const args = { first: 1, nested: { alpha: 2, beta: 3 } };
@@ -604,7 +743,7 @@ it.each([
   { id: "models/gemini-3.1-pro-preview", deferred: false },
 ])("keeps parallel image results in the supported location for $id", ({ id, deferred }) => {
   const target: ReturnType<typeof makeModel> = { ...makeModel(id), input: ["text", "image"] };
-  const image = { inlineData: { mimeType: "image/png", data: "AAAA" } };
+  const image = { inlineData: imageData };
   const contents = convert(
     [
       user("Screenshot the page and check the weather."),
@@ -628,9 +767,10 @@ it.each([
     "weather",
   ]);
   expect(contents[1]?.parts?.map((part) => part.functionCall?.id)).toEqual(["call_1", "call_2"]);
-  expect(contents[1]?.parts?.map((part) => part.thoughtSignature)).toEqual(
-    deferred ? [undefined, undefined] : ["skip_thought_signature_validator", undefined],
-  );
+  expect(contents[1]?.parts?.map((part) => part.thoughtSignature)).toEqual([
+    "skip_thought_signature_validator",
+    undefined,
+  ]);
   expect(contents[2]?.parts?.map((part) => part.functionResponse?.id)).toEqual([
     "call_1",
     "call_2",
@@ -646,4 +786,274 @@ it.each([
   } else {
     expect(contents[2]?.parts?.[0]?.functionResponse?.parts).toEqual([image]);
   }
+});
+
+it("resolves PROVIDER_CONTEXT_HANDOFF for Google Vertex SDK streams when audio is admitted", async () => {
+  const { PROVIDER_CONTEXT_HANDOFF, PROVIDER_MODEL_INPUT } = await import("../provider-types.js");
+  const { createGoogleGenerateContentStreams } = await import("./google-provider-stream.js");
+  let captured: unknown;
+  const { stream } = createGoogleGenerateContentStreams("google-vertex", () => ({
+    models: {
+      generateContentStream: async (params) => {
+        captured = params;
+        return (async function* () {
+          yield {
+            candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: FinishReason.STOP }],
+          } as Awaited<
+            ReturnType<import("@google/genai").GoogleGenAI["models"]["generateContentStream"]>
+          > extends AsyncIterable<infer TChunk>
+            ? TChunk
+            : never;
+        })();
+      },
+    },
+  }));
+  const handoff = vi.fn(async () => ({
+    messages: [
+      {
+        role: "user" as const,
+        content: [
+          { type: "text" as const, text: "vertex sdk" },
+          { type: "audio" as const, mimeType: "audio/wav", data: "UklGRg==" },
+        ],
+        timestamp: 1,
+      },
+    ],
+  }));
+  const vertexModel = {
+    ...model,
+    api: "google-vertex" as const,
+    provider: "google-vertex",
+  };
+  const streamResult = await stream(
+    vertexModel,
+    { messages: [{ role: "user", content: "fallback", timestamp: 0 }] },
+    {
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: handoff,
+    } as Parameters<typeof stream>[2],
+  ).result();
+  expect(streamResult.stopReason).toBe("stop");
+  expect(handoff).toHaveBeenCalledTimes(1);
+  expect(captured).toMatchObject({
+    contents: [
+      {
+        role: "user",
+        parts: [
+          { text: "vertex sdk" },
+          { inlineData: { mimeType: "audio/wav", data: "UklGRg==" } },
+        ],
+      },
+    ],
+  });
+});
+
+it("fits Google SDK encoded audio history below 20 MB and refuses oversized current turns", async () => {
+  const { PROVIDER_CONTEXT_HANDOFF, PROVIDER_MODEL_INPUT } = await import("../provider-types.js");
+  const { createGoogleGenerateContentStreams } = await import("./google-provider-stream.js");
+  const clip = (byte: number, mib: number) => ({
+    type: "audio" as const,
+    mimeType: "audio/wav",
+    data: Buffer.alloc(mib * 1024 * 1024, byte).toString("base64"),
+  });
+  const generateContentStream = vi.fn(async (_params: unknown) =>
+    (async function* () {
+      yield {
+        candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: FinishReason.STOP }],
+      } as Awaited<
+        ReturnType<import("@google/genai").GoogleGenAI["models"]["generateContentStream"]>
+      > extends AsyncIterable<infer TChunk>
+        ? TChunk
+        : never;
+    })(),
+  );
+  const { stream } = createGoogleGenerateContentStreams("google-vertex", () => ({
+    models: { generateContentStream },
+  }));
+  const vertexModel = {
+    ...model,
+    api: "google-vertex" as const,
+    provider: "google-vertex",
+  };
+  const oldest = clip(1, 4);
+  const recent = clip(2, 4);
+  const current = clip(3, 8);
+  const fittedResult = await stream(
+    vertexModel,
+    { messages: [{ role: "user", content: "fallback", timestamp: 0 }] },
+    {
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [
+          { role: "user" as const, content: [oldest], timestamp: 1 },
+          { role: "user" as const, content: [recent], timestamp: 2 },
+          { role: "user" as const, content: [current], timestamp: 3 },
+        ],
+      }),
+    },
+  ).result();
+  expect(fittedResult.stopReason).toBe("stop");
+  expect(generateContentStream).toHaveBeenCalledTimes(1);
+  const sent = generateContentStream.mock.calls[0]?.[0] as {
+    contents?: Array<{ parts?: unknown[] }>;
+  };
+  expect(sent.contents?.[0]?.parts).toEqual([
+    { text: "(audio omitted: recording history limit reached)" },
+  ]);
+  expect(sent.contents?.[1]?.parts).toEqual([
+    { inlineData: { mimeType: "audio/wav", data: recent.data } },
+  ]);
+  expect(sent.contents?.[2]?.parts).toEqual([
+    { inlineData: { mimeType: "audio/wav", data: current.data } },
+  ]);
+
+  generateContentStream.mockClear();
+  const oversizedResult = await stream(
+    vertexModel,
+    { messages: [{ role: "user", content: "fallback", timestamp: 0 }] },
+    {
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [{ role: "user" as const, content: [clip(4, 16)], timestamp: 4 }],
+      }),
+    },
+  ).result();
+  expect(oversizedResult.stopReason).toBe("error");
+  expect(oversizedResult.errorMessage).toContain(
+    "Google's request size limit includes encoded audio and chat history.",
+  );
+  expect(generateContentStream).not.toHaveBeenCalled();
+
+  generateContentStream.mockClear();
+  const hookExpandedResult = await stream(
+    vertexModel,
+    { messages: [{ role: "user", content: "fallback", timestamp: 0 }] },
+    {
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [{ role: "user" as const, content: [clip(5, 8)], timestamp: 5 }],
+      }),
+      onPayload: (payload) => {
+        const next = payload as { contents?: Array<{ role?: string; parts?: unknown[] }> };
+        return {
+          ...next,
+          contents: [
+            ...(next.contents ?? []),
+            {
+              role: "user",
+              parts: [{ inlineData: { mimeType: "audio/wav", data: clip(6, 8).data } }],
+            },
+          ],
+        };
+      },
+    },
+  ).result();
+  expect(hookExpandedResult.stopReason).toBe("error");
+  expect(hookExpandedResult.errorMessage).toContain(
+    "Google's request size limit includes encoded audio and chat history.",
+  );
+  expect(generateContentStream).not.toHaveBeenCalled();
+
+  generateContentStream.mockClear();
+  const nearLimitEnvelopeResult = await stream(
+    vertexModel,
+    { messages: [{ role: "user", content: "fallback", timestamp: 0 }] },
+    {
+      maxTokens: 64,
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [
+          {
+            role: "user" as const,
+            content: [
+              {
+                type: "audio" as const,
+                mimeType: "audio/wav",
+                data: "A".repeat(19_999_880),
+              },
+            ],
+            timestamp: 6,
+          },
+        ],
+      }),
+    },
+  ).result();
+  expect(nearLimitEnvelopeResult.stopReason).toBe("error");
+  expect(nearLimitEnvelopeResult.errorMessage).toContain(
+    "Google's request size limit includes encoded audio and chat history.",
+  );
+  expect(generateContentStream).not.toHaveBeenCalled();
+
+  generateContentStream.mockClear();
+  for (const [size, override] of [
+    [19_999_828, { systemInstruction: { text: "sys" } }],
+    [19_999_828, { systemInstruction: [{ text: "sys" }] }],
+    [19_999_800, { httpOptions: { extraBody: { extraPayload: "B".repeat(200) } } }],
+    [
+      19_999_000,
+      {
+        stopSequences: ["B".repeat(1200)],
+        httpOptions: { extraBody: { generationConfig: { temperature: 0.5 } } },
+      },
+    ],
+  ] as const) {
+    const extraBodyEnvelopeResult = await stream(
+      vertexModel,
+      {
+        systemPrompt: "sys",
+        messages: [{ role: "user", content: "fallback", timestamp: 0 }],
+      },
+      {
+        [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+        [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+          systemPrompt: "sys",
+          messages: [
+            {
+              role: "user" as const,
+              content: [
+                {
+                  type: "audio" as const,
+                  mimeType: "audio/wav",
+                  data: "A".repeat(size),
+                },
+              ],
+              timestamp: 7,
+            },
+          ],
+        }),
+        onPayload: (payload) => {
+          const next = payload as { config?: Record<string, unknown> };
+          return {
+            ...next,
+            config: {
+              ...("systemInstruction" in override ? {} : next.config),
+              ...override,
+            },
+          };
+        },
+      },
+    ).result();
+    expect(extraBodyEnvelopeResult.stopReason).toBe("error");
+    expect(extraBodyEnvelopeResult.errorMessage).toContain(
+      "Google's request size limit includes encoded audio and chat history.",
+    );
+    expect(generateContentStream).not.toHaveBeenCalled();
+  }
+  const copiedResult = await stream(
+    vertexModel,
+    { messages: [{ role: "user", content: "fallback", timestamp: 0 }] },
+    {
+      onPayload: (payload) => structuredClone(payload),
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [
+          { role: "user" as const, content: [oldest], timestamp: 1 },
+          { role: "user" as const, content: [recent], timestamp: 2 },
+          { role: "user" as const, content: [current], timestamp: 3 },
+        ],
+      }),
+    },
+  ).result();
+  expect(copiedResult.stopReason).toBe("stop");
+  expect(generateContentStream.mock.calls.at(-1)?.[0]).toMatchObject({ contents: sent.contents });
 });

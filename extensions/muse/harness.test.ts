@@ -1,10 +1,14 @@
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type {
-  AgentHarnessAttemptParamsV2,
-  AgentHarnessAttemptResult,
+import { Session } from "@muse-code/sdk";
+import {
+  buildAgentRuntimePlan,
+  type AgentHarnessAttemptParamsV2,
+  type AgentHarnessAttemptResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { AuthStorage, ModelRegistry, SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import type * as ExecApprovalsRuntime from "openclaw/plugin-sdk/exec-approvals-runtime";
@@ -15,6 +19,8 @@ import {
 import type * as ProviderAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
 import type * as TranscriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import catalogOriginal from "../../test/fixtures/model-catalog/muse-meta-account.json" with { type: "json" };
+import catalogExpected from "../../test/fixtures/model-catalog/muse-meta-expected.json" with { type: "json" };
 import { registerMuseLifecycleTests } from "./harness-lifecycle.test-support.js";
 import {
   createMuseAgentHarness as createMuseAgentHarnessImpl,
@@ -54,18 +60,13 @@ const fixture = fileURLToPath(new URL("./src/test-support/fake-muse.mjs", import
 beforeAll(async () => {
   workspace = await mkdtemp(join(tmpdir(), "muse-harness-test-"));
 });
-afterAll(async () => {
-  await rm(workspace, { recursive: true, force: true });
-});
+afterAll(() => rm(workspace, { recursive: true, force: true }));
 
 const harnesses = new Set<ReturnType<typeof createMuseAgentHarnessImpl>>();
 afterEach(async () => {
+  vi.useRealTimers();
   try {
-    await Promise.all(
-      [...harnesses].map(async (harness) => {
-        await harness.dispose?.();
-      }),
-    );
+    await Promise.all([...harnesses].map(async (harness) => harness.dispose?.()));
   } finally {
     harnesses.clear();
     vi.unstubAllEnvs();
@@ -236,6 +237,92 @@ describe("Muse native MSP harness", () => {
     },
   );
 
+  it("reuses a host within one OpenClaw session and starts another for a sibling", async () => {
+    const { run, log } = setup(true);
+    await run();
+    await run();
+    await run({ sessionId: crypto.randomUUID() });
+    const spawns = (await readRequests(log)).filter((request) => request.event === "spawn");
+    expect(spawns).toHaveLength(2);
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "force-closes a stuck turn after interrupt without ending an active sibling",
+    async () => {
+      const { params, run, log } = setup(true);
+      const approval = Promise.withResolvers<{ decision: "allow-once" }>();
+      const requested = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      const interrupted = Promise.withResolvers<void>();
+      const controller = new AbortController();
+      await using server = createServer((socket) => {
+        socket.once("data", () => socket.write("acknowledge"));
+        socket.once("end", () => interrupted.resolve());
+      });
+      const gatePath = join(workspace, "interrupt-gate.sock");
+      await once(server.listen(gatePath), "listening");
+      vi.stubEnv("MUSE_FIXTURE_INTERRUPT_GATE", gatePath);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const settled: string[] = [];
+      const attempts: Array<Promise<AgentHarnessAttemptResult>> = [];
+      try {
+        // Keep the first turn active at a real MSP approval while its sibling gets stuck.
+        const sibling = run({
+          prompt: "approval",
+          hostCapabilities: {
+            ...params.hostCapabilities,
+            requestApproval: async () => {
+              requested.resolve();
+              return approval.promise;
+            },
+          },
+        }).then((result) => {
+          settled.push("sibling");
+          return result;
+        });
+        attempts.push(sibling);
+        await requested.promise;
+        const sessionId = crypto.randomUUID();
+        const sessionKey = "agent:main:stuck-muse";
+        const stuck = run({
+          sessionId,
+          sessionKey,
+          runId: crypto.randomUUID(),
+          sessionFile: join(workspace, "stuck-session.jsonl"),
+          sessionTarget: { ...params.sessionTarget!, sessionId, sessionKey },
+          prompt: "stuck",
+          abortSignal: controller.signal,
+          onExecutionStarted: () => started.resolve(),
+        }).then((result) => {
+          settled.push("stuck");
+          return result;
+        });
+        attempts.push(stuck);
+        await started.promise;
+        controller.abort();
+        await interrupted.promise;
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(settled).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(terminal(await stuck).kind).toBe("aborted");
+        expect(settled).toEqual(["stuck"]);
+        approval.resolve({ decision: "allow-once" });
+        const result = await sibling;
+        expect(terminal(result).kind).toBe("ok");
+        expect(result.assistantTexts).toEqual(["started: hello"]);
+        const requests = await readRequests(log);
+        expect(requests.filter((request) => request.method === "turn/start")).toHaveLength(2);
+        expect(requests.filter((request) => request.method === "turn/interrupt")).toHaveLength(1);
+      } finally {
+        approval.resolve({ decision: "allow-once" });
+        controller.abort();
+        await vi.advanceTimersByTimeAsync(5_000);
+        vi.useRealTimers();
+        await Promise.allSettled(attempts);
+      }
+    },
+  );
+
   it.each(["defaults", "agent"] as const)(
     "applies host approval %s security floors before launching Muse",
     async (scope) => {
@@ -303,17 +390,110 @@ describe("Muse native MSP harness", () => {
     },
   );
 
-  it("includes workspace bootstrap files only on the first turn of a native session", async () => {
-    const { run, log } = setup(true);
+  it("seeds profile guidance once and rebinds only when the effective instructions change", async () => {
+    const { bindings, params, run, log } = setup(true);
+    const attempt = (modelProfile: string, prompt: string) => {
+      const config = { agents: { defaults: { modelProfile } } };
+      return run({
+        config,
+        runtimePlan: buildAgentRuntimePlan({
+          config,
+          provider: params.provider,
+          modelId: params.modelId,
+          model: params.model,
+          harnessRuntime: "muse",
+        }),
+        prompt,
+        extraSystemPrompt: "Current overlay.",
+      });
+    };
+    expect(terminal(await run({ prompt: "Remember Cedar." })).kind).toBe("ok");
+    const original = bindings.get(params.sessionId);
+    expect(JSON.parse(original?.compatibility ?? "[]")).toHaveLength(5);
+    expect(terminal(await attempt("auto", "resume")).kind).toBe("ok");
+    expect(bindings.get(params.sessionId)).toEqual(original);
+
+    const retained = SessionManager.inMemory();
+    await retained.appendMessageAsync({ role: "user", content: "Remember Cedar.", timestamp: 1 });
+    readHistory.mockResolvedValueOnce(retained);
+    expect(terminal(await attempt("openclaw/gpt-5", "one")).kind).toBe("ok");
+    const first = bindings.get(params.sessionId);
+    expect(first?.sessionId).not.toBe(original?.sessionId);
+    expect(first?.compatibility).not.toContain("<persona_latch>");
+    expect(terminal(await attempt("openclaw/gpt-5", "two")).kind).toBe("ok");
+    expect(bindings.get(params.sessionId)).toEqual(first);
+    expect(terminal(await attempt("openclaw/base", "three")).kind).toBe("ok");
+    const reset = bindings.get(params.sessionId);
+    expect(terminal(await attempt("auto", "four")).kind).toBe("ok");
+    expect(bindings.get(params.sessionId)).toEqual(reset);
+
+    const requests = await readRequests(log);
+    const starts = requests.filter((request) => request.method === "session/start");
+    const turns = requests.filter((request) => request.method === "turn/start");
+    expect(turns).toHaveLength(6);
+    expect(turns[1].params.input[0].text).toBe("Current overlay.\n\nresume");
+    const seeded = turns[2].params.input[0].text;
+    expect(seeded.match(/Remember Cedar\./gu)).toHaveLength(1);
+    expect(seeded.match(/<persona_latch>/gu)).toHaveLength(1);
+    expect(seeded).toMatch(/Current overlay\.\n\none$/u);
+    expect(turns.slice(3).map((turn) => turn.params.input[0].text)).toEqual([
+      "Current overlay.\n\ntwo",
+      "Current overlay.\n\nthree",
+      "Current overlay.\n\nfour",
+    ]);
+    expect(starts).toHaveLength(3);
+    expect(reset?.sessionId).not.toBe(first?.sessionId);
+    for (const start of starts) {
+      expect(start.params).not.toHaveProperty("developerPrompt");
+    }
+  });
+
+  it("includes bootstrap once and refreshes prompt and effort on the bound session", async () => {
+    const { bindings, params, run, log } = setup(true);
     const bootstrapWorkspace = await mkdtemp(join(workspace, "bootstrap-"));
     await writeFile(join(bootstrapWorkspace, "SOUL.md"), "Speak like a patient astronomer.");
 
-    await run({ workspaceDir: bootstrapWorkspace });
-    await run({ workspaceDir: bootstrapWorkspace, prompt: "next" });
-    const turns = (await readRequests(log)).filter((request) => request.method === "turn/start");
+    const first = await run({
+      workspaceDir: bootstrapWorkspace,
+      extraSystemPrompt: "First overlay.",
+      thinkLevel: "off",
+    });
+    expect(terminal(first).kind).toBe("ok");
+    const sessionId = bindings.get(params.sessionId)?.sessionId;
+    expect(sessionId).toEqual(expect.any(String));
+
+    const next = await run({
+      workspaceDir: bootstrapWorkspace,
+      extraSystemPrompt: "Second overlay.",
+      prompt: "next",
+      thinkLevel: "high",
+    });
+    expect(terminal(next).kind).toBe("ok");
+    expect(bindings.get(params.sessionId)?.sessionId).toBe(sessionId);
+
+    const requests = await readRequests(log);
+    const starts = requests.filter((request) => request.method === "session/start");
+    expect(starts).toHaveLength(1);
+    expect(starts[0].params).toMatchObject({
+      modelId: "muse-spark-1.3",
+      providerId: "meta",
+    });
+    const turns = requests.filter((request) => request.method === "turn/start");
     expect(turns).toHaveLength(2);
-    expect(turns[0].params.input[0].text).toContain("Speak like a patient astronomer.");
-    expect(turns[1].params.input[0].text).toBe("next");
+    expect(turns[0].params).toMatchObject({
+      sessionId,
+      reasoningEffort: "minimal",
+      input: [
+        {
+          type: "text",
+          text: expect.stringMatching(
+            /Speak like a patient astronomer\..*\n\nFirst overlay\.\n\nhello$/su,
+          ),
+        },
+      ],
+    });
+    expect(turns[1].params).toMatchObject({ sessionId, reasoningEffort: "high" });
+    expect(turns[1].params.input).toEqual([{ type: "text", text: "Second overlay.\n\nnext" }]);
   });
 
   it("reseeds context on the next turn when the first turn never reached Muse", async () => {
@@ -321,7 +501,6 @@ describe("Muse native MSP harness", () => {
     const bootstrapWorkspace = await mkdtemp(join(workspace, "bootstrap-retry-"));
     await writeFile(join(bootstrapWorkspace, "SOUL.md"), "Speak like a patient astronomer.");
 
-    // Abort during transcript admission: after the session opened, before Muse got the turn.
     const controller = new AbortController();
     const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
     const recorder = createRecorder({
@@ -372,11 +551,17 @@ describe("Muse native MSP harness", () => {
     ]);
   });
 
-  it("runs a consented turn whose conversation tool policy is restricted", async () => {
-    const { run, log } = setup(true);
-    await run({ pluginHarnessToolPolicyRestricted: true });
-    const requests = await readRequests(log);
-    expect(requests.map((request) => request.method)).toContain("turn/start");
+  it("runs a restricted-policy turn and reports only that turn's Muse usage", async () => {
+    const { run } = setup();
+    const result = await run({ pluginHarnessToolPolicyRestricted: true, prompt: "usage" });
+    expect(result.attemptUsage).toMatchObject({
+      input: 2200,
+      output: 54,
+      reasoningTokens: 10,
+      total: 2254,
+      contextUsage: { state: "available", promptTokens: 1200, totalTokens: 1234 },
+    });
+    expect((await run()).attemptUsage).toBeUndefined();
   });
 
   it("returns the terminal observer's unresolved native tool error", async () => {
@@ -395,7 +580,7 @@ describe("Muse native MSP harness", () => {
       expect.objectContaining({ outcome: "failure" }),
     );
     expect(terminal(result).kind).toBe("ok");
-    expect(result.lastToolError).toEqual(lastToolError);
+    expect(result).toMatchObject({ lastToolError, toolMetas: [{ isError: true }] });
   });
 
   it.each(["callback", "transcript", "abort", "timeout", "approval"] as const)(
@@ -403,6 +588,9 @@ describe("Muse native MSP harness", () => {
     async (failure) => {
       const { params, run, log } = setup(true);
       const controller = new AbortController();
+      if (failure === "timeout") {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      }
       if (failure === "transcript") {
         writes.append.mockRejectedValueOnce(new Error("transcript unavailable"));
       }
@@ -419,6 +607,9 @@ describe("Muse native MSP harness", () => {
         timeoutMs: failure === "timeout" ? 150 : params.timeoutMs,
         abortSignal: controller.signal,
         onExecutionStarted: () => {
+          if (failure === "timeout") {
+            vi.advanceTimersByTime(150);
+          }
           if (failure === "callback") {
             throw new Error("callback failed");
           }
@@ -492,7 +683,6 @@ describe("Muse native MSP harness", () => {
     try {
       await firstStarted;
       readHistory.mockImplementationOnce(async () => {
-        // Abort after the shared host and session open, before the turn is dispatched.
         secondController.abort();
         return SessionManager.inMemory();
       });
@@ -512,35 +702,55 @@ describe("Muse native MSP harness", () => {
     }
   });
 
-  it("routes approvals through the host and submits the offered server choice", async () => {
-    const { params, run } = setup();
-    const result = await run({ prompt: "approval" });
-    expect(params.hostCapabilities.requestApproval).toHaveBeenCalledWith(
-      expect.objectContaining({ toolName: "shell", allowedDecisions: ["allow-once", "deny"] }),
-    );
-    expect(terminal(result).kind).toBe("ok");
-    expect(result.assistantTexts).toEqual(["started: hello"]);
-  });
-
-  it("interrupts the real MSP transport when the caller aborts", async () => {
-    const { run } = setup();
-    const controller = new AbortController();
-    const onExecutionStarted = vi.fn(() => controller.abort());
-    const result = await run({
-      prompt: "wait",
-      abortSignal: controller.signal,
-      onExecutionStarted,
+  it("reports SDK-rejected approval feedback and settles without granting the command", async () => {
+    const { harness, run, log } = setup(true);
+    const registration = vi.spyOn(Session.prototype, "onApproval").mockImplementation(function (
+      this: Session,
+      handler,
+    ) {
+      registration.mockRestore();
+      this.onApproval(async (request) => ({
+        ...(await handler(request)),
+        feedback: "Do not run this command",
+      }));
     });
-    expect(terminal(result).kind).toBe("aborted");
+    try {
+      const result = await run({ prompt: "approval-settle" });
+      expectFailure(
+        result,
+        "Muse approval failed (feedbackNotAccepted): choice server-allow-id does not accept feedback",
+      );
+      expect(result.assistantTexts).toEqual([]);
+      expect(result.replayMetadata?.replaySafe).toBe(false);
+      const requests = await readRequests(log);
+      expect(
+        requests
+          .filter((request) => request.method === "approval/decide")
+          .map((request) => request.params.choiceId),
+      ).toEqual(["server-deny-id"]);
+      expect(requests).toContainEqual(expect.objectContaining({ method: "turn/interrupt" }));
+      expect(requests).toContainEqual({ event: "terminal", terminal: "failed" });
+    } finally {
+      registration.mockRestore();
+      await harness.dispose?.();
+    }
   });
 
-  it.each([
-    ["fail", "fixture provider rejected authentication"],
-    ["crash", "fixture: provider process crashed"],
-  ])("surfaces %s failures without hanging", async (prompt, expected) => {
-    const { run } = setup();
-    const result = await run({ prompt });
-    expectFailure(result, expected);
+  it.each<[string, string, number]>([
+    ["fail", "fixture provider rejected authentication", 0],
+    ["crash", "fixture: provider process crashed", 0],
+    ["loggedout", "Muse Code is not signed in on the Gateway host", 401],
+    ["quota", "resets at 2030-01-02T03:04:00.000Z", 429],
+  ])("surfaces %s failures without hanging", async (prompt, expected, status) => {
+    const { params, sessionStore } = setup();
+    const warn = vi.fn();
+    const harness = createMuseAgentHarness({ binaryPath: fixture, sessionStore, logger: { warn } });
+    const result = await harness.runAttempt({ ...params, prompt });
+    expectFailure(result, prompt === "loggedout" ? "muse login" : expected);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(expected));
+    if (status) {
+      expect(terminal(result)).toMatchObject({ error: { cause: { status } } });
+    }
     expect(result.replayMetadata?.replaySafe).toBe(false);
   });
 
@@ -591,23 +801,14 @@ describe("Muse native MSP harness", () => {
     },
   );
 
-  it("explains a missing Muse sign-in and logs it for operators", async () => {
-    const { params, sessionStore } = setup();
-    const warn = vi.fn();
-    const harness = createMuseAgentHarness({ binaryPath: fixture, sessionStore, logger: { warn } });
-    expectFailure(await harness.runAttempt({ ...params, prompt: "loggedout" }), "muse login");
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining("Muse Code is not signed in on the Gateway host"),
-    );
-  });
-
   it("treats an unlimited Gateway budget as no deadline and bounds the approval wait", async () => {
     const { params, run } = setup();
     const result = await run({ prompt: "approval", timeoutMs: 2 ** 31 });
     expect(terminal(result)).toMatchObject({ kind: "ok" });
     expect(params.hostCapabilities.requestApproval).toHaveBeenCalledWith(
-      expect.objectContaining({ timeoutMs: 120_000 }),
+      expect.objectContaining({ toolName: "shell", timeoutMs: 120_000 }),
     );
+    expect(result.assistantTexts).toEqual(["started: hello"]);
   });
 
   it("keeps prepared credentials ahead of profile, environment, and CLI login", async () => {
@@ -652,6 +853,11 @@ describe("Muse native MSP harness", () => {
       vi.stubEnv("PATH", `${workspace}${delimiter}${process.env.PATH ?? ""}`);
 
       vi.stubEnv("MUSE_FIXTURE_CATALOG_SOURCE", "providerCatalog");
+      const catalogPath = join(workspace, "catalog.json");
+      const writeCatalog = (models: unknown) =>
+        writeFile(catalogPath, JSON.stringify({ ...catalogOriginal, models }));
+      await writeCatalog(catalogOriginal.models);
+      vi.stubEnv("MUSE_FIXTURE_CATALOG_PATH", catalogPath);
       const scope = {
         config: { plugins: { entries: { muse: { config: { binaryPath: "muse" } } } } },
         agentId: "main",
@@ -670,11 +876,27 @@ describe("Muse native MSP harness", () => {
       }
       await harness.verifySetup(verification);
       await harness.verifySetup(verification);
-      await harness.loadModelCatalog(scope);
+      expect(await harness.loadModelCatalog(scope)).toEqual(catalogExpected);
       expect(harness.readModelCatalogReadiness(verification)).toEqual({ accountType: "native" });
       const initialRequests = await readRequests(log);
       expect(initialRequests.filter((request) => request.event === "spawn")).toHaveLength(1);
       expect(initialRequests.filter((request) => request.method === "model/list")).toHaveLength(3);
+      const full = "muse-wonder-full-1.0-contributor";
+      await writeCatalog(catalogOriginal.models.filter((row) => row.modelId !== full));
+      await expect(harness.verifySetup({ ...verification, modelId: full })).rejects.toThrow(
+        `cannot access meta/${full}`,
+      );
+      const rows = Object.entries({
+        [full]: "Official Full Subscriber Label",
+        "muse-wonder-2.0-contributor": "muse-wonder-2.0-contributor",
+        "future-opaque-id": "Provider's New Model",
+      });
+      await writeCatalog(
+        rows.map(([modelId, displayLabel]) => ({ modelId, displayLabel, providerId: "meta" })),
+      );
+      const models = await harness.loadModelCatalog(scope);
+      expect(models).toMatchObject(rows.map(([id, name]) => ({ id, name })));
+      vi.stubEnv("MUSE_FIXTURE_CATALOG_PATH", undefined);
       vi.stubEnv("MUSE_FIXTURE_CATALOG_SOURCE", "bundledCatalog");
       await writeFile(join(stateDir, "muse", "muse", "auth.json"), '{"changed":true}');
       await expect(harness.verifySetup(verification)).rejects.toThrow("authenticate");
@@ -688,6 +910,71 @@ describe("Muse native MSP harness", () => {
       });
       expect(requests.map((request) => request.method)).not.toContain("turn/start");
       expect(requests.map((request) => request.method)).not.toContain("session/start");
+    },
+  );
+
+  it.runIf(process.platform !== "win32").for(["startup", "none", "first", "both"])(
+    "cancels only its own catalog check on a shared host (%s)",
+    async (mode, { signal }) => {
+      const { harness, params } = setup();
+      const config = { plugins: { entries: { muse: { config: { binaryPath: fixture } } } } };
+      const scope = { config, agentId: "main", agentDir: workspace, workspaceDir: workspace };
+      const context = { ...params, ...scope, assertCurrent: () => {} };
+      const sockets: Socket[] = [];
+      await using server = createServer((socket) => sockets.push(socket));
+      const gatePath = join(workspace, "catalog-gate.sock");
+      await once(server.listen(gatePath), "listening");
+      vi.stubEnv(`MUSE_FIXTURE_${mode === "startup" ? "INITIALIZE" : "CATALOG"}_GATE`, gatePath);
+      const catalogPath = join(workspace, "shared-catalog.json");
+      await writeFile(catalogPath, JSON.stringify(catalogOriginal));
+      vi.stubEnv("MUSE_FIXTURE_CATALOG_PATH", catalogPath);
+      const controllers = [new AbortController(), new AbortController()];
+      const cancelled = new Error("catalog check cancelled");
+      const outcomes: Promise<unknown>[] = [];
+      const start = async (check: (signal: AbortSignal) => Promise<unknown>) => {
+        const connected = once(server, "connection", { signal });
+        const index = outcomes.length;
+        outcomes.push(
+          check(controllers[index]!.signal).then(
+            (value) => ({ value }),
+            (error: unknown) => ({ error }),
+          ),
+        );
+        const [socket] = (await connected) as [Socket];
+        return Number((await once(socket, "data", { signal }))[0]);
+      };
+      const verify = (abort: AbortSignal) => harness.verifySetup!({ ...context, signal: abort });
+      const release = (index: number) => sockets[index]!.write("resume");
+      const cancel = (index: number) => controllers[index]!.abort(cancelled);
+      try {
+        const pid = await start(verify);
+        if (mode === "startup") {
+          cancel(0);
+          release(0);
+          expect(await outcomes[0]).toHaveProperty("error");
+          expect(() => process.kill(pid, 0)).toThrow();
+          return;
+        }
+        expect(
+          await start(mode === "both" ? verify : () => harness.loadModelCatalog!(context)),
+        ).toBe(pid);
+        (mode === "none" ? release : cancel)(0);
+        expect(await outcomes[0]).toEqual(
+          mode === "none" ? { value: undefined } : { error: cancelled },
+        );
+        expect(process.kill(pid, 0)).toBe(true);
+        (mode === "both" ? cancel : release)(1);
+        expect(await outcomes[1]).toEqual(
+          mode === "both" ? { error: cancelled } : { value: catalogExpected },
+        );
+        if (mode !== "none") {
+          expect(() => process.kill(pid, 0)).toThrow();
+        }
+      } finally {
+        for (const socket of sockets) {
+          socket.destroy();
+        }
+      }
     },
   );
 
@@ -754,9 +1041,29 @@ describe("Muse native MSP harness", () => {
         expect(choices).toEqual([]);
         expect(requests).toContainEqual(expect.objectContaining({ method: "turn/interrupt" }));
         expect(requests).toContainEqual({ event: "terminal", terminal: "cancelled" });
+        // Approval display fields must never carry a lone surrogate when the
+        // length bound falls inside an astral pair; keep short values verbatim.
+        const truncated = vi.fn<typeof params.hostCapabilities.requestApproval>(async () => ({
+          decision,
+        }));
+        params.hostCapabilities = { ...params.hostCapabilities, requestApproval: truncated };
+        await run({ prompt: "approval" });
+        const display = truncated.mock.calls[0]![0];
+        expect(display.title).toBe("Muse: shell");
+        expect(display.description).toBe("pwd");
+        expect(display.detail).toBe('{"command":"pwd"}');
       } else {
         expectFailure(result, "denied");
         expect(choices).toEqual(["server-only"]);
+        // The fixture's approval-settle tool name puts the 80-UTF-16-unit title cut
+        // inside an astral pair; the approval display must never carry a lone surrogate.
+        await run({ prompt: "approval-settle" });
+        const display = requestApproval.mock.calls.at(-1)![0];
+        expect(display.title.endsWith("...")).toBe(true);
+        expect(display.title.length).toBeLessThanOrEqual(80);
+        expect(display.title.isWellFormed()).toBe(true);
+        expect(display.description.isWellFormed()).toBe(true);
+        expect(display.detail!.isWellFormed()).toBe(true);
       }
     },
   );

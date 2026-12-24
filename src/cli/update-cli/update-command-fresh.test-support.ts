@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as tempRoot from "../../infra/tmp-openclaw-dir.js";
@@ -18,6 +17,7 @@ import * as databaseContext from "./update-command-database-context.js";
 import * as packageDestination from "./update-command-package-destination.js";
 import * as packageUpdate from "./update-command-package.js";
 import * as commandRun from "./update-command-run.js";
+import type { ManagedServicePackageUpdatePlan } from "./update-command-service-context-types.js";
 import * as servicePlan from "./update-command-service-plan.js";
 
 export const targetMetadata = {
@@ -43,23 +43,20 @@ export function expectFreshStatePreserved(fixture: { root: string; databasePath:
   expect(fs.readdirSync(fixture.root)).toEqual(["package.json"]);
 }
 
-export function denyFreshLeaseRelease(message: string) {
-  using db = new DatabaseSync(
-    path.join(tempRoot.resolvePreferredOpenClawTmpDir(), "managed-update-handoffs.sqlite"),
-  );
-  db.exec(
-    `CREATE TRIGGER deny_refusal_release BEFORE DELETE ON managed_update_handoffs BEGIN SELECT RAISE(FAIL, '${message}'); END`,
-  );
-}
-
 export function installFreshUpdateFixture() {
   const dirs = createTempDirTracker();
-  const fixture: { root: string; databasePath: string; managedServiceNodeRunner?: string } = {
+  const fixture: {
+    root: string;
+    databasePath: string;
+    managedServiceNodeRunner?: string;
+    servicePlan?: ManagedServicePackageUpdatePlan;
+  } = {
     root: "",
     databasePath: "",
   };
   beforeEach(() => {
     fixture.managedServiceNodeRunner = undefined;
+    fixture.servicePlan = undefined;
     const home = dirs.make("openclaw-update-fresh-preview-");
     fixture.root = path.join(home, "installation");
     fs.mkdirSync(fixture.root);
@@ -68,18 +65,15 @@ export function installFreshUpdateFixture() {
       version: "2026.9.3",
     });
     vi.stubEnv("HOME", home);
-    vi.stubEnv("OPENCLAW_PROFILE", undefined);
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, "profile"));
     vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(home, "profile", "openclaw.json"));
-    vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", undefined);
-    vi.stubEnv("OPENCLAW_UPDATE_RUN_HANDOFF", undefined);
-    vi.stubEnv("OPENCLAW_UPDATE_POST_CORE", undefined);
+    for (const key of ["PROFILE", "UPDATE_RUN_ID", "UPDATE_RUN_HANDOFF", "UPDATE_POST_CORE"]) {
+      vi.stubEnv(`OPENCLAW_${key}`, undefined);
+    }
     fixture.databasePath = resolveOpenClawStateSqlitePath(process.env);
     const executorRoot = path.join(home, "executor");
     fs.mkdirSync(executorRoot);
     vi.spyOn(tempRoot, "resolvePreferredOpenClawTmpDir").mockReturnValue(executorRoot);
-    // The macOS test sandbox denies /bin/ps. Keep real lease ownership and liveness,
-    // supplying only the stable self identity that the OS probe cannot read here.
     vi.spyOn(processIdentity, "getFileLockProcessStartTime").mockImplementation((pid) =>
       pid === process.pid ? 1_700_000_000 : null,
     );
@@ -96,7 +90,10 @@ export function installFreshUpdateFixture() {
       controlPlaneUpdateSentinelMeta: null,
       discoveredRoot: fixture.root,
       installKind: "package",
-      servicePlan: { rootRedirect: null, nodeRunner: fixture.managedServiceNodeRunner },
+      servicePlan: fixture.servicePlan ?? {
+        rootRedirect: null,
+        nodeRunner: fixture.managedServiceNodeRunner,
+      },
       pkgOwnership: createSystemPackageOwnershipInspection(5_000),
     }));
     vi.spyOn(servicePlan, "isGatewayServiceManagementAllowedForUpdate").mockReturnValue(false);

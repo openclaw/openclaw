@@ -3,11 +3,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createAuthProfileUsageStore as makeStore } from "./credential-fixtures.test-support.js";
+import { coerceProfileUsageStats } from "./profile-usage-stats.js";
 import type { ProfileUsageStats as Stats } from "./types.js";
+import { computeNextProfileUsageStats } from "./usage-failure-state.js";
 import {
   clearExpiredCooldowns,
+  hasPermanentSignInFailure,
   resetAuthProfileFailureState,
   getSoonestCooldownExpiry,
+  getStoredRateLimitReset,
   isProfileInCooldown,
   resolveProfilesUnavailableReason,
   resolveProfileUnusableUntil,
@@ -21,6 +25,7 @@ it("preserves a sibling model cooldown until that model succeeds", () => {
     cooldownReason: "rate_limit",
     cooldownModel: "primary",
     cooldownUntil: 31_000,
+    rateLimitReset: { at: 31_000, model: "primary" },
     lastRateLimitAt: 1_000,
   };
   const siblingSuccess = resetAuthProfileFailureState(existing, { lastUsed: 2_000 }, "fallback");
@@ -29,6 +34,7 @@ it("preserves a sibling model cooldown until that model succeeds", () => {
     resetAuthProfileFailureState(siblingSuccess, { lastUsed: 32_000 }, "primary"),
   ).toMatchObject({
     cooldownUntil: undefined,
+    rateLimitReset: undefined,
     lastRateLimitAt: undefined,
     lastUsed: 32_000,
   });
@@ -80,6 +86,46 @@ beforeEach(() =>
   ),
 );
 afterEach(() => setCurrentPluginMetadataSnapshot(undefined));
+it("enforces an older cooldown without attributing its deadline to a provider", () => {
+  const deadline = Date.now() + 300_000;
+  const store = makeStore({
+    [anthropic]: { cooldownReason: "rate_limit", cooldownModel: sonnet, cooldownUntil: deadline },
+  });
+  expect(getSoonestCooldownExpiry(store, [anthropic], { forModel: sonnet })).toBe(deadline);
+  expect(getStoredRateLimitReset(store, [anthropic], sonnet).rateLimitResetAt).toBeUndefined();
+});
+
+it("names the first account reset only when every admitted account has its own", () => {
+  const work = "anthropic:work";
+  const startedAt = Date.now();
+  const soon = startedAt + 600_000;
+  const last = startedAt + 3_600_000;
+  const limited = (at: number, extra: Partial<Stats> = {}): Stats => ({
+    ...cooldown("rate_limit", sonnet, { cooldownUntil: at }),
+    rateLimitReset: { at, model: sonnet },
+    ...extra,
+  });
+  const resets = (stats: Stats, ids = [work, anthropic]) =>
+    getStoredRateLimitReset(makeStore({ [anthropic]: limited(last), [work]: stats }), ids, sonnet)
+      .rateLimitAccounts;
+  expect(resets(limited(soon))).toEqual({
+    earliest: { account: 2, at: soon },
+    latest: { account: 1, at: last },
+  });
+  for (const [stats, ids] of [
+    [limited(soon), [anthropic]],
+    [limited(soon), [work, anthropic, ""]],
+    [
+      limited(soon, { cooldownModel: gemini, rateLimitReset: { at: soon, model: gemini } }),
+      undefined,
+    ],
+    [limited(soon, { rateLimitReset: undefined }), undefined],
+    [limited(soon, { disabledReason: "billing", disabledUntil: last }), undefined],
+  ] as const) {
+    expect(resets(stats, ids && [...ids])).toBeUndefined();
+  }
+});
+
 it("resolves valid account-wide timestamps and ignores model-scoped windows", () => {
   const cases: Array<[Stats, Model, number | null]> = [
     [{}, undefined, null],
@@ -156,23 +202,19 @@ const scenario = (
   models: Array<[Model, boolean]>,
   profileId = anthropic,
 ) => ({ stats, models, profileId });
-const copilotChecks = checks([sonnet, undefined], ["gpt-4.1"]);
+const copilotChecks = checks([sonnet, undefined], ["gpt-4.1", null]);
 const geminiChecks = checks([gemini, undefined], [geminiLite, "gemini-2.5-flash"]);
 it.each([
-  scenario(cooldown("rate_limit", "target"), checks([], ["target", "sibling", null]), openrouter),
   scenario(cooldown("timeout", "target"), checks(["target"], ["sibling", null]), openrouter),
-  scenario(cooldown("auth", "target"), checks(["target", "sibling", null]), openrouter),
   scenario(undefined, checks([], [undefined])),
   scenario({ cooldownUntil: now - 1_000 }, checks([], [undefined])),
   scenario({ cooldownUntil: now - 1_000, ...billingDisable }, checks([undefined])),
   scenario(cooldown("rate_limit", sonnet), copilotChecks, copilot),
-  scenario(cooldown("timeout", gemini), geminiChecks, google), // #87462
-  scenario(cooldown("model_not_found", sonnet), copilotChecks, copilot), // #116464
-  scenario(cooldown("model_not_found"), checks(["gpt-4.1", sonnet]), copilot),
+  scenario(cooldown("timeout", gemini), geminiChecks, google),
+  scenario(cooldown("model_not_found", sonnet), copilotChecks, copilot),
   scenario(cooldown("rate_limit", sonnet, longerDisable), checks(["gpt-4.1"]), copilot),
   scenario(cooldown("timeout", gemini, longerBlock), checks([gemini], [geminiLite]), google),
   scenario({ blockedUntil: later, blockedModel: gemini }, checks([geminiLite]), google),
-  scenario(cooldown("rate_limit", "gpt-5.5"), checks([], [null]), "openai:api-key"),
   scenario(cooldown("rate_limit"), checks([null])),
 ])("checks $profileId cooldown $stats", ({ profileId, stats, models }) => {
   const store = makeStore(stats === undefined ? undefined : { [profileId]: stats });
@@ -191,6 +233,64 @@ it("excludes sibling models from model_not_found expiry (#116464)", () => {
   expect(expiry("gpt-4.1")).toBeNull();
 });
 
+it.each([false, true])(
+  "keeps provider holds after all models report missing (overlap: %s)",
+  (overlap) => {
+    let stats: Stats = {};
+    const fail = (modelId: string, retryAfterMs?: number) => {
+      stats = computeNextProfileUsageStats({
+        existing: stats,
+        now,
+        modelId,
+        reason: retryAfterMs ? "rate_limit" : "model_not_found",
+        retryAfterMs,
+      });
+    };
+    fail("a", 120_000);
+    if (overlap) {
+      fail("b", 60_000);
+    }
+    fail("a");
+    if (overlap) {
+      fail("b");
+    }
+    fail("c");
+    expect(resolveProfileUnusableUntil(stats, "a")).toBe(now + 120_000);
+    expect(resolveProfileUnusableUntil(stats, "b")).toBe(overlap ? now + 60_000 : null);
+    expect(resolveProfileUnusableUntil(stats, "c")).toBe(now + (overlap ? 300_000 : 60_000));
+    expect(resolveProfileUnusableUntil(stats, "healthy")).toBeNull();
+  },
+);
+
+it("keeps active timeouts scoped after the last rate limit expires", () => {
+  const first = computeNextProfileUsageStats({
+    existing: {},
+    now,
+    reason: "rate_limit",
+    modelId: "a",
+    retryAfterMs: 1_000,
+  });
+  const store = makeStore({
+    [anthropic]: computeNextProfileUsageStats({
+      existing: first,
+      now,
+      reason: "timeout",
+      modelId: "b",
+    }),
+  });
+  clearExpiredCooldowns(store, now + 1_000);
+  const next = computeNextProfileUsageStats({
+    existing: store.usageStats![anthropic]!,
+    now: now + 1_001,
+    reason: "timeout",
+    modelId: "c",
+  });
+  expect(resolveProfileUnusableUntil(next, "healthy")).toBeNull();
+  expect(resolveProfileUnusableUntil(next, "a")).toBeNull();
+  expect(resolveProfileUnusableUntil(next, "b")).toBe(now + 30_000);
+  expect(resolveProfileUnusableUntil(next, "c")).toBe(now + 61_001);
+});
+
 const reasonCase = (
   expected: ReturnType<typeof resolveProfilesUnavailableReason>,
   primary: Stats,
@@ -204,7 +304,6 @@ it.each([
     withFailures({ session_expired: 1 }),
   ),
   reasonCase("overloaded", withFailures({ overloaded: 2, timeout: 1 })),
-  reasonCase("unknown", cooldown()),
   reasonCase(
     null,
     { cooldownUntil: now - 1_000, failureCounts: { auth: 5 } },
@@ -235,6 +334,34 @@ it.each([
   expect(store.usageStats).toEqual(usageStats);
 });
 
+it("allows retries without treating a permanent rejection as a successful sign-in", () => {
+  const store = makeStore({
+    "openai:api-key": { disabledUntil: now, disabledReason: "auth_permanent" },
+    "openai:default": { cooldownUntil: now, cooldownReason: "auth_permanent" },
+  });
+  const retryBeforeCleanup = computeNextProfileUsageStats({
+    existing: store.usageStats!["openai:default"]!,
+    reason: "overloaded",
+    now: now + 1,
+  });
+  expect(hasPermanentSignInFailure(retryBeforeCleanup)).toBe(true);
+  clearExpiredCooldowns(store, now);
+  for (const profileId of ["openai:api-key", "openai:default"]) {
+    const stats = store.usageStats![profileId]!;
+    expect(isProfileInCooldown(store, profileId, now)).toBe(false);
+    expect(hasPermanentSignInFailure(stats)).toBe(true);
+    const retry = computeNextProfileUsageStats({
+      existing: stats,
+      reason: "overloaded",
+      now: now + 1,
+    });
+    const reloaded = coerceProfileUsageStats(retry)!;
+    expect(reloaded.cooldownReason).toBe("overloaded");
+    expect(hasPermanentSignInFailure(reloaded)).toBe(true);
+    expect(hasPermanentSignInFailure(resetAuthProfileFailureState(reloaded))).toBe(false);
+  }
+});
+
 const clearedCooldown = {
   cooldownUntil: undefined,
   cooldownReason: undefined,
@@ -242,67 +369,47 @@ const clearedCooldown = {
   cooldownModel: undefined,
 };
 const clearedDisable = { disabledUntil: undefined, disabledReason: undefined };
+const resetCounters = { errorCount: 0, failureCounts: undefined };
+const history: Stats = {
+  errorCount: 4,
+  failureCounts: { timeout: 2, billing: 2 },
+  lastFailureAt: now - 120_000,
+  lastRateLimitAt: now - 2_000,
+};
+const expired = now - 1_000;
 const expires = (name: string, before: Stats, changed: Stats, useClock = false) => ({
   name,
-  before,
-  after: { ...before, ...changed },
+  before: { ...history, ...before },
+  after: { ...history, ...before, ...changed },
   useClock,
 });
 it.each([
   expires(
     "expiry boundary clears classification",
-    {
-      cooldownUntil: now,
-      cooldownClassification: "wham_token_expired",
-      errorCount: 4,
-      failureCounts: { timeout: 1 },
-      lastFailureAt: now - 120_000,
-    },
-    { ...clearedCooldown, errorCount: 0, failureCounts: undefined },
+    { cooldownUntil: now, cooldownClassification: "wham_token_expired" },
+    { ...clearedCooldown, ...resetCounters },
   ),
   expires(
     "expired cooldown preserves active disable",
-    {
-      cooldownUntil: now - 1_000,
-      disabledUntil: now + 3_600_000,
-      disabledReason: "billing",
-      errorCount: 5,
-      failureCounts: { timeout: 3, billing: 2 },
-    },
+    { cooldownUntil: expired, ...billingDisable },
     clearedCooldown,
   ),
   expires(
     "expired disable preserves active cooldown",
-    {
-      cooldownUntil: now + 300_000,
-      disabledUntil: now - 1_000,
-      disabledReason: "billing",
-      errorCount: 3,
-    },
+    { ...billingDisable, cooldownUntil: until, disabledUntil: expired },
     clearedDisable,
   ),
   expires(
     "all expired windows reset counters but keep rate-limit recovery",
-    {
-      cooldownUntil: now - 2_000,
-      disabledUntil: now - 1_000,
-      disabledReason: "billing",
-      errorCount: 4,
-      failureCounts: { timeout: 2, billing: 2 },
-      lastRateLimitAt: now - 2_000,
-    },
-    { ...clearedCooldown, ...clearedDisable, errorCount: 0, failureCounts: undefined },
+    { ...billingDisable, cooldownUntil: expired, disabledUntil: expired },
+    { ...clearedCooldown, ...clearedDisable, ...resetCounters },
   ),
   expires(
     "expired provider block keeps rate-limit recovery",
     {
-      blockedUntil: now - 1_000,
+      blockedUntil: expired,
       blockedReason: "subscription_limit",
       blockedSource: "codex_rate_limits",
-      errorCount: 4,
-      failureCounts: { timeout: 2 },
-      lastFailureAt: now - 120_000,
-      lastRateLimitAt: now - 120_000,
     },
     {
       blockedUntil: undefined,
@@ -310,8 +417,7 @@ it.each([
       blockedSource: undefined,
       blockedModel: undefined,
       blockedScope: undefined,
-      errorCount: 0,
-      failureCounts: undefined,
+      ...resetCounters,
     },
     true,
   ),

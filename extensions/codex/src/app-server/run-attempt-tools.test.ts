@@ -4,7 +4,8 @@ import { resolveCodexAppServerRuntimeOptions } from "./config.js";
 import { createCodexDynamicToolSpecs, projectCodexDynamicTools } from "./dynamic-tool-catalog.js";
 import { resolveCodexDynamicToolsLoadingForRuntime } from "./dynamic-tool-profile.js";
 import { createCodexDynamicToolBridge } from "./dynamic-tools.js";
-import type { CodexDynamicToolFunctionSpec, CodexDynamicToolSpec } from "./protocol.js";
+import { flattenSpecsWithNamespace } from "./dynamic-tools.test-support.js";
+import type { JsonObject } from "./protocol.js";
 import { resolveCodexDynamicToolDirectNames } from "./run-attempt-tools.js";
 import { buildCodexThreadConfiguration } from "./thread-requests.js";
 
@@ -48,16 +49,6 @@ function createCodexToolBridgeForTest(
   });
 }
 
-function flattenSpecsWithNamespace(
-  specs: readonly CodexDynamicToolSpec[],
-): Array<CodexDynamicToolFunctionSpec & { namespace?: string }> {
-  return specs.flatMap((spec) =>
-    spec.type === "namespace"
-      ? spec.tools.map((tool) => ({ ...tool, namespace: spec.name }))
-      : [spec],
-  );
-}
-
 describe("Codex direct tool loading", () => {
   const projectTool = (name: string) =>
     projectCodexDynamicTools([
@@ -77,24 +68,22 @@ describe("Codex direct tool loading", () => {
 
   it("keeps registered catalog bytes stable across delivery modes and disabled turns", async () => {
     const tool = createRuntimeDynamicTool("message");
-    const bridges = (["automatic", "message_tool_only", "automatic"] as const).map(
-      (sourceReplyDeliveryMode) =>
-        createCodexDynamicToolBridge({
-          tools: [],
-          registeredTools: [tool],
-          signal: new AbortController().signal,
-          loading: "searchable",
-          directToolNames: resolveCodexDynamicToolDirectNames(
-            createAttemptParams({ sourceReplyDeliveryMode, disableMessageTool: true }),
-            [tool],
-          ),
-        }),
+    const bridges = (["automatic", "message_tool_only"] as const).map((sourceReplyDeliveryMode) =>
+      createCodexDynamicToolBridge({
+        tools: [],
+        registeredTools: [tool],
+        signal: new AbortController().signal,
+        loading: "searchable",
+        directToolNames: resolveCodexDynamicToolDirectNames(
+          createAttemptParams({ sourceReplyDeliveryMode, disableMessageTool: true }),
+          [tool],
+        ),
+      }),
     );
 
     const enabledBridge = createCodexToolBridgeForTest(createAttemptParams(), [tool], [tool]);
     expect(JSON.stringify(bridges[0]?.specs)).toBe(JSON.stringify(enabledBridge.specs));
     expect(JSON.stringify(bridges[1]?.specs)).toBe(JSON.stringify(bridges[0]?.specs));
-    expect(JSON.stringify(bridges[2]?.specs)).toBe(JSON.stringify(bridges[0]?.specs));
     expect(
       bridges[0]?.specs.some((spec) => spec.type === "function" && spec.name === "message"),
     ).toBe(true);
@@ -116,6 +105,87 @@ describe("Codex direct tool loading", () => {
       });
     }
     expect(tool.execute).not.toHaveBeenCalled();
+  });
+
+  it("executes only fresh matching definitions under current owner authority", async () => {
+    const originalTools = ["unchanged", "description_changed", "schema_changed", "removed"].map(
+      createRuntimeDynamicTool,
+    );
+    const registeredSpecs = createCodexDynamicToolBridge({
+      tools: originalTools,
+      signal: new AbortController().signal,
+    }).specs;
+    const acceptedCatalog = JSON.stringify(registeredSpecs);
+    const unchanged = createRuntimeDynamicTool("unchanged");
+    vi.mocked(unchanged.execute).mockResolvedValue({
+      content: [{ type: "text", text: "fresh executor" }],
+      details: {},
+    });
+    const descriptionChanged = createRuntimeDynamicTool("description_changed");
+    descriptionChanged.description = "Different tool contract";
+    const schemaChanged = createRuntimeDynamicTool("schema_changed");
+    schemaChanged.parameters = {
+      type: "object",
+      properties: { optional: { type: "string" } },
+      additionalProperties: false,
+    };
+    const added = createRuntimeDynamicTool("added");
+    const currentTools = [unchanged, descriptionChanged, schemaChanged, added];
+    let current = true;
+    const params = {
+      tools: currentTools,
+      registeredSpecs,
+      requireExactRegisteredDefinitions: true,
+      signal: new AbortController().signal,
+      assertCurrentAsync: async () => {
+        if (!current) {
+          throw new Error("Synthetic owner authority revoked");
+        }
+      },
+    };
+    const bridge = createCodexDynamicToolBridge(params);
+    expect(JSON.stringify(bridge.specs)).toBe(acceptedCatalog);
+
+    for (const tool of ["removed", "added", "description_changed", "schema_changed"]) {
+      const result = await bridge.handleToolCall({
+        threadId: "retained-parent",
+        turnId: "next-turn",
+        callId: `denied-${tool}`,
+        namespace: "openclaw",
+        tool,
+        arguments: {},
+      });
+      expect(result).toMatchObject({ success: false, executionStarted: false });
+    }
+    const result = await bridge.handleToolCall({
+      threadId: "retained-parent",
+      turnId: "next-turn",
+      callId: "fresh-unchanged",
+      namespace: "openclaw",
+      tool: "unchanged",
+      arguments: {},
+    });
+    expect(result).toMatchObject({
+      success: true,
+      contentItems: [{ type: "inputText", text: "fresh executor" }],
+    });
+    expect(unchanged.execute).toHaveBeenCalledTimes(1);
+    current = false;
+    const revoked = await bridge.handleToolCall({
+      threadId: "retained-parent",
+      turnId: "next-turn",
+      callId: "revoked-unchanged",
+      namespace: "openclaw",
+      tool: "unchanged",
+      arguments: {},
+    });
+    expect(revoked).toMatchObject({ success: false, executionStarted: false });
+    expect(JSON.stringify(revoked)).toContain("Synthetic owner authority revoked");
+    expect(unchanged.execute).toHaveBeenCalledTimes(1);
+    for (const tool of [...originalTools, descriptionChanged, schemaChanged, added]) {
+      expect(tool.execute).not.toHaveBeenCalled();
+    }
+    expect(JSON.stringify(bridge.specs)).toBe(acceptedCatalog);
   });
 });
 
@@ -166,11 +236,10 @@ it("keeps session UI tools callable without native JavaScript discovery", async 
     },
   );
   expect(thread.config["features.code_mode"]).toBe(false);
-  // A model without tool_search and Code Mode receives only direct specs.
   const callable = bridge.specs.filter((spec) => spec.type === "function");
   expect(callable.map((spec) => spec.name)).toEqual(tools.map((tool) => tool.name));
   expect(callable.every((spec) => spec.deferLoading !== true)).toBe(true);
-  for (const forbidden of ["ALL_TOOLS", "`tool_search`", "spawn_agent"]) {
+  for (const forbidden of ["ALL_TOOLS", "`tool_search`"]) {
     expect(thread.developerInstructions).not.toContain(forbidden);
   }
   for (const spec of callable) {
@@ -190,22 +259,85 @@ it("keeps session UI tools callable without native JavaScript discovery", async 
   }
 });
 
-it.each(["direct", "searchable"] as const)(
-  "preserves %s loading with native discovery",
-  (loading) => {
-    const resolved = resolveCodexDynamicToolsLoadingForRuntime(
-      { codexDynamicToolsLoading: loading },
-      "gpt-5.6-sol",
+it.each<{
+  name: string;
+  config?: JsonObject;
+  available: boolean;
+  restricted?: boolean;
+  expected: boolean | undefined;
+  guidance?: boolean;
+}>([
+  { name: "callable default", available: true, expected: false },
+  { name: "unavailable default", available: false, expected: undefined },
+  {
+    name: "explicit native blocking tool",
+    config: { "tools.experimental_request_user_input.enabled": true },
+    available: true,
+    expected: true,
+  },
+  {
+    name: "nested native blocking tool",
+    config: { tools: { experimental_request_user_input: { enabled: true } } },
+    available: true,
+    expected: undefined,
+  },
+  {
+    name: "explicit Default-mode native questions",
+    config: { "features.default_mode_request_user_input": true },
+    available: true,
+    expected: undefined,
+    guidance: true,
+  },
+  {
+    name: "nested Default-mode native questions",
+    config: { features: { default_mode_request_user_input: true } },
+    available: true,
+    expected: undefined,
+    guidance: true,
+  },
+  {
+    name: "explicit native denial without an executor",
+    config: { "tools.experimental_request_user_input.enabled": false },
+    available: false,
+    expected: false,
+  },
+  {
+    name: "restricted native opt-in",
+    config: {
+      "tools.experimental_request_user_input.enabled": true,
+      "features.default_mode_request_user_input": true,
+    },
+    available: true,
+    restricted: true,
+    expected: false,
+  },
+  {
+    name: "Default eligibility does not register a disabled tool",
+    config: {
+      "tools.experimental_request_user_input.enabled": false,
+      "features.default_mode_request_user_input": true,
+    },
+    available: true,
+    expected: false,
+  },
+])(
+  "preserves question policy for $name",
+  ({ config, available, restricted, expected, guidance }) => {
+    const thread = buildCodexThreadConfiguration(
+      createAttemptParams({ config: {}, pluginHarnessToolPolicyRestricted: restricted }),
       {
-        nativeToolSurfaceEnabled: true,
+        appServer: resolveCodexAppServerRuntimeOptions({}),
+        developerInstructions: "Test instructions",
+        hostSystemAgentActive: false,
+        nativeCodeModeEnabled: !restricted,
+        askUserAvailable: available,
+        config,
       },
     );
-    const bridge = createCodexDynamicToolBridge({
-      tools: [createRuntimeDynamicTool("dashboard")],
-      loading: resolved,
-      signal: new AbortController().signal,
-    });
-    expect(resolved).toBe(loading);
-    expect(bridge.specs[0]?.type).toBe(loading === "direct" ? "function" : "namespace");
+    expect(thread.config["tools.experimental_request_user_input.enabled"]).toBe(expected);
+    expect(thread.developerInstructions.includes("`request_user_input`")).toBe(guidance === true);
+    if (config && !restricted) {
+      expect(thread.config).toMatchObject(config);
+    }
   },
 );

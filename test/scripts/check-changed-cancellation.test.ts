@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { hasErrnoCode } from "../../src/infra/errno.js";
+import { killPidIfAlive } from "../../src/test-utils/process-tree.js";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
 import { isProcessAlive, waitForDead } from "../helpers/process-wait.js";
 import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../helpers/promise.js";
@@ -29,8 +29,6 @@ describe.skipIf(process.platform === "win32")("check-changed public wrapper canc
         const clockPath = path.join(cwd, "supervisor-clock.mjs");
         const binDir = path.join(cwd, "bin");
         fs.mkdirSync(binDir);
-        // Exercise the real wrapper and managed owner. Scale their deadlines together;
-        // fixture readiness, leaf processes, and harness cleanup keep real time.
         fs.writeFileSync(
           clockPath,
           `if (process.argv[1] === ${JSON.stringify(implementationPath)}) {
@@ -92,7 +90,6 @@ child.once("message", () => {
         );
         const env: NodeJS.ProcessEnv = {
           ...process.env,
-          // This fixture deliberately exercises the local pnpm leaf on CI too.
           CI: "",
           GITHUB_ACTIONS: "",
           OPENCLAW_TESTBOX: "",
@@ -125,7 +122,6 @@ child.once("message", () => {
             return pid;
           });
         try {
-          // The relay writes readiness only after both leaf signal handlers are installed.
           await withinTest(
             awaitGateBeforeSettlement(
               ready.promise,
@@ -142,8 +138,6 @@ child.once("message", () => {
           expect(fs.readFileSync(commandsPath, "utf8").trim()).toBe(
             JSON.stringify(["check:no-conflict-markers"]),
           );
-          // Check before fixture teardown: a closed outer pipe alone does not prove
-          // the implementation's detached command group has stopped.
           expect(readOwnedPids().filter(isProcessAlive)).toEqual([]);
           if (mode === "cooperative") {
             expect(result.stdout).toContain("descendant output tail\ncommand output tail\n");
@@ -153,18 +147,8 @@ child.once("message", () => {
           }
         } finally {
           await fixture.verifyCleanup(async () => {
-            // A pre-fix wrapper can orphan these exact fixture PIDs. Reap only those
-            // recorded by the fixture leaf; never broaden cleanup to process-name scans.
             const pids = [...readOwnedPids(), ...(wrapper?.pid ? [wrapper.pid] : [])];
-            for (const pid of pids) {
-              try {
-                process.kill(pid, "SIGKILL");
-              } catch (error) {
-                if (!hasErrnoCode(error, "ESRCH")) {
-                  throw error;
-                }
-              }
-            }
+            pids.forEach(killPidIfAlive);
             await completion;
             await Promise.all(pids.map((pid) => waitForDead(pid, signal)));
           });

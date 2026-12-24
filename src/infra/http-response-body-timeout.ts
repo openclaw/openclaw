@@ -1,4 +1,3 @@
-// Applies idle and overall deadlines to fetch response-body reads.
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
@@ -33,10 +32,7 @@ export async function withResponseBodyTimeout<T>(params: {
           params.onTimeout?.({ timeoutMs }) ??
             createResponseBodyTimeoutError(`Response body timed out after ${timeoutMs}ms`),
         );
-      }, timeoutMs);
-      if (typeof timeoutId === "object" && "unref" in timeoutId) {
-        timeoutId.unref();
-      }
+      }, timeoutMs).unref();
     }
 
     return await racePromiseWithAbortSignal(
@@ -44,7 +40,6 @@ export async function withResponseBodyTimeout<T>(params: {
         Promise.resolve().then(() => {
           signal?.throwIfAborted();
           return params.read(() => {
-            // A late read must not restart a stopped deadline or consume another chunk.
             signal?.throwIfAborted();
             timeoutId?.refresh();
           });
@@ -55,7 +50,6 @@ export async function withResponseBodyTimeout<T>(params: {
   } catch (error) {
     const failure = toErrorObject(error, "Non-Error rejection");
     if (signal?.aborted) {
-      // Reject the observation before cancellation can synchronously finish a pending read.
       void params.cancel(failure).catch(() => undefined);
     }
     throw failure;
@@ -64,7 +58,6 @@ export async function withResponseBodyTimeout<T>(params: {
   }
 }
 
-/** Owns one refreshable idle deadline for a bounded response-body operation. */
 export function withResponseBodyIdleTimeout<T>(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   chunkTimeoutMs: number | undefined,
@@ -79,14 +72,11 @@ export function withResponseBodyIdleTimeout<T>(
     onTimeout: ({ timeoutMs }) =>
       onIdleTimeout?.({ chunkTimeoutMs: timeoutMs }) ??
       createResponseBodyTimeoutError(`Media download stalled: no data received for ${timeoutMs}ms`),
-    // Cancellation releases fetch sockets and buffers instead of letting the
-    // pending read continue after the caller has failed.
     cancel: async (error) => await reader.cancel(error),
     read,
   });
 }
 
-/** Reads one chunk, rejecting and cancelling the reader after an idle timeout. */
 export async function readChunkWithIdleTimeout(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   chunkTimeoutMs: number,

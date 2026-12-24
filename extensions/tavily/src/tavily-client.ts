@@ -8,6 +8,7 @@ import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import {
   externalContentStamp,
   normalizeCacheKey,
+  postPinnedTrustedHostWebToolsJson,
   postTrustedWebToolsJson,
   readCache,
   readCachedSearchPayload,
@@ -33,7 +34,8 @@ const DEFAULT_TAVILY_EXTRACT_TIMEOUT_SECONDS = 60;
 const TAVILY_API_KEY_ENV_VAR = "TAVILY_API_KEY";
 const TAVILY_API_KEY_CONFIG_PATH = "plugins.entries.tavily.config.webSearch.apiKey";
 
-function resolveTavilyApiKey(cfg?: OpenClawConfig): string | undefined {
+function requireTavilyApiKey(cfg: OpenClawConfig | undefined, tool: string): string {
+  assertPluginCapabilitySecretAvailable(TAVILY_API_KEY_CONFIG_PATH);
   const search = resolveProviderWebSearchPluginConfig(cfg, "tavily");
   const resolved = resolveReadOnlyEnvSecretRef({
     value: search?.apiKey,
@@ -42,13 +44,18 @@ function resolveTavilyApiKey(cfg?: OpenClawConfig): string | undefined {
     expectedEnvId: TAVILY_API_KEY_ENV_VAR,
     normalizeValue: normalizeSecretInput,
   });
-  if (resolved.status === "available") {
-    return resolved.value;
+  const apiKey =
+    resolved.status === "available"
+      ? resolved.value
+      : resolved.status === "blocked"
+        ? undefined
+        : normalizeSecretInput(process.env.TAVILY_API_KEY);
+  if (!apiKey) {
+    throw new Error(
+      `${tool} needs a Tavily API key. Set TAVILY_API_KEY in the Gateway environment, or configure plugins.entries.tavily.config.webSearch.apiKey.`,
+    );
   }
-  if (resolved.status === "blocked") {
-    return undefined;
-  }
-  return normalizeSecretInput(process.env.TAVILY_API_KEY) || undefined;
+  return apiKey;
 }
 
 function resolveTavilyBaseUrl(cfg?: OpenClawConfig): string {
@@ -73,31 +80,6 @@ const TAVILY_EXTRACT_MAX_RESULTS = 20;
 const TAVILY_RESULT_URL_MAX_CHARS = 2_048;
 const TAVILY_PUBLISHED_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T ][\d:.+Z-]{0,20})?$/u;
 
-type TavilySearchParams = {
-  cfg?: OpenClawConfig;
-  query: string;
-  searchDepth?: string;
-  topic?: string;
-  maxResults?: number;
-  includeAnswer?: boolean;
-  timeRange?: string;
-  includeDomains?: string[];
-  excludeDomains?: string[];
-  timeoutSeconds?: number;
-  signal?: AbortSignal;
-};
-
-type TavilyExtractParams = {
-  cfg?: OpenClawConfig;
-  urls: string[];
-  query?: string;
-  extractDepth?: string;
-  chunksPerSource?: number;
-  includeImages?: boolean;
-  timeoutSeconds?: number;
-  signal?: AbortSignal;
-};
-
 function normalizeTavilyResultUrl(value: unknown): string | undefined {
   if (typeof value !== "string" || value.length > TAVILY_RESULT_URL_MAX_CHARS) {
     return undefined;
@@ -121,15 +103,12 @@ function normalizeTavilyPublishedDate(value: unknown): string | undefined {
     return undefined;
   }
   if (TAVILY_PUBLISHED_DATE_RE.test(value)) {
-    // Preserve accepted timestamp suffixes while rejecting impossible calendar dates.
     const calendarDate = value.slice(0, 10);
     const timestamp = parseDateStringTimestampMs(calendarDate);
     return timestamp !== undefined && new Date(timestamp).toISOString().startsWith(calendarDate)
       ? value
       : undefined;
   }
-  // Tavily news dates use RFC-style GMT. Exact round-tripping rejects prose,
-  // relative ages, and invalid calendar dates before emitting an unwrapped field.
   const date = new Date(value);
   return Number.isFinite(date.getTime()) && date.toUTCString() === value
     ? date.toISOString()
@@ -138,9 +117,12 @@ function normalizeTavilyPublishedDate(value: unknown): string | undefined {
 
 function resolveEndpoint(baseUrl: string, pathname: string): string {
   const url = new URL(baseUrl);
-  // Append to reverse-proxy path prefixes as well as bare hosts.
   url.pathname = url.pathname.replace(/\/$/, "") + pathname;
   return url.toString();
+}
+
+function usesDefaultTavilyHost(baseUrl: string): boolean {
+  return new URL(baseUrl).hostname === new URL(DEFAULT_TAVILY_BASE_URL).hostname;
 }
 
 async function postTavilyJson(params: {
@@ -153,7 +135,10 @@ async function postTavilyJson(params: {
   responseMaxBytes?: number;
   signal?: AbortSignal;
 }): Promise<Record<string, unknown>> {
-  return postTrustedWebToolsJson(
+  const postJson = usesDefaultTavilyHost(params.baseUrl)
+    ? postTrustedWebToolsJson
+    : postPinnedTrustedHostWebToolsJson;
+  return postJson(
     {
       url: resolveEndpoint(params.baseUrl, params.pathname),
       timeoutSeconds: params.timeoutSeconds,
@@ -170,17 +155,21 @@ async function postTavilyJson(params: {
   );
 }
 
-export async function runTavilySearch(
-  params: TavilySearchParams,
-): Promise<Record<string, unknown>> {
+export async function runTavilySearch(params: {
+  cfg?: OpenClawConfig;
+  query: string;
+  searchDepth?: string;
+  topic?: string;
+  maxResults?: number;
+  includeAnswer?: boolean;
+  timeRange?: string;
+  includeDomains?: string[];
+  excludeDomains?: string[];
+  timeoutSeconds?: number;
+  signal?: AbortSignal;
+}): Promise<Record<string, unknown>> {
   params.signal?.throwIfAborted();
-  assertPluginCapabilitySecretAvailable(TAVILY_API_KEY_CONFIG_PATH);
-  const apiKey = resolveTavilyApiKey(params.cfg);
-  if (!apiKey) {
-    throw new Error(
-      "web_search (tavily) needs a Tavily API key. Set TAVILY_API_KEY in the Gateway environment, or configure plugins.entries.tavily.config.webSearch.apiKey.",
-    );
-  }
+  const apiKey = requireTavilyApiKey(params.cfg, "web_search (tavily)");
   const count = resolveIntegerOption(params.maxResults, DEFAULT_SEARCH_COUNT, { min: 1, max: 20 });
   const timeoutSeconds = resolvePositiveTimeoutSeconds(
     params.timeoutSeconds,
@@ -280,17 +269,18 @@ export async function runTavilySearch(
   return result;
 }
 
-export async function runTavilyExtract(
-  params: TavilyExtractParams,
-): Promise<Record<string, unknown>> {
+export async function runTavilyExtract(params: {
+  cfg?: OpenClawConfig;
+  urls: string[];
+  query?: string;
+  extractDepth?: string;
+  chunksPerSource?: number;
+  includeImages?: boolean;
+  timeoutSeconds?: number;
+  signal?: AbortSignal;
+}): Promise<Record<string, unknown>> {
   params.signal?.throwIfAborted();
-  assertPluginCapabilitySecretAvailable(TAVILY_API_KEY_CONFIG_PATH);
-  const apiKey = resolveTavilyApiKey(params.cfg);
-  if (!apiKey) {
-    throw new Error(
-      "tavily_extract needs a Tavily API key. Set TAVILY_API_KEY in the Gateway environment, or configure plugins.entries.tavily.config.webSearch.apiKey.",
-    );
-  }
+  const apiKey = requireTavilyApiKey(params.cfg, "tavily_extract");
   const baseUrl = resolveTavilyBaseUrl(params.cfg);
   const timeoutSeconds = resolvePositiveTimeoutSeconds(
     params.timeoutSeconds,
@@ -330,7 +320,6 @@ export async function runTavilyExtract(
     apiKey,
     body,
     errorLabel: "Tavily Extract",
-    // Extract can include raw page content and image lists, unlike search metadata.
     responseMaxBytes: TAVILY_EXTRACT_RESPONSE_MAX_BYTES,
     ...(params.signal ? { signal: params.signal } : {}),
   });

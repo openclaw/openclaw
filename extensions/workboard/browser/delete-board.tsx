@@ -1,9 +1,12 @@
 /** @jsxImportSource @solidjs/web */
 import { render } from "@solidjs/web";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { action, createMemo, createOptimistic, createSignal, Errored, Loading } from "solid-js";
+import { isGatewayRequestError } from "./api/gateway.ts";
 import { t } from "./i18n/index.ts";
 import { formatUiError } from "./lib/format-error.ts";
+import { listen } from "./lib/listener.ts";
 import { workboardBoardName } from "./lib/workboard/board-presentation.ts";
 import type { WorkboardBoardSummary } from "./lib/workboard/types.ts";
 
@@ -18,7 +21,8 @@ export function deleteWorkboardBoard(
   return new Promise((resolve) => {
     const container = document.createElement("div");
     const content = document.createElement("div");
-    const title = t("workboard.deleteBoardTitle", { name: workboardBoardName(board) });
+    const name = workboardBoardName(board);
+    const title = t("workboard.deleteBoardTitle", { name });
     let busy = false;
     let closed = false;
     const finish = () => {
@@ -26,7 +30,7 @@ export function deleteWorkboardBoard(
         return;
       }
       closed = true;
-      host.signal.removeEventListener("abort", finish);
+      stopAbort();
       dialog.dispose();
       disposeRoot();
       container.remove();
@@ -51,6 +55,24 @@ export function deleteWorkboardBoard(
             onDeleted();
             finish();
           }
+        } catch (error) {
+          if (closed) {
+            return;
+          }
+          if (
+            isGatewayRequestError(error) &&
+            error.code === "workboard_error" &&
+            isRecord(error.details) &&
+            error.details.type === "workboard_board_not_empty"
+          ) {
+            host.ui.showToast({
+              message: t("workboard.deleteBoardRefused", { name, reason: formatUiError(error) }),
+              severity: "error",
+              placement: "action",
+            });
+            return;
+          }
+          throw error;
         } finally {
           busy = false;
         }
@@ -60,10 +82,8 @@ export function deleteWorkboardBoard(
           return;
         }
         const pending = remove();
-        // The host can close the dialog before the admitted write settles.
         void pending.catch(() => undefined);
         void setCompletion(pending);
-        // Clear the previous error before saving holds its own presentation.
         await Promise.resolve();
         if (!closed) {
           await presentSaving(pending).catch(() => undefined);
@@ -105,6 +125,6 @@ export function deleteWorkboardBoard(
       content,
       onCancel: () => (busy ? false : finish()),
     });
-    host.signal.addEventListener("abort", finish, { once: true });
+    const stopAbort = listen(host.signal, "abort", finish, { once: true });
   });
 }

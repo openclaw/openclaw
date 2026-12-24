@@ -12,6 +12,7 @@ import {
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { stateDir } from "../../gateway/server-methods/requester-cron-authority.test-support.js";
+import { toolGrantNames } from "../../shared/tool-grant.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { admitScheduledOccurrence } from "../execution-context-admission.js";
 import { CronService } from "../service.js";
@@ -46,7 +47,6 @@ export async function prepareAuthorityConfig(overrides: Partial<OpenClawConfig> 
     ...overrides,
   };
   setRuntimeConfigSnapshot(config);
-  // Capture and execution must address the same canonical credential owner.
   vi.mocked(resolveAgentDir).mockReturnValue(agentDir);
   harness.resolveConfiguredModelRefMock.mockReturnValue({ provider: "openai", model: "gpt-4.1" });
   await persistAuthProfileBatch({
@@ -63,7 +63,12 @@ export async function prepareAuthorityConfig(overrides: Partial<OpenClawConfig> 
 
 export async function withAuthorityTools<T>(
   params: RunEmbeddedAgentParams,
-  run: (tools: ReturnType<typeof createOpenClawCodingTools>) => Promise<T>,
+  run: (
+    tools: ReturnType<typeof createOpenClawCodingTools>,
+    admitted: Awaited<
+      ReturnType<NonNullable<RunEmbeddedAgentParams["preparedRunAdmission"]>["admit"]>
+    >,
+  ) => Promise<T>,
   options: Partial<NonNullable<Parameters<typeof createOpenClawCodingTools>[0]>> & {
     includeOpenClawTools?: boolean;
   } = {},
@@ -88,7 +93,7 @@ export async function withAuthorityTools<T>(
       operationalRunInstance: admitted.operationalRunInstance,
       workspaceDir: params.workspaceDir,
       cwd: params.cwd,
-      runtimeToolAllowlist: params.toolsAllow,
+      runtimeToolAllowlist: toolGrantNames(params.toolsAllow),
       scheduledToolPolicy: params.scheduledToolPolicy,
       toolConstructionPlan: {
         includeBaseCodingTools: true,
@@ -99,7 +104,7 @@ export async function withAuthorityTools<T>(
       },
       ...overrides,
     });
-    return run(tools);
+    return run(tools, admitted);
   });
 }
 
@@ -125,15 +130,19 @@ export function createAuthorityCronService(
           "explicit Cron session target",
         ),
       }),
-    // Admits like the Gateway, so parent reads, pauses and child bindings are real.
     admitScheduledOccurrence: ({ job }) =>
-      admitScheduledOccurrence({ cfg: config, job, agentId: "main", trigger: "cron" }),
+      admitScheduledOccurrence({
+        cfg: config,
+        job,
+        agentId: job.agentId ?? "main",
+        trigger: "cron",
+      }),
     runIsolatedAgentJob: (request) =>
       runCron({
         ...request,
         cfg: config,
         deps: {},
-        agentId: "main",
+        agentId: request.job.agentId ?? "main",
         sessionKey: `cron:${request.job.id}`,
       }),
     ...overrides,

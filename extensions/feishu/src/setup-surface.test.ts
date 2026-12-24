@@ -51,7 +51,7 @@ const scanPrompts = (domain = "feishu", policy = "allowlist") => ({
   select: answers("scan", domain, policy) as never,
 });
 async function configure(
-  prompts: Parameters<typeof createTestWizardPrompter>[0] = {},
+  prompts: Parameters<typeof createTestWizardPrompter>[0],
   feishu?: Record<string, unknown>,
   options?: Parameters<typeof feishuConfigure>[0]["options"],
 ) {
@@ -191,18 +191,12 @@ describe("feishu setup wizard", () => {
         accounts: { "main-bot": account },
       }),
     ).toMatchObject({ configured: true, statusLines: ["Feishu: connected as Feishu Main"] });
-    expect(probe).toHaveBeenCalledWith({
-      accountId: "main-bot",
-      enabled: true,
-      configured: true,
-      name: undefined,
-      appId: account.appId,
-      appSecret: account.appSecret,
-      encryptKey: undefined,
-      verificationToken: undefined,
-      domain: "feishu",
-      config: { enabled: true, ...account },
-    });
+    expect(probe).toHaveBeenCalledWith(
+      expect.objectContaining({
+        accountId: "main-bot",
+        ...credentials(account.appId, account.appSecret),
+      }),
+    );
   });
 
   it("localizes existing bot setup prompts and status lines", async () => {

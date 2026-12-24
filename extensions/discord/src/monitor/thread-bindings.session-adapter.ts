@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import {
   createAccountScopedBindingAdapterV2,
   projectThreadBindingRecord,
+  resolveThreadBindingTargetKind,
   registerSessionBindingAdapterV2,
   unregisterSessionBindingAdapter,
   warnPluginSdkDeprecation,
@@ -75,7 +76,26 @@ export function createThreadBindingSessionAdapter(params: {
       const conversationId = normalizeOptionalString(input.conversation.conversationId) ?? "";
       const createThread = input.placement === "child";
       const metadata = snapshotThreadBindingMetadata(input) ?? {};
-      const targetKind = input.targetKind === "subagent" ? "subagent" : "acp";
+      const existing = createThread ? undefined : params.manager.getByThreadId(conversationId);
+      const previous =
+        existing?.targetSessionKey === targetSessionKey &&
+        (existing.targetKind === "subagent") === (input.targetKind === "subagent")
+          ? existing
+          : undefined;
+      const targetKind = await resolveThreadBindingTargetKind({
+        cfg: params.resolveCurrentCfg(),
+        targetSessionKey,
+        targetKind: input.targetKind,
+        metadata: { ...previous?.metadata, ...metadata },
+        agentId: normalizeOptionalString(metadata.agentId) ?? previous?.agentId,
+        channel: "Discord",
+        assertCurrent: () => {
+          params.assertCurrent();
+          assertCurrent?.();
+        },
+      });
+      params.assertCurrent();
+      assertCurrent?.();
       const threadId = createThread ? undefined : conversationId || undefined;
       let channelId: string | undefined;
 
@@ -110,7 +130,6 @@ export function createThreadBindingSessionAdapter(params: {
       return bound ? serializeBinding(bound) : null;
     },
     project: serializeBinding,
-    // The manager publishes its worker commits into these SQL-free owner projections.
     listBySessionKeyAsync: async (key) => params.manager.listBySessionKey(key),
     getByConversationAsync: async (ref) => params.manager.getByThreadId(ref.conversationId),
     inspectByConversationAsync: async (ref) => params.manager.getByThreadId(ref.conversationId),
@@ -142,7 +161,6 @@ export function createThreadBindingSessionAdapter(params: {
   });
 }
 
-/** Disabled bindings have a live empty owner; retirement still makes that owner unavailable. */
 export function createNoopThreadBindingManager(accountIdRaw?: string): ThreadBindingManager {
   const accountId = normalizeAccountId(accountIdRaw);
   let stopped = false;

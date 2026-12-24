@@ -12,10 +12,12 @@ import { filterRuntimeCompatibleTools } from "../../tool-schema-projection.js";
 import { ToolInputError, type AnyAgentTool } from "../../tools/common.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 
+const COLLECTOR_WITHHELD_TOOL_NAMES = new Set(["ask_user", "sessions_send", "sessions_yield"]);
+
 const COLLECTOR_FIELDS = ["collect", "outputSchema", "groupId"] as const;
 const WAIT_GUIDANCE = SESSIONS_SPAWN_COLLECTOR_GUIDANCE.replace(
   /\.$/u,
-  "; await with agents_wait.",
+  "; await with agents_wait, passing their runId values in ids.",
 );
 const readerBinding: AgentToolAvailabilityBinding = { prepare() {} };
 type SpawnCapability = {
@@ -35,8 +37,27 @@ type JoinedSpawn = {
   toolCallId?: string;
   claimed: boolean;
   nativePluginOwner?: SubagentRunRecord["nativePluginOwner"];
+  subagentProfile?: import("../../../plugins/subagent-profile.types.js").RegisteredSubagentProfile;
 };
 const joinedSpawns = new AsyncLocalStorage<JoinedSpawn>();
+
+export function applySwarmCollectorToolContract<T extends { name: string }>(
+  tools: T[],
+  params: { swarmCollector?: boolean; structuredOutputTool?: T },
+): T[] {
+  if (!params.swarmCollector) {
+    return tools;
+  }
+  const collectorTools = tools.filter((tool) => !COLLECTOR_WITHHELD_TOOL_NAMES.has(tool.name));
+  const { structuredOutputTool } = params;
+  if (
+    structuredOutputTool &&
+    !collectorTools.some((tool) => tool.name === structuredOutputTool.name)
+  ) {
+    collectorTools.push(structuredOutputTool);
+  }
+  return collectorTools;
+}
 
 export function markCollectorReaderTool<T extends AnyAgentTool>(tool: T): T {
   return bindAgentToolAvailability(tool, readerBinding);
@@ -52,7 +73,6 @@ function isNativeCollectorReader(
   );
 }
 
-/** A schema-only, gated or shadowed agents_wait cannot authorize native collector work. */
 export function isCallableCollectorReader(
   tool: Pick<AnyAgentTool, "name" | "parameters"> | undefined,
 ): boolean {
@@ -79,7 +99,6 @@ function collectorSchema(
     delete properties[field];
   }
   const variant = { ...schema, properties: { ...properties, ...fields } };
-  // Mutable custom schemas retain their existing projection behavior.
   if (Object.isFrozen(schema)) {
     Object.freeze(variant.properties);
     Object.freeze(variant);
@@ -119,15 +138,12 @@ export function bindCollectorSpawnTool<T extends AnyAgentTool>(
       const currentFields = retainedFields ?? collectorFieldsFromSchema(schema) ?? fields;
       const nativeReader = (reader: ReturnType<typeof callableTools.get>) =>
         reader && isNativeCollectorReader(reader) ? reader : undefined;
-      // An offered reader keeps the collector definition stable across turns; only a
-      // callable reader lets this turn start a collector (see the spawn guard).
       const offeredReader = nativeReader(offeredTools.get("agents_wait"));
       const callableReader = callableTools.get("agents_wait");
       capability.nativeReader = isCallableCollectorReader(callableReader)
         ? callableReader
         : undefined;
       const preparedSchema = collectorSchema(schema, offeredReader ? currentFields : {});
-      // Hook wrappers share schemas, not tool objects, while collector fields are hidden.
       if (preparedSchema !== schema || !retainedFields) {
         collectorFieldsBySchema.set(preparedSchema, currentFields);
       }
@@ -156,6 +172,11 @@ export function bindCollectorSpawnTool<T extends AnyAgentTool>(
   return tool;
 }
 
+export function canSpawnCollectors(tool: object): boolean {
+  const binding = getAgentToolAvailabilityBinding(tool);
+  return isCallableCollectorReader(binding && spawnCapabilities.get(binding)?.nativeReader);
+}
+
 export function isCollectorSpawnTool(tool: object): tool is AnyAgentTool {
   const binding = getAgentToolAvailabilityBinding(tool);
   return binding !== undefined && spawnCapabilities.has(binding);
@@ -168,12 +189,12 @@ function assertJoinedSpawn(joined: JoinedSpawn): void {
   joined.assertCurrent();
 }
 
-/** One lexical joined call; neither replay metadata nor guest input can mint it. */
 export async function runWithJoinedCollectorSpawn<T>(
   tool: object,
   assertCurrent: () => void,
   run: () => Promise<T>,
   nativePluginOwner?: SubagentRunRecord["nativePluginOwner"],
+  subagentProfile?: JoinedSpawn["subagentProfile"],
 ): Promise<T> {
   const owner = getAgentToolAvailabilityBinding(tool);
   if (!owner || !spawnCapabilities.has(owner)) {
@@ -185,6 +206,7 @@ export async function runWithJoinedCollectorSpawn<T>(
     active: true,
     claimed: false,
     nativePluginOwner,
+    subagentProfile,
   };
   return await joinedSpawns.run(joined, async () => {
     try {
@@ -196,8 +218,7 @@ export async function runWithJoinedCollectorSpawn<T>(
   });
 }
 
-/** Only the exact claimed native spawn can carry SDK provenance into registration. */
-export function captureCollectorPluginOwner(tool: object, toolCallId: string) {
+function captureCollectorPluginOwner(tool: object, toolCallId: string) {
   const joined = joinedSpawns.getStore();
   if (
     !joined ||
@@ -211,7 +232,16 @@ export function captureCollectorPluginOwner(tool: object, toolCallId: string) {
   return joined.nativePluginOwner ? { ...joined.nativePluginOwner } : undefined;
 }
 
-/** Bind the private context to the catalog's exact invocation before awaited hooks. */
+export function captureCollectorPluginContext(tool: object, toolCallId: string) {
+  const nativePluginOwner = captureCollectorPluginOwner(tool, toolCallId);
+  const profile = joinedSpawns.getStore()?.subagentProfile;
+  return {
+    nativePluginOwner,
+    subagentProfile:
+      nativePluginOwner && profile?.pluginId === nativePluginOwner.pluginId ? profile : undefined,
+  };
+}
+
 export function bindJoinedCollectorInvocation(tool: object, toolCallId: string): void {
   const joined = joinedSpawns.getStore();
   if (!joined || joined.owner !== getAgentToolAvailabilityBinding(tool)) {

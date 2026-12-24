@@ -10,13 +10,14 @@ import type { WorkerEnvironmentServiceContract } from "./service-contract.js";
 export function createWorkerInferenceDrainService(
   startDrain: (sessionId: string) => WorkerInferenceSessionDrain,
   service: object = {},
+  hasSession: (sessionId: string, runId?: string) => boolean = () => false,
 ) {
   const registered = {
     get: () => undefined,
     ...service,
   };
   registerWorkerInferenceSessionControl(registered, {
-    hasSession: () => false,
+    hasSession,
     reserveSessionDrain: (sessionId) => {
       const completed = createDeferred();
       let drain: WorkerInferenceSessionDrain | undefined;
@@ -34,13 +35,17 @@ export function createWorkerInferenceDrainService(
         }),
       };
     },
-    captureSessionCancellation: () => ({ runIds: [], cancel: async () => [] }),
+    captureSessionCancellation: () => ({
+      runIds: [],
+      settled: Promise.resolve(),
+      executing: false,
+      cancel: async () => [],
+    }),
     resolveSessionTargetForRunId: () => undefined,
   });
   return registered;
 }
 
-/** Fixed cancellation-owner fixture; manager identity races use the real manager. */
 export function createWorkerInferenceCancellationService(
   sessionId: string,
   runIds: string[],
@@ -60,6 +65,8 @@ export function createWorkerInferenceCancellationService(
         candidate === sessionId ? runIds.filter((id) => runId === undefined || id === runId) : [];
       return {
         runIds: captured,
+        settled: Promise.resolve(),
+        executing: false,
         cancel: async (control) => {
           if (!captured.length) {
             return [];
@@ -75,13 +82,13 @@ export function createWorkerInferenceCancellationService(
   return service;
 }
 
-/** Drain fixtures expose the full service contract and reject unrelated operations. */
 export function createWorkerInferenceServiceStub(): WorkerEnvironmentServiceContract {
   const unexpected = (): never => {
     throw new Error("Unexpected worker service operation during drain acquisition");
   };
   return {
     getDedicatedNodeLeaseSignal: unexpected,
+    ensureRetainedRunning: unexpected,
     captureSessionAttachment: unexpected,
     getSessionAttachment: unexpected,
     findSessionAttachment: unexpected,
@@ -93,11 +100,13 @@ export function createWorkerInferenceServiceStub(): WorkerEnvironmentServiceCont
     destroySessionAttachment: unexpected,
     openNodePortal: unexpected,
     list: unexpected,
+    listForDisplay: unexpected,
     readPreparedPoolSummary: unexpected,
     readReadyWorkerTarget: unexpected,
     get: () => undefined,
     inventoryVersion: unexpected,
     readMachineShape: unexpected,
+    readStartStatus: unexpected,
     machineShapeVersion: unexpected,
     supportsExecutionMode: unexpected,
     readProviderDisplayId: unexpected,
@@ -105,7 +114,9 @@ export function createWorkerInferenceServiceStub(): WorkerEnvironmentServiceCont
     listOperatingSystems: unexpected,
     prepare: unexpected,
     create: unexpected,
+    createWithRequest: unexpected,
     destroy: unexpected,
+    reclaim: unexpected,
     destroyUnattached: unexpected,
     observeDesktop: unexpected,
     launchDesktopApp: unexpected,

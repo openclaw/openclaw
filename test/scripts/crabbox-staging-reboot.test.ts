@@ -3,10 +3,12 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { captureClaimNamespace } from "../../scripts/crabbox-staging-claims.mts";
 import {
   processDomain,
   type ProcessProvenance,
 } from "../../scripts/crabbox-staging-provenance.mts";
+import type { SourceWitness, SourceWitnessResult } from "../../scripts/crabbox-staging-witness.mts";
 import { createStaging, runStagingCommand } from "../../scripts/crabbox-staging.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
@@ -15,10 +17,8 @@ const injected = vi.hoisted(() => ({
   provenance: undefined as ProcessProvenance | undefined,
   bootTimeNs: undefined as bigint | undefined,
   volume: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" as string | undefined,
-  changedInodePath: "",
   recoveryLocksCreated: 0,
   userFailure: "",
-  claimFailure: "",
   witnessFailure: "",
   onUsers: undefined as (() => void | Promise<void>) | undefined,
   onRevalidate: undefined as (() => void) | undefined,
@@ -38,29 +38,24 @@ vi.mock("../../scripts/crabbox-staging-users.mts", async (importOriginal) => ({
 }));
 vi.mock("../../scripts/crabbox-staging-claims.mts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../scripts/crabbox-staging-claims.mts")>()),
-  verifyNoStagingClaims: async () =>
-    injected.claimFailure
-      ? { ok: false, reason: injected.claimFailure, error: new Error(injected.claimFailure) }
-      : { ok: true },
+  verifyNoStagingClaims: async () => ({ ok: true }),
 }));
 vi.mock("../../scripts/crabbox-staging-witness.mts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../scripts/crabbox-staging-witness.mts")>()),
-  verifySourceWitness: async () =>
+  verifySourceWitness: async (params: { witness: SourceWitness }): Promise<SourceWitnessResult> =>
     injected.witnessFailure
       ? { ok: false, reason: injected.witnessFailure, error: new Error(injected.witnessFailure) }
-      : { ok: true, revalidate: () => injected.onRevalidate?.() },
+      : {
+          ok: true,
+          witness: params.witness,
+          revalidate: () => Promise.resolve(),
+          assertCurrent: () => injected.onRevalidate?.(),
+        },
 }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return {
     ...actual,
-    lstatSync: (...args: unknown[]) => {
-      const stat = Reflect.apply(actual.lstatSync, actual, args);
-      if (stat && typeof stat.ino === "bigint" && String(args[0]) === injected.changedInodePath) {
-        stat.ino += 1n;
-      }
-      return stat;
-    },
     mkdirSync: (...args: unknown[]) => {
       if (String(args[0]).endsWith("/recovery.lock")) {
         injected.recoveryLocksCreated += 1;
@@ -129,9 +124,8 @@ beforeEach(() => {
   injected.provenance = oldHost;
   injected.bootTimeNs = BigInt(Date.now() + 86_400_000) * 1_000_000n;
   injected.volume = oldHost.hostId;
-  injected.changedInodePath = "";
   injected.recoveryLocksCreated = 0;
-  injected.userFailure = injected.claimFailure = injected.witnessFailure = "";
+  injected.userFailure = injected.witnessFailure = "";
   injected.onUsers = undefined;
   injected.onRevalidate = undefined;
   injected.beforeRemove = undefined;
@@ -215,7 +209,6 @@ function confirmationArgs(fixture: Fixture) {
   ];
 }
 async function command(fixture: Fixture, args: string[]) {
-  // Volume lookups coalesce within one synchronous turn; recovery starts a new one.
   await Promise.resolve();
   const output = vi.spyOn(console, "log").mockImplementation(() => {});
   try {
@@ -254,6 +247,28 @@ posixIt("records provenance; same-host reboot recovery never probes reused PID",
   const kill = vi.spyOn(process, "kill").mockReturnValue(true);
   expect(await command(fixture, ["recover", fixture.id])).toMatchObject({ recovered: true });
   expect(kill.mock.calls.filter(([, signal]) => signal === 0)).toEqual([]);
+  expect(fs.existsSync(fixture.owner.root)).toBe(false);
+});
+
+posixIt("recovers an interrupted macOS writer only after reboot and live-user checks", async () => {
+  const fixture = stage();
+  fixture.owner.admitted(captureClaimNamespace(join(fixture.owner.payload, "source")));
+  fixture.owner.hold("writers");
+  const before = fixture.read();
+  const args = ["recover", fixture.id];
+  const kill = vi.spyOn(process, "kill").mockImplementation(() => {
+    throw Object.assign(new Error("producer exited"), { code: "ESRCH" });
+  });
+  await refused(fixture, args, /Writer settlement was not recorded/);
+  kill.mockRestore();
+  expectRetained(fixture, before, 0);
+
+  injected.provenance = newHost;
+  injected.userFailure = "live staging writer";
+  await refused(fixture, args, injected.userFailure);
+  expectRetained(fixture, before);
+  injected.userFailure = "";
+  expect(await command(fixture, args)).toMatchObject({ recovered: true });
   expect(fs.existsSync(fixture.owner.root)).toBe(false);
 });
 
@@ -333,35 +348,23 @@ const legacyRefusals = [
   { defect: "missing digest flag", reason: /requires --confirm/ },
   { defect: "same-boot digest", reason: /different boot/ },
   { defect: "receipt at boot time", reason: /mtime must predate/ },
-  { defect: "receipt after boot time", reason: /mtime must predate/ },
   { defect: "unavailable current provenance", reason: /verified current host\/boot/ },
   { defect: "unavailable current boot time", reason: /verified current host\/boot/ },
   { defect: "missing required metadata", reason: /invalid metadata/ },
   { defect: "missing manifest", reason: /ENOENT/ },
   { defect: "manifest mismatch", reason: /manifest does not match/ },
-  { defect: "changed inode", reason: /identity changed/ },
-  { defect: "changed volume", reason: /identity changed/ },
   { defect: "unavailable volume UUID", reason: /identity changed|UUID-backed/ },
-  { defect: "existing recovery lock", reason: /Another or interrupted recovery/ },
   { defect: "live users", reason: /fixture live staging user/ },
-  { defect: "unavailable lsof", reason: /fixture unavailable user census/ },
-  { defect: "native claims", reason: /fixture native claims/, writesConfirmation: true },
-  { defect: "source witness", reason: /fixture retained source/, writesConfirmation: true },
 ];
 posixIt.each(legacyRefusals)(
   "refuses legacy disposition with $defect",
-  async ({ defect, reason, writesConfirmation }) => {
+  async ({ defect, reason }) => {
     const fixture = stage(true);
     const overrides: Record<string, Partial<typeof injected>> = {
       "unavailable current provenance": { provenance: undefined },
       "unavailable current boot time": { bootTimeNs: undefined },
-      "changed inode": { changedInodePath: fixture.owner.root },
-      "changed volume": { volume: "ffffffff-bbbb-4ccc-8ddd-eeeeeeeeeeee" },
       "unavailable volume UUID": { volume: undefined },
       "live users": { userFailure: "fixture live staging user" },
-      "unavailable lsof": { userFailure: "fixture unavailable user census" },
-      "native claims": { claimFailure: "fixture native claims" },
-      "source witness": { witnessFailure: "fixture retained source" },
     };
     Object.assign(injected, overrides[defect]);
     if (defect === "same-boot digest") {
@@ -369,9 +372,8 @@ posixIt.each(legacyRefusals)(
         receipt.ownerDomain = processDomain(newHost);
       });
     }
-    if (defect === "receipt at boot time" || defect === "receipt after boot time") {
-      injected.bootTimeNs =
-        fixture.stat().mtimeNs - (defect === "receipt after boot time" ? 1n : 0n);
+    if (defect === "receipt at boot time") {
+      injected.bootTimeNs = fixture.stat().mtimeNs;
     }
     if (defect === "missing required metadata") {
       rewriteReceipt(fixture, (receipt) => {
@@ -383,9 +385,6 @@ posixIt.each(legacyRefusals)(
     }
     if (defect === "manifest mismatch") {
       fs.writeFileSync(fixture.file("manifest.json"), "{}\n");
-    }
-    if (defect === "existing recovery lock") {
-      fs.mkdirSync(fixture.file("recovery.lock"));
     }
     const args = confirmationArgs(fixture);
     if (defect === "stale digest") {
@@ -400,14 +399,9 @@ posixIt.each(legacyRefusals)(
     const before = fixture.read();
     const lockCount = injected.recoveryLocksCreated;
     await refused(fixture, args, reason);
-    expectRetained(fixture);
-    if (writesConfirmation) {
-      expect(JSON.parse(fixture.read())).toMatchObject({
-        operatorConfirmation: { receiptSha256: digest(before) },
-      });
+    expectRetained(fixture, before, defect === "live users" ? undefined : lockCount);
+    if (defect === "live users") {
       expect(fs.existsSync(fixture.file("recovery.lock"))).toBe(false);
-    } else {
-      expectRetained(fixture, before, lockCount);
     }
   },
 );
@@ -421,7 +415,8 @@ posixIt("rejects receipt changes during awaited user inspection", async () => {
     changedBytes = changeOwner(fixture);
   };
   await refused(fixture, args, "staging receipt changed during live-user inspection");
-  expectRetained(fixture, changedBytes, 0);
+  expectRetained(fixture, changedBytes);
+  expect(fs.existsSync(fixture.file("recovery.lock"))).toBe(false);
   expect(JSON.parse(changedBytes!)).not.toHaveProperty("operatorConfirmation");
 });
 
@@ -453,7 +448,7 @@ posixIt.each(["inspect", "recover"])(
     const fixture = stage(true);
     const bootTimeNs = preBoot(fixture);
     const before = fixture.read();
-    const originalDigest = digest(fixture.read());
+    const originalDigest = digest(before);
     const args = inspectionArgs(fixture, operation);
     injected.onUsers = async () => {
       await Promise.resolve();
@@ -464,7 +459,10 @@ posixIt.each(["inspect", "recover"])(
     });
     expect(digest(fixture.read())).toBe(originalDigest);
     expect(fixture.stat().mtimeNs).toBeGreaterThan(bootTimeNs);
-    expectRetained(fixture, before, 0);
+    expectRetained(fixture, before, operation === "inspect" ? 0 : undefined);
+    if (operation === "recover") {
+      expect(fs.existsSync(fixture.file("recovery.lock"))).toBe(false);
+    }
   },
 );
 

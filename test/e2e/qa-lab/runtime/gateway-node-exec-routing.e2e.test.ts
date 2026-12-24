@@ -39,14 +39,13 @@ function quotePath(value: string): string {
 it(
   "exec routes real commands only to an eligible selected node",
   { timeout: TEST_TIMEOUT_MS },
-  async () => {
+  async ({ signal }) => {
     const repoRoot = process.cwd();
     const root = tempDirs.make("openclaw-node-exec-routing-");
     const owner = createQaGatewayChild();
     const children: CapturedChild[] = [];
     const canvasClients: GatewayClient[] = [];
     const probe = path.join(root, "probe.mjs");
-    // Login-shell profiles can reset HOME; keep effects in the node fixture's owned home.
     await fs.writeFile(
       probe,
       [
@@ -90,11 +89,11 @@ it(
         },
       });
       const port = Number(new URL(gateway.baseUrl).port);
-      const first = startNodeProcess(port, env);
+      const first = await startNodeProcess(port, env, signal);
       children.push(first);
       const nodeId = await approvePairing(gateway, "device");
       await stopChild(first);
-      const child = startNodeProcess(port, env);
+      const child = await startNodeProcess(port, env, signal);
       children.push(child);
       await approvePairing(gateway, "node", nodeId);
       const node = await waitForNode(gateway, nodeId);
@@ -112,7 +111,7 @@ it(
             executablePath: process.execPath,
             argsPrefix: ["dist/index.js"],
             cwd: repoRoot,
-            usePackagedPlugins: true,
+            usePackagedPlugins: false,
           },
           transportBaseUrl: "http://127.0.0.1",
           controlUiEnabled: false,
@@ -171,6 +170,20 @@ it(
           expect(nodeInvokes()).toEqual([]);
         };
         const first = await startExecutor(gateway, "first");
+        if (process.platform === "linux") {
+          for (const pty of [true, false]) {
+            const result = await exec.execute("terminal-settings", {
+              host: "node",
+              node: first.nodeId,
+              command: "stty -a",
+              pty,
+            });
+            expect(result.details).toMatchObject({ exitCode: pty ? 0 : 1, nodeId: first.nodeId });
+            const output = result.content.find((item) => item.type === "text")?.text;
+            expect(output).toMatch(pty ? /speed \d+ baud/ : /stty:.*standard input/);
+            expect(result.details).not.toHaveProperty("warningText");
+          }
+        }
         const inventory = (await gateway.call("node.list", {})) as {
           nodes: Array<{ nodeId: string; caps: string[]; commands: string[] }>;
         };

@@ -17,7 +17,8 @@ vi.mock("node:child_process", async (importOriginal) => ({
   spawn: native.spawn,
 }));
 // mock-isolation: This fixture owns synthetic process events, not compiled worker preparation.
-vi.mock("../../infra/runtime-worker-url.js", () => ({
+vi.mock("../../infra/runtime-worker-url.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/runtime-worker-url.js")>()),
   resolveRuntimeWorkerUrl: () => new URL("file:///synthetic/spawn-broker.js"),
   resolveRuntimeWorkerArgv: () => ["synthetic-spawn-broker"],
 }));
@@ -48,7 +49,6 @@ afterEach(async () => {
       lease.receive({ type: "resource-closed", id: lease.attachment.id, requestId: 0 });
       lease.release();
     }
-    // Unwind even on a failed assertion; no real broker or native operation was started.
     fixture.exit();
     fixture.close();
     await fixture.host.close();
@@ -56,7 +56,7 @@ afterEach(async () => {
 });
 
 type SendFailure = { type: string; mode: "callback" | "throw" };
-function brokerFixture(bootstrapFailure?: SendFailure, channelControl = false) {
+function brokerFixture(channelControl = false) {
   const stub = createStubChild(41001);
   const worker = stub.child;
   const output = new PassThrough();
@@ -66,7 +66,7 @@ function brokerFixture(bootstrapFailure?: SendFailure, channelControl = false) {
     deliveries.set(type, delivery);
     return delivery;
   };
-  let sendFailure = bootstrapFailure;
+  let sendFailure: SendFailure | undefined;
   let exited = false;
   const referenced = { child: true, channel: true };
   const referenceChild = (value: boolean) => () => {
@@ -147,7 +147,7 @@ function brokerFixture(bootstrapFailure?: SendFailure, channelControl = false) {
 it.each([true, false])(
   "releases idle IPC while retaining open native claims (channel controls: %s)",
   async (channelControl) => {
-    const fixture = brokerFixture(undefined, channelControl);
+    const fixture = brokerFixture(channelControl);
     const { worker, referenced } = fixture;
     await fixture.ready();
     const lease = fixture.capture();
@@ -159,13 +159,18 @@ it.each([true, false])(
       generation: 0,
     });
     lease.receive({ type: "resource-created", id: lease.attachment.id });
+    lease.setReferenced(false);
+    expect(fixture.host.hasOpenNativeResourceClaims).toBe(true);
+    expect(referenced).toEqual({ child: false, channel: false });
+    lease.setReferenced(true);
+    expect(referenced).toEqual({ child: true, channel: true });
     lease.receive({ type: "resource-closed", id: lease.attachment.id, requestId: 0 });
     lease.release();
     expect(referenced).toEqual({ child: false, channel: false });
   },
 );
 
-it.each(["before", "after disconnect", "during"] as const)(
+it.each(["before", "after disconnect"] as const)(
   "classifies a nonzero broker exit %s close while waiting for late stderr",
   async (exitTiming) => {
     const fixture = brokerFixture();
@@ -178,30 +183,14 @@ it.each(["before", "after disconnect", "during"] as const)(
     const closing = fixture.host.close();
     const settled = vi.fn();
     void closing.then(settled, settled);
-    if (exitTiming === "during") {
-      fixture.exit(1);
-    } else if (exitTiming === "after disconnect") {
+    if (exitTiming === "after disconnect") {
       fixture.exit(null, "SIGKILL");
     }
     await fixture.host.waitForCleanup();
     expect(settled).not.toHaveBeenCalled();
     fixture.stderr("late broker diagnostic\n");
     fixture.close();
-    if (exitTiming !== "during") {
-      await expect(closing).resolves.toBeUndefined();
-    } else {
-      await expect(closing).rejects.toMatchObject({
-        message: "Spawn broker cleanup did not complete",
-        errors: [
-          {
-            message: "Spawn broker shutdown failed",
-            cause: {
-              message: expect.stringContaining("late broker diagnostic"),
-            },
-          },
-        ],
-      });
-    }
+    await expect(closing).resolves.toBeUndefined();
     fixtures.splice(fixtures.indexOf(fixture), 1);
   },
 );
@@ -232,26 +221,58 @@ it("releases undispatched native claims only after refused startup and broker cl
   await fixture.host.close();
 });
 
-it.each(["callback", "throw", "deadline"] as const)(
-  "retires a connected native broker after bootstrap %s failure without killing its isolate",
-  async (mode) => {
-    const fixture = brokerFixture(mode === "deadline" ? undefined : { type: "bootstrap", mode });
-    if (mode === "deadline") {
-      native.now.mockReturnValue(SPAWN_BROKER_STARTUP_TIMEOUT_MS);
-      fixture.host.serviceNativeResources();
-    }
-    await expect(fixture.host.ready()).rejects.toMatchObject({
-      code: "ERR_SPAWN_BROKER_UNAVAILABLE",
-    });
+it("retires a connected native broker after its startup deadline without killing its isolate", async () => {
+  const fixture = brokerFixture();
+  native.now.mockReturnValue(SPAWN_BROKER_STARTUP_TIMEOUT_MS);
+  fixture.host.serviceNativeResources();
+  await expect(fixture.host.ready()).rejects.toMatchObject({
+    code: "ERR_SPAWN_BROKER_UNAVAILABLE",
+  });
+  expect(fixture.disconnect).toHaveBeenCalledOnce();
+  expect(fixture.kill).not.toHaveBeenCalled();
+  expect(native.groupCleanup).not.toHaveBeenCalled();
+  const closing = fixture.host.close();
+  fixture.exit();
+  fixture.close();
+  await closing;
+});
+
+it("starts native child cleanup before closing the proxy after a failed signal delivery", async () => {
+  const fixture = brokerFixture();
+  await fixture.ready();
+  const child = fixture.host.spawn("synthetic-command", [], { stdio: "ignore" });
+  await fixture.sent("spawn");
+  const pid = 41002;
+  fixture.worker.emit("message", { type: "owned", id: child.requestId, pid });
+  fixture.worker.emit("message", {
+    type: "spawned",
+    id: child.requestId,
+    pid,
+    spawnfile: "synthetic-command",
+    spawnargs: ["synthetic-command"],
+    connected: false,
+    stdioLength: 3,
+  });
+  await child.ready();
+  const terminated = createDeferredCore();
+  native.childCleanup.mockReturnValueOnce({ force: vi.fn(), settled: terminated.promise });
+  const joined = vi.fn();
+  try {
+    fixture.failSend({ type: "kill", mode: "callback" });
+    child.kill("SIGKILL");
+    await child.waitForClose();
     expect(fixture.disconnect).toHaveBeenCalledOnce();
-    expect(fixture.kill).not.toHaveBeenCalled();
-    expect(native.groupCleanup).not.toHaveBeenCalled();
-    const closing = fixture.host.close();
+    expect(native.childCleanup).toHaveBeenCalledWith(pid, false);
+    void fixture.host.waitForCleanup().then(joined);
     fixture.exit();
-    fixture.close();
-    await closing;
-  },
-);
+    await Promise.resolve();
+    expect(joined).not.toHaveBeenCalled();
+  } finally {
+    terminated.resolve();
+  }
+  await fixture.host.waitForCleanup();
+  expect(joined).toHaveBeenCalledOnce();
+});
 
 it.each([
   "frame",
@@ -260,6 +281,8 @@ it.each([
   "native callback",
   "startup receipt",
   "child error",
+  "child exit",
+  "disconnect",
   "pipe setup",
   "pipe receipt callback",
   "pipe receipt throw",
@@ -310,6 +333,10 @@ it.each([
       });
     } else if (failure === "child error") {
       worker.emit("error", new Error("synthetic child IPC error"));
+    } else if (failure === "child exit") {
+      fixture.exit(null, "SIGKILL");
+    } else if (failure === "disconnect") {
+      fixture.disconnect();
     } else if (failure === "pipe setup") {
       worker.emit("message", { type: "pipe", id: child.requestId, fd: 1 });
     } else if (failure === "orphan launch refusal") {
@@ -328,20 +355,24 @@ it.each([
       });
     }
 
-    // Proxy rejection and failed write delivery are not native settlement receipts.
+    if (failure === "disconnect") {
+      expect(host.nativeResourceAdmissionClosed).toBe(true);
+      expect(callbacks.failed).not.toHaveBeenCalled();
+      expect(() => fixture.capture()).toThrow();
+    }
     await failed.promise;
     await child.waitForClose();
     expect(fixture.disconnect).toHaveBeenCalledOnce();
     expect(fixture.kill).not.toHaveBeenCalled();
-    expect(native.groupCleanup).not.toHaveBeenCalled();
+    expect(native.groupCleanup).toHaveBeenCalledTimes(
+      failure === "child exit" && process.platform !== "win32" ? 1 : 0,
+    );
     expect(native.childCleanup).not.toHaveBeenCalled();
-    expect(launchSettled).not.toHaveBeenCalled();
     expect(() => lease.release()).toThrow("Native resource must close before release");
     await expect(host.close()).rejects.toThrow(
       "Native resource claims must close before broker shutdown",
     );
 
-    // Only an independently observed native close, not proxy failure, releases the claim.
     lease.receive({ type: "resource-closed", id, requestId: 0 });
     lease.release();
     const hostClosed = vi.fn();

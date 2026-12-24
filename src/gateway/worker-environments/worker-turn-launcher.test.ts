@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
@@ -6,33 +7,33 @@ import {
   attachActiveEmbeddedRun,
 } from "../../agents/embedded-agent-runner/runs.js";
 import { createEmbeddedRunHandle } from "../../agents/embedded-agent-runner/runs.test-support.js";
-import * as preparedModelRuntime from "../../agents/prepared-model-runtime.js";
+import { prepareParticipationTestRun } from "../../agents/participation-ceiling.test-support.js";
 import {
   installSessionPlacementAdmissionProvider,
   prepareSessionPlacementSandbox,
   resolveSessionPlacementRuntimeOverride,
-  sessionPlacementUsesWorkerInference,
 } from "../../agents/session-placement-admission.js";
 import { resolveSessionPlacementForcedTerminalSettlement } from "../../agents/session-placement-forced-terminal-settlement.js";
-import { bindReplyOperationDatabaseAdmission } from "../../auto-reply/reply/reply-turn-database-admission.js";
+import { bindReplyAdmissionRelease } from "../../auto-reply/reply/reply-turn-admission-lifecycle.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
   loadSessionEntry,
   patchSessionEntryCore,
+  replaceSessionEntry,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { loadSessionEntryForAdmission } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import * as sessionEntryReader from "../../config/sessions/session-entry-read-runtime.js";
-import { createEmptyPluginMetadataSnapshot } from "../../plugins/plugin-metadata-empty.test-support.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { isCompetingSessionControllerWorkActive } from "../../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
+import { getReplyOperationSessionReader } from "../../sessions/session-controller.session-reader.js";
+import { waitForReplyRunSuccessorAdmission } from "../../sessions/session-controller.wait.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import {
   createLauncher,
-  executeTurn,
   expectUncalled,
   localResult,
   runIdentity,
@@ -65,6 +66,80 @@ describe("worker turn launcher local placement", () => {
   });
   afterEach(() => fx.cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
 
+  it.each(["active", "reclaimed"] as const)(
+    "refuses a sandbox-required turn on a recorded %s paired device without a required profile",
+    async (state) => {
+      const entry = loadSessionEntry(fx.sessionTarget);
+      assert.ok(entry);
+      await replaceSessionEntry(fx.sessionTarget, { ...entry, sandbox: "required" });
+      expect(loadSessionEntry(fx.sessionTarget)?.sandbox).toBe("required");
+      if (state === "active") {
+        await fx.seedActivePlacement();
+      } else {
+        await fx.seedReclaimedPlacement();
+      }
+      const original = fx.placements.get(fx.SESSION_ID);
+      const environments = fx.unusedEnvironments();
+      vi.mocked(environments.get).mockReturnValue({
+        ...fx.attachedEnvironment(),
+        providerId: "device",
+      });
+      const redispatchPlacement = vi.fn();
+      const provider = createLauncher({ environments, redispatchPlacement });
+      const runLocal = vi.fn(localResult);
+      const input = fx.turn("required-device");
+      await expect(provider.executeTurn(runIdentity(input.runId), input, runLocal)).rejects.toThrow(
+        "This session requires a sandbox",
+      );
+      expect(fx.placements.get(fx.SESSION_ID)).toEqual(original);
+      expectUncalled(runLocal, redispatchPlacement, environments.inspectTurnLease);
+    },
+  );
+
+  it("refuses participating remote-exec input before a worker claim or local fallback", async () => {
+    await fx.seedActivePlacement();
+    const original = fx.placements.get(fx.SESSION_ID);
+    const environments = fx.unusedEnvironments();
+    vi.mocked(environments.get).mockReturnValue(fx.attachedEnvironment());
+    const provider = createLauncher({ environments });
+    const runLocal = vi.fn(localResult);
+    const input = {
+      ...fx.turn("participant-worker"),
+      ...prepareParticipationTestRun({
+        kind: "send",
+        profileId: "guest",
+        sessionKey: fx.SESSION_KEY,
+      }),
+    };
+    await expect(provider.executeTurn(runIdentity(input.runId), input, runLocal)).rejects.toThrow(
+      "Participating inputs require Gateway-local OpenClaw execution. Worker placements cannot enforce their permission ceiling; use a Gateway-local OpenClaw session.",
+    );
+    expect(fx.placements.get(fx.SESSION_ID)).toEqual(original);
+    expectUncalled(
+      runLocal,
+      environments.acquireTurnCredential,
+      environments.startTunnel,
+      environments.ensureRetainedRunning,
+      environments.inspectTurnLease,
+    );
+  });
+
+  it("keeps participating Gateway-local turns on their own admitted execution path", async () => {
+    const runLocal = vi.fn(localResult);
+    const input = {
+      ...fx.turn("participant-local"),
+      ...prepareParticipationTestRun({
+        kind: "send",
+        profileId: "guest",
+        sessionKey: fx.SESSION_KEY,
+      }),
+    };
+    await expect(
+      localProvider.executeTurn(runIdentity(input.runId), input, runLocal),
+    ).resolves.toEqual(await localResult());
+    expect(runLocal).toHaveBeenCalledOnce();
+  });
+
   it("reads absent sandbox placement without caller-thread SQL", async () => {
     using cleanup = new DisposableStack();
     cleanup.defer(installSessionPlacementAdmissionProvider(localProvider));
@@ -73,65 +148,36 @@ describe("worker turn launcher local placement", () => {
     expect(prepared.sandbox).toBeNull();
     prepared.assertCurrent();
     sql.expectIdle();
-    await fx.seedActivePlacement("remote-exec");
+    await fx.seedActivePlacement();
     sql.clear();
-    expect(prepared.assertCurrent).toThrow("placement authority changed");
+    expect(prepared.assertCurrent).toThrow("placement changed");
     sql.expectIdle();
   });
 
-  it.each([
-    ["worker-turn", "inference"],
-    ["remote-exec", "inference"],
-    ["worker-turn", "runtime"],
-    ["remote-exec", "runtime"],
-  ] as const)(
-    "reads current %s %s placement facts without caller-thread SQL",
-    async (executionMode, kind) => {
-      const environment = {
-        ...fx.attachedEnvironment(),
-        providerId: "device",
-        profileSnapshot: { settings: { inference: "worker" } },
-      };
-      const provider =
-        kind === "inference"
-          ? createLauncher({ environments: { ...fx.unusedEnvironments(), get: () => environment } })
-          : localProvider;
-      const read =
-        kind === "inference"
-          ? sessionPlacementUsesWorkerInference
-          : resolveSessionPlacementRuntimeOverride;
-      const absent = kind === "inference" ? false : undefined;
-      const identity = { sessionId: fx.SESSION_ID, sessionKey: fx.SESSION_KEY, agentId: "main" };
-      {
-        using cleanup = new DisposableStack();
-        cleanup.defer(installSessionPlacementAdmissionProvider(provider));
-        using sql = scopedObservation(observeMainThreadSql());
-        expect(await read(identity)).toBe(absent);
-        sql.expectIdle();
-        await fx.seedActivePlacement(executionMode);
-        sql.clear();
-        const expected =
-          executionMode === "worker-turn" ? (kind === "inference" ? true : "openclaw") : absent;
-        expect(await read(identity)).toBe(expected);
-        if (kind === "runtime") {
-          expect(await read({ sessionId: fx.SESSION_ID })).toBe(expected);
-        }
-        for (const mismatch of [
-          { sessionId: "other-session" },
-          { sessionKey: "agent:main:other" },
-          { agentId: "other-agent" },
-        ]) {
-          expect(await read({ ...identity, ...mismatch })).toBe(absent);
-        }
-        if (kind === "inference") {
-          environment.ownerEpoch += 1;
-          expect(await read(identity)).toBe(false);
-        }
-        sql.expectIdle();
+  it("reads current remote-exec runtime placement facts without caller-thread SQL", async () => {
+    const read = resolveSessionPlacementRuntimeOverride;
+    const identity = { sessionId: fx.SESSION_ID, sessionKey: fx.SESSION_KEY, agentId: "main" };
+    {
+      using cleanup = new DisposableStack();
+      cleanup.defer(installSessionPlacementAdmissionProvider(localProvider));
+      using sql = scopedObservation(observeMainThreadSql());
+      expect(await read(identity)).toBeUndefined();
+      sql.expectIdle();
+      await fx.seedActivePlacement();
+      sql.clear();
+      expect(await read(identity)).toBeUndefined();
+      expect(await read({ sessionId: fx.SESSION_ID })).toBeUndefined();
+      for (const mismatch of [
+        { sessionId: "other-session" },
+        { sessionKey: "agent:main:other" },
+        { agentId: "other-agent" },
+      ]) {
+        expect(await read({ ...identity, ...mismatch })).toBeUndefined();
       }
-      expect(await read(identity)).toBe(absent);
-    },
-  );
+      sql.expectIdle();
+    }
+    expect(await read(identity)).toBeUndefined();
+  });
 
   it.each([
     ["missing incarnation", { sessionId: undefined }, "missing its transcript identity"],
@@ -175,9 +221,7 @@ describe("worker turn launcher local placement", () => {
         const placement = fx.placements.get(fx.SESSION_ID);
         expect(placement?.turnClaim).toMatchObject({ owner: "local", runId: "run-local" });
         const settle = resolveSessionPlacementForcedTerminalSettlement();
-        if (!settle) {
-          throw new Error("expected exact local claim cleanup");
-        }
+        assert(settle, "expected exact local claim cleanup");
         await fx.withWorkerCompactionAdoption("run-local", async (adopt) => {
           await expect(adopt("session-local-successor")).resolves.toBe(fx.SESSION_ID);
           expect(loadSessionEntry(fx.sessionTarget)?.sessionId).toBe("session-local-successor");
@@ -197,23 +241,8 @@ describe("worker turn launcher local placement", () => {
     expect(fx.placements.get(fx.SESSION_ID)?.turnClaim).toBeNull();
   });
 
-  it("leaves no placement row for an auxiliary model run without a session key", async () => {
-    const runLocal = vi.fn(localResult);
-    {
-      using sql = scopedObservation(observeMainThreadSql());
-      await localProvider.executeTurn(
-        { sessionId: fx.SESSION_ID, agentId: "main", runId: "run-model-probe" },
-        { ...fx.turn("run-model-probe"), modelRun: true },
-        runLocal,
-      );
-      sql.expectIdle();
-    }
-    expect(runLocal).toHaveBeenCalledOnce();
-    expect(await fx.placements.listAsync()).toEqual([]);
-  });
-
-  it.each(["cancellation", "placement publication", "run revocation"] as const)(
-    "refuses an auxiliary run after %s during placement preparation",
+  it.each(["current", "cancellation", "placement publication", "run revocation"] as const)(
+    "admits a sessionless model run only while its source and placement stay current (%s)",
     async (change) => {
       const prepared = createDeferred();
       const resume = createDeferred();
@@ -230,6 +259,7 @@ describe("worker turn launcher local placement", () => {
       const refusal = new Error("run revoked during placement preparation");
       let revoked = false;
       const runLocal = vi.fn(localResult);
+      using sql = scopedObservation(observeMainThreadSql());
       const operation = localProvider.executeTurn(
         { sessionId: fx.SESSION_ID, agentId: "main", runId: "run-model-probe" },
         { ...fx.turn("run-model-probe"), modelRun: true, abortSignal: cancellation.signal },
@@ -252,14 +282,21 @@ describe("worker turn launcher local placement", () => {
           await fx.placements.startDispatch(fx.sessionTarget);
         } else if (change === "cancellation") {
           cancellation.abort(refusal);
-        } else {
+        } else if (change === "run revocation") {
           revoked = true;
         }
         resume.resolve();
-        await expect(operation).rejects.toThrow(
-          change === "placement publication" ? "placement authority changed" : refusal.message,
-        );
-        expect(runLocal).not.toHaveBeenCalled();
+        if (change === "current") {
+          await operation;
+          sql.expectIdle();
+          expect(runLocal).toHaveBeenCalledOnce();
+          expect(await fx.placements.listAsync()).toEqual([]);
+        } else {
+          await expect(operation).rejects.toThrow(
+            change === "placement publication" ? "placement changed" : refusal.message,
+          );
+          expect(runLocal).not.toHaveBeenCalled();
+        }
       } finally {
         resume.resolve();
         await settled;
@@ -318,14 +355,15 @@ describe("worker turn launcher local placement", () => {
       }
       const { databaseClaim } = await loadSessionEntryForAdmission(fx.sessionTarget);
       const operation = createReplyOperation({ ...claim, resetTriggered: false });
-      const binding = bindReplyOperationDatabaseAdmission(
+      bindReplyAdmissionRelease({
         operation,
-        claim,
-        undefined,
+        sessionKey: claim.sessionKey,
+        sessionId: operation.sessionId,
+        admission: undefined,
         databaseClaim,
-      );
-      const projection = vi.spyOn(fx.placements, "readProjection");
-      const standaloneEntry = vi.spyOn(sessionEntryReader, "readSessionEntryReadOnlyInWorker");
+      });
+      using projection = vi.spyOn(fx.placements, "readProjection");
+      using standaloneEntry = vi.spyOn(sessionEntryReader, "readSessionEntryReadOnlyInWorker");
       const acquire = fx.placements.claimTurn.bind(fx.placements);
       const preparationRequests: number[] = [];
       const claimTurn = vi.spyOn(fx.placements, "claimTurn").mockImplementation((...args) => {
@@ -333,7 +371,7 @@ describe("worker turn launcher local placement", () => {
         return acquire(...args);
       });
       try {
-        expect(binding.operationAdmission.reader).toBeDefined();
+        expect(getReplyOperationSessionReader(operation)).toBeDefined();
         await localProvider.executeTurn(
           claim,
           { ...fx.turn(claim.runId), replyOperation: operation },
@@ -347,13 +385,11 @@ describe("worker turn launcher local placement", () => {
         expect(fx.placements.get(fx.SESSION_ID)?.turnClaim).toBeNull();
       } finally {
         claimTurn.mockRestore();
-        standaloneEntry.mockRestore();
-        projection.mockRestore();
         operation.complete();
-        await binding.releaseWorkerDatabaseClaim?.();
-        if (!binding.releaseWorkerDatabaseClaim) {
-          await databaseClaim.release();
-        }
+        expect(await waitForReplyRunSuccessorAdmission(operation.key, null)).toMatchObject({
+          settled: true,
+        });
+        expect(databaseClaim.isCurrent()).toBe(false);
       }
     },
   );
@@ -394,7 +430,6 @@ describe("worker turn launcher local placement", () => {
       }
       expect(runLocal).not.toHaveBeenCalled();
 
-      // Publication can retain the old repository row after an explicit move.
       await patchSessionEntryCore(
         fx.sessionTarget,
         (entry) => ({ ...entry, repositoryWorkspaceId: undefined }),
@@ -462,9 +497,7 @@ describe("worker turn launcher local placement", () => {
     });
     await firstStarted.promise;
     const firstClaim = fx.placements.get(fx.SESSION_ID)?.turnClaim;
-    if (!firstClaim) {
-      throw new Error("Expected the first local turn claim");
-    }
+    assert(firstClaim, "Expected the first local turn claim");
     const firstClaimId = firstClaim.claimId;
     expect(settleFirst).toBeTypeOf("function");
     await settleFirst?.();
@@ -498,9 +531,7 @@ describe("worker turn launcher local placement", () => {
     let oldOperation: ReturnType<typeof createReplyOperation> | undefined;
     let settleOldPlacement: (() => Promise<void>) | undefined;
     const oldRun = withSessionTurn(admission, async (operation) => {
-      if (!operation) {
-        throw new Error("Expected the admitted native controller operation");
-      }
+      assert(operation, "Expected the admitted native controller operation");
       oldOperation = operation;
       return await localProvider.executeLocalTurn(
         { ...admission, runId: "run-cancelled" },
@@ -580,79 +611,10 @@ describe("worker turn launcher local placement", () => {
     expect(fx.placements.get(fx.SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
   });
 
-  it("rejects an active worker turn assigned to a configured CLI runtime", async () => {
-    const runtimeId = "claude-cli";
-    await fx.seedActivePlacement();
-    const getEnvironment = vi.fn(() => undefined);
-    const environments: fx.WorkerTurnEnvironmentService = {
-      ...fx.unusedEnvironments(),
-      get: getEnvironment,
-    };
-    const provider = createLauncher({ environments });
-    const runLocal = vi.fn(localResult);
-    const runId = `run-${runtimeId}`;
-    const config = {
-      agents: {
-        defaults: {
-          models: {
-            "openai/gpt-5.6-luna": { agentRuntime: { id: runtimeId } },
-          },
-        },
-      },
-    };
-    const release = vi.fn(async () => {});
-    using cleanup = new DisposableStack();
-    cleanup.use(
-      vi
-        .spyOn(preparedModelRuntime, "acquireAgentRunPreparedModelRuntime")
-        .mockImplementationOnce(async (input) => {
-          const metadataSnapshot = createEmptyPluginMetadataSnapshot(input.workspaceDir);
-          return {
-            snapshot: {
-              catalogOwner: undefined,
-              agentId: input.agentId,
-              agentDir: input.agentDir,
-              workspaceDir: input.workspaceDir,
-              activeProjectKeys: [],
-              config,
-              observationConfig: config,
-              isCurrent: () => true,
-              authModes: {},
-              metadataSnapshot,
-              allowGatewaySubagentBinding: false,
-              modelCatalog: { entries: [], routeVariants: [] },
-              configuredRuntimeModels: [],
-              findConfiguredRuntimeModel: () => undefined,
-              inlineProviderModels: [],
-              createStores: () => {
-                throw new Error("unsupported runtime must not create model stores");
-              },
-            },
-            pluginGeneration: {
-              remoteCatalog: null,
-              pluginMetadataSnapshot: metadataSnapshot,
-              inlineProviderModels: [],
-              configuredCatalogEntries: [],
-            },
-            [Symbol.asyncDispose]: release,
-          };
-        }),
-    );
-
-    // The raw turn selects OpenClaw; admission must use the prepared owner's policy.
-    await expect(executeTurn(provider, runId, runLocal)).rejects.toThrow(
-      `Cloud worker turns require the OpenClaw runtime, not ${runtimeId}`,
-    );
-
-    expectUncalled(runLocal, getEnvironment);
-    expect(fx.placements.get(fx.SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
-    expect(release).toHaveBeenCalledOnce();
-  });
-
   it.each(["current", "placement-replaced", "node-replaced"] as const)(
     "prepares an exact remote sandbox (%s)",
     async (scenario) => {
-      await fx.seedActivePlacement("remote-exec");
+      await fx.seedActivePlacement();
       const environment =
         scenario === "placement-replaced"
           ? fx.attachedEnvironment()
@@ -680,9 +642,7 @@ describe("worker turn launcher local placement", () => {
           ? {
               resolveWorkspace: async () => {
                 const placement = fx.placements.get(fx.SESSION_ID);
-                if (placement?.state !== "active") {
-                  throw new Error("expected an active placement");
-                }
+                assert(placement?.state === "active", "expected an active placement");
                 await fx.placements.startDrain({
                   sessionId: fx.SESSION_ID,
                   environmentId: placement.environmentId,
@@ -697,7 +657,7 @@ describe("worker turn launcher local placement", () => {
       if (scenario !== "current") {
         await expect(provider.prepareSandbox(sandboxInput())).rejects.toThrow(
           scenario === "placement-replaced"
-            ? "placement authority changed"
+            ? "placement changed"
             : "environment changed while preparing its sandbox",
         );
         return;

@@ -1,14 +1,17 @@
 import path from "node:path";
+import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createPluginDeclaredSurface } from "../../test/helpers/plugin-declared-surface.js";
 import { createTestConfigSnapshot } from "../commands/test-runtime-config-helpers.js";
 import type { OpenClawConfig } from "../config/config.js";
-import type { PluginCapabilityConsentReview } from "../plugins/capability-summary.js";
 import {
   attachPluginInstallOwnerMigrations,
   resolvePluginInstallTransactionRequest,
   type PluginInstallTransaction,
 } from "../plugins/install-transaction.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { captureEnv, withEnvAsync } from "../test-utils/env.js";
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import {
   createTestInstalledPluginIndex,
   pluginCliConfigMock as configMock,
@@ -64,36 +67,6 @@ function primeTrackedPluginUpdate(pluginId: string, spec: string): OpenClawConfi
 
 function update(...args: string[]) {
   return runPluginsCommand(["plugins", "update", ...args]);
-}
-
-function createCapabilityConsentReview(): PluginCapabilityConsentReview {
-  return {
-    pluginId: "alpha",
-    name: "Alpha plugin",
-    version: "2.0.0",
-    source: { kind: "npm", spec: "@acme/alpha", integrity: "sha512-alpha" },
-    declared: {
-      channels: [],
-      providers: [],
-      tools: ["read", "write"],
-      contracts: ["gatewayMethodDispatch: alpha.run"],
-      hooks: [],
-      mcpServers: [],
-      cliCommands: [],
-      cliBackends: [],
-      skills: [],
-      dangerousConfigFlags: [],
-    },
-    grants: {
-      hooks: {
-        allowPromptInjection: { effective: true },
-        allowConversationAccess: { effective: false },
-      },
-    },
-    widened: { tools: ["write"] },
-    trust: { disposition: "review-recommended", reasons: ["Community maintained"] },
-    reviewToken: "reviewed-alpha-surface",
-  };
 }
 
 const offlineNotice = "Updates saved; they will load on the next Gateway start.";
@@ -161,26 +134,6 @@ function primePluginUpdate(
       ? attachPluginInstallOwnerMigrations(result, installOwnerMigrations)
       : result;
   });
-}
-
-function primeBraveRecords() {
-  const record = (version: string, installPath: string) => ({
-    source: "npm" as const,
-    spec: `@openclaw/brave-plugin@${version}`,
-    installPath,
-    resolvedName: "@openclaw/brave-plugin",
-    resolvedVersion: version,
-  });
-  const previousRecords = { brave: record("2026.6.11-beta.2", "/tmp/brave-beta") };
-  const nextRecords = { brave: record("2026.6.11", "/tmp/brave-stable") };
-  setInstalledPluginIndexInstallRecords(previousRecords);
-  return { previousRecords, nextRecords };
-}
-
-function expectNoCalls(...mocks: unknown[]) {
-  for (const mock of mocks) {
-    expect(mock).not.toHaveBeenCalled();
-  }
 }
 
 beforeEach(resetPluginsCliTestState);
@@ -332,6 +285,42 @@ it("rejects ambiguous package paths for update all", async () => {
 
   expectNoCalls(updatePlugins, configWriteMock);
 });
+
+it.each([false, true])(
+  "explains the scope of hooks update --all before dispatch (dry run: %s)",
+  async (dryRun) => {
+    const { registerHooksCli } = await import("./hooks-cli.js");
+    const { defaultRuntime } = await import("../runtime.js");
+    const program = new Command().enablePositionalOptions().exitOverride();
+    registerHooksCli(program);
+    const hooks = program.commands.find((command) => command.name() === "hooks");
+    const bulk = hooks?.commands.find((command) => command.name() === "update");
+    expect(bulk?.helpInformation().replace(/\s+/gu, " ")).toContain(
+      "--all Update all tracked plugins and hook packs",
+    );
+
+    const config = primeTrackedPluginUpdate("alpha", "@acme/alpha@1.0.0");
+    setHookInstallRecords({ "demo-hooks": { source: "npm", spec: "@acme/demo-hooks@1.0.0" } });
+    updateHooks.mockResolvedValue({ config, changed: false, outcomes: [] });
+
+    const args = ["hooks", "update", "--all"];
+    if (dryRun) {
+      args.push("--dry-run");
+    }
+    await program.parseAsync(args, { from: "user" });
+
+    expect(logs[0]).toContain(
+      "`hooks update` is deprecated. Use `plugins update` with the same options. `--all` selects both tracked plugins and hook packs.",
+    );
+    expect(defaultRuntime.log).toHaveBeenCalledBefore(updatePlugins);
+    expect(defaultRuntime.log).toHaveBeenCalledBefore(updateHooks);
+    expect(expectSingleCallParams(updatePlugins)).toMatchObject({ dryRun, pluginIds: ["alpha"] });
+    expect(expectSingleCallParams(updateHooks)).toMatchObject({ dryRun, hookIds: ["demo-hooks"] });
+    if (dryRun) {
+      expectNoCalls(configWriteMock, replaceConfigFileMock, writeInstallRecords, refreshRegistry);
+    }
+  },
+);
 
 it("updates a tracked hook pack selected by npm package name", async () => {
   const cfg = {} as OpenClawConfig;
@@ -499,7 +488,16 @@ it.each(["config changed", "include changed", "invalid config"])(
       },
       writeOptions,
     });
-    const { previousRecords, nextRecords } = primeBraveRecords();
+    const record = (version: string, installPath: string) => ({
+      source: "npm" as const,
+      spec: `@openclaw/brave-plugin@${version}`,
+      installPath,
+      resolvedName: "@openclaw/brave-plugin",
+      resolvedVersion: version,
+    });
+    const previousRecords = { brave: record("2026.6.11-beta.2", "/tmp/brave-beta") };
+    const nextRecords = { brave: record("2026.6.11", "/tmp/brave-stable") };
+    setInstalledPluginIndexInstallRecords(previousRecords);
     const rollback = vi.fn(async () => {});
     const commit = vi.fn(async () => {});
     primePluginUpdate(withRecords(cfg, nextRecords), [updated("brave")], true, [
@@ -649,9 +647,27 @@ it.each([true, false])(
     if (typeof consent !== "function") {
       throw new Error("expected plugin capability consent callback");
     }
-    await expect(consent(createCapabilityConsentReview())).resolves.toEqual({
-      reviewToken: "reviewed-alpha-surface",
-    });
+    await expect(
+      consent({
+        pluginId: "alpha",
+        name: "Alpha plugin",
+        version: "2.0.0",
+        source: { kind: "npm", spec: "@acme/alpha", integrity: "sha512-alpha" },
+        declared: createPluginDeclaredSurface({
+          tools: ["read", "write"],
+          contracts: ["gatewayMethodDispatch: alpha.run"],
+        }),
+        grants: {
+          hooks: {
+            allowPromptInjection: { effective: true },
+            allowConversationAccess: { effective: false },
+          },
+        },
+        widened: { tools: ["write"] },
+        trust: { disposition: "review-recommended", reasons: ["Community maintained"] },
+        reviewToken: "reviewed-alpha-surface",
+      }),
+    ).resolves.toEqual({ reviewToken: "reviewed-alpha-surface" });
     if (explicit) {
       expect(params.pluginIds).toEqual(["alpha"]);
       expect(params).not.toHaveProperty("acknowledgeCapabilities");
@@ -686,10 +702,14 @@ it("shares invocation-wide install-policy acknowledgement across bulk plugin and
   });
   updateHooks.mockResolvedValue({ config, changed: false, outcomes: [] });
 
-  await update("--all", "--acknowledge-install-policy-warning");
+  const scope = new AsyncWorkScope();
+  await scope.run(() => update("--all", "--acknowledge-install-policy-warning"));
 
-  const pluginAcknowledgement = expectSingleCallParams(updatePlugins).onInstallPolicyWarning;
+  const { onInstallPolicyWarning: pluginAcknowledgement, signal } =
+    expectSingleCallParams(updatePlugins);
   const hookAcknowledgement = expectSingleCallParams(updateHooks).onInstallPolicyWarning;
+  expect(signal).toBe(scope.signal);
+  expect(expectSingleCallParams(updateHooks).signal).toBe(scope.signal);
   if (typeof pluginAcknowledgement !== "function") {
     throw new Error("expected plugin install-policy acknowledgement callback");
   }

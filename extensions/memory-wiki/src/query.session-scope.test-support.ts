@@ -8,7 +8,6 @@ type SessionScopeTestParams = {
     initialize: true;
     config: MemoryWikiPluginConfig;
   }) => Promise<{ config: ResolvedMemoryWikiConfig }>;
-  /** Config with agent-wide session visibility and agents `main` and `secondary`. */
   createAppConfig: () => OpenClawConfig;
   createMemoryManager: (overrides: {
     searchResults: Array<{
@@ -21,18 +20,17 @@ type SessionScopeTestParams = {
     }>;
   }) => unknown;
   getActiveMemorySearchManagerMock: Mock;
-  loadCombinedSessionStoreForGatewayAsyncMock: Mock;
+  loadMemorySearchSessionStoreMock: Mock;
   searchMemoryWiki: typeof searchMemoryWiki;
 };
 
-// Exercise the legacy adapter and Memory Core's visibility owner, not a mocked filter.
 export function registerSessionlessAgentScopeQueryTests(params: SessionScopeTestParams): void {
   it("keeps an explicit agent's own session hits for a sessionless library or CLI search", async () => {
     const { config } = await params.createQueryVault({
       initialize: true,
       config: { search: { backend: "shared", corpus: "memory" } },
     });
-    params.loadCombinedSessionStoreForGatewayAsyncMock.mockResolvedValue({
+    params.loadMemorySearchSessionStoreMock.mockResolvedValue({
       storePath: "(test)",
       store: {
         "agent:secondary:visible-session": {
@@ -75,9 +73,12 @@ export function registerSessionlessAgentScopeQueryTests(params: SessionScopeTest
       maxResults: 10,
     });
 
-    expect(params.loadCombinedSessionStoreForGatewayAsyncMock).toHaveBeenCalledWith(appConfig, {
-      agentId: "secondary",
-    });
+    expect(params.loadMemorySearchSessionStoreMock).toHaveBeenCalledWith(
+      appConfig,
+      expect.objectContaining({
+        agentId: "secondary",
+      }),
+    );
     expect(results.map((result) => result.path)).toEqual([
       "sessions/visible-session.jsonl",
       "sessions/secondary/unlisted-session.jsonl",

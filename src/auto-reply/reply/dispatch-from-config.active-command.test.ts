@@ -1,12 +1,14 @@
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
-  awaitGateBeforeSettlement,
   createDeferred,
   raceWithTimeoutResult,
   withinTest,
 } from "../../../test/helpers/promise.js";
-import { listActiveReplyRunSessionKeys } from "../../sessions/session-controller.queries.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
+import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
+import { listActiveSessionRunKeys } from "../../sessions/session-controller.queries.js";
 import * as controllerWait from "../../sessions/session-controller.wait.js";
+import { createCommandTurnContext } from "../command-turn-context.js";
 import { markCommandReplyForDelivery } from "../reply-payload.js";
 import type { MsgContext } from "../templating.js";
 import {
@@ -49,18 +51,14 @@ function commandFixture(source: "text" | "native", target: boolean) {
   ) => {
     const dispatcher = createDispatcher();
     const authorized = overrides.CommandAuthorized ?? true;
-    const commandName = body.slice(1).split(" ")[0];
     const ctx = buildTestCtx({
       CommandSource: source,
       CommandAuthorized: authorized,
-      CommandTurn: {
-        ...(source === "native"
-          ? ({ kind: "native", source: "native" } as const)
-          : ({ kind: "text-slash", source: "text" } as const)),
+      CommandTurn: createCommandTurnContext(source, {
         authorized,
-        commandName,
+        commandName: body.slice(1).split(" ")[0],
         body,
-      },
+      }),
       Body: body,
       RawBody: body,
       CommandBody: body,
@@ -87,7 +85,7 @@ function commandFixture(source: "text" | "native", target: boolean) {
     start,
     close: async () => {
       await Promise.all(pending);
-      expect(listActiveReplyRunSessionKeys()).toEqual([]);
+      expect(listActiveSessionRunKeys()).toEqual([]);
     },
   };
 }
@@ -117,6 +115,23 @@ async function withActive(
   }
 }
 
+it("returns a pending cost command to ingress on restart", async () => {
+  const { start } = commandFixture("text", false);
+  const controller = new AbortController();
+  const reason = createAgentRunRestartAbortError();
+  const { work, dispatcher } = start(
+    "/usage cost",
+    async () => {
+      controller.abort(reason);
+      return undefined;
+    },
+    {},
+    { abortSignal: controller.signal },
+  );
+  await expect(work).rejects.toBe(reason);
+  expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+});
+
 it.each([
   ["text", "/status", true, false],
   ["native", "/status", true, false],
@@ -125,18 +140,18 @@ it.each([
   ["native", "/help", false, false],
 ] as const)("admits %s %s (authorized=%s, target=%s)", async (source, body, authorized, target) => {
   await withActive(source, target, async ({ key, sourceKey, operation, start }) => {
-    const waiting = createDeferred<{ status: "waiting_for_active" }>();
+    const waiting = createDeferred();
     const wait = controllerWait.waitForSessionRunIdle;
     vi.spyOn(controllerWait, "waitForSessionRunIdle").mockImplementation((sessionKey, ...args) => {
       if (sessionKey === key) {
-        waiting.resolve({ status: "waiting_for_active" });
+        waiting.resolve();
       }
       return wait(sessionKey, ...args);
     });
     const acknowledgement = {
       text: target ? "🧠 Model: mock | ⚙️ Status: ok" : "Command completed.",
     };
-    const resolver = vi.fn<Resolver>(async (_ctx, options) => {
+    const resolver: Resolver = async (_ctx, options) => {
       const binding = readReplySourceInput(options);
       if (target) {
         expect(binding?.mailbox.owner.aliases.has(sourceKey)).toBe(true);
@@ -146,12 +161,9 @@ it.each([
         expect(binding?.claim).toBeUndefined();
       }
       return target ? acknowledgement : markCommandReplyForDelivery(acknowledgement);
-    });
+    };
     const { work, dispatcher } = start(body, resolver, { CommandAuthorized: authorized });
-    expect(
-      await Promise.race([work.then((result) => ({ status: "settled", result })), waiting.promise]),
-    ).toMatchObject({ status: "settled", result: { queuedFinal: true } });
-    expect(resolver).toHaveBeenCalledOnce();
+    expect(await Promise.race([work, waiting.promise])).toMatchObject({ queuedFinal: true });
     expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(acknowledgement);
     expect(getSessionControllerOperation(key)).toBe(operation);
     expect(operation.result).toBeNull();
@@ -194,10 +206,8 @@ it.each(["/login cancel", "/reset", "/new continue"])(
   async (body) => {
     const { key, start, close } = commandFixture("text", false);
     const release = createDeferred();
-    const loginStarted = createDeferred();
-    const controlStarted = createDeferred();
-    const loginEntered = vi.fn();
-    const controlEntered = vi.fn();
+    const loginStarted = createTestCheckpoint();
+    const controlStarted = createTestCheckpoint();
     const shellEntered = vi.fn();
     const dispatch = (command: string, resolver: Resolver) =>
       start(command, resolver, {
@@ -206,33 +216,21 @@ it.each(["/login cancel", "/reset", "/new continue"])(
         MessageSid: command,
       }).work;
     const login = dispatch("/login openrouter", async () => {
-      loginEntered();
       loginStarted.resolve();
       await release.promise;
       return markCommandReplyForDelivery({ text: "Login ended." });
     });
     try {
-      await awaitGateBeforeSettlement(
-        loginStarted.promise,
-        login,
-        "login settled before its resolver",
-      );
-      expect(loginEntered).toHaveBeenCalledOnce();
+      await loginStarted.waitBefore(login, "login settled before its resolver");
       void dispatch("/bash echo ready", async () => {
         shellEntered();
         return markCommandReplyForDelivery({ text: "Shell command completed." });
       });
       const control = dispatch(body, async () => {
-        controlEntered();
         controlStarted.resolve();
         return markCommandReplyForDelivery({ text: "Control command completed." });
       });
-      await awaitGateBeforeSettlement(
-        controlStarted.promise,
-        control,
-        "control settled before its resolver",
-      );
-      expect(controlEntered).toHaveBeenCalledOnce();
+      await controlStarted.waitBefore(control, "control settled before its resolver");
       expect(shellEntered).not.toHaveBeenCalled();
       expect(isSessionRunActiveForKey(key)).toBe(true);
     } finally {

@@ -1,7 +1,6 @@
 import * as engineSessions from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import { normalizeSessionDeliveryState } from "openclaw/plugin-sdk/session-store-runtime";
-import * as sessionTranscriptHit from "openclaw/plugin-sdk/session-transcript-hit";
 import * as sessionVisibility from "openclaw/plugin-sdk/session-visibility";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { filterMemorySearchHitsBySessionVisibility } from "./session-search-visibility.js";
@@ -54,12 +53,12 @@ const crossAgentStore: Record<string, TestSessionEntry> = {
 };
 let combinedSessionStore: Record<string, TestSessionEntry> = crossAgentStore;
 
-vi.mock("openclaw/plugin-sdk/session-transcript-hit", async (importOriginal) => {
+vi.mock("openclaw/plugin-sdk/memory-core-host-engine-sessions", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-hit")>();
+    await importOriginal<typeof import("openclaw/plugin-sdk/memory-core-host-engine-sessions")>();
   return {
     ...actual,
-    loadCombinedSessionStoreForGatewayAsync: vi.fn(async () => ({
+    loadMemorySearchSessionStore: vi.fn(async () => ({
       storePath: "(test)",
       store: combinedSessionStore,
     })),
@@ -69,7 +68,7 @@ vi.mock("openclaw/plugin-sdk/session-transcript-hit", async (importOriginal) => 
 describe("filterMemorySearchHitsBySessionVisibility", () => {
   afterEach(() => {
     vi.restoreAllMocks();
-    vi.mocked(sessionTranscriptHit.loadCombinedSessionStoreForGatewayAsync).mockClear();
+    vi.mocked(engineSessions.loadMemorySearchSessionStore).mockClear();
     combinedSessionStore = crossAgentStore;
   });
 
@@ -91,7 +90,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       conversationRecall: recallContext("agent:main:main", "configured"),
     });
     expect(filtered).toEqual(hits);
-    expect(sessionTranscriptHit.loadCombinedSessionStoreForGatewayAsync).not.toHaveBeenCalled();
+    expect(engineSessions.loadMemorySearchSessionStore).not.toHaveBeenCalled();
     expect(guard).not.toHaveBeenCalled();
   });
 
@@ -378,7 +377,7 @@ describe("reset-generation session search visibility", () => {
   });
   afterEach(() => {
     vi.restoreAllMocks();
-    vi.mocked(sessionTranscriptHit.loadCombinedSessionStoreForGatewayAsync).mockClear();
+    vi.mocked(engineSessions.loadMemorySearchSessionStore).mockClear();
     combinedSessionStore = crossAgentStore;
   });
 
@@ -471,25 +470,19 @@ describe("reset-generation session search visibility", () => {
     });
   });
 
-  it("allows an archived reset generation of the private anchor conversation", async () => {
-    const hit = searchHit(
-      "sessions/main/current.jsonl.reset.2026-08-11T08-00-00.000Z",
-      "sessions",
-      "prior conversation context",
-    );
-    await expect(resetFilter([hit])).resolves.toEqual([hit]);
-  });
-
-  it("denies an archived deleted generation from another private conversation", async () => {
-    combinedSessionStore["agent:main:telegram:direct:deleted-source"] = directEntry(
-      "deleted-source",
-      1,
-    );
-    const hit = searchHit(
-      "sessions/main/deleted-source.jsonl.deleted.2026-08-11T08-00-00.000Z",
-      "sessions",
-      "intentionally deleted private context",
-    );
-    await expect(resetFilter([hit])).resolves.toEqual([]);
-  });
+  it.each(["2026-08-11T08-00-00.000Z", `2026-08-11T08-00-00.000Z.${"a".repeat(32)}.zst`])(
+    "recalls resets but excludes deleted chats after key reuse (%s)",
+    async (stamp) => {
+      const key = "agent:main:telegram:direct:friend";
+      combinedSessionStore[key] = directEntry("replacement", 3);
+      const deleted = `previous.jsonl.deleted.${stamp}`;
+      vi.mocked(engineSessions.loadArchivedSessionsAsync).mockResolvedValue([
+        { ...archiveRecord(deleted, "previous"), sessionKey: key },
+      ]);
+      const reset = searchHit(`sessions/main/current.jsonl.reset.${stamp}`, "sessions", "reset");
+      const old = searchHit(`sessions/main/${deleted}`, "sessions", "deleted");
+      await expect(resetFilter([old, reset])).resolves.toEqual([reset]);
+      await expect(filter([old], { cfg: visibilityConfig("agent") })).resolves.toEqual([old]);
+    },
+  );
 });

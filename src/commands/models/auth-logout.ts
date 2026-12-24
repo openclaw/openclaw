@@ -13,7 +13,7 @@ import {
   resolveProviderEntryApiKeyProfileReference,
 } from "../../agents/model-auth-provider-config.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
-import { formatCliCommand } from "../../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../../cli/command-format.js";
 import { logConfigUpdated } from "../../config/logging.js";
 import {
   attachRuntimeConfigWriteApplication,
@@ -40,7 +40,6 @@ import { resolveModelsTargetAgent, updateConfig } from "./shared.js";
 const MISSING_CONFIG_VALUE = Symbol("missing-config-value");
 
 function restoreConfigMutationValue(current: unknown, before: unknown, after: unknown): unknown {
-  // Restore only cleanup-owned values that no later config writer changed.
   if (isDeepStrictEqual(before, after)) {
     return current;
   }
@@ -79,7 +78,6 @@ function restoreCredentialConfigMutation(params: {
   return restoreConfigMutationValue(params.current, params.before, params.after) as OpenClawConfig;
 }
 
-/** Clears selected config references before deleting the credentials they name. */
 export async function removeModelAuthCredentials(params: {
   cfg: OpenClawConfig;
   agentDir: string;
@@ -87,6 +85,11 @@ export async function removeModelAuthCredentials(params: {
   apiKeyProvider?: string;
   provider?: string;
 }): Promise<string | undefined> {
+  if (params.provider !== undefined) {
+    const { forgetSignedOutPluginModelCatalogRows } =
+      await import("../../agents/plugin-model-catalog-save.js");
+    await forgetSignedOutPluginModelCatalogRows(params.agentDir, params.provider);
+  }
   const apiKeyProvider = params.apiKeyProvider;
   const keyBindings = (cfg: OpenClawConfig, sourceConfig?: OpenClawConfig) => {
     const owner =
@@ -286,8 +289,6 @@ export async function removeModelAuthCredentials(params: {
       confirmedSelections = cleanup.selections;
     }
   } finally {
-    // The removal owner reconciles survivors before returning or throwing. Only
-    // confirmed deletions retire conversation selections, never expiry/read gaps.
     if (cleanup && confirmedSelections) {
       const selections = confirmedSelections;
       await clearRemovedSessionAuthProfiles({
@@ -301,7 +302,7 @@ export async function removeModelAuthCredentials(params: {
     throw new Error("Saved credentials could not be removed. Wait a moment and retry.");
   }
   if (configChanged && !(application.claimed && (await application.result) === "applied")) {
-    return "Credentials were removed, but the Gateway has not confirmed applying the change. Run `openclaw gateway restart` to apply it.";
+    return `Credentials were removed, but the Gateway has not confirmed applying the change. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply it.`;
   }
   return undefined;
 }
@@ -319,8 +320,6 @@ export async function modelsAuthLogoutCommand(
 
   const cfg = await loadModelsConfig({ commandName: "models auth logout", runtime });
   const { agentId, agentDir } = resolveModelsTargetAgent(cfg, opts.agent, { kind: "mutation" });
-  // External CLI overlays (Claude/Codex CLI) are not ours to delete, so the
-  // removable set is exactly the persisted store.
   const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
   const credential = store.profiles[profileId];
   if (!credential) {
@@ -346,10 +345,6 @@ export async function modelsAuthLogoutCommand(
     }
   }
 
-  // Config first: `auth.profiles`/`auth.order` are a separate surface from the
-  // store, and a failed config write after the credential is gone would leave a
-  // dangling reference that logout can no longer repair (the profile lookup
-  // above would then fail). This order makes a partial failure retryable.
   const warning = await removeModelAuthCredentials({ cfg, agentDir, profileIds: [profileId] });
   if (configReferencesAuthProfile(cfg, profileId)) {
     logConfigUpdated(runtime);

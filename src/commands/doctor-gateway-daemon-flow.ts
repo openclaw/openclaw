@@ -46,6 +46,7 @@ import type { DoctorOptions, DoctorPrompter } from "./doctor-prompter.js";
 import {
   confirmDoctorServiceRepair,
   formatServiceRepairDeferredNote,
+  hasOperatorDisabledGateway,
   isServiceRepairDeferred,
   resolveServiceRepairPolicy,
   SERVICE_REPAIR_POLICY_ENV,
@@ -68,12 +69,12 @@ type LaunchAgentBootstrapDoctorOutcome =
   | { status: "system-launchdaemon-blocked"; detail: string }
   | { status: "gui-session-unavailable"; detail: string };
 
-function noteGatewayRuntime(
+async function noteGatewayRuntime(
   serviceRuntime: GatewayServiceRuntime | undefined,
   env: Record<string, string | undefined>,
-): void {
+): Promise<void> {
   const summary = formatRuntimeStatus(serviceRuntime);
-  const hints = buildGatewayRuntimeHints(serviceRuntime, { platform: process.platform, env });
+  const hints = await buildGatewayRuntimeHints(serviceRuntime, { platform: process.platform, env });
   const lines = summary ? [`Runtime: ${summary}`, ...hints] : hints;
   if (lines.length > 0) {
     note(lines.join("\n"), "Gateway");
@@ -87,6 +88,13 @@ async function maybeRepairLaunchAgentBootstrap(params: {
   prompter: DoctorPrompter;
   serviceRepairDeferred: boolean;
 }): Promise<LaunchAgentBootstrapDoctorOutcome> {
+  if (params.title === "Gateway" && (await hasOperatorDisabledGateway(params.env))) {
+    note(
+      `The Gateway was explicitly disabled. Run ${formatCliCommand("openclaw gateway start", params.env)} to start it again.`,
+      "Gateway",
+    );
+    return { status: "not-loaded" };
+  }
   if (
     process.platform !== "darwin" ||
     !(await launchAgentPlistExists(params.env)) ||
@@ -110,8 +118,17 @@ async function maybeRepairLaunchAgentBootstrap(params: {
     return { status: "not-loaded" };
   }
 
-  params.runtime.log(`Bootstrapping ${params.title} LaunchAgent...`);
-  const repair = await repairLaunchAgentBootstrap({ env: params.env });
+  const { withGatewayServiceOperationLock } = await import("../daemon/service-operation-lock.js");
+  const repair = await withGatewayServiceOperationLock(params.env, async () => {
+    if (params.title === "Gateway" && (await hasOperatorDisabledGateway(params.env))) {
+      return undefined;
+    }
+    params.runtime.log(`Bootstrapping ${params.title} LaunchAgent...`);
+    return await repairLaunchAgentBootstrap({ env: params.env });
+  });
+  if (!repair) {
+    return { status: "not-loaded" };
+  }
   if (!repair.ok) {
     if (
       repair.status === "system-launchdaemon-conflict" ||
@@ -210,12 +227,6 @@ async function noteGatewayServiceInspectionFailure(
   note(lines.join("\n"), "Gateway");
 }
 
-/**
- * Repairs or diagnoses the local gateway service after the health check fails.
- *
- * Remote gateway mode is only diagnosed; local mode may bootstrap launchd, install missing
- * services, report port conflicts, or restart unhealthy supervision when policy allows.
- */
 export async function maybeRepairGatewayDaemon(params: {
   cfg: OpenClawConfig;
   runtime: RuntimeEnv;
@@ -229,8 +240,6 @@ export async function maybeRepairGatewayDaemon(params: {
     note(NON_DEFAULT_INSTALL_SERVICE_SKIP_REASON, "Gateway");
     return;
   }
-  // A remote health failure says nothing about the local service, even when
-  // the remote URL is loopback (for example, an SSH tunnel).
   if (params.cfg.gateway?.mode === "remote") {
     return;
   }
@@ -302,6 +311,14 @@ export async function maybeRepairGatewayDaemon(params: {
   let loaded = serviceState.loadState.status === "loaded";
   let serviceRuntime = serviceState.runtime;
   const serviceEnv = serviceState.env;
+  if (
+    process.platform === "win32" &&
+    params.prompter.repairMode.nonInteractive &&
+    (await hasOperatorDisabledGateway(serviceEnv))
+  ) {
+    await noteGatewayRuntime(serviceRuntime, serviceEnv);
+    return;
+  }
   if (params.options.deep) {
     const handoff = readGatewayRestartHandoffSync(serviceEnv);
     if (handoff) {
@@ -355,7 +372,7 @@ export async function maybeRepairGatewayDaemon(params: {
   }
 
   if (isLocalDarwinGateway && serviceRuntime?.systemLaunchDaemon) {
-    noteGatewayRuntime(serviceRuntime, process.env);
+    await noteGatewayRuntime(serviceRuntime, process.env);
     return;
   }
 
@@ -374,7 +391,7 @@ export async function maybeRepairGatewayDaemon(params: {
         serviceRuntime?.cachedLabel ||
         serviceRuntime?.systemLaunchDaemon)
     ) {
-      noteGatewayRuntime(serviceRuntime, process.env);
+      await noteGatewayRuntime(serviceRuntime, process.env);
       return;
     }
     note("Gateway service not installed.", "Gateway");
@@ -454,7 +471,7 @@ export async function maybeRepairGatewayDaemon(params: {
     return;
   }
 
-  noteGatewayRuntime(serviceRuntime, serviceEnv);
+  await noteGatewayRuntime(serviceRuntime, serviceEnv);
 
   if (serviceRuntime?.status !== "running") {
     if (params.healthSkipped && serviceRuntime?.status !== "stopped") {
@@ -511,21 +528,15 @@ export async function maybeRepairGatewayDaemon(params: {
     return;
   }
 
-  // Check if the gateway was recently restarted (e.g., via SIGUSR2 after an update).
-  // If a restart handoff exists and the gateway reports healthy, skip the restart prompt
-  // to avoid racing with the system supervisor and causing a restart loop.
   const recentRestart = readGatewayRestartHandoffSync(serviceEnv);
   if (recentRestart) {
     try {
       await healthCommandNonExiting({ json: false, config: params.cfg }, params.runtime);
       note("Preserving the recent Gateway restart; skipping restart prompt.", "Gateway");
       return;
-    } catch {
-      // Health probe failed — fall through to the restart prompt below.
-    }
+    } catch {}
   }
   if (params.options.nonInteractive === true) {
-    // --fix auto-approves runtime repairs; do not let a headless doctor kill its live gateway.
     return;
   }
 
@@ -550,8 +561,6 @@ export async function maybeRepairGatewayDaemon(params: {
     try {
       await healthCommandNonExiting({ json: false, config: params.cfg }, params.runtime);
     } catch (err) {
-      // A trapped ExitError means healthCommand already printed its own
-      // reachable-gateway diagnostic; re-formatting it would only add noise.
       if (err instanceof ExitError) {
         return;
       }

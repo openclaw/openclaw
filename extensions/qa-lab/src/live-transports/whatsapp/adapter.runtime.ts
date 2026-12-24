@@ -26,12 +26,10 @@ import { startWhatsAppQaDriverSessionWithRetry } from "./whatsapp-live.driver.js
 import { unpackWhatsAppAuthArchive, waitForWhatsAppChannelStable } from "./whatsapp-live.setup.js";
 
 type AdapterFactory = NonNullable<QaRunnerCliRegistration["adapterFactory"]>;
-type FactoryContext = Parameters<AdapterFactory["create"]>[0];
-type AdapterDefinition = Awaited<ReturnType<AdapterFactory["create"]>>;
 
 export async function createWhatsAppQaTransportAdapter(
-  context: FactoryContext,
-): Promise<AdapterDefinition> {
+  context: Parameters<AdapterFactory["create"]>[0],
+): Promise<Awaited<ReturnType<AdapterFactory["create"]>>> {
   const options = context.adapterOptions ?? {};
   const lease = await acquireQaCredentialLease<WhatsAppQaRuntimeEnv>({
     kind: "whatsapp",
@@ -50,7 +48,6 @@ export async function createWhatsAppQaTransportAdapter(
     authRoot = await fs.mkdtemp(
       path.join(resolvePreferredOpenClawTmpDir(), "openclaw-whatsapp-qa-adapter-"),
     );
-    // Unpack sequentially so rollback cannot remove authRoot while another unpack is writing.
     driverAuthDir = await unpackWhatsAppAuthArchive({
       archiveBase64: runtimeEnv.driverAuthArchiveBase64,
       label: "driver-auth",
@@ -205,8 +202,6 @@ export async function createWhatsAppQaTransportAdapter(
       await driver.close();
     },
     async cleanupAfterGatewayStop() {
-      // The Gateway still uses SUT auth and the shared lease after the driver closes.
-      // Release them only after the suite confirms Gateway teardown succeeded.
       try {
         await releaseQaCredentialLease(lease, heartbeat);
       } finally {

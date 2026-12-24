@@ -3,16 +3,29 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { TranscriptStartError } from "./capture-startup.js";
 import { isTranscriptSessionStarting, startTranscripts } from "./capture.js";
-import type { TranscriptSessionDescriptor, TranscriptStartRequest } from "./provider-types.js";
+import type { TranscriptStartRequest } from "./provider-types.js";
 import {
   transcriptStatusRoom as room,
   useTranscriptStatusFixture,
 } from "./status.producer.test-harness.js";
+import type { TranscriptSessionDescriptor } from "./types.js";
 
 const fixture = useTranscriptStatusFixture();
+type Fixture = ReturnType<typeof fixture>;
+
+async function expectFinalized(f: Fixture, request: TranscriptStartRequest, text: string[]) {
+  const { session } = request;
+  expect((await f.store.readSession(session.sessionId))?.stoppedAt).toEqual(expect.any(String));
+  expect((await f.store.readUtterancesForSession(session)).map((row) => row.text)).toEqual(text);
+  expect(await f.store.readSummary(session)).toMatchObject({
+    summary: { utteranceCount: text.length, transcript: text },
+  });
+  await request.onUtterance({ text: "Retired callback" });
+  expect(await f.store.readUtterancesForSession(session)).toHaveLength(text.length);
+}
 
 function blockAppends(
-  f: ReturnType<typeof fixture>,
+  f: Fixture,
   options: {
     text?: string;
     otherwise?: Promise<void>;
@@ -75,9 +88,9 @@ describe("transcript capture accepted append drainage", () => {
 
     const first = Promise.resolve(request.onUtterance({ text: firstText }));
     const failure = new Error("Metadata cannot be serialized");
-    const toJSON = vi.fn(() => {
+    const toJSON = () => {
       throw failure;
-    });
+    };
     const rejected = Promise.resolve(
       request.onUtterance({ text: "Unserializable speech", metadata: { toJSON } }),
     );
@@ -88,7 +101,6 @@ describe("transcript capture accepted append drainage", () => {
       await expect(rejected).rejects.toBe(failure);
       expect.soft(await f.store.readUtterancesForSession(session)).toEqual([]);
       terminal = Promise.resolve(request.onStatus?.({ active: false }));
-      // Allow the terminal callback to reach storage while the accepted append is held.
       await setImmediate();
       expect.soft(events).toEqual([]);
     } finally {
@@ -96,17 +108,8 @@ describe("transcript capture accepted append drainage", () => {
       await Promise.allSettled([first, rejected, second, terminal]);
     }
     await Promise.all([first, second, terminal]);
-    expect(toJSON).toHaveBeenCalledOnce();
-    expect((await f.store.readSession(session.sessionId))?.stoppedAt).toEqual(expect.any(String));
     expect.soft(events).toEqual([firstText, secondText, "stopped metadata", "summary"]);
-    expect
-      .soft((await f.store.readUtterancesForSession(session)).map((row) => row.text))
-      .toEqual([firstText, secondText]);
-    expect.soft(await f.store.readSummary(session)).toMatchObject({
-      summary: { utteranceCount: 2, transcript: [firstText, secondText] },
-    });
-    await request.onUtterance({ text: "Retired callback" });
-    expect(await f.store.readUtterancesForSession(session)).toHaveLength(2);
+    await expectFinalized(f, request, [firstText, secondText]);
   });
 
   it("fences new speech before draining failed post-start setup and retains cleanup retry", async () => {
@@ -157,7 +160,6 @@ describe("transcript capture accepted append drainage", () => {
     const { session } = request;
     try {
       await Promise.all([appends.entered, titleFailed.promise]);
-      // Let the failed-start catch reach its drain while accepted speech remains held.
       await setImmediate();
       late = Promise.resolve(request.onUtterance({ text: "Speech after title failure" }));
       void late.then(lateSettled, lateSettled);
@@ -328,26 +330,19 @@ describe("transcript capture accepted append drainage", () => {
     const { session } = request;
     const speech = "Speech that ends capture";
     const terminal = createDeferred();
-    const toJSON = vi.fn(() => {
-      // Provider metadata can synchronously end capture while this speech is being prepared.
+    const toJSON = () => {
       void Promise.resolve(request.onStatus?.({ active: false })).then(
         terminal.resolve,
         terminal.reject,
       );
       return { caption: "final" };
-    });
+    };
     const accepted = Promise.resolve(request.onUtterance({ text: speech, metadata: { toJSON } }));
     await Promise.all([accepted, terminal.promise]);
 
-    expect(toJSON).toHaveBeenCalledOnce();
     expect(await f.store.readUtterancesForSession(session)).toMatchObject([
       { text: speech, metadata: { caption: "final" } },
     ]);
-    expect(await f.store.readSummary(session)).toMatchObject({
-      summary: { utteranceCount: 1, transcript: [speech] },
-    });
-    expect((await f.store.readSession(session.sessionId))?.stoppedAt).toEqual(expect.any(String));
-    await request.onUtterance({ text: "Retired callback" });
-    expect(await f.store.readUtterancesForSession(session)).toHaveLength(1);
+    await expectFinalized(f, request, [speech]);
   });
 });

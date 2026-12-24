@@ -5,25 +5,21 @@ import type {
   SessionTranscriptWriteScope,
   TranscriptMessageAppendResult,
 } from "./session-accessor.sqlite-contract.js";
-import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
+import { selectActiveTranscriptIdentityRows } from "./session-accessor.sqlite-projection-read.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
-import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-read.js";
+import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
 import { readSessionTranscriptAnchorsAsync } from "./session-transcript-anchor-read.js";
 import type { TranscriptAppendPostimage } from "./session-transcript-append-postimage.js";
 
-// Append results are public SDK contracts. Keep commit-only cursor metadata
-// attached to their object lifetime without changing the returned message shape.
 const committedTranscriptMessageSequences = new WeakMap<object, number>();
 const TRANSCRIPT_CURSOR_BATCH_SIZE = 64;
 
-/** Reads the visible-message sequence captured from the final active branch. */
 export function readCommittedTranscriptMessageSequence(
   message: TranscriptMessageAppendResult<unknown>,
 ): number | undefined {
   return committedTranscriptMessageSequences.get(message);
 }
 
-/** Installs the executor's final active cursors on the exact acknowledged result objects. */
 export function installCommittedTranscriptMessageSequences(
   messages: readonly TranscriptMessageAppendResult<unknown>[],
   sequences: readonly (number | undefined)[],
@@ -36,7 +32,6 @@ export function installCommittedTranscriptMessageSequences(
   }
 }
 
-/** Captures atomic turn cursors from the final projection before SQLite commits. */
 export function rememberCommittedTranscriptMessageSequencesInTransaction(
   database: OpenClawAgentDatabase,
   sessionId: string,
@@ -74,7 +69,7 @@ export function rememberCommittedTranscriptMessageSequencesInTransaction(
     committedTranscriptMessageSequences.set(only, postimage.anchor.activeMessagePosition + 1);
     return;
   }
-  const db = getSessionKysely(database.db);
+  const activeIdentities = selectActiveTranscriptIdentityRows(database);
   for (let offset = 0; offset < appendedMessages.length; offset += TRANSCRIPT_CURSOR_BATCH_SIZE) {
     const batch = appendedMessages.slice(offset, offset + TRANSCRIPT_CURSOR_BATCH_SIZE);
     const rows = readHotSessionTranscriptSnapshot(
@@ -84,13 +79,7 @@ export function rememberCommittedTranscriptMessageSequencesInTransaction(
       () =>
         executeSqliteQuerySync(
           database.db,
-          db
-            .selectFrom("transcript_event_identities as identity")
-            .innerJoin("session_transcript_active_events as active", (join) =>
-              join
-                .onRef("active.session_id", "=", "identity.session_id")
-                .onRef("active.event_seq", "=", "identity.seq"),
-            )
+          activeIdentities
             .innerJoin(
               "session_transcript_index_state as state",
               "state.session_id",
@@ -111,15 +100,12 @@ export function rememberCommittedTranscriptMessageSequencesInTransaction(
     for (const message of batch) {
       const position = positions.get(message.messageId);
       if (position !== null && position !== undefined) {
-        // Raw event seq includes controls. Client cursors follow the final
-        // active-branch message position so abandoned rows cannot leak.
         committedTranscriptMessageSequences.set(message, position + 1);
       }
     }
   }
 }
 
-/** Resolve a multi-message turn's final branch through the existing history reader. */
 export async function rememberCommittedTranscriptMessageSequences(
   scope: SessionTranscriptWriteScope,
   messages: readonly TranscriptMessageAppendResult<unknown>[],

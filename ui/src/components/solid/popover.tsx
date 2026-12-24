@@ -6,7 +6,7 @@ import type { OverlayPlacement } from "../overlay-anchor.ts";
 import { createOverlay, type Overlay } from "../overlay-lifecycle.ts";
 import { useOverlayControl } from "./overlay-control.ts";
 import { retainShadowStyles } from "./shadow-styles.ts";
-import overlayStyles from "./overlay.css?inline";
+import overlayStyles from "./overlay-shadow.css?inline";
 import "./overlay.css";
 
 export interface PopoverHandle {
@@ -15,14 +15,13 @@ export interface PopoverHandle {
   hide(): boolean;
 }
 
-export interface PopoverProps {
-  /** Preserve drafts by default; transient bodies are released after the exit. */
+export function Popover(props: {
   lazy?: boolean | "while-open";
-  /** The caller keeps anchor and surface in one DOM root for this mount. */
   sameRoot?: boolean;
   id: string;
   label: string;
   anchor?: HTMLElement;
+  positionAnchor?: HTMLElement;
   trigger?: JSX.Element;
   triggerId?: string;
   triggerClass?: JSX.HTMLAttributes<HTMLButtonElement>["class"];
@@ -39,12 +38,9 @@ export interface PopoverProps {
   onBeforeHide?(event: Event): void;
   onOpenChange?(open: boolean): void;
   ref?(handle: PopoverHandle): void;
-}
-
-export function Popover(props: PopoverProps): JSX.Element {
+}): JSX.Element {
   let trigger!: HTMLButtonElement;
   let surface!: HTMLDivElement;
-  // Identity, lazy mounting, and root placement are fixed for this native overlay lifetime.
   const initialIdentity = untrack(() => ({
     id: props.id,
     lazy: props.lazy,
@@ -65,8 +61,12 @@ export function Popover(props: PopoverProps): JSX.Element {
   const anchor = createAnchoredOverlay(
     overlay,
     () => trigger,
-    () => ({ anchor: props.anchor, placement: props.placement }),
-    { sameRoot: initialIdentity.sameRoot },
+    () => ({
+      anchor: props.anchor,
+      positionAnchor: props.positionAnchor,
+      placement: props.placement,
+    }),
+    { sameRoot: initialIdentity.sameRoot, lazy: Boolean(initialIdentity.lazy) },
   );
   onSettled(() => {
     overlay.bindSurface(surface);

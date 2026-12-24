@@ -1,5 +1,7 @@
 import { asNullableRecord as getRecord } from "@openclaw/normalization-core/record-coerce";
 import { isSafeExecutableValue } from "../infra/exec-safety.js";
+import { readObjectPath } from "../shared/dot-path.js";
+import type { LegacyConfigIssue } from "./types.js";
 
 export { ensureRecord } from "@openclaw/normalization-core/record-coerce";
 export { getRecord };
@@ -7,10 +9,45 @@ export type LegacyConfigRule = {
   path: string[];
   message: string;
   match?: (value: unknown, root: Record<string, unknown>) => boolean;
-  // If true, only report when the legacy value is present in the original parsed
-  // source (not only after include/env resolution).
   requireSourceLiteral?: boolean;
+  reviewOnly?: true;
 };
+
+export function findLegacyConfigRuleIssues(
+  raw: unknown,
+  rules: readonly LegacyConfigRule[],
+  sourceRaw?: unknown,
+): LegacyConfigIssue[] {
+  if (!raw || typeof raw !== "object") {
+    return [];
+  }
+  // SAFETY: the guard accepts any non-null object, including legacy array inputs.
+  const root = raw as Record<string, unknown>;
+  const sourceRoot =
+    // SAFETY: the same object check preserves source-literal reads without excluding arrays.
+    sourceRaw && typeof sourceRaw === "object" ? (sourceRaw as Record<string, unknown>) : root;
+  const issues: LegacyConfigIssue[] = [];
+  for (const rule of rules) {
+    const cursor = readObjectPath(root, rule.path);
+    if (cursor !== undefined && (!rule.match || rule.match(cursor, root))) {
+      if (rule.requireSourceLiteral) {
+        const sourceCursor = readObjectPath(sourceRoot, rule.path);
+        if (sourceCursor === undefined) {
+          continue;
+        }
+        if (rule.match && !rule.match(sourceCursor, sourceRoot)) {
+          continue;
+        }
+      }
+      issues.push({
+        path: rule.path.join("."),
+        message: rule.message,
+        ...(rule.reviewOnly ? { reviewOnly: true } : {}),
+      });
+    }
+  }
+  return issues;
+}
 
 export const createLegacyConfigRule = (
   path: string[],
@@ -23,12 +60,11 @@ export const createLegacyConfigRule = (
 });
 
 export type LegacyConfigMigrationContext = {
-  /** Parsed configuration exactly as authored in the root config file. */
   authoredRaw: unknown;
-  /** Configuration after include and environment resolution. */
   resolvedRaw: unknown;
   env?: NodeJS.ProcessEnv;
   homedir?: () => string;
+  preserveImplicitPrimary?: boolean;
 };
 
 export type LegacyConfigMigrationSpec = {

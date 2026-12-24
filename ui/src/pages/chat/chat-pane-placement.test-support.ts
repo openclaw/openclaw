@@ -5,11 +5,9 @@ import type { GatewayRequestHandler } from "../../test-helpers/gateway-client.ts
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import type { createModalDialogTestFixture } from "../../test-helpers/modal-dialog.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
-import {
-  createGatewayBrowserClientFixture,
-  createSessionCapabilityFixture,
-  createTestChatPane,
-} from "./chat-pane.test-support.ts";
+import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
+import { createTestChatPane } from "./chat-pane.test-support.ts";
+import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
 
 export type AsyncRequest = (...args: Parameters<GatewayRequestHandler>) => Promise<unknown>;
 export function deviceFixture(
@@ -46,7 +44,6 @@ export function createPlacementPane(
   return { ...fixture, request, reconcileMutation };
 }
 
-/** Select a displayed OS or machine through the native configuration menu. */
 export async function selectPlacementConfiguration(label: string, value: string) {
   const trigger = document.body.querySelector<HTMLButtonElement>(
     `button[aria-haspopup="menu"][aria-label="${label}"]`,

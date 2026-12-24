@@ -2,11 +2,11 @@ import path from "node:path";
 import { afterEach, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
+  isTestCliProvider,
   runInitialModelFallbackAttempt,
   type TestModelFallbackRunnerParams,
 } from "../../agents/test-helpers/model-fallback-runner.test-support.js";
 import { clearRuntimeConfigSnapshot } from "../../config/config.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   createReplyOperation as createRegisteredReplyOperation,
   type ReplyOperation,
@@ -16,7 +16,7 @@ import { prepareReplyToolAuthority } from "./reply-tool-authority.js";
 import {
   createMockFollowupRun,
   createMockReplyOperation,
-  createMockTypingController,
+  createReplyParams,
 } from "./test-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -28,7 +28,6 @@ const abortEmbeddedAgentRunMock = vi.fn();
 const compactEmbeddedAgentSessionMock = vi.fn();
 const isEmbeddedAgentRunActiveMock = vi.fn(() => false);
 const isEmbeddedAgentRunStreamingMock = vi.fn(() => false);
-/** Scripted receipt for the fake reply backend's message injection. */
 type BackendQueueOutcome =
   | {
       queued: true;
@@ -80,14 +79,7 @@ vi.mock("../../agents/model-selection.js", async () => {
   );
   return {
     ...actual,
-    isCliProvider: (provider: string, _cfg?: OpenClawConfig) => {
-      const normalized = provider.trim().toLowerCase();
-      return (
-        normalized === "claude-cli" ||
-        normalized === "google-gemini-cli" ||
-        normalized === "codex-cli"
-      );
-    },
+    isCliProvider: isTestCliProvider,
   };
 });
 
@@ -194,7 +186,6 @@ vi.mock("../../media/outbound-attachment.js", () => ({
     resolveOutboundAttachmentFromUrlMock(...args),
 }));
 
-// Observe initial preparation and execution through their shared media-context owner.
 vi.mock("./reply-media-paths.js", async (importOriginal) => {
   const mod = await importOriginal<typeof import("./reply-media-paths.js")>();
   return {
@@ -293,15 +284,10 @@ async function makeRunReplyAgentParams(
     });
   }
 
-  return {
+  return createReplyParams(followupRun, {
     commandBody: prompt,
-    followupRun,
     queueKey: overrides.sessionKey ?? "main",
     resolvedQueue: { mode: "interrupt" } as QueueSettings,
-    shouldSteer: false,
-    shouldFollowup: false,
-    isActive: false,
-    typing: createMockTypingController(),
     sessionCtx: {
       Provider: provider,
       Surface: provider,
@@ -311,15 +297,10 @@ async function makeRunReplyAgentParams(
       MessageSid: "msg-1",
     },
     defaultModel: "anthropic/claude",
-    resolvedVerboseLevel: "off",
-    isNewSession: false,
-    blockStreamingEnabled: false,
-    resolvedBlockStreamingBreak: "message_end",
-    shouldInjectGroupIntro: false,
     typingMode: "instant",
     replyOperation,
     ...overrides,
-  };
+  });
 }
 
 export function resetAgentRunnerMediaTestState() {

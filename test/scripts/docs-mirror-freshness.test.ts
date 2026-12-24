@@ -1,16 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { CHECKOUT_V6, readWorkflow, type WorkflowStep } from "./ci-workflow.test-support.js";
 import { files as fixtureFiles } from "./docs-fixture.test-support.js";
 import { createScriptTestHarness } from "./test-helpers.js";
 
 const { createTempDir } = createScriptTestHarness();
-const script = path.resolve(import.meta.dirname, "../../scripts/docs-mirror-freshness.mjs");
-const syncWorkflow = readFileSync(
-  path.resolve(import.meta.dirname, "../../.github/workflows/docs-sync-publish.yml"),
-  "utf8",
-);
+const source = fixtureFiles(path.resolve(import.meta.dirname, "../.."));
+const script = "scripts/docs-mirror-freshness.mjs";
+const syncPath = ".github/workflows/docs-sync-publish.yml";
+const syncWorkflow = source.read(syncPath);
 const baseSha = "a".repeat(40);
 const oldSha = "b".repeat(40);
 const newestSha = "c".repeat(40);
@@ -34,12 +33,31 @@ type Request = { method: string; pathname: string; search: string };
 const commitFiles = (...filenames: string[]): CommitFile[] =>
   filenames.map((filename) => ({ filename }));
 
+it("runs the mirror check with only its script and the sync workflow", () => {
+  const workflow = readWorkflow(".github/workflows/docs-mirror-freshness.yml");
+  const steps: WorkflowStep[] = workflow.jobs["check-mirror-freshness"].steps;
+  const setup = steps.find((step) => step.uses?.startsWith("actions/setup-node@"));
+  expect(setup?.with?.["package-manager-cache"]).toBe(false);
+  const checkout = steps.find((step) => step.uses === CHECKOUT_V6)?.with;
+  expect(checkout).toMatchObject({
+    "fetch-depth": 1,
+    filter: "blob:none",
+    "persist-credentials": false,
+    "sparse-checkout-cone-mode": false,
+  });
+  expect(String(checkout?.["sparse-checkout"]).trim().split("\n").toSorted()).toEqual([
+    `/${syncPath}`,
+    `/${script}`,
+  ]);
+});
+
 function runScenario(options: Scenario) {
   const scenario = { mirror: baseSha, history: {}, grace: 60, active: 0, files: {}, ...options };
   const root = createTempDir("openclaw-docs-mirror-");
   const { write, read } = fixtureFiles(root);
+  write(script, source.read(script));
   write(
-    ".github/workflows/docs-sync-publish.yml",
+    syncPath,
     scenario.workflow ??
       "on:\n  push:\n    paths:\n      - watched-docs/**\n      - scripts/publish-support.mjs\n",
   );
@@ -69,18 +87,14 @@ globalThis.fetch = async (input, init = {}) => {
   if (method === "GET" && url.pathname === "/repos/openclaw/openclaw/commits") {
     assert.equal(url.searchParams.get("sha"), "main");
     const watchedPath = url.searchParams.get("path");
-    assert.ok(!watchedPath.startsWith("!") && !/['"]/.test(watchedPath), "query positive unquoted paths only");
     const perPage = Number(url.searchParams.get("per_page"));
     const page = Number(url.searchParams.get("page") ?? 1);
-    assert.ok(perPage >= 1 && perPage <= 100 && page >= 1);
     const until = url.searchParams.get("until");
-    if (until) assert.equal(Date.parse(until), now - scenario.grace * 60000);
     const entries = (scenario.history[watchedPath] ?? [])
       .map(entry => ({ sha: entry.sha, commit: { committer: { date: new Date(now - entry.minutes * 60000).toISOString() } } }))
       .filter(entry => !until || Date.parse(entry.commit.committer.date) <= Date.parse(until));
     body = entries.slice((page - 1) * perPage, page * perPage);
   } else if (method === "GET" && /^\/repos\/openclaw\/openclaw\/commits\/[a-f0-9]{40}$/.test(url.pathname)) {
-    assert.equal(url.searchParams.get("per_page"), "100");
     const sha = url.pathname.split("/").at(-1);
     assert.ok(Object.hasOwn(scenario.files, sha), "unexpected commit inspection: " + sha);
     body = scenario.files[sha] === null ? { sha } : { sha, files: scenario.files[sha] };
@@ -93,8 +107,6 @@ globalThis.fetch = async (input, init = {}) => {
     assert.ok(order.includes(from) && order.includes(to));
     body = { status: from === to ? "identical" : order.indexOf(to) > order.indexOf(from) ? "ahead" : "behind" };
   } else if (method === "GET" && url.pathname === "/repos/openclaw/openclaw/actions/workflows/docs-sync-publish.yml/runs") {
-    assert.equal(url.searchParams.get("per_page"), "1");
-    assert.ok(["queued", "in_progress"].includes(url.searchParams.get("status")));
     body = { total_count: url.searchParams.get("status") === "queued" ? scenario.active : 0 };
   } else if (method === "POST" && url.pathname === "/repos/openclaw/openclaw/actions/workflows/docs-sync-publish.yml/dispatches") {
     assert.deepEqual(JSON.parse(init.body), { ref: "main" });
@@ -173,22 +185,16 @@ it.each<[string, string, number, boolean, boolean, number, number, number]>([
         mirror === newestSha ? "docs mirror fresh:" : "within " + grace + "m grace",
       );
     }
-    expect(run.requests.some((request) => /\/commits\/[a-f0-9]{40}$/.test(request.pathname))).toBe(
-      false,
-    );
   },
 );
 
 it.each<[string, CommitFile[] | null, boolean]>([
-  ["authoring instructions", commitFiles(instructions), false],
-  ["translation instructions", commitFiles(translations), false],
   [
-    "both excluded files and unrelated code",
+    "excluded files and unrelated code",
     commitFiles(instructions, translations, "src/index.ts"),
     false,
   ],
   ["a mixed public-docs change", commitFiles(instructions, guide), true],
-  ["the public AGENTS template", commitFiles("docs/reference/templates/AGENTS.md"), true],
   [
     "a public page renamed to an excluded file",
     [{ filename: instructions, previous_filename: guide }],

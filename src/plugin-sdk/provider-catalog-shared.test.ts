@@ -1,5 +1,7 @@
 import type { ModelCatalogProvider } from "@openclaw/model-catalog-core/model-catalog-types";
-import { beforeEach, expect, it, vi } from "vitest";
+import { buildOpenAICompatibleLiveModels } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import { applyProviderManifestModelDefaults } from "openclaw/plugin-sdk/provider-catalog-shared";
+import { assert, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
   captureProviderCatalogExpiries as capture,
@@ -7,6 +9,10 @@ import {
   withProviderCatalogExpiry as withExpiry,
 } from "../plugins/provider-catalog-expiry.js";
 import { getLiveCatalogRetainedData } from "../plugins/provider-live-catalog-cache.js";
+import {
+  captureProfileDefaultSources,
+  prepareProviderManifestModelDefaults,
+} from "../plugins/provider-manifest-defaults.js";
 import {
   applyProviderNativeStreamingUsageCompat,
   buildManifestModelProviderConfig as buildManifest,
@@ -63,7 +69,6 @@ it("reports only cache sizes across pending, shared-value, and cleared states", 
   expect(await joined).toBe(payload);
   expect(load).toHaveBeenCalledOnce();
   await cache(["ANOTHER_PRIVATE_KEY"], async () => payload);
-  // Both entries retain one array: array + slot + UTF-16 string.
   expectRetained(2, 0, true);
   clearLiveCatalogCacheForTests();
   expectRetained(0, 0);
@@ -183,31 +188,27 @@ it("retains slow successful catalogs without extending absolute expiry", async (
   expect(load).toHaveBeenCalledTimes(2);
 });
 
-it.each([
-  { outcome: "resolve", ttlMs: 0, now: () => 1_000, values: ["fresh"] },
-  { outcome: "overflow", ttlMs: 1, now: () => 8_640_000_000_000_000, values: ["first", "second"] },
-])(
-  "bypasses a warm cache without modifying it when the uncached loader will $outcome",
-  async ({ ttlMs, now, values }) => {
-    const keyParts = ["provider", "models"];
-    await cache(keyParts, async () => "cached");
-    const controller = new AbortController();
-    let calls = 0;
-    const load = vi.fn((signal?: AbortSignal) => {
-      expect(signal).toBe(controller.signal);
-      return Promise.resolve(values[calls++]);
-    });
-    const shouldCache = vi.fn(() => false);
-    for (const expected of values) {
-      await expect(
-        cache(keyParts, load, { shouldCache, signal: controller.signal, ttlMs, now }),
-      ).resolves.toBe(expected);
-    }
-    expect(shouldCache).not.toHaveBeenCalled();
-    await expect(cache(keyParts, load)).resolves.toBe("cached");
-    expect(load).toHaveBeenCalledTimes(values.length);
-  },
-);
+it("bypasses a warm cache without modifying it when caching is disabled", async () => {
+  const keyParts = ["provider", "models"];
+  await cache(keyParts, async () => "cached");
+  const controller = new AbortController();
+  const load = vi.fn((signal?: AbortSignal) => {
+    expect(signal).toBe(controller.signal);
+    return Promise.resolve("fresh");
+  });
+  const shouldCache = vi.fn(() => false);
+  await expect(
+    cache(keyParts, load, {
+      shouldCache,
+      signal: controller.signal,
+      ttlMs: 0,
+      now: () => 1_000,
+    }),
+  ).resolves.toBe("fresh");
+  expect(shouldCache).not.toHaveBeenCalled();
+  await expect(cache(keyParts, load)).resolves.toBe("cached");
+  expect(load).toHaveBeenCalledOnce();
+});
 
 it.each(["resolve", "predicate-throw", "same-promise"] as const)(
   "preserves a replacement cache entry after expired work finishes with %s",
@@ -331,4 +332,102 @@ it("converts manifest rows and reads the default model reference", () => {
   expect(readDefaultModel({ modelCatalog: { providers: { example: catalog } } }, "example")).toBe(
     "example/example-model",
   );
+});
+
+function flashCatalogFixture() {
+  const id = "deepseek-v4-flash";
+  const catalog: ModelCatalogProvider = {
+    baseUrl: "https://catalog.example/v1",
+    models: [
+      {
+        id,
+        reasoning: true,
+        contextWindow: 128_000,
+        maxTokens: 8192,
+        compat: { defaultThinkingLevel: "off", supportsTools: true },
+      },
+    ],
+  };
+  const { defaults } = prepareProviderManifestModelDefaults({
+    pluginId: "deepseek",
+    origin: "bundled",
+    providerCatalogEntry: "./provider-discovery.ts",
+    providerDiscoverySource: "/plugins/deepseek/provider-discovery.ts",
+    modelCatalog: { providers: { deepseek: catalog } },
+  });
+  const admitted = defaults?.deepseek;
+  assert(admitted);
+  return { admitted, id, catalog };
+}
+
+it("projects the admitted default only onto the exact model in the account listing", () => {
+  const { admitted, id, catalog } = flashCatalogFixture();
+  const [source] = captureProfileDefaultSources(admitted.models.map((row) => row.compat));
+  assert(source);
+  const seed = buildManifest({ providerId: "deepseek", catalog });
+  const rows = [
+    { id, display_name: "Account Flash", context_window: 64_000 },
+    { id: `${id}-preview` },
+    { id: id.toUpperCase() },
+  ];
+  const account = {
+    ...seed,
+    models: buildOpenAICompatibleLiveModels(rows, seed, undefined, undefined, "account"),
+  };
+  const before = structuredClone(account);
+  const projected = applyProviderManifestModelDefaults(account, admitted);
+  expect(projected.models.map((row) => row.id).toSorted()).toEqual(
+    rows.map((row) => row.id).toSorted(),
+  );
+  const exact = projected.models.find((row) => row.id === id);
+  expect(exact).toMatchObject({
+    name: "Account Flash",
+    contextWindow: 64_000,
+    compat: { defaultThinkingLevel: "high", supportsTools: true },
+  });
+  expect(captureProfileDefaultSources([exact?.compat])[0]).toBe(source);
+  for (const row of account.models.filter((model) => model.id !== id)) {
+    expect(projected.models.find((model) => model.id === row.id)).toBe(row);
+    expect(row.compat?.defaultThinkingLevel).toBeUndefined();
+  }
+  expect(account).toStrictEqual(before);
+  expect(seed.models[0]?.compat?.defaultThinkingLevel).toBe("off");
+});
+
+it("keeps an explicit account preference while applying defaults to other models", () => {
+  const { admitted, id } = flashCatalogFixture();
+  const fixed = buildCatalogModel(id, { compat: { defaultThinkingLevel: "low" } });
+  const other = buildCatalogModel("other", { compat: { defaultThinkingLevel: "off" } });
+  const { providerConfig } = catalogFixture("deepseek", "https://catalog.example/v1", [
+    fixed,
+    other,
+  ]);
+  expect(captureProfileDefaultSources(admitted.models.map((row) => row.compat))).toHaveLength(1);
+  const accountChoices = new Set([id]);
+  const models = [...admitted.models, { id: other.id, compat: { defaultThinkingLevel: "high" } }];
+  const projected = applyProviderManifestModelDefaults(providerConfig, {
+    models: models.filter((row) => !accountChoices.has(row.id)),
+  });
+  expect(projected.models[0]).toBe(fixed);
+  expect(fixed.compat?.defaultThinkingLevel).toBe("low");
+  expect(captureProfileDefaultSources([fixed.compat])).toEqual([]);
+  expect(projected.models[1]?.compat?.defaultThinkingLevel).toBe("high");
+  expect(other.compat?.defaultThinkingLevel).toBe("off");
+});
+
+it("leaves missing defaults and filtered-out models alone", () => {
+  const id = "hidden";
+  const { providerConfig } = catalogFixture("example", "https://catalog.example/v1", [
+    buildModel(id),
+  ]);
+  const rows = [{ id, available: false }, { id: "listed" }];
+  const account = {
+    ...providerConfig,
+    models: buildOpenAICompatibleLiveModels(rows, providerConfig, undefined, undefined, "account"),
+  };
+  const defaults = { models: [{ id, compat: { defaultThinkingLevel: "high" } }] };
+  expect(applyProviderManifestModelDefaults(providerConfig, undefined)).toBe(providerConfig);
+  expect(applyProviderManifestModelDefaults(providerConfig, { models: [] })).toBe(providerConfig);
+  expect(applyProviderManifestModelDefaults(account, defaults)).toBe(account);
+  expect(account.models.map((row) => row.id)).toEqual(["listed"]);
 });

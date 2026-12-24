@@ -1,3 +1,4 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { CronEvent } from "../cron/types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners } from "../shared/listeners.js";
@@ -17,13 +18,9 @@ export type HeartbeatEventPayload = {
   durationMs?: number;
   hasMedia?: boolean;
   reason?: string;
-  /** Operator-facing companion to the machine-stable reason code. */
   message?: string;
-  /** The channel this heartbeat was sent to. */
   channel?: string;
-  /** Whether the message was silently suppressed (showOk: false). */
   silent?: boolean;
-  /** Indicator type for UI status display. */
   indicatorType?: HeartbeatIndicatorType;
 };
 
@@ -55,7 +52,6 @@ export function emitHeartbeatEvent(evt: Omit<HeartbeatEventPayload, "ts">) {
   notifyListeners([state.notifications.onEvent], enriched);
 }
 
-/** Called only for receipt-owned converted/default jobs after canonical settlement. */
 export function emitLegacyHeartbeatCronOutcome(evt: CronEvent): void {
   if (evt.action !== "finished") {
     return;
@@ -71,7 +67,7 @@ export function emitLegacyHeartbeatCronOutcome(evt: CronEvent): void {
           : evt.delivered
             ? "sent"
             : "ok-empty",
-    preview: evt.summary?.slice(0, 2000),
+    preview: evt.summary === undefined ? undefined : truncateUtf16Safe(evt.summary, 2000),
     reason:
       evt.error ??
       evt.deliveryError ??

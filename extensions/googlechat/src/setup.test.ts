@@ -35,7 +35,6 @@ import { googlechatSetupWizard } from "./setup-surface.js";
 const hoisted = vi.hoisted(() => ({ startGoogleChatMonitor: vi.fn() }));
 const startGoogleChatGatewayAccount = googlechatPlugin.gateway!.startAccount!;
 
-// Keep real webhook URL resolution; stub only the monitor.
 vi.mock("./channel.runtime.js", async () => {
   const monitor = await vi.importActual<typeof import("./monitor.js")>("./monitor.js");
   return {
@@ -108,7 +107,6 @@ function prepareGoogleChatMonitorStart(unregister = vi.fn()) {
 
 describe("googlechat setup", () => {
   beforeAll(async () => {
-    // Keep cold monitor imports out of the lifecycle assertion's wait budget.
     await import("./channel.runtime.js");
   });
 
@@ -152,7 +150,6 @@ describe("googlechat setup", () => {
 
   it.each([
     {
-      name: "token-file and trimmed webhook fields",
       input: {
         tokenFile: "/tmp/googlechat.json",
         audienceType: " app-url ",
@@ -162,18 +159,16 @@ describe("googlechat setup", () => {
       },
       patch: {
         serviceAccountFile: "/tmp/googlechat.json",
-        audienceType: "app-url" as const,
-        audience: "https://example.com/googlechat",
+        ...audienceConfig,
         webhookPath: "/googlechat",
         webhookUrl: "https://example.com/googlechat/hook",
       },
     },
     {
-      name: "inline token without token-file",
       input: { token: { client_email: "bot@example.com" } },
       patch: { serviceAccount: { client_email: "bot@example.com" } },
     },
-  ])("builds a patch from $name", ({ input, patch }) => {
+  ])("builds an account patch from $input", ({ input, patch }) => {
     expect(
       googlechatSetupAdapter.applyAccountConfig!({
         cfg: withGoogleChat({}),
@@ -285,7 +280,6 @@ describe("googlechat setup", () => {
       webhookPath: undefined,
       webhookUrl: "https://chat.example.com/gc-inbound",
     });
-    // Both starts share the gateway's patch-merged status snapshot.
     const ctx = createStartAccountContext({ account: resolvable });
     const startAccount = ({
       account: nextAccount,
@@ -340,6 +334,27 @@ describe("resolveGoogleChatAccount", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("keeps an unavailable configured file ahead of valid environment credentials", () => {
+    const missingFile = path.join(workspace("openclaw-googlechat-missing-"), "missing.json");
+    vi.stubEnv("GOOGLE_CHAT_SERVICE_ACCOUNT", '{"client_email":"bot@example.com"}');
+
+    const resolved = resolveAccount({ serviceAccountFile: missingFile });
+
+    expect(resolved).toMatchObject({
+      credentialSource: "file",
+      credentials: undefined,
+      credentialsFile: missingFile,
+      tokenStatus: "configured_unavailable",
+    });
+    expect(resolved.credentialDiagnostics).toEqual([
+      {
+        code: "CREDENTIAL_FILE_UNAVAILABLE",
+        path: "channels.googlechat.accounts.default.serviceAccountFile",
+        reason: "not-found",
+      },
+    ]);
   });
 
   it("parses default-account env JSON credentials only when they decode to an object", () => {

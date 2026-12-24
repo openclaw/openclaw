@@ -1,4 +1,9 @@
+import type { AssistantMessageEvent } from "@openclaw/llm-core";
 import { expect, it } from "vitest";
+import { makeOpenAIProviderModel } from "../providers/openai-provider.test-support.js";
+import { isResponsesOutputLimitToolCallError } from "../providers/openai-responses-terminal-usage.js";
+import { createAssistantOutput } from "./assistant-output.js";
+import { processResponsesStream } from "./openai-responses-stream-internal.js";
 import {
   blockEvent,
   completed,
@@ -7,6 +12,7 @@ import {
   tool as responseTool,
   toolCall,
 } from "./openai-responses-stream-parity.test-helpers.js";
+import { failTransportStream } from "./transport-stream-shared.js";
 
 const tool = (slot: number, overrides: Record<string, unknown> = {}) => ({
   ...responseTool(String(slot), JSON.stringify({ slot }), "completed"),
@@ -23,6 +29,66 @@ const argumentEvent = (type: string, slot: number, fields: Record<string, unknow
   ...fields,
 });
 const cipher = "synthetic-ciphertext";
+
+it.each([
+  { added: true, itemOnly: false },
+  { added: false, itemOnly: true },
+  { added: false, itemOnly: false },
+])(
+  "keeps generated tool-call ids stable and unique (added=$added, item-only=$itemOnly)",
+  async ({ added: hasAdded, itemOnly }) => {
+    const runOnce = async () => {
+      const model = makeOpenAIProviderModel(
+        hasAdded || itemOnly ? "openai-responses" : "azure-openai-responses",
+      );
+      const output = createAssistantOutput(model);
+      const events: AssistantMessageEvent[] = [];
+      const item = {
+        type: "function_call",
+        name: "computer",
+        arguments: '{"action":"screenshot"}',
+        status: "completed",
+        ...(itemOnly ? { id: "fc_item_only" } : {}),
+      };
+      async function* source() {
+        if (hasAdded) {
+          yield outputItem("added", { ...item, arguments: "", status: "in_progress" }, 0);
+        }
+        yield outputItem("done", item, 0);
+        yield completed("resp_idless", [item]);
+      }
+      await processResponsesStream(
+        source(),
+        output,
+        { push: (event) => events.push(event) },
+        model,
+      );
+      expect(output.stopReason).toBe("toolUse");
+      expect(output.content).toEqual([
+        {
+          type: "toolCall",
+          id: expect.stringMatching(
+            itemOnly ? /^call_[0-9a-f]{24}\|fc_item_only$/ : /^call_[0-9a-f]{24}$/,
+          ),
+          name: "computer",
+          arguments: { action: "screenshot" },
+        },
+      ]);
+      expect(events).toMatchObject([
+        { type: "toolcall_start", contentIndex: 0 },
+        { type: "toolcall_end", contentIndex: 0 },
+      ]);
+      const block = output.content[0];
+      const end = events[1];
+      if (block?.type !== "toolCall" || end?.type !== "toolcall_end") {
+        throw new Error("missing tool-call lifecycle");
+      }
+      expect(end.toolCall.id).toBe(block.id);
+      return block.id;
+    };
+    expect(await runOnce()).not.toBe(await runOnce());
+  },
+);
 
 it.each([
   ["completed", cipher, "completed", undefined],
@@ -127,6 +193,126 @@ it.each([
   expect(result.events.filter((event) => event.type === "toolcall_end")).toEqual([]);
 });
 
+it.each([
+  ["with", { provider: "openai", category: "refusal" }],
+  ["without", undefined],
+] as const)(
+  "records a refusal %s a refusal part before an output-limited incomplete call fails",
+  async (variant, providerRefusal) => {
+    const refusal = {
+      type: "message",
+      id: "msg_refusal",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "refusal", refusal: "I cannot help." }],
+    };
+    const result = await runFixture([
+      added(0),
+      {
+        type: "response.incomplete",
+        response: {
+          id: "resp",
+          status: "incomplete",
+          output: [tool(0), ...(variant === "with" ? [refusal] : [])],
+          incomplete_details: { reason: "max_output_tokens" },
+        },
+      },
+    ]);
+    expect(result.error).toBe("Responses stream completed with unresolved tool calls");
+    expect(result.providerRefusal).toEqual(providerRefusal);
+  },
+);
+
+it.each([
+  ["refusal item", false],
+  ["refusal completion event", false],
+  ["plain answer", true],
+] as const)(
+  "keeps %s evidence after a rejected incomplete call when the terminal omits it",
+  async (kind, recoverable) => {
+    const model = makeOpenAIProviderModel("openai-responses");
+    const output = createAssistantOutput(model);
+    const refusal = { type: "refusal", refusal: "I cannot help." };
+    const part =
+      kind === "plain answer"
+        ? { type: "output_text", text: "Partial answer.", annotations: [] }
+        : refusal;
+    let error: unknown;
+    try {
+      await processResponsesStream(
+        (async function* () {
+          yield added(0);
+          yield done(0, { status: "incomplete" });
+          yield kind === "refusal completion event"
+            ? {
+                type: "response.refusal.done",
+                output_index: 1,
+                item_id: "msg_1",
+                content_index: 0,
+                refusal: refusal.refusal,
+              }
+            : outputItem(
+                "done",
+                {
+                  type: "message",
+                  id: "msg_1",
+                  role: "assistant",
+                  status: "completed",
+                  content: [part],
+                },
+                1,
+              );
+          yield {
+            type: "response.incomplete",
+            response: {
+              id: "resp",
+              status: "incomplete",
+              output: [tool(0, { status: "incomplete" })],
+              incomplete_details: { reason: "max_output_tokens" },
+            },
+          };
+        })(),
+        output,
+        { push: () => undefined },
+        model,
+      );
+    } catch (cause) {
+      error = cause;
+    }
+    failTransportStream({ stream: { push: () => undefined, end: () => undefined }, output, error });
+
+    expect(error).toBeDefined();
+    expect(output.diagnostics?.some(({ type }) => type === "provider_refusal")).toBe(!recoverable);
+    expect(isResponsesOutputLimitToolCallError(output)).toBe(recoverable);
+  },
+);
+
+it("keeps the tool rejection when a drained content-part event has no part", async () => {
+  const result = await runFixture([
+    added(0),
+    done(0, { status: "incomplete" }),
+    {
+      type: "response.content_part.done",
+      output_index: 1,
+      item_id: "msg_1",
+      content_index: 0,
+      part: null,
+    },
+    {
+      type: "response.incomplete",
+      response: {
+        id: "resp",
+        status: "incomplete",
+        output: [tool(0, { status: "incomplete" })],
+        incomplete_details: { reason: "max_output_tokens" },
+      },
+    },
+  ]);
+  expect(result.error).not.toBeNull();
+  expect(result.error).not.toMatch(/Cannot read|TypeError/);
+  expect(result.providerRefusal).toBeUndefined();
+});
+
 it("completes an unindexed call exactly once when its item-done event is missing", async () => {
   const item = tool(0, { arguments: '{"slot":0,"id":9007199254740993}' });
   const result = await runFixture([
@@ -183,7 +369,6 @@ it.each([false, true])(
         ? [
             added(1),
             {
-              // An unroutable delta invalidates both otherwise complete argument buffers.
               type: "response.function_call_arguments.delta",
               item_id: "fc_unknown",
               delta: streamedArgs,

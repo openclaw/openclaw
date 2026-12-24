@@ -2,6 +2,7 @@ import { runAgentHarnessGatewayQuestion } from "openclaw/plugin-sdk/agent-harnes
 import { createNativeSessionBindingAuthority } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createAsyncGate as pause } from "../../../test-support/async-gate.test-support.js";
 import { registerCodexSteeringConfirmationCases } from "./attempt-steering.confirmation.test-support.js";
 import {
   CodexSteeringAcceptedUnconfirmedError,
@@ -49,21 +50,9 @@ function tracked(queue: Queue, text: string, debounceMs = 0) {
   const accepted = vi.fn();
   return { accepted, pending: queue.queue(text, { debounceMs, onQueueAccepted: accepted }) };
 }
-function pause() {
-  const entered = createDeferred<void>();
-  const resume = createDeferred<void>();
-  return {
-    entered: entered.promise,
-    resume: resume.resolve,
-    wait: async () => {
-      entered.resolve();
-      await resume.promise;
-    },
-  };
-}
-
 const prepareMessage: QueueParams["prepareMessage"] = async (text, options) => ({
-  input: buildCodexUserInput(text, options.images),
+  buildInput: () =>
+    buildCodexUserInput(options.currentInboundContext?.text || text, options.images),
   message: {
     role: "user",
     content: [{ type: "text", text }, ...(options.images ?? [])],
@@ -144,7 +133,7 @@ describe("Codex app-server steering queue", () => {
         await gate.entered;
         callerCurrent = false;
         expect(harness.writes).toEqual([]);
-        gate.resume();
+        gate.release();
         await vi.advanceTimersByTimeAsync(0);
         expect(await revoked).toMatchObject({ message: "caller policy changed" });
         expect(rejectedAcceptance).toHaveBeenCalledExactlyOnceWith(false);
@@ -163,7 +152,7 @@ describe("Codex app-server steering queue", () => {
         expect(survivorAcceptance).toHaveBeenCalledExactlyOnceWith(true);
         expect(queue.getAcceptedMessages()).toHaveLength(1);
       } finally {
-        gate.resume();
+        gate.release();
         queue.cancel();
         await Promise.allSettled([revoked, survivor]);
         harness.client.close();
@@ -196,11 +185,11 @@ describe("Codex app-server steering queue", () => {
       await rejected;
       expect(onQueueAccepted).toHaveBeenCalledExactlyOnceWith(false);
       expect(queue.getAcceptedMessages()).toEqual([]);
-      gate.resume();
+      gate.release();
       await released.promise;
       expect(harness.writes).toEqual([]);
     } finally {
-      gate.resume();
+      gate.release();
       queue.cancel();
       harness.client.close();
     }
@@ -244,7 +233,7 @@ describe("Codex app-server steering queue", () => {
         } else if (outcome === "sealed") {
           queue.sealAdmission();
         }
-        gate.resume();
+        gate.release();
         await vi.advanceTimersByTimeAsync(0);
         if (outcome === "committed") {
           expect(harness.writes).toHaveLength(1);
@@ -259,7 +248,7 @@ describe("Codex app-server steering queue", () => {
         expect(beforeSubmit).toHaveBeenCalledOnce();
         expect(onQueueSettled).toHaveBeenCalledOnce();
       } finally {
-        gate.resume();
+        gate.release();
         queue.cancel();
         harness.client.close();
         await settled;
@@ -295,7 +284,7 @@ describe("Codex app-server steering queue", () => {
       await gate.entered;
       expect(harness.writes).toEqual([]);
       sourceCurrent = false;
-      gate.resume();
+      gate.release();
       await vi.advanceTimersByTimeAsync(0);
       confirm(queue, harness.writes[0]!, "independent");
       await second;
@@ -307,7 +296,7 @@ describe("Codex app-server steering queue", () => {
       await later;
       expect(controller.signal.aborted).toBe(false);
     } finally {
-      gate.resume();
+      gate.release();
       queue.cancel();
       harness.client.close();
     }
@@ -317,11 +306,13 @@ describe("Codex app-server steering queue", () => {
     "rechecks authority before physical overload retry: mixed=%s",
     async (mixed) => {
       let sourceCurrent = true;
+      const context = { text: "independent" };
       let count = 0;
       const harness = createClientHarness({
         onWrite: (line, send) => {
           const request = JSON.parse(line);
           if (++count === 1) {
+            context.text = "edited after the first write";
             sourceCurrent = false;
             send({ id: request.id, error: { code: -32001, message: "overloaded" } });
           } else {
@@ -337,7 +328,9 @@ describe("Codex app-server steering queue", () => {
           }
         }),
       );
-      const sibling = mixed ? queue.queue("independent", { debounceMs: 5 }, () => {}) : undefined;
+      const sibling = mixed
+        ? queue.queue("follow-up", { debounceMs: 5, currentInboundContext: context })
+        : undefined;
       let later: ReturnType<typeof queue.queue> | undefined;
       try {
         await vi.advanceTimersByTimeAsync(1_000);
@@ -432,12 +425,22 @@ describe("Codex app-server steering queue", () => {
   registerCodexSteeringConfirmationCases({ createQueue, createReplyHarness });
 
   it("batches ordered text and images under one correlated user-message id", async () => {
-    const request = vi.fn(async () => turn);
+    const request = vi.fn(
+      async (_method: string, _params: unknown, options: { assertCurrent(): void }) => {
+        options.assertCurrent();
+        return turn;
+      },
+    );
     const queue = createQueue({ request });
 
     const options = { debounceMs: 5, images: [image] };
+    let caption = "second";
     const first = queue.queue("first", options);
-    const second = queue.queue("second", options);
+    const second = queue.queue(caption, {
+      ...options,
+      currentInboundContext: { text: "", refreshQueuedMessage: async () => ({ prompt: caption }) },
+    });
+    caption = "updated second";
     const settled = vi.fn();
     const delivery = Promise.all([first, second]).then(settled);
     await vi.advanceTimersByTimeAsync(5);
@@ -454,7 +457,7 @@ describe("Codex app-server steering queue", () => {
         input: [
           { type: "text", text: "first", text_elements: [] },
           { type: "image", url: `data:image/png;base64,${image.data}` },
-          { type: "text", text: "second", text_elements: [] },
+          { type: "text", text: "updated second", text_elements: [] },
           { type: "image", url: `data:image/png;base64,${image.data}` },
         ],
         clientUserMessageId: "openclaw:turn-1:steer:1",
@@ -523,8 +526,6 @@ describe("Codex app-server steering queue", () => {
       expect(onQueueAccepted).toHaveBeenCalledExactlyOnceWith(false);
 
       finished.resolve(prepared);
-      // The queue subscribed before this await, so its resumed dispatch path
-      // runs before the assertion. Early cancellation alone is not this proof.
       await finished.promise;
       expect(request).not.toHaveBeenCalled();
       expect(onQueueAccepted).toHaveBeenCalledExactlyOnceWith(false);

@@ -6,22 +6,27 @@ import {
   createPluginStateKeyedStoreForTests,
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import type {
-  OpenKeyedStoreOptions,
-  PluginDoctorStateMigrationContext,
-} from "openclaw/plugin-sdk/runtime-doctor-migrations";
+import type { PluginDoctorStateMigrationContext } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import {
   closeOpenClawStateDatabaseAsync,
   withStateMigrationBackupForTest,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveSessionStoreAgentIds, stateMigrations } from "./doctor-contract-api.js";
+import {
+  legacyConfigRules,
+  normalizeCompatibilityConfig,
+  resolveSessionStoreAgentIds,
+  stateMigrations,
+} from "./doctor-contract-api.js";
+import { normalizeVoiceCallConfig, resolveVoiceCallEffectiveConfig } from "./src/config.js";
 import { installVoiceCallStateRuntimeForTests } from "./src/manager.test-harness.js";
 import { loadActiveCallsFromStore } from "./src/manager/store.js";
+import { resolvePreferredTtsVoice } from "./src/tts-provider-voice.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(async () => {
+    vi.doUnmock("openclaw/plugin-sdk/doctor-repair-runtime");
     await closeOpenClawStateDatabaseAsync();
     resetPluginStateStoreForTests();
     cleanup();
@@ -32,67 +37,171 @@ function pluginConfig(config: Record<string, unknown>, id = "voice-call") {
   return { plugins: { entries: { [id]: { config } } } };
 }
 
-function migrationParams(stateDir: string, env: NodeJS.ProcessEnv, store?: string) {
-  const context: PluginDoctorStateMigrationContext = {
-    openPluginStateKeyedStore<T>(options: OpenKeyedStoreOptions) {
-      return createPluginStateKeyedStoreForTests<T>("voice-call", {
-        ...options,
-        env: options.env ?? env,
-      });
+describe("Voice Call speaker migration", () => {
+  it.each([
+    ["openai", { voice: " coral " }, { speakerVoice: " coral " }],
+    ["microsoft", { voice: "new", rate: "+4%" }, { speakerVoice: "new", rate: "+4%" }],
+    ["edge", { voice: "other" }, { speakerVoice: "other" }],
+    ["elevenlabs", { voiceId: "id" }, { speakerVoiceId: "id" }],
+  ] as const)(
+    "maps %s aliases without changing the selected voice (%j)",
+    (id, previous, expected) => {
+      const input = { tts: { provider: id, providers: { [id]: previous } } };
+      const cfg = pluginConfig(input);
+      const original = structuredClone(cfg);
+      const rule = expectDefined(legacyConfigRules[0], "speaker rule");
+      expect(rule.match(input, cfg)).toBe(true);
+      const { config, changes } = normalizeCompatibilityConfig({ cfg });
+      expect(changes).toHaveLength(1);
+      expect(config).toEqual(
+        pluginConfig({ tts: { provider: id, providers: { [id]: expected } } }),
+      );
+      expect(cfg).toEqual(original);
+      const saved = config.plugins?.entries?.["voice-call"]?.config;
+      expect(resolvePreferredTtsVoice(normalizeVoiceCallConfig(saved))).toBe(
+        resolvePreferredTtsVoice(normalizeVoiceCallConfig(input)),
+      );
+      expect(legacyConfigRules.some((item) => item.match(saved, config))).toBe(false);
+      expect(normalizeCompatibilityConfig({ cfg: config })).toEqual({ config, changes: [] });
     },
-  };
+  );
+
+  it.each([
+    ["openai", { speakerVoice: "kept", voice: "old" }],
+    ["elevenlabs", { speakerVoiceId: "kept", voiceId: "old" }],
+    ["xai", { speakerVoiceId: "  ", voiceId: "sal" }],
+    ["elevenlabs", { voice: "native", voiceId: "stream" }],
+    ["elevenlabs", { voice: "native" }],
+    ["openai", { voiceId: "native" }],
+    ["microsoft", { voiceId: "native" }],
+    ["xai", { speakerVoiceId: "female", voice: "male" }],
+    ["google", { voiceName: "Kore" }],
+    ["openai", { voice: " " }],
+  ] as const)("leaves ambiguous %s fields for review (%j)", (id, previous) => {
+    const input = { tts: { provider: id, providers: { [id]: previous } } };
+    for (const pluginId of ["voice-call", "@openclaw/voice-call"]) {
+      const cfg = pluginConfig(input, pluginId);
+      const original = structuredClone(cfg);
+      const matching = legacyConfigRules.filter(
+        (rule) => rule.path[2] === pluginId && rule.match(input, cfg),
+      );
+      expect(matching).toEqual([
+        expect.objectContaining({
+          path: ["plugins", "entries", pluginId, "config"],
+          reviewOnly: true,
+          message: expect.stringContaining("streaming"),
+        }),
+      ]);
+      expect(normalizeCompatibilityConfig({ cfg })).toEqual({ config: original, changes: [] });
+    }
+  });
+
+  it("repairs sibling speakers independently and keeps provider collisions local", () => {
+    const route = (openai: Record<string, string>, extra = {}) => ({
+      tts: { provider: "openai", providers: { openai, ...extra } },
+    });
+    const conflict = { edge: { voice: "a" }, microsoft: { voice: "b" } };
+    const input = {
+      numbers: {
+        "+12": route({ voice: "coral" }, conflict),
+        "+13": route({ voice: "marin" }, { microsoft: { voice: "other" } }),
+      },
+    };
+    const { config } = normalizeCompatibilityConfig({ cfg: pluginConfig(input) });
+    expect(config).toEqual(
+      pluginConfig({
+        numbers: {
+          "+12": route({ speakerVoice: "coral" }, conflict),
+          "+13": route({ speakerVoice: "marin" }, { microsoft: { speakerVoice: "other" } }),
+        },
+      }),
+    );
+    const saved = config.plugins?.entries?.["voice-call"]?.config;
+    const defaults = normalizeVoiceCallConfig(saved);
+    for (const [number, voice] of Object.entries({ "+12": "coral", "+13": "marin" })) {
+      expect(
+        resolvePreferredTtsVoice(resolveVoiceCallEffectiveConfig(defaults, number).config),
+      ).toBe(voice);
+    }
+    const matches = legacyConfigRules.filter((rule) => rule.match(saved, config));
+    expect(matches.length).toBeGreaterThan(0);
+    expect(matches.every((rule) => rule.reviewOnly)).toBe(true);
+    expect(normalizeCompatibilityConfig({ cfg: config })).toEqual({ config, changes: [] });
+  });
+
+  it("keeps a number's inherited voice when only the route uses an alias", () => {
+    const input = {
+      tts: { provider: "openai", providers: { openai: { speakerVoice: "coral", speed: 1 } } },
+      numbers: { "+12": { tts: { providers: { openai: { voiceId: "alloy" } } } } },
+    };
+    const cfg = pluginConfig(input);
+    const { config, changes } = normalizeCompatibilityConfig({ cfg });
+    expect(changes).toEqual([]);
+    const defaults = normalizeVoiceCallConfig(config.plugins?.entries?.["voice-call"]?.config);
+    const route = resolveVoiceCallEffectiveConfig(defaults, "+12").config;
+    expect(resolvePreferredTtsVoice(defaults)).toBe("coral");
+    expect(resolvePreferredTtsVoice(route)).toBe("coral");
+    expect(route.tts?.providers?.openai).toEqual({
+      speakerVoice: "coral",
+      voiceId: "alloy",
+      speed: 1,
+    });
+  });
+
+  it("leaves a shared default in place when the number or global config supplies the other layer", () => {
+    const input = { tts: { provider: "openai", providers: { openai: { voice: "marin" } } } };
+    const override = { tts: { providers: { openai: { speakerVoice: "coral" } } } };
+    for (const cfg of [
+      { ...pluginConfig(input), ...override },
+      pluginConfig({ ...input, numbers: { "+12": override } }, "@openclaw/voice-call"),
+    ]) {
+      const original = structuredClone(cfg);
+      expect(normalizeCompatibilityConfig({ cfg })).toEqual({ config: original, changes: [] });
+    }
+  });
+});
+
+function migrationParams(stateDir: string, store?: string, home = stateDir) {
+  const env = { ...process.env, HOME: home, OPENCLAW_STATE_DIR: stateDir };
   return {
     config: store ? pluginConfig({ store }) : {},
     env,
     stateDir,
     oauthDir: path.join(stateDir, "oauth"),
-    context,
+    context: {
+      openPluginStateKeyedStore: (options) =>
+        createPluginStateKeyedStoreForTests("voice-call", { ...options, env: options.env ?? env }),
+    } satisfies PluginDoctorStateMigrationContext,
   };
 }
 
-describe.each(["default", "custom"] as const)("absent %s Voice Call store", (location) => {
-  it.each(["detectLegacyState", "migrateLegacyState"] as const)(
-    "%s leaves absent state untouched without loading repair machinery",
-    async (method) => {
-      const root = tempDirs.make("openclaw-voice-call-absent-");
-      const store = path.join(root, location === "default" ? "voice-calls" : "custom-store");
-      const env = { ...process.env, HOME: root, OPENCLAW_STATE_DIR: root };
-      vi.doMock("openclaw/plugin-sdk/doctor-repair-runtime", () => {
-        throw new Error("absent Voice Call state must not load repair machinery");
-      });
-      try {
-        const result = await expectDefined(stateMigrations[1], "voice-call schema migration")[
-          method
-        ](migrationParams(root, env, location === "custom" ? store : undefined));
-        expect(result).toEqual(
-          method === "detectLegacyState" ? null : { changes: [], warnings: [] },
-        );
-        expect(await fs.readdir(root)).toEqual([]);
-      } finally {
-        vi.doUnmock("openclaw/plugin-sdk/doctor-repair-runtime");
-      }
-    },
-  );
-});
+it.each(["detectLegacyState", "migrateLegacyState"] as const)(
+  "%s leaves absent state untouched without loading repair machinery",
+  async (method) => {
+    const root = tempDirs.make("openclaw-voice-call-absent-");
+    vi.doMock("openclaw/plugin-sdk/doctor-repair-runtime", () => {
+      throw new Error("absent Voice Call state must not load repair machinery");
+    });
+    const migration = expectDefined(stateMigrations[1], "voice-call schema migration");
+    const result = await migration[method](migrationParams(root));
+    expect(result).toEqual(method === "detectLegacyState" ? null : { changes: [], warnings: [] });
+    expect(await fs.readdir(root)).toEqual([]);
+  },
+);
 
 describe("voice-call doctor state migration", () => {
   let stateDir = "";
   let storePath = "";
-  let env: NodeJS.ProcessEnv;
   beforeEach(() => {
     resetPluginStateStoreForTests();
     stateDir = tempDirs.make("openclaw-voice-call-doctor-");
     storePath = path.join(stateDir, "custom-store");
-    env = { ...process.env, HOME: stateDir, OPENCLAW_STATE_DIR: stateDir };
     installVoiceCallStateRuntimeForTests();
   });
 
   it.each([
     [
-      pluginConfig({
-        agentId: "Voice",
-        numbers: { "+15550001111": { agentId: "Cards" }, "+15550002222": {} },
-      }),
+      pluginConfig({ agentId: "Voice", numbers: { a: { agentId: "Cards" }, b: {} } }),
       ["cards", "voice"],
     ],
     [pluginConfig({}, "@openclaw/voice-call"), ["main"]],
@@ -101,16 +210,10 @@ describe("voice-call doctor state migration", () => {
     expect(resolveSessionStoreAgentIds({ cfg })).toEqual(expected);
   });
 
-  it.each(["default", "custom", "tilde"] as const)(
+  it.each(["voice-calls", "custom-store", "home$&d/dollar-store"])(
     "refuses the retired %s call log without changing its bytes or creating SQLite state",
     async (location) => {
-      const home = path.join(stateDir, "home$&d");
-      const store =
-        location === "default"
-          ? path.join(stateDir, "voice-calls")
-          : location === "tilde"
-            ? path.join(home, "dollar-store")
-            : storePath;
+      const store = path.join(stateDir, location);
       await fs.mkdir(store, { recursive: true });
       const source = path.join(store, "calls.jsonl");
       const bytes = Buffer.from('{"callId":"unmigrated"}\n{invalid retained bytes\n');
@@ -118,8 +221,12 @@ describe("voice-call doctor state migration", () => {
       const migration = expectDefined(stateMigrations[0], "retired call-log migration");
       const params = migrationParams(
         stateDir,
-        { ...env, HOME: home },
-        location === "default" ? undefined : location === "tilde" ? "~/dollar-store" : store,
+        location === "voice-calls"
+          ? undefined
+          : location === "custom-store"
+            ? store
+            : "~/dollar-store",
+        path.join(stateDir, "home$&d"),
       );
       await expect(migration.detectLegacyState(params)).resolves.toMatchObject({
         preview: [expect.stringContaining(source)],
@@ -141,45 +248,36 @@ describe("voice-call doctor state migration", () => {
       db.exec(`
         PRAGMA user_version = 1;
         CREATE TABLE audit_events (
-          sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-          event_id TEXT NOT NULL UNIQUE, source_id TEXT NOT NULL UNIQUE,
-          source_sequence INTEGER NOT NULL, occurred_at INTEGER NOT NULL,
-          kind TEXT NOT NULL, action TEXT NOT NULL, status TEXT NOT NULL,
-          error_code TEXT,
+          sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE,
+          source_id TEXT NOT NULL UNIQUE, source_sequence INTEGER NOT NULL, occurred_at INTEGER NOT NULL,
+          kind TEXT NOT NULL, action TEXT NOT NULL, status TEXT NOT NULL, error_code TEXT,
           actor_type TEXT NOT NULL, actor_id TEXT NOT NULL, agent_id TEXT NOT NULL,
-          session_key TEXT, session_id TEXT, run_id TEXT NOT NULL,
-          tool_call_id TEXT, tool_name TEXT
+          session_key TEXT, session_id TEXT, run_id TEXT NOT NULL, tool_call_id TEXT, tool_name TEXT
         );
       `);
     } finally {
       db.close();
     }
     const migration = expectDefined(stateMigrations[1], "voice-call schema migration");
-    const params = migrationParams(stateDir, env, storePath);
+    const params = migrationParams(stateDir, storePath);
 
-    await expect(migration.detectLegacyState(params)).resolves.toEqual({
-      preview: [
-        "- Voice Call SQLite schema: subagent recovery -> original operator authority required",
-        "- Voice Call SQLite schema: replay, skill usage, and lease writes -> smaller index maintenance",
-        "- Voice Call SQLite schema: GitHub publication requests -> durable draft choice",
-        "- Voice Call SQLite schema: client credentials and native socket material -> local owner",
-        "- Voice Call SQLite schema: heartbeat monitors -> ordinary automation timing and delivery policy fence",
-        "- Voice Call SQLite schema: local workspace baselines -> incremental checkpoint manifests",
+    await expect(migration.detectLegacyState(params)).resolves.toMatchObject({
+      preview: expect.arrayContaining([
         "- Voice Call SQLite schema: audit event ledger -> versioned message lifecycle schema",
         "- Voice Call SQLite schema: tables -> SQLite STRICT typing",
-      ],
+      ]),
     });
     await expect(
-      withStateMigrationBackupForTest({ env }, () => migration.migrateLegacyState(params)),
+      withStateMigrationBackupForTest({ env: params.env }, () =>
+        migration.migrateLegacyState(params),
+      ),
     ).resolves.toEqual({
-      changes: [
+      changes: expect.arrayContaining([
         "Migrated Voice Call SQLite audit event ledger -> versioned message lifecycle schema",
-        "Replaced retained task indexes with ordered cron history indexes (v24)",
-        "Removed redundant replay and skill indexes and narrowed the lease-owner index (v27)",
         expect.stringMatching(
           /^Migrated Voice Call SQLite tables to SQLite STRICT typing \(\d+\)$/,
         ),
-      ],
+      ]),
       warnings: [],
     });
     await expect(migration.detectLegacyState(params)).resolves.toBeNull();

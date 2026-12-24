@@ -19,14 +19,17 @@ import type {
   QuestionResourceActionResult,
 } from "../../../../../packages/gateway-protocol/src/question-resource.js";
 import { gatewayPresentationScope } from "../../../app/gateway-presentation-scope.ts";
+import { registerChatQuestionPanelEnglish } from "../../../i18n/locales/en-chat-question-panel.ts";
 import { bytesToBase64 } from "../../../lib/bytes-base64.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { projectGateway } from "../../../lib/reactive/application.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { assertUploadsEnabled } from "../../../lib/uploads.ts";
 import { admitAttachmentFiles, resolveChatAttachmentLimits } from "./chat-attachment-admission.ts";
+
+registerEnglishCatalog(registerChatQuestionPanelEnglish);
 
 type ResourceProps = {
   question?: Question;
@@ -40,18 +43,16 @@ type ResourceProps = {
 
 type OperationScope = { live: boolean; abort: AbortController | undefined };
 
-const ResourcePreview = lazy(() => import("../../../components/mcp-app-view-registration.ts"), {
+const ResourcePreview = lazy(() => import("../../../components/mcp-app-view.tsx"), {
   export: "McpAppView",
 });
 
-/** Local presentation only; the pending question and MCP view own all resource grants. */
 export function ChatQuestionResource(props: ResourceProps) {
   let host!: HTMLElement;
   const context = useOptionalApplication();
   const gateway = context && projectGateway(context.gateway);
   const [isBusy, setBusy] = createOptimistic(false);
   const [attempt, setAttempt] = createSignal<{ result: Promise<void> }>();
-  // Outcome observation must not hold the controls presenting the admitted operation.
   const outcome = createMemo(() => attempt()?.result.then(() => null), { loadingValue: undefined });
   const [uploaded, setUploaded] = createStore<Array<{ uri: string; name: string }>>([]);
   const [preview, setPreview] = createSignal<{
@@ -162,7 +163,6 @@ export function ChatQuestionResource(props: ResourceProps) {
           dispatchSelection([...values]);
         } else if ("preview" in result) {
           if (result.preview.viewId) {
-            // Keep the previous preview and operation busy until its renderer is ready.
             await ResourcePreview.preload();
             if (!current()) {
               return;
@@ -192,7 +192,6 @@ export function ChatQuestionResource(props: ResourceProps) {
         }
       }
     })();
-    // The scoped boundary may retire before it observes this attempt's rejection.
     void pending.catch(() => {});
     setAttempt({ result: pending });
     await Promise.resolve();
@@ -240,7 +239,7 @@ export function ChatQuestionResource(props: ResourceProps) {
         host = element;
       }}
     >
-      {/* Request scope owns uploads; disabled transitions retire only operation state. */}
+      {}
       <For each={[identity()]}>
         {() => {
           onSettled(() => {
@@ -306,8 +305,8 @@ export function ChatQuestionResource(props: ResourceProps) {
           )}
           <For each={uploaded.filter((entry) => props.selected.has(entry.uri))}>
             {(entry) => (
-              <div>
-                {entry.name}
+              <div class="chat-question-panel__selected-resource">
+                <span title={entry.name}>{entry.name}</span>
                 <button
                   class="btn btn--sm"
                   type="button"

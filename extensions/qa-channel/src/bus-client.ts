@@ -58,13 +58,8 @@ type QaBusAccountRequest<T> = Omit<T, "accountId" | "timestamp"> & {
   accountId: string;
 };
 const QA_BUS_JSON_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
-/** Total deadline for local qa-bus POST requests and long-poll response grace. */
 const QA_BUS_REQUEST_TIMEOUT_MS = 10_000;
-// Final replies can contend with CPU-heavy QA lanes on the shared release
-// runner. Keep delivery inside the outer turn budget without treating a brief
-// local scheduling stall as a channel failure.
 const QA_BUS_MESSAGE_REQUEST_TIMEOUT_MS = 30_000;
-/** Total deadline for local qa-bus state requests. */
 const QA_BUS_STATE_TIMEOUT_MS = 10_000;
 
 type QaBusPostOptions = {
@@ -188,7 +183,8 @@ export async function pollQaBus(params: {
   baseUrl: string;
   accountId: string;
   cursor: number;
-  acknowledgedCursor: number;
+  completedEventCursors?: number[];
+  adoptedEventCursors?: number[];
   timeoutMs: number;
   signal?: AbortSignal;
 }): Promise<QaBusPollResult> {
@@ -198,7 +194,8 @@ export async function pollQaBus(params: {
     {
       accountId: params.accountId,
       cursor: params.cursor,
-      acknowledgedCursor: params.acknowledgedCursor,
+      completedEventCursors: params.completedEventCursors,
+      adoptedEventCursors: params.adoptedEventCursors,
       timeoutMs: params.timeoutMs,
     },
     {
@@ -226,8 +223,6 @@ export async function sendQaBusMessage(
   } catch (cause) {
     throw messageNotDispatched(cause);
   }
-  // Preparation and durable timing can yield. Fence again at the native request;
-  // errors after that boundary remain ambiguous, never proof of no dispatch.
   return await postJson<{ message: QaBusMessage }>(params.baseUrl, "/v1/outbound/message", body, {
     signal,
     beforeRequest: assertCurrent,

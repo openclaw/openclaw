@@ -2,7 +2,8 @@
 
 import type { ConversationListItem } from "@openclaw/gateway-protocol";
 import { expect, it } from "vitest";
-import { cronListResponse, operatorHello, waitForCronPage } from "./cron-page.test-support.tsx";
+import { createChannelCapability } from "../../lib/channels/index.ts";
+import { cronListResponse, waitForCronPage } from "./cron-page.test-support.tsx";
 import { cronRpc, mountCronPage } from "./cron-rpc.test-support.ts";
 import { createCronViewJob } from "./view.test-support.ts";
 
@@ -59,7 +60,7 @@ async function mountSuggestions(conversations: ConversationListItem[]) {
     }),
     { render: true, scopeId: "writer" },
   );
-  mounted.context.channels.state.channelsSnapshot = {
+  mounted.context.acquireChannels(createChannelCapability).state.channelsSnapshot = {
     ts: 0,
     channelOrder: ["telegram", "discord"],
     channelLabels: { telegram: "Telegram", discord: "Discord" },
@@ -68,15 +69,19 @@ async function mountSuggestions(conversations: ConversationListItem[]) {
       telegram: [
         { accountId: "default", name: telegramTarget },
         { accountId: "work", name: accountUrl },
-        // A real ID must survive even when another account uses it as a name.
         { accountId: "ops", name: "work" },
       ],
-      discord: [{ accountId: "discord-account", name: "Discord account" }],
+      discord: [
+        { accountId: " default ", name: "Discord default" },
+        { accountId: "discord-account", name: "Discord account" },
+      ],
     },
     channelDefaultAccountId: { telegram: "default", discord: "discord-account" },
   };
-  mounted.gateway.emitSnapshot({ hello: operatorHello(["operator.admin"]) });
   await waitForCronPage(() => expect(mounted.page.cron.cronJobs).toHaveLength(2));
+  expect(mounted.page.querySelector("datalist")).toBeNull();
+  mounted.page.querySelector<HTMLButtonElement>('[data-test-id="cron-new-task"]')!.click();
+  await mounted.page.settle();
   mounted.page.patchForm({
     deliveryMode: "announce",
     deliveryChannel: "telegram",
@@ -100,7 +105,6 @@ it.each([
       conversation("default", "-1009876543210"),
       conversation("default", "https://example.test/conversation-shaped-url"),
     ]);
-    // Inspect each projection of the accepted directory without requesting a replacement.
     page.cron.cronForm.deliveryChannel = channel;
     page.cron.cronForm.deliveryMode = mode;
     page.refreshView();
@@ -114,6 +118,7 @@ it.each([
               "https://example.test/conversation-shaped-url",
             ].toSorted(),
       );
+      expect(suggestions(page, "cron-failure-alert-to-suggestions")).toEqual(recipients);
       expect(suggestions(page, "cron-delivery-account-suggestions")).toEqual(accounts);
     });
     expect(suggestions(page, "cron-tz-suggestions")).toContain("Etc/GMT+12");

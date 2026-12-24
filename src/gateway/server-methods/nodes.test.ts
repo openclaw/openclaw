@@ -4,6 +4,7 @@ import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import { captureSecurityEvents } from "../../agents/test-helpers/security-events.js";
 import { approveDevicePairing } from "../../infra/device-pairing-approval.js";
 import {
   captureNodePairingGeneration,
@@ -17,11 +18,7 @@ import {
   requestDevicePairing,
   resolveNodePairingState,
 } from "../../infra/device-pairing.js";
-import {
-  onInternalDiagnosticEvent,
-  resetDiagnosticEventsForTest,
-  type DiagnosticEventPayload,
-} from "../../infra/diagnostic-events.js";
+import { resetDiagnosticEventsForTest } from "../../infra/diagnostic-events.js";
 import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../../infra/node-runner-inventory.js";
 import { loadApnsRegistration, registerApnsRegistration } from "../../infra/push-apns.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
@@ -35,18 +32,16 @@ import {
 import { drainNodePendingWork, enqueueNodePendingWork } from "../node-pending-work.js";
 import { createNodeRegistryRuntime } from "../node-registry-private.js";
 import { NodeRegistry } from "../node-registry.js";
-import {
-  captureNodeWakeLifecycle,
-  runNodeWakeAttempt,
-  runNodeWakeNudgeAttempt,
-} from "../node-wake-state.js";
+import { captureNodeWakeLifecycle } from "../node-wake-state.js";
 import {
   getNodeWakeStateSnapshot,
   resetNodeWakeStateForTest,
+  seedNodeWakeState,
 } from "../node-wake-state.test-support.js";
 import { bindDeviceWorkerReconciliation } from "../worker-environments/device-provider.js";
 import { nodeHandlers } from "./nodes.js";
 import { createWorkerSupervisorNodeClient } from "./nodes.runner-inventory.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 const createdStates: OpenClawTestState[] = [];
@@ -84,24 +79,6 @@ function registerApns(
   });
 }
 
-async function seedNodeWakeState(nodeId: string): Promise<void> {
-  await runNodeWakeAttempt({
-    nodeId,
-    force: true,
-    throttleMs: 60_000,
-    attempt: async (markAttempted) => {
-      markAttempted();
-      return { available: true, throttled: false, path: "sent", durationMs: 1 };
-    },
-  });
-  await runNodeWakeNudgeAttempt({
-    nodeId,
-    throttleMs: 60_000,
-    throttled: () => ({ sent: false, throttled: true, reason: "throttled", durationMs: 0 }),
-    attempt: async () => ({ sent: true, throttled: false, reason: "sent", durationMs: 1 }),
-  });
-}
-
 afterEach(async () => {
   resetDiagnosticEventsForTest();
   resetRemoteNodeSkillsForTests();
@@ -112,16 +89,6 @@ afterEach(async () => {
     await createdStates.pop()?.cleanup();
   }
 });
-
-function captureSecurityEvents() {
-  const events: Extract<DiagnosticEventPayload, { type: "security.event" }>[] = [];
-  const stop = onInternalDiagnosticEvent((event, metadata) => {
-    if (metadata.trusted && event.type === "security.event") {
-      events.push(event);
-    }
-  });
-  return { events, stop };
-}
 
 function createContext() {
   return {
@@ -153,6 +120,7 @@ function createClient(scopes: string[], deviceId?: string, opts?: { isDeviceToke
       scopes,
       ...(deviceId ? { device: { id: deviceId } } : {}),
     },
+    ...(deviceId ? { internal: { operatorDeviceTokenIdentity: { deviceId, key: "key" } } } : {}),
   } as never;
 }
 
@@ -409,7 +377,6 @@ describe("nodeHandlers node.pair.approve", () => {
     const delivery = probe.command(stateWorker, async (command, executeOptions, scope) => {
       const result = await scope.execute(command, executeOptions);
       if (command.type === "node.approve") {
-        // A notification can reconcile connections after COMMIT, before the RPC resumes.
         runtime.nodeRegistry.listCurrentConnectedSync();
         reconciledBeforeReply = true;
         expect(client.invalidated).not.toBe(true);
@@ -570,14 +537,10 @@ describe("nodeHandlers node.pair.remove", () => {
       if (cleanup === "failure") {
         expect(reconcileActive).not.toHaveBeenCalled();
         expect(order).toEqual(["environment", "respond"]);
-        expect(opts.respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            code: "UNAVAILABLE",
-            message: expect.stringContaining("worker credential write failed"),
-          }),
-        );
+        expectRpcError(opts.respond, {
+          code: "UNAVAILABLE",
+          message: expect.stringContaining("worker credential write failed"),
+        });
       } else {
         expect(reconcileActive).toHaveBeenCalledWith("environment-1");
         expect(order).toEqual(["environment", "placement", "respond"]);
@@ -722,11 +685,7 @@ describe("nodeHandlers node.pair.remove", () => {
       captured.stop();
     }
 
-    expect(opts.respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ message: "node pairing removal denied" }),
-    );
+    expectRpcError(opts.respond, { message: "node pairing removal denied" });
     await expect(getPairedDevice(nodeId, stateDir)).resolves.not.toBeNull();
     expect(context.invalidateClientsForDevice).not.toHaveBeenCalled();
     expect(context.disconnectClientsForDevice).not.toHaveBeenCalled();

@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "../../test/helpers/temp-dir.js";
 import {
-  decodeSessionArchiveBytes,
   encodeSessionArchiveContent,
   SESSION_ARCHIVE_ZSTD_SUFFIX,
 } from "../config/sessions/archive-compression.js";
@@ -117,6 +117,7 @@ function fixture(
     path: databasePath,
   });
   const archiveName = resolveRegisteredSqliteTranscriptArchiveName({
+    archiveDirectory,
     sessionId,
     generation,
     reason: "deleted",
@@ -124,8 +125,6 @@ function fixture(
     createdAt: publishedAt,
   });
   const archivePath = path.join(archiveDirectory, archiveName);
-  // Historical fixture: retained generations can outlive their session window.
-  // Real exact-import and lifecycle-archive reachability is covered by the external reproduction.
   opened.db
     .prepare(
       `INSERT INTO session_transcript_archives(
@@ -186,7 +185,9 @@ function expectNoChanges(result: { changes: string[]; warnings: string[] }) {
 
 function expectCanonical(row: ArchiveRow): void {
   expect(sha256(row.archive_blob)).toBe(row.archive_sha256);
-  const content = decodeSessionArchiveBytes(row.archive_blob, row.encoding === "zstd");
+  const bytes = Buffer.from(row.archive_blob);
+  const content =
+    row.encoding === "zstd" ? zstdDecompressSync(bytes).toString("utf8") : bytes.toString("utf8");
   expect(content.endsWith("\n")).toBe(true);
   expect(
     content
@@ -212,6 +213,35 @@ afterEach(() => {
 });
 
 describe("media migration of canonical SQLite transcript archives", () => {
+  it.each(["identity", "zstd"] as const)(
+    "warns and preserves malformed UTF-8 in a %s archive and its published copy",
+    async (encoding) => {
+      const f = fixture({ encoding });
+      const malformed = Buffer.from(legacyContent);
+      malformed[malformed.indexOf("keep the attachment")] = 0xff;
+      const bytes = encoding === "zstd" ? zstdCompressSync(malformed) : malformed;
+      {
+        using database = openDatabase(f.databasePath);
+        database
+          .prepare("UPDATE session_transcript_archives SET archive_blob = ?, archive_sha256 = ?")
+          .run(bytes, sha256(bytes));
+      }
+      fs.writeFileSync(f.archivePath, bytes);
+      const before = f.read();
+
+      const result = await migrateLegacyMediaPersistence({ env: f.env });
+
+      expect(result.changes).toEqual([]);
+      expect(result.warnings.join("\n")).toContain("must be valid UTF-8");
+      expect(result.warningDisposition).toBe("recoverable");
+      const directives = await migrateHistoricalTranscriptDirectives({ env: f.env });
+      expect(directives.warnings.join("\n")).toContain("must be valid UTF-8");
+      expect(directives.warningDisposition).toBe("recoverable");
+      expect(f.read()).toEqual(before);
+      expect(fs.readFileSync(f.archivePath)).toEqual(bytes);
+    },
+  );
+
   it.each([
     {
       label: "media",
@@ -274,6 +304,26 @@ describe("media migration of canonical SQLite transcript archives", () => {
     });
   });
 
+  it.each([
+    ["a legacy archive row", {}, true],
+    ["a differing archive copy", { content: canonicalContent, fileContent: legacyContent }, true],
+    ["a missing archive copy", { content: canonicalContent, fileContent: null }, true],
+    ["a canonical archive and copy", { content: canonicalContent }, false],
+  ] as const)("verification reports %s as pending=%s", async (_name, options, pending) => {
+    const f = fixture(options);
+    const before = f.read();
+    using database = openDatabase(f.databasePath, true);
+    const verified = await migrateCanonicalTranscriptArchives({
+      agentId: "main",
+      database,
+      pathname: f.databasePath,
+      start: { generation: "", sessionId: "" },
+      verifyOnly: true,
+      transformLine: transformMediaArchiveContent,
+    });
+    expect([verified.pending, f.read()]).toEqual([pending, before]);
+  });
+
   it("seeks across archive batches without skipping retained generations", async () => {
     const f = fixture({ fileContent: null });
     const { DatabaseSync } = requireNodeSqlite();
@@ -323,7 +373,6 @@ describe("media migration of canonical SQLite transcript archives", () => {
       ),
     );
     expect(plans.length).toBeGreaterThan(0);
-    // A page must seek both parts of the existing archive key, not rescan its visited prefix.
     expect(
       plans.every(
         (detail) =>
@@ -424,7 +473,6 @@ describe("media migration of canonical SQLite transcript archives", () => {
     const result = await migrateLegacyMediaPersistence({ env: f.env });
     expect(result.warnings.length).toBeGreaterThan(0);
     expect(f.read()).toEqual(before);
-    // Falling through to the standalone legacy-file pass would silently mutate this file.
     expect(fs.readFileSync(f.archivePath)).toEqual(ownedFile);
   });
 
@@ -469,7 +517,6 @@ describe("media migration of canonical SQLite transcript archives", () => {
     expect(reads.mock.calls.filter(([file]) => file === f.archivePath)).toEqual([]);
     reads.mockRestore();
 
-    // A restored legacy copy invalidates the fact even at the same application version.
     fs.writeFileSync(f.archivePath, legacyContent);
     expect((await migrateLegacyMediaPersistence({ env: f.env })).warnings).toEqual([]);
     expect(fs.readFileSync(f.archivePath)).toEqual(Buffer.from(before.archive_blob));
@@ -489,8 +536,8 @@ describe("media migration of canonical SQLite transcript archives", () => {
         .prepare("UPDATE session_transcript_archives SET archive_blob = ?")
         .run(Buffer.from("corrupt"));
     }
-    expect((await migrateLegacyMediaPersistence({ env: f.env })).warnings.join("\n")).toContain(
-      "Canonical SQLite transcript archive is corrupt",
+    expect((await migrateLegacyMediaPersistence({ env: f.env })).warnings.join("\n")).toMatch(
+      /Failed migrating transcript archive \([^)]+\): Canonical SQLite transcript archive is corrupt \[/u,
     );
   });
 
@@ -499,7 +546,6 @@ describe("media migration of canonical SQLite transcript archives", () => {
     const env = { OPENCLAW_STATE_DIR: stateDir };
     const opened = openOpenClawAgentDatabase({ agentId: "main", env });
     const databasePath = opened.path;
-    // Historical same-version databases may predate the lazy archive table.
     opened.db.exec("DROP TABLE IF EXISTS session_transcript_archives");
     closeOpenClawAgentDatabasesForTest();
     expectNoChanges(await migrateLegacyMediaPersistence({ env }));
@@ -533,7 +579,6 @@ describe("media migration of canonical SQLite transcript archives", () => {
     const pending = f.read();
     expectCanonical(pending);
     expect(pending.published_at).toBeNull();
-    // A second standalone attempt would succeed after the one-shot failure and violate this state.
     expect(fs.readFileSync(f.archivePath)).toEqual(originalFile);
 
     expect((await migrateLegacyMediaPersistence({ env: f.env })).warnings).toEqual([]);

@@ -199,6 +199,95 @@ it("can prove Google Meet API create access", async () => {
   });
 });
 
+it.each([
+  ["--mode", "transribe", "mode must be"],
+  ["--transport", "chorme", "transport must be"],
+])(
+  "rejects invalid create %s before contacting the Gateway or creating a room",
+  async (flag, value, error) => {
+    const callGatewayFromCli = vi.fn().mockResolvedValue({ meetingUri: MEET_URL });
+    const ensureRuntime = vi.fn(async () => {
+      throw new Error("unexpected runtime");
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(
+      run(["create", flag, value], { callGatewayFromCli, ensureRuntime }),
+    ).rejects.toThrow(error);
+    expect(callGatewayFromCli).not.toHaveBeenCalled();
+    expect(ensureRuntime).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  },
+);
+
+it("ignores join-only choices when creating a URL without joining", async () => {
+  const api = cli.stubJsonRoutes({
+    "https://meet.googleapis.com/v2/spaces": { name: "spaces/new", meetingUri: MEET_URL },
+  });
+  await run(["create", "--no-join", "--mode", "unused", "--json"], {
+    config: { oauth: { accessToken: "fixture-token", expiresAt: Date.now() + 3_600_000 } },
+  });
+  expect(api).toHaveBeenCalledTimes(1);
+  expect(json()).toMatchObject({ meetingUri: MEET_URL, joined: false });
+});
+
+it.each(["join", "create"])("preserves an explicitly empty intro on local %s", async (command) => {
+  const join = vi.fn<GoogleMeetRuntime["join"]>().mockResolvedValue({ session: meetSession() });
+  cli.stubJsonRoutes({
+    "https://meet.googleapis.com/v2/spaces": { name: "spaces/new", meetingUri: MEET_URL },
+  });
+  await run([command, ...(command === "join" ? [MEET_URL] : []), "--message", ""], {
+    config: { oauth: { accessToken: "fixture-token", expiresAt: Date.now() + 3_600_000 } },
+    runtime: { join },
+  });
+  expect(join).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ url: MEET_URL, message: "" }),
+  );
+});
+
+it.each([
+  ["oauth-token", "https://oauth2.googleapis.com/token"],
+  ["meet-spaces-get", "https://meet.googleapis.com/v2/spaces/existing"],
+  ["meet-spaces-create", "https://meet.googleapis.com/v2/spaces"],
+])("reports and redacts %s failures without losing other checks", async (id, failedUrl) => {
+  const fetchMock = vi.fn(async (url: string) => {
+    if (url === failedUrl) {
+      throw new Error(
+        "access_token=fixture-access refresh_token=fixture-refresh client_secret=fixture-secret",
+      );
+    }
+    return cli.jsonResponse(
+      url === "https://oauth2.googleapis.com/token"
+        ? { access_token: "fixture-access", expires_in: 3600, token_type: "Bearer" }
+        : { name: "spaces/fixture", meetingUri: MEET_URL },
+    );
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  await run(["doctor", "--oauth", "--meeting", "spaces/existing", "--create-space", "--json"], {
+    config: { oauth: { clientId: "fixture-client", refreshToken: "fixture-refresh" } },
+  });
+  const report = json();
+  expect(report).toMatchObject({
+    ok: false,
+    configured: true,
+    checks: expect.arrayContaining([
+      {
+        id,
+        ok: false,
+        message:
+          id === "oauth-token"
+            ? "Google Meet OAuth refresh transport failed"
+            : "access_token=[redacted] refresh_token=[redacted] client_secret=[redacted]",
+      },
+    ]),
+  });
+  expect(report.checks).toHaveLength(id === "oauth-token" ? 2 : 4);
+  expect(fetchMock).toHaveBeenCalledTimes(id === "oauth-token" ? 1 : 3);
+  for (const secret of ["fixture-access", "fixture-refresh", "fixture-secret"]) {
+    expect(output()).not.toContain(secret);
+  }
+});
+
 it("recovers and summarizes an existing Meet tab", async () => {
   const message = "Admit the OpenClaw browser participant in Google Meet.";
   await run(["recover-tab"], {

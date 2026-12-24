@@ -2,6 +2,7 @@ import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { sqlitePrimaryResultCode } from "../../infra/sqlite-error-diagnostics.js";
 import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import {
   isOpenClawAgentDatabasePathCurrent,
   readOpenClawAgentDatabaseIdentity,
@@ -12,11 +13,7 @@ import {
 } from "../../state/openclaw-agent-db-read-error.js";
 import { OpenClawAgentDatabaseReadOnlyScope } from "../../state/openclaw-agent-db-readonly-scope.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
-import {
-  openOpenClawAgentDatabase,
-  resolveOpenClawAgentSqlitePath,
-  type OpenClawAgentDatabase,
-} from "../../state/openclaw-agent-db.js";
+import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import {
   captureMemoryExactSessionReader,
   assertMemoryExactReadSource,
@@ -35,8 +32,8 @@ import {
 import {
   resolveSqliteScope,
   resolveSqliteTranscriptReadScope,
-  toDatabaseOptions,
-} from "./session-accessor.sqlite-scope.js";
+} from "./session-accessor.sqlite-read-scope.js";
+import { toDatabaseOptions } from "./session-accessor.sqlite-scope-helpers.js";
 import type { SessionEntryListScope, SessionEntryReadScope } from "./session-accessor.types.js";
 import { getSessionActorStorageBinding } from "./session-actor-storage-binding.js";
 import {
@@ -52,17 +49,10 @@ import type {
 } from "./session-entry-read-source.types.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** Loads one session entry from the additive SQLite session store. */
-export function loadSessionEntry(scope: SessionAccessScope): SessionEntry | undefined {
-  return resolveSessionEntry(scope).existing;
-}
-
-/** Loads one session entry without opening its agent database writable. */
 export function loadSessionEntryReadOnly(scope: SessionEntryReadScope): SessionEntry | undefined {
-  return resolveSessionEntry(scope, { readOnly: true, projection: scope.projection }).existing;
+  return resolveSessionEntryReadOnly(scope, { projection: scope.projection }).existing;
 }
 
-/** Reuse one reader during synchronous entry work; each read keeps its current admission. */
 export function withSessionEntryReadOnlyScope<T>(
   scope: Pick<SessionEntryListScope, "agentId" | "defaultAgentId" | "env" | "storePath">,
   operation: () => T,
@@ -82,7 +72,6 @@ export function withSessionEntryReadOnlyScope<T>(
   }
 }
 
-/** Resolves the persisted session key for a SQLite transcript session id. */
 export function resolveSessionKeyBySessionId(
   scope: Pick<SessionTranscriptReadScope, "agentId" | "env" | "sessionId" | "storePath">,
 ): string | undefined {
@@ -113,32 +102,32 @@ type SessionEntryFactReader = (
   projection: SessionEntryReadScope["projection"],
 ) => SessionEntry | undefined;
 
-/** Private prepared reads must reject a different physical owner at the captured path. */
 export function loadSessionEntryReadOnlyInScope(
   scope: SessionEntryReadScope & { databaseAgentId: string },
 ): SessionEntry | undefined {
-  return resolveSessionEntry(scope, {
-    readOnly: true,
+  return resolveSessionEntryReadOnly(scope, {
     databaseAgentId: scope.databaseAgentId,
     projection: scope.projection,
   }).existing;
 }
 
-/** Resolves one exact canonical entry without materializing the store. */
-export function resolveSessionEntry(
+export type SessionEntryResolutionOptions = {
+  readOnly?: boolean;
+  keyFormat?: "agent-qualified";
+  allowCanonicalMove?: boolean;
+  databaseAgentId?: string;
+  projection?: SessionEntryReadScope["projection"];
+  continuation?: CanonicalSessionReaderContinuation;
+  onReadSource?: (source: CapturedSessionEntryReadSource) => void;
+  onReadError?: (error: unknown, database: OpenClawAgentDatabase["db"]) => never;
+  readFacts?: SessionEntryFactReader;
+  capturedDatabase?: Parameters<SessionEntryFactReader>[0];
+};
+
+export function resolveSessionEntryWithDatabase(
   scope: SessionAccessScope,
-  options: {
-    readOnly?: boolean;
-    keyFormat?: "agent-qualified";
-    allowCanonicalMove?: boolean;
-    databaseAgentId?: string;
-    projection?: SessionEntryReadScope["projection"];
-    continuation?: CanonicalSessionReaderContinuation;
-    onReadSource?: (source: CapturedSessionEntryReadSource) => void;
-    onReadError?: (error: unknown, database: OpenClawAgentDatabase["db"]) => never;
-    readFacts?: SessionEntryFactReader;
-    capturedDatabase?: Parameters<SessionEntryFactReader>[0];
-  } = {},
+  options: SessionEntryResolutionOptions,
+  readDatabase: typeof withOpenClawAgentDatabaseReadOnly,
 ): ResolvedSqliteSessionEntry {
   const memory = captureMemoryExactSessionReader({
     ...scope,
@@ -152,7 +141,6 @@ export function resolveSessionEntry(
     }
     return { existing, legacyKeys: [], normalizedKey };
   }
-  // A prepared reader retains its physical locator; rediscovery would escape that custody.
   const resolved =
     options.databaseAgentId && scope.storePath
       ? {
@@ -178,7 +166,6 @@ export function resolveSessionEntry(
     let failure: { error: unknown } | undefined;
     if (options.onReadError && !options.readFacts) {
       try {
-        // Let the admission owner's snapshot-required control exception reach that owner.
         assertCanonicalSqliteSessionKeysCurrent(database);
       } catch (error) {
         if (!(error instanceof SessionCanonicalKeyMigrationRequiredError)) {
@@ -225,7 +212,6 @@ export function resolveSessionEntry(
       });
     }
     if (failure) {
-      // Throw through the snapshot owner so its rollback still precedes an ordinary read result.
       options.onReadError!(failure.error, database.db);
     }
     return {
@@ -234,22 +220,33 @@ export function resolveSessionEntry(
       normalizedKey: selected?.row.session_key ?? resolved.sessionKey,
     };
   };
+  let readOperation = read;
   if (options.readOnly) {
-    const readOnly = (database: Parameters<SessionEntryFactReader>[0]) =>
+    readOperation = (database: Parameters<SessionEntryFactReader>[0]) =>
       options.readFacts
         ? read(database)
         : readWithCanonicalSessionReaderContinuation(database, options.continuation, () =>
             read(database),
           );
     if (options.capturedDatabase) {
-      return readOnly(options.capturedDatabase);
+      return readOperation(options.capturedDatabase);
     }
-    const result = withOpenClawAgentDatabaseReadOnly(readOnly, toDatabaseOptions(resolved));
-    return result.found
-      ? result.value
-      : { existing: undefined, legacyKeys: [], normalizedKey: resolved.sessionKey };
   }
-  return read(openOpenClawAgentDatabase(toDatabaseOptions(resolved)));
+  const result = readDatabase(readOperation, toDatabaseOptions(resolved));
+  return result.found
+    ? result.value
+    : { existing: undefined, legacyKeys: [], normalizedKey: resolved.sessionKey };
+}
+
+export function resolveSessionEntryReadOnly(
+  scope: SessionAccessScope,
+  options: Omit<SessionEntryResolutionOptions, "readOnly"> = {},
+): ResolvedSqliteSessionEntry {
+  return resolveSessionEntryWithDatabase(
+    scope,
+    { ...options, readOnly: true },
+    withOpenClawAgentDatabaseReadOnly,
+  );
 }
 
 class SessionEntryDataReadError extends Error {
@@ -269,14 +266,12 @@ class SessionEntryDataReadError extends Error {
 
   assertSettled(): void {
     assertTransactionUsable(this.database);
-    // A disposable readonly owner may have closed normally after a successful rollback.
     if (this.database.isOpen && this.database.isTransaction) {
       throw this.readError;
     }
   }
 }
 
-/** Unreadable stores and rows become data; authority, source checks and cleanup still throw. */
 export function loadSessionEntryReadOnlyResultInScope(
   scope: SessionEntryReadScope & { databaseAgentId?: string },
   continuation?: CanonicalSessionReaderContinuation,
@@ -286,8 +281,7 @@ export function loadSessionEntryReadOnlyResultInScope(
 ): Result<SessionEntry | undefined, unknown> {
   try {
     return ok(
-      resolveSessionEntry(scope, {
-        readOnly: true,
+      resolveSessionEntryReadOnly(scope, {
         databaseAgentId: scope.databaseAgentId,
         projection: scope.projection,
         continuation,
@@ -301,7 +295,6 @@ export function loadSessionEntryReadOnlyResultInScope(
     );
   } catch (error) {
     if (error instanceof SessionEntryDataReadError) {
-      // Failed rollback can preserve the original exception while poisoning/closing its handle.
       error.assertSettled();
       return err(error.readError);
     }
@@ -318,26 +311,19 @@ type PhysicalSessionEntryReadScope = {
   projection?: SessionEntryReadScope["projection"];
 };
 
-/** Loads one exact persisted-key entry from the additive SQLite session store. */
-export function loadExactSessionEntry(scope: SessionEntryReadScope): ExactSessionEntry | undefined {
-  return loadExactSessionEntryCandidates({
-    ...scope,
-    sessionKeys: [scope.sessionKey],
-    readOnly: false,
-  })[0];
-}
+export type SessionEntryCandidatesScope = (
+  | (Omit<SessionEntryReadScope, "sessionKey" | "projection"> & { readOnly: boolean })
+  | (Omit<PhysicalSessionEntryReadScope, "projection"> & { readOnly: true })
+) & {
+  sessionKeys: readonly string[];
+  projection?: SessionEntryReadScope["projection"];
+  onReadSource?: (source: CapturedSessionEntryReadSource) => void;
+  expectedSource?: CapturedSessionEntryReadSource;
+};
 
-/** Reads exact candidates for one logical session through a single store admission. */
-export function loadExactSessionEntryCandidates(
-  scope: (
-    | (Omit<SessionEntryReadScope, "sessionKey" | "projection"> & { readOnly: boolean })
-    | (Omit<PhysicalSessionEntryReadScope, "projection"> & { readOnly: true })
-  ) & {
-    sessionKeys: readonly string[];
-    projection?: SessionEntryReadScope["projection"];
-    onReadSource?: (source: CapturedSessionEntryReadSource) => void;
-    expectedSource?: CapturedSessionEntryReadSource;
-  },
+export function readExactSessionEntryCandidatesWithDatabase(
+  scope: SessionEntryCandidatesScope,
+  readDatabase: typeof withOpenClawAgentDatabaseReadOnly,
 ): ExactSessionEntry[] {
   const sessionKeys = scope.sessionKeys.map((key) => key.trim()).filter(Boolean);
   const [sessionKey] = sessionKeys;
@@ -389,14 +375,16 @@ export function loadExactSessionEntryCandidates(
     });
     return entries;
   };
-  if (!scope.readOnly) {
-    return read(openOpenClawAgentDatabase(options));
-  }
-  const result = withOpenClawAgentDatabaseReadOnly(read, options);
+  const result = readDatabase(read, options);
   return result.found ? result.value : [];
 }
 
-/** Loads a visible current ID, falling back to legacy trimmed IDs only on an exact miss. */
+export function loadExactSessionEntryCandidatesReadOnly(
+  scope: SessionEntryCandidatesScope & { readOnly: true },
+): ExactSessionEntry[] {
+  return readExactSessionEntryCandidatesWithDatabase(scope, withOpenClawAgentDatabaseReadOnly);
+}
+
 export function loadSessionEntryByIdReadOnly(
   scope: Omit<SessionEntryReadScope, "sessionKey"> & {
     sessionId: string;
@@ -431,18 +419,16 @@ export function loadSessionEntryByIdReadOnly(
   return result.found ? result.value : undefined;
 }
 
-/** Exact persisted-key probe on the read-only handle, for per-row hot paths. */
 export function loadExactSessionEntryReadOnly(
   scope: SessionEntryReadScope,
 ): ExactSessionEntry | undefined {
-  return loadExactSessionEntryCandidates({
+  return loadExactSessionEntryCandidatesReadOnly({
     ...scope,
     sessionKeys: [scope.sessionKey],
     readOnly: true,
   })[0];
 }
 
-/** Probe the selected store without rerouting an incognito-shaped key to ephemeral state. */
 export function loadExactSessionEntryFromStoreReadOnly(
   scope: SessionEntryReadScope & { storePath: string },
 ): ExactSessionEntry | undefined {
@@ -452,7 +438,7 @@ export function loadExactSessionEntryFromStoreReadOnly(
     return entry ? { sessionKey: scope.sessionKey, entry } : undefined;
   }
   const options = toDatabaseOptions(resolveSqliteScope({ ...scope, sessionKey: "" }));
-  return loadExactSessionEntryCandidates({
+  return loadExactSessionEntryCandidatesReadOnly({
     readSource: { ...options, path: resolveOpenClawAgentSqlitePath(options) },
     projection: scope.projection,
     readOnly: true,

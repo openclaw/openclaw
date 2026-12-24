@@ -56,7 +56,6 @@ export class DiscordReactionListener {
   constructor(private params: DiscordReactionListenerParams) {}
 
   async handle(data: DiscordReactionEvent, client: Client) {
-    this.params.onEvent?.();
     await runDiscordReactionHandler({
       data,
       client,
@@ -71,7 +70,6 @@ export class DiscordReactionRemoveListener {
   constructor(private params: DiscordReactionListenerParams) {}
 
   async handle(data: DiscordReactionEvent, client: Client) {
-    this.params.onEvent?.();
     await runDiscordReactionHandler({
       data,
       client,
@@ -87,6 +85,7 @@ async function runDiscordReactionHandler(params: {
   action: "added" | "removed";
   handlerParams: DiscordReactionListenerParams;
 }): Promise<void> {
+  params.handlerParams.onEvent?.();
   const policy = await params.handlerParams.readPolicy?.();
   const handlerParams = policy
     ? {
@@ -258,7 +257,6 @@ async function runDiscordReactionHandler(params: {
     if (isThreadChannel && reactionMode === "off") {
       return;
     }
-    // Thread authorization follows the message lookup; channel authorization precedes it.
     let message: DiscordFetchedReactionMessage = null;
     if (isThreadChannel && reactionMode === "own") {
       message = await data.message.fetch().catch(() => null);
@@ -300,7 +298,6 @@ async function runDiscordReactionHandler(params: {
     }
 
     const emojiLabel = formatDiscordReactionEmoji(data.emoji);
-    // Reaction removals do not include member/user details in Discord's gateway payload.
     const actorLabel = formatDiscordUserTag(user) || user.id;
     const guildSlug =
       guildInfo?.slug ||

@@ -1,21 +1,29 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { projectChatErrorDetail } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
-import { extractErrorHttpStatus } from "../shared/assistant-error-format.js";
+import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
+import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
+import { recordSessionCompacted } from "../sessions/session-state-events.js";
+import {
+  extractErrorHttpStatus,
+  isPublicProviderFailureCode,
+} from "../shared/assistant-error-format.js";
 import {
   hasAcceptedSessionSpawn,
   hasCompletionMessageSessionSpawn,
 } from "./accepted-session-spawn.js";
+import { stripStaleAssistantUsageBeforeLatestCompaction } from "./compaction-usage.js";
 import { sanitizeForConsole } from "./console-sanitize.js";
 import {
   buildApiErrorObservationFields,
   buildTextObservationFields,
 } from "./embedded-agent-error-observation.js";
-import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
+import { resolveAssistantFailoverFacts } from "./embedded-agent-helpers/assistant-message-failures.js";
 import {
   formatUserFacingAssistantErrorText,
   GENERIC_ASSISTANT_ERROR_TEXT,
 } from "./embedded-agent-helpers/error-text.js";
+import { classifyCompactionReason } from "./embedded-agent-runner/compact-reasons.js";
 import { hasCommittedMessagingToolDeliveryEvidence } from "./embedded-agent-runner/delivery-evidence.js";
 import {
   hasAttemptTerminalState,
@@ -23,6 +31,7 @@ import {
 } from "./embedded-agent-runner/run/attempt-terminal-evidence.js";
 import { resolveFinalAssistantVisibleText } from "./embedded-agent-runner/run/helpers.js";
 import { isIncompleteTerminalAssistantTurn } from "./embedded-agent-runner/run/incomplete-turn-classification.js";
+import { isRequestBoundaryCompactedMessage } from "./embedded-agent-runner/run/request-boundary-signal.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import {
   hasAssistantVisibleReply,
@@ -31,13 +40,206 @@ import {
 import { finalizeToolActivity } from "./embedded-agent-subscribe.handlers.tools.start.js";
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
 import { isAssistantMessage } from "./embedded-agent-utils.js";
+import { classifySpecificProviderAccessFailure } from "./failover/provider-access-failure.js";
 import type { AgentSessionEvent } from "./sessions/index.js";
 import { summarizeToolValidationError } from "./tool-error-summary.js";
 
-export {
-  handleCompactionEnd,
-  handleCompactionStart,
-} from "./embedded-agent-subscribe.handlers.compaction.js";
+type SessionCompactionStartEvent = Extract<AgentSessionEvent, { type: "compaction_start" }>;
+type SessionCompactionEndEvent = Extract<AgentSessionEvent, { type: "compaction_end" }>;
+
+type CompactionStartEvent = Omit<SessionCompactionStartEvent, "reason"> & { reason?: unknown };
+
+function emitCompactionAgentEvent(
+  ctx: EmbeddedAgentSubscribeContext,
+  data:
+    | { phase: "start"; itemId?: string }
+    | {
+        phase: "end";
+        itemId?: string;
+        completed: boolean;
+        willRetry: boolean;
+        outcome: SessionCompactionEndEvent["outcome"]["status"];
+        reason?: string;
+        qualityDegraded?: true;
+        summaryRefused?: true;
+        historyDropped?: true;
+      },
+): void {
+  const event = { stream: "compaction" as const, data };
+  emitAgentEvent({ runId: ctx.params.runId, ...event });
+  runBestEffortCallback({
+    label: "compaction agent event",
+    log: ctx.log,
+    callback: () => ctx.params.onAgentEvent?.(event),
+  });
+}
+
+function runBestEffortCompactionHook(
+  ctx: EmbeddedAgentSubscribeContext,
+  phase: "before" | "after",
+): void {
+  if (ctx.state.unsubscribed || ctx.params.isTerminalAborted?.()) {
+    return;
+  }
+  const hookRunner = getGlobalHookRunner();
+  const hookName = phase === "before" ? "before_compaction" : "after_compaction";
+  if (!hookRunner?.hasHooks(hookName)) {
+    return;
+  }
+  const metrics = {
+    messageCount: ctx.params.session.messages?.length ?? 0,
+    sessionFile: ctx.params.session.sessionFile,
+  };
+  const context = { sessionKey: ctx.params.sessionKey };
+  const hook =
+    phase === "before"
+      ? hookRunner.runBeforeCompaction(
+          { ...metrics, messages: ctx.params.session.messages },
+          context,
+        )
+      : hookRunner.runAfterCompaction(
+          { ...metrics, compactedCount: ctx.getCompactionCount() },
+          context,
+        );
+  void hook.catch((err: unknown) => {
+    ctx.log.warn(`${hookName} hook failed: ${String(err)}`);
+  });
+}
+
+export function handleCompactionStart(
+  ctx: EmbeddedAgentSubscribeContext,
+  evt: CompactionStartEvent,
+) {
+  const rawReason = evt.reason;
+  const reason =
+    rawReason === "manual" ||
+    rawReason === "threshold" ||
+    rawReason === "overflow" ||
+    rawReason === "history_guard"
+      ? rawReason
+      : "threshold";
+  const kind = reason === "manual" ? "manual compaction" : "auto-compaction";
+  ctx.state.compactionInFlight = true;
+  ctx.state.livenessState = "paused";
+  ctx.ensureCompactionPromise();
+  ctx.log.info(`embedded run ${kind} start`, {
+    event: "embedded_run_compaction_start",
+    runId: ctx.params.runId,
+    reason,
+    consoleMessage: `embedded run ${kind} start: runId=${ctx.params.runId} reason=${reason}`,
+  });
+  emitCompactionAgentEvent(ctx, { phase: "start", ...(evt.itemId ? { itemId: evt.itemId } : {}) });
+
+  if (!evt.hooksHandled) {
+    runBestEffortCompactionHook(ctx, "before");
+  }
+}
+
+export function handleCompactionEnd(
+  ctx: EmbeddedAgentSubscribeContext,
+  evt: SessionCompactionEndEvent,
+) {
+  const reason = evt.reason;
+  const kind = reason === "manual" ? "manual compaction" : "auto-compaction";
+  const outcome = evt.outcome;
+  ctx.state.compactionInFlight = false;
+  const completed = outcome.status === "completed";
+  const willRetry = completed && outcome.willRetry;
+  let recording: Promise<void> | undefined;
+  if (completed) {
+    ctx.incrementCompactionCount();
+    ctx.noteCompactionTokensAfter(outcome.tokensAfter);
+    const observedCompactionCount = ctx.getCompactionCount();
+    if (ctx.params.sessionPersistence !== "detached") {
+      recording = recordSessionCompacted({
+        sessionKey: ctx.params.sessionKey,
+        operationId: `${ctx.params.runId}:${observedCompactionCount}`,
+        agentId: ctx.params.agentId,
+        runId: ctx.params.runId,
+      });
+    }
+    ctx.log.info(`embedded run ${kind} complete`, {
+      event: "embedded_run_compaction_end",
+      runId: ctx.params.runId,
+      reason,
+      completed: true,
+      willRetry,
+      compactionCount: observedCompactionCount,
+      consoleMessage: `embedded run ${kind} complete: runId=${ctx.params.runId} reason=${reason} compactionCount=${observedCompactionCount} willRetry=${willRetry}`,
+    });
+    if (
+      ctx.params.compactionCountOwner !== "caller" &&
+      ctx.params.sessionPersistence !== "detached"
+    ) {
+      void import("./embedded-agent-subscribe.handlers.compaction.runtime.js")
+        .then(({ default: reconcile }) =>
+          reconcile({
+            sessionKey: ctx.params.sessionKey,
+            agentId: ctx.params.agentId,
+            configStore: ctx.params.config?.session?.store,
+            observedCompactionCount,
+          }),
+        )
+        .catch((err: unknown) => {
+          ctx.log.warn(`late compaction count reconcile failed: ${String(err)}`);
+        });
+    }
+  }
+  if (willRetry) {
+    ctx.noteCompactionRetry();
+    ctx.resetForCompactionRetry();
+  } else {
+    if (outcome.status !== "aborted") {
+      ctx.state.livenessState = "working";
+    }
+    ctx.maybeResolveCompactionWait();
+    const messages = ctx.params.session.messages;
+    if (completed) {
+      stripStaleAssistantUsageBeforeLatestCompaction(messages, {
+        mutate: true,
+        whenMissingCompactionSummary: "zeroAssistantUsage",
+      });
+    }
+  }
+  const outcomeReason =
+    outcome.status === "skipped" || outcome.status === "failed" ? outcome.reason : undefined;
+  if (!completed) {
+    const reasonClass = outcomeReason ? classifyCompactionReason(outcomeReason) : "aborted";
+    const metadata = {
+      event: "embedded_run_compaction_end",
+      runId: ctx.params.runId,
+      reason,
+      outcome: outcome.status,
+      completed: false,
+      willRetry: false,
+      reasonClass,
+      consoleMessage: `embedded run ${kind} ${outcome.status}: runId=${ctx.params.runId} reason=${reasonClass}`,
+    };
+    const benign =
+      outcome.status === "aborted" ||
+      (outcome.status === "skipped" &&
+        (reasonClass === "no_compactable_entries" ||
+          reasonClass === "below_threshold" ||
+          reasonClass === "already_compacted"));
+    ctx.log[benign ? "info" : "warn"](`embedded run ${kind} ${outcome.status}`, metadata);
+  }
+  emitCompactionAgentEvent(ctx, {
+    phase: "end",
+    ...(evt.itemId ? { itemId: evt.itemId } : {}),
+    completed,
+    willRetry,
+    outcome: outcome.status,
+    ...(completed && outcome.qualityDegraded ? { qualityDegraded: true } : {}),
+    ...(completed && outcome.summaryRefused ? { summaryRefused: true } : {}),
+    ...(completed && outcome.historyDropped ? { historyDropped: true } : {}),
+    ...(outcomeReason ? { reason: outcomeReason } : {}),
+  });
+
+  if (completed && !willRetry && !evt.hooksHandled) {
+    runBestEffortCompactionHook(ctx, "after");
+  }
+  return recording;
+}
 
 function runTerminalHook<T>(callback: () => T | Promise<T>, failed: (error: unknown) => void) {
   let result: T | Promise<T>;
@@ -82,7 +284,6 @@ function emitLifecycleAgentEvent(
 }
 
 export function handleAgentStart(ctx: EmbeddedAgentSubscribeContext) {
-  // A same-prompt follow-up starts another core loop under the same delivery policy.
   ctx.state.deferBlockReplyDelivery =
     typeof ctx.params.onBeforeTerminalDelivery === "function" &&
     ctx.params.deferTerminalDelivery !== false;
@@ -102,13 +303,6 @@ export function handleAgentEnd(
   const isError = isAssistantMessage(lastAssistant) && lastAssistant.stopReason === "error";
   let lifecycleErrorText: string | undefined;
   let errorObservation: ReturnType<typeof projectChatErrorDetail>;
-  // Terminal delivery does not depend on streamed text alone: when the streamed
-  // assistant texts are empty, payload building falls back to the completed
-  // assistant message's visible text, so such a turn still reaches the user.
-  // Classification must key on the same fact, otherwise a delivered reply is
-  // recorded here as an abandoned, replay-invalid turn. Error and abort stop
-  // reasons keep the streamed-only view because their raw text can describe an
-  // interrupted generation rather than a reply (mirrors attempt finalization).
   const hasStreamedAssistantVisibleText = ctx.state.assistantTexts.some((text) =>
     hasAssistantVisibleReply({ text }),
   );
@@ -132,7 +326,6 @@ export function handleAgentEnd(
   const hasTerminalOutput = hasAttemptTerminalState({
     yieldDetected: ctx.state.yielded,
     didSendDeterministicApprovalPrompt: ctx.state.deterministicApprovalPromptSent,
-    lastToolError: ctx.state.lastToolError,
     toolMediaUrls: [...ctx.state.pendingToolMediaUrls, ...deferredMediaUrls],
     toolAudioAsVoice:
       ctx.state.pendingToolAudioAsVoice ||
@@ -158,10 +351,6 @@ export function handleAgentEnd(
   });
   const replayInvalid =
     ctx.state.replayState.replayInvalid || incompleteTerminalAssistant ? true : undefined;
-  // Tool-use terminal guard: when the last assistant message ended with a
-  // tool-call stop reason, the turn is incomplete even when pre-tool text
-  // exists — mark as abandoned so lifecycle consumers do not see a working
-  // end state for an interrupted tool chain. (#76477)
   const derivedWorkingTerminalState = isError
     ? "blocked"
     : replayInvalid &&
@@ -172,11 +361,13 @@ export function handleAgentEnd(
   const livenessState =
     ctx.state.livenessState === "working" ? derivedWorkingTerminalState : ctx.state.livenessState;
 
-  if (isError && lastAssistant) {
+  if (isError && lastAssistant && !isRequestBoundaryCompactedMessage(lastAssistant)) {
     const rawError = lastAssistant.errorMessage?.trim();
-    const failoverReason = classifyAssistantFailoverReason(lastAssistant, {
+    const failure = resolveAssistantFailoverFacts(lastAssistant, {
       providerOwner: ctx.params.providerOwner ?? null,
     });
+    const failoverReason = failure?.reason;
+    const httpStatus = failure?.status ?? extractErrorHttpStatus(rawError ?? "")?.code;
     const errorText = formatUserFacingAssistantErrorText(lastAssistant, {
       cfg: ctx.params.config,
       sessionKey: ctx.params.sessionKey,
@@ -195,13 +386,29 @@ export function handleAgentEnd(
         provider: lastAssistant.provider,
       }).textPreview ?? GENERIC_ASSISTANT_ERROR_TEXT;
     lifecycleErrorText = safeErrorText;
-    // Lifecycle events also reach clients, so log-only diagnostics must not leave here.
+    const observedCode = observedError.providerErrorCode;
     errorObservation = projectChatErrorDetail({
       provider: lastAssistant.provider,
       model: lastAssistant.model,
       failoverReason,
       ...observedError,
-      httpStatus: extractErrorHttpStatus(rawError ?? "")?.code,
+      // Preserve existing policy and usage-limit presentations, not opaque upstream codes.
+      providerErrorCode:
+        isPublicProviderFailureCode(observedCode) ||
+        observedCode === "MCP_AUTHORIZATION_UNAVAILABLE" ||
+        observedCode === DEGENERATE_OUTPUT_ERROR_CODE ||
+        observedCode === "subscription_sharing_workplace_individual_usage_limit_exceeded" ||
+        observedCode === "subscription_sharing_usage_limit_exceeded"
+          ? observedCode
+          : classifySpecificProviderAccessFailure({
+              message: rawError,
+              body: lastAssistant.errorBody,
+              code: lastAssistant.errorCode,
+              errorType: lastAssistant.errorType,
+              status: httpStatus,
+            }),
+      httpStatus,
+      rateLimitResetAt: failure?.rateLimitResetAt,
     });
     const safeRunId = sanitizeForConsole(ctx.params.runId) ?? "-";
     const safeModel = sanitizeForConsole(lastAssistant.model) ?? "unknown";
@@ -231,8 +438,6 @@ export function handleAgentEnd(
       ctx.state.terminalStopReason ??
       (!isError && isAssistantMessage(lastAssistant) ? lastAssistant.stopReason : undefined);
     const terminalAborted = ctx.state.terminalAborted ?? ctx.params.isTerminalAborted?.();
-    // Aborted validation loops lose their final tool result. Preserve only the
-    // argument-free validator summary; arbitrary tool errors can contain secrets.
     const toolErrorSummary =
       terminalAborted === true && ctx.state.lastToolError
         ? summarizeToolValidationError(ctx.state.lastToolError)
@@ -316,8 +521,6 @@ export function handleAgentEnd(
       return undefined;
     }
     if (decision?.continueCurrentTurn === true) {
-      // Publish this checkpoint normally, but keep the run and its delivery owner
-      // alive until the already-queued same-prompt follow-up settles.
       ctx.releaseDeferredReplies();
       finalizeAgentEnd();
       return ctx.flushBlockReplyBuffer();
@@ -344,7 +547,6 @@ export function handleAgentEnd(
 
   const beforeTerminalDelivery = runTerminalHook(
     () => {
-      // The acceptance hook inspects the answer this turn delivers, including a kept answer.
       const answerAssistant = ctx.state.keptAnswer?.assistant ?? lastAssistant;
       return ctx.params.onBeforeTerminalDelivery?.({
         messages: evt?.messages ?? [],

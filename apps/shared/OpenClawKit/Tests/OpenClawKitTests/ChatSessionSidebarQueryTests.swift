@@ -93,6 +93,39 @@ actor SidebarQueryTransport: OpenClawChatSidebarTransport {
 }
 
 @MainActor
+struct SidebarModelFixture {
+    private let suite: String
+    private let defaults: UserDefaults
+
+    init(_ name: String) throws {
+        let suite = "\(name).\(UUID().uuidString)"
+        self.suite = suite
+        self.defaults = try #require(UserDefaults(suiteName: suite))
+    }
+
+    func model(
+        _ transport: any OpenClawChatTransport,
+        sessionKey: String = "agent:main:thread",
+        webConversation: OpenClawWebConversation? = nil,
+        activeAgentId: String? = "main",
+        sessionRoutingContract: String? = nil) -> OpenClawChatViewModel
+    {
+        OpenClawChatViewModel(
+            sessionKey: sessionKey,
+            transport: transport,
+            webConversation: webConversation,
+            activeAgentId: activeAgentId,
+            sessionRoutingContract: sessionRoutingContract,
+            modelPickerStore: ChatModelPickerStore(defaults: self.defaults))
+    }
+
+    func close(_ model: OpenClawChatViewModel) {
+        model.detachTransport()
+        self.defaults.removePersistentDomain(forName: self.suite)
+    }
+}
+
+@MainActor
 struct ChatSessionSidebarQueryTests {
     @Test(arguments: [false, true])
     func `owner tree context retains only currently linked loaded descendants`(allAgents: Bool) async throws {
@@ -258,16 +291,10 @@ struct ChatSessionSidebarQueryTests {
     }
 
     @Test func `view model enables offline projection and dispatches selected and all agent scopes`() async throws {
-        let suite = "ChatSessionSidebarQueryTests.EntryPoint.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let fixture = try SidebarModelFixture("ChatSessionSidebarQueryTests.EntryPoint")
         let transport = SidebarQueryTransport()
-        let vm = OpenClawChatViewModel(
-            sessionKey: "agent:main:thread",
-            transport: transport,
-            activeAgentId: "main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { vm.detachTransport() }
+        let vm = fixture.model(transport)
+        defer { fixture.close(vm) }
         vm.enableSidebarData()
         let owner = try #require(vm.sidebarData)
         #expect(owner.isQueryEnabled)
@@ -278,7 +305,7 @@ struct ChatSessionSidebarQueryTests {
         vm.updateSidebarQuery(search: " needle ")
         #expect(owner.query.search == "needle")
         #expect(owner.rows.map(\.sessionId) == ["thread"])
-        #expect(owner.queryTask == nil)
+        #expect(owner.refreshCoordinator.task == nil)
         #expect(await transport.requests.isEmpty)
         vm.updateSidebarQuery(showAutomation: true, showSystem: true)
         #expect(!owner.query.excludeCron && !owner.query.excludeSystem)
@@ -292,7 +319,7 @@ struct ChatSessionSidebarQueryTests {
             (OpenClawChatSidebarAgentScope.selected, Optional("main"), 100), (.all, nil, 100),
         ] {
             vm.updateSidebarQuery(agentScope: scope)
-            let task = try #require(owner.queryTask)
+            let task = try #require(owner.refreshCoordinator.task)
             await task.value
             let request = try #require(await transport.requests.last)
             #expect(request.params["agentId"]?.value as? String == agentID)
@@ -303,16 +330,10 @@ struct ChatSessionSidebarQueryTests {
 
     @Test(arguments: ["patch", "new", "reset"])
     func `session events publish an in flight page and coalesce one trailing refresh`(reason: String) async throws {
-        let suite = "ChatSessionSidebarQueryTests.Events.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let fixture = try SidebarModelFixture("ChatSessionSidebarQueryTests.Events")
         let transport = SidebarQueryTransport()
-        let vm = OpenClawChatViewModel(
-            sessionKey: "agent:main:thread",
-            transport: transport,
-            activeAgentId: "main",
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { vm.detachTransport() }
+        let vm = fixture.model(transport)
+        defer { fixture.close(vm) }
         vm.enableSidebarData()
         let owner = try #require(vm.sidebarData)
         var published: [[String?]] = []
@@ -323,7 +344,7 @@ struct ChatSessionSidebarQueryTests {
         }
         vm.healthOK = true
         vm.refreshSidebarData()
-        let firstTask = try #require(owner.queryTask)
+        let firstTask = try #require(owner.refreshCoordinator.task)
         let firstRequest = await transport.next()
         await transport.replyAutomatically(with: self.page([self.row("second")]))
         for _ in 0..<10 {
@@ -332,7 +353,7 @@ struct ChatSessionSidebarQueryTests {
         }
         firstRequest.reply.resume(returning: self.page([self.row("first")]))
         await firstTask.value
-        await owner.queryTask?.value
+        await owner.refreshCoordinator.task?.value
         #expect(published.contains(["first"]))
         #expect(owner.rows.map(\.sessionId) == ["second"])
         #expect(await transport.requests.count == 2)

@@ -2,7 +2,10 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WORKER_NATIVE_PROCESS_OWNER_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+import {
+  WORKER_NATIVE_PROCESS_OWNER_PROTOCOL_FEATURE,
+  WORKER_NATIVE_PROCESS_OWNER_V2_PROTOCOL_FEATURE,
+} from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
@@ -64,7 +67,9 @@ function selectCleanupContract(
   if (mode === "owned-anchor") {
     input.descriptor.admission.handshake.protocolFeatures =
       input.descriptor.admission.handshake.protocolFeatures.filter(
-        (feature) => feature !== WORKER_NATIVE_PROCESS_OWNER_PROTOCOL_FEATURE,
+        (feature) =>
+          feature !== WORKER_NATIVE_PROCESS_OWNER_PROTOCOL_FEATURE &&
+          feature !== WORKER_NATIVE_PROCESS_OWNER_V2_PROTOCOL_FEATURE,
       );
   }
 }
@@ -286,7 +291,6 @@ describe("node worker supervisor recovery", () => {
             const signal = vi.spyOn(process, "kill");
             try {
               const current = requireNodeWorkerProcessIdentity(process.pid);
-              // Service worker admission while waiting for the fixture's journal write lock.
               runOpenClawStateWriteTransaction(
                 ({ db }) => {
                   if (operation === "owner-replaced") {
@@ -332,7 +336,6 @@ describe("node worker supervisor recovery", () => {
 
           process.kill(anchor.pid, "SIGCONT");
           await waitForIdentityDeath(anchor);
-          // Anchor exit can precede group extinction; recovery publishes capacity after both.
           await racePromiseWithAbortSignal(capacity.released, testSignal);
           expect(inspectOwnedNodeWorkerTree(anchor)).toBe("dead");
           const terminalState = operation === "cancel-running" ? "cancelled" : "interrupted";
@@ -413,8 +416,6 @@ describe("node worker supervisor recovery", () => {
                 await waitForIdentityDeath(anchor);
                 return;
               }
-              // Close releases the supervisor's observation, not the anchor's cleanup.
-              // Join its real retirement; loading the lineage writer can precede TERM grace.
               expect(await waitForOwnedNodeWorkerTreeDeath(anchor)).toBe("dead");
               expect(await launchStore(env).get(input.launchId)).toMatchObject({
                 state: "running",
@@ -456,7 +457,6 @@ describe("node worker supervisor recovery", () => {
       const capacity = observeCapacity({ bundleRoot, env, capacity: 1 });
       const replacement = capacity.supervisor;
       try {
-        // Freeze the old observer before losing its anchor so it cannot settle this row.
         process.kill(owner.pid!, "SIGSTOP");
         process.kill(-anchor.pid, "SIGKILL");
         owner.kill("SIGKILL");
@@ -784,7 +784,6 @@ describe("node worker supervisor recovery", () => {
           grandchildReady.reject(error);
         }
       };
-      // The launch receipt confirms dispatch; the child creates its descendants afterward.
       const readinessWatcher = fs.watch(workspaceDir, inspectGrandchild);
       readinessWatcher.once("error", grandchildReady.reject);
       let owner: ChildProcess;

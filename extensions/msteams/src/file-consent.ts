@@ -2,27 +2,16 @@ import { lookup } from "node:dns/promises";
 import { isPrivateIpAddress } from "openclaw/plugin-sdk/ssrf-policy";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { fetchWithTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
+import { GRAPH_HOSTS, SHAREPOINT_HOSTS } from "./microsoft-hosts.js";
 import { resolveMSTeamsSharePointUploadTimeoutMs } from "./request-timeout.js";
 import { buildUserAgent } from "./user-agent.js";
 
-/**
- * Allowlist of domains that are valid targets for file consent uploads.
- * These are the Microsoft/SharePoint domains that Teams legitimately provides
- * as upload destinations in the FileConsentCard flow.
- */
 const CONSENT_UPLOAD_HOST_ALLOWLIST = [
-  "sharepoint.com",
-  "sharepoint.us",
-  "sharepoint.de",
-  "sharepoint.cn",
-  "sharepoint-df.com",
+  ...SHAREPOINT_HOSTS,
   "storage.live.com",
   "onedrive.com",
   "1drv.ms",
-  "graph.microsoft.com",
-  "graph.microsoft.us",
-  "graph.microsoft.de",
-  "graph.microsoft.cn",
+  ...GRAPH_HOSTS,
 ] as const;
 
 async function validateConsentUploadUrl(url: string): Promise<void> {
@@ -43,7 +32,6 @@ async function validateConsentUploadUrl(url: string): Promise<void> {
     throw new Error(`Consent upload URL hostname "${hostname}" is not in the allowed domains`);
   }
 
-  // Check all resolved addresses to avoid SSRF bypass via mixed public/private answers.
   let resolved: { address: string }[];
   try {
     resolved = await lookup(hostname, { all: true });
@@ -58,26 +46,12 @@ async function validateConsentUploadUrl(url: string): Promise<void> {
   }
 }
 
-interface FileConsentCardParams {
+export function buildFileConsentCard(params: {
   filename: string;
   description?: string;
   sizeInBytes: number;
-  /** Custom context data to include in the card (passed back in the invoke) */
   context?: Record<string, unknown>;
-}
-
-interface FileInfoCardParams {
-  filename: string;
-  contentUrl: string;
-  uniqueId: string;
-  fileType: string;
-}
-
-/**
- * Build a FileConsentCard attachment for requesting upload permission.
- * Use this for files >= 4MB in personal (1:1) chats.
- */
-export function buildFileConsentCard(params: FileConsentCardParams) {
+}) {
   return {
     contentType: "application/vnd.microsoft.teams.card.file.consent",
     name: params.filename,
@@ -90,11 +64,12 @@ export function buildFileConsentCard(params: FileConsentCardParams) {
   };
 }
 
-/**
- * Build a FileInfoCard attachment for confirming upload completion.
- * Send this after successfully uploading the file to the consent URL.
- */
-export function buildFileInfoCard(params: FileInfoCardParams) {
+export function buildFileInfoCard(params: {
+  filename: string;
+  contentUrl: string;
+  uniqueId: string;
+  fileType: string;
+}) {
   return {
     contentType: "application/vnd.microsoft.teams.card.file.info",
     contentUrl: params.contentUrl,
@@ -114,16 +89,11 @@ interface FileConsentUploadInfo {
   fileType: string;
 }
 
-interface FileConsentResponse {
+export function parseFileConsentInvoke(activity: { name?: string; value?: unknown }): {
   action: "accept" | "decline";
   uploadInfo?: FileConsentUploadInfo;
   context?: Record<string, unknown>;
-}
-
-export function parseFileConsentInvoke(activity: {
-  name?: string;
-  value?: unknown;
-}): FileConsentResponse | null {
+} | null {
   if (activity.name !== "fileConsent/invoke") {
     return null;
   }
@@ -146,10 +116,6 @@ export function parseFileConsentInvoke(activity: {
   };
 }
 
-/**
- * Upload a file to the consent URL provided by Teams.
- * The URL is provided in the fileConsent/invoke response after user accepts.
- */
 export async function uploadToConsentUrl(params: {
   url: string;
   buffer: Buffer;
@@ -166,14 +132,11 @@ export async function uploadToConsentUrl(params: {
         "Content-Type": params.contentType ?? "application/octet-stream",
         "Content-Range": `bytes 0-${params.buffer.length - 1}/${params.buffer.length}`,
       },
-      // Snapshot the slice without a Blob stream, which retains async context on Node 24.16–24.19.
       body: Uint8Array.from(params.buffer),
     },
     resolveMSTeamsSharePointUploadTimeoutMs(params.buffer.length),
   );
 
-  // Consent uploads never consume the response payload. Cancel it on every
-  // status so the fetch implementation can release the underlying connection.
   await res.body?.cancel().catch(() => undefined);
   if (!res.ok) {
     throw new Error(`File upload to consent URL failed: ${res.status} ${res.statusText}`);

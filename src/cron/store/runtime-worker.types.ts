@@ -1,11 +1,15 @@
 import type { SessionEntryCurrentSource } from "../../config/sessions/session-entry-current.types.js";
 import type { CronConfig } from "../../config/types.cron.js";
+import type { LegacyOpenClawIdMemberRoleImport } from "../../gateway/openclaw-id/member-source-role-import.js";
 import type {
   OperatorApprovalConsumptionInput,
   OperatorApprovalRecord,
 } from "../../gateway/operator-approval-store.types.js";
 import type { ExecApprovalsFile } from "../../infra/exec-approvals-core.js";
+import type { PluginStateNamespaceReplacement } from "../../plugin-state/plugin-state-store.retention.js";
 import type { AgentDeletionRecoveryHoldPredicate } from "../../state/agent-deletion-journal-recovery.kernel.js";
+import type { CronJobConfigRevisionResult } from "../config-revision.js";
+import type { CronRunLogEntry } from "../run-log-types.js";
 import type { CronJobScratchWriteInput, CronJobScratchWriteOutcome } from "../scratch-contract.js";
 import type {
   CronNotificationIntent,
@@ -22,7 +26,11 @@ import type {
   CronStoreFile,
   CronStoredJob,
 } from "../types.js";
-import type { CronJobMutation, CronJobMutationSnapshot } from "./job-mutations.types.js";
+import type {
+  CronJobMutation,
+  CronJobMutationSnapshot,
+  CronReauthorizationResult,
+} from "./job-mutations.types.js";
 import type { CronJobFamilyIdentity } from "./row-codec.js";
 import type { CronRunReceiptHandle } from "./run-receipt.types.js";
 import type { CronRunRecoveryOutcome } from "./run-recovery.types.js";
@@ -59,6 +67,10 @@ export type CronStreamMutationAdmissionFacts = {
 };
 
 export type CronJobMutationRefusal = { kind: "store-changed" };
+export type CronDeferredNoticeMutation = Omit<PluginStateNamespaceReplacement, "entries"> & {
+  discard: "all" | readonly string[];
+  recover?: ReadonlySet<string>;
+};
 
 type CronExternalStreamSource = { scheduleKey: string; identity: string };
 
@@ -78,11 +90,13 @@ export type CronExternalStateChange =
       error: string;
       statePatch: Partial<CronJob["state"]>;
       source?: CronExternalStreamSource;
-    };
+    }
+  | { kind: "review"; review: NonNullable<CronJob["state"]["review"]> };
 
 export type CronRuntimeMutationInputs = {
+  "cron.importLegacyMemberSources": LegacyOpenClawIdMemberRoleImport;
   "cron.provisionDefaultProactive": {
-    storePath: string | undefined;
+    storeKey: string;
     agentId: string;
     planned: CronStoredJob;
     recoveryHoldPredicate?: AgentDeletionRecoveryHoldPredicate;
@@ -96,6 +110,7 @@ export type CronRuntimeMutationInputs = {
   "cron.writeScratch": CronJobScratchWriteInput & { createdAtMsFallback?: number };
   "cron.mutateJobs": {
     storeKey: string;
+    includeConfigRevisions?: boolean;
     streamSecurity?: {
       method: "cron.add" | "cron.update";
       sessionEntryCurrentSource?: SessionEntryCurrentSource;
@@ -107,6 +122,7 @@ export type CronRuntimeMutationInputs = {
     preconditionJob?: CronJob;
     receiptMutation?: {
       jobId: string;
+      deferredNotices?: CronDeferredNoticeMutation;
       triggerStateChanged: boolean;
       scheduleChanged: boolean;
     };
@@ -135,19 +151,19 @@ export type CronRuntimeMutationInputs = {
     runAtMs: number | undefined;
     alertAtMs: number | undefined;
     notificationId: string | undefined;
-    outcome: CronFailureNotificationDelivery;
-  };
-  "cron.recordFailureRepairSettlement": {
-    storeKey: string;
-    jobId: string;
-    repairAtMs: number;
-    repairId: string;
-    settledAtMs: number;
+    outcome: CronFailureNotificationDelivery | { rejectedRepairId: string };
   };
 };
 
-/** Completed run facts sent to the worker; live execution owners stay on the host. */
+export type CronRunEventPlan = {
+  outcomeIndex: number;
+  job: CronJob;
+  nextOccurrenceAtMs?: number;
+};
+
 export type CronRunFinalizationOutcome = CronJobExecutionResult & {
+  remainingTimeoutMs?: number;
+  errorReason: CronRunLogEntry["errorReason"];
   jobId: string;
   job: CronJob;
   taskRunId?: string;
@@ -156,7 +172,10 @@ export type CronRunFinalizationOutcome = CronJobExecutionResult & {
   startedAt: number;
   endedAt: number;
   runReceipt?: CronRunReceiptHandle;
+  executionPending?: boolean;
   activeJobMarker?: { jobRemoved?: true; scheduleMutated?: true; triggerMutated?: true };
+  onceIntervalChangeId?: string;
+  onceDisarmBlocked?: boolean;
   request?: {
     runId?: string;
     preserveCadence: boolean;
@@ -171,6 +190,11 @@ type CronScheduleOwnershipFacts = {
 };
 
 export type CronRuntimeMutationContracts = {
+  "cron.importLegacyMemberSources": {
+    input: LegacyOpenClawIdMemberRoleImport;
+    snapshot: Record<string, never>;
+    outcome: { storeKeys: string[] };
+  };
   "cron.provisionDefaultProactive": {
     input: CronRuntimeMutationInputs["cron.provisionDefaultProactive"];
     snapshot: Record<string, never>;
@@ -183,7 +207,6 @@ export type CronRuntimeMutationContracts = {
       defaultAgentId?: string;
       notificationRouting: CronNotificationRouting;
       cronConfig?: CronConfig;
-      failureRepairTimeoutMs?: number;
       ownership: CronScheduleOwnershipFacts[];
     };
     outcome: {
@@ -197,7 +220,7 @@ export type CronRuntimeMutationContracts = {
 
   "cron.mutateExternalState": {
     input: CronRuntimeMutationInputs["cron.mutateExternalState"];
-    snapshot: { nowMs: number; cronConfig?: CronConfig };
+    snapshot: { nowMs: number; cronConfig?: CronConfig; defaultAgentId?: string };
     outcome: {
       job?: CronJob;
       nowMs: number;
@@ -215,7 +238,9 @@ export type CronRuntimeMutationContracts = {
     snapshot: CronJobMutationSnapshot;
     outcome: {
       store: CronStoreFile;
+      configRevisions: Map<string, CronJobConfigRevisionResult>;
       consumedStreamApproval?: OperatorApprovalRecord;
+      reauthorization?: CronReauthorizationResult;
       names: Map<string, string | undefined>;
       changed: boolean;
       notifications: CronNotificationIntent[];
@@ -236,17 +261,19 @@ export type CronRuntimeMutationContracts = {
   "cron.finalizeRuns": {
     input: CronRuntimeMutationInputs["cron.finalizeRuns"];
     snapshot: {
+      receiptOnly?: boolean;
+      lateEffectForRevision?: string;
+      userTimezone?: string;
       nowMs: number;
       defaultAgentId?: string;
       cronConfig?: CronConfig;
-      failureRepairTimeoutMs?: number;
       outcomes: CronRunFinalizationOutcome[];
     };
     outcome: {
       changed: boolean;
       upsertedJobs: CronJob[];
       removedJobs: CronJob[];
-      eventPlans: Array<{ outcomeIndex: number; job: CronJob }>;
+      eventPlans: CronRunEventPlan[];
       notifications: CronNotificationIntent[];
       logs: CronRunRecoveryOutcome["logs"];
     };
@@ -268,11 +295,6 @@ export type CronRuntimeMutationContracts = {
   };
   "cron.recordFailureAlertOutcome": {
     input: CronRuntimeMutationInputs["cron.recordFailureAlertOutcome"];
-    snapshot: Record<string, never>;
-    outcome: { job?: CronJob };
-  };
-  "cron.recordFailureRepairSettlement": {
-    input: CronRuntimeMutationInputs["cron.recordFailureRepairSettlement"];
     snapshot: Record<string, never>;
     outcome: { job?: CronJob };
   };

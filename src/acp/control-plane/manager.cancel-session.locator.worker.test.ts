@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { readAcpSessionEntryAsync } from "../runtime/session-meta.js";
 import {
@@ -28,7 +29,6 @@ it.each([
     await withAcpCancellationFixture(
       async (f) => {
         const assertMemoryCurrent = memoryGuard(f, sourceKind);
-        // Prime the real cache so ensure cannot publish a new handle over the replacement.
         await f.manager.getSessionStatus(f.target);
         expect(f.ensureSession).toHaveBeenCalledOnce();
         const runtimeGate = createGate("runtimeGate settled before its controlled boundary");
@@ -38,9 +38,7 @@ it.each([
             return { summary: "ready" };
           });
         } else if (boundary === "cancel-rpc") {
-          f.cancel.mockImplementationOnce(async () => {
-            await runtimeGate.wait();
-          });
+          f.cancel.mockImplementationOnce(runtimeGate.wait);
         }
         const writer = boundary === "metadata-write" ? holdMetadataWrite(runtimeGate) : undefined;
         const close = vi.spyOn(f.runtime, "close");
@@ -95,7 +93,6 @@ it.each([
           runtimeGate.open();
           await result;
           writer?.mockRestore();
-          // Fixture disposal owns its ordinary close after the cancellation assertions.
           close.mockRestore();
         }
       },
@@ -164,13 +161,10 @@ it.each([
         let signal: AbortSignal | undefined;
         f.runTurn.mockImplementationOnce(async function* (input) {
           signal = input.signal;
-          // The producer reports its own outcome independently of cancellation RPC settlement.
           await turnGate.wait();
           yield { type: "done", status: terminalStatus };
         });
-        f.cancel.mockImplementationOnce(async () => {
-          await cancelGate.wait();
-        });
+        f.cancel.mockImplementationOnce(cancelGate.wait);
         const reader = observeControlRead(undefined, {
           when: () => boundary === "post-abort-read" && Boolean(signal?.aborted),
           wait: readGate.wait,
@@ -207,9 +201,7 @@ it.each([
           readGate.open();
           turnGate.open();
           if (boundary === "cancel-rpc") {
-            await new Promise<void>((resolve) => {
-              setImmediate(resolve);
-            });
+            await nextTurn();
             expect([turnSettled, cancelSettled]).toEqual([false, false]);
           }
           expect(close).not.toHaveBeenCalled();

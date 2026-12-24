@@ -16,6 +16,7 @@ class WorkerPlacementAutoSuspendBusyError extends Error {}
 export function createWorkerPlacementIdleSweep(options: {
   placements: WorkerSessionPlacementStore;
   environments: Pick<WorkerEnvironmentService, "get">;
+  hasDesktopSession?: (environmentId: string, ownerEpoch: number) => boolean;
   dispatch: Pick<WorkerPlacementDispatchService, "reclaim">;
   reportChanges: (operation: () => Promise<void>) => Promise<void>;
   getConfig: () => OpenClawConfig;
@@ -33,9 +34,7 @@ export function createWorkerPlacementIdleSweep(options: {
       "resolveGatewaySessionStoreTargetInWorker"
     >
   >;
-  now?: () => number;
 }) {
-  const now = options.now ?? Date.now;
   const loadSessionRuntime = options.loadSessionRuntime;
   const getSessionWorkAdmissionCheck =
     options.getSessionWorkAdmissionCheck ??
@@ -101,11 +100,10 @@ export function createWorkerPlacementIdleSweep(options: {
           }
           const environment = options.environments.get(placement.environmentId);
           const suspendAfter = environment && profiles[environment.profileId]?.suspendAfter;
-          if (!environment || !suspendAfter) {
+          if (!environment || environment.retention || !suspendAfter) {
             continue;
           }
-          // Placement activation and every turn-claim admission/release durably refresh this fact.
-          if (now() - placement.updatedAtMs < parseDurationMs(suspendAfter)) {
+          if (Date.now() - placement.updatedAtMs < parseDurationMs(suspendAfter)) {
             continue;
           }
           if (
@@ -130,6 +128,7 @@ export function createWorkerPlacementIdleSweep(options: {
               if (
                 options.getConfig().cloudWorkers?.profiles?.[environment.profileId]
                   ?.suspendAfter !== suspendAfter ||
+                options.hasDesktopSession?.(placement.environmentId, placement.activeOwnerEpoch) ||
                 hasSessionWork?.()
               ) {
                 throw new WorkerPlacementAutoSuspendBusyError();

@@ -1,14 +1,16 @@
 import { vi } from "vitest";
+import type { AgentHarness, AgentHarnessLegacyImplementation } from "../agents/harness/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginRecord } from "./loader-records.js";
 import { createRuntimeTestRegistry } from "./registry-runtime.test-helpers.js";
 import type { PluginRuntime } from "./runtime/types.js";
-import type { OpenClawPluginApi } from "./types.js";
+
+type OwnershipHarness = AgentHarnessLegacyImplementation<AgentHarness>;
 
 export function createOwnershipHarness(
   id: string,
-  overrides: Partial<Parameters<OpenClawPluginApi["registerAgentHarness"]>[0]> = {},
-) {
+  overrides: Partial<OwnershipHarness> = {},
+): OwnershipHarness {
   return {
     id,
     label: id,
@@ -48,6 +50,10 @@ export function createOwnershipSubagent(runId: string, text = "completed") {
   return {
     complete: vi.fn(async () => ({ text })),
     forkSession: vi.fn(async () => ({ text })),
+    runForkedTurn: vi.fn(async () => ({
+      status: "refused" as const,
+      reason: "tool_policy" as const,
+    })),
     run: vi.fn(async () => ({ runId })),
     waitForRun: vi.fn(async () => ({ status: "ok" as const })),
     getSessionMessages: vi.fn(async () => ({ messages: [] })),

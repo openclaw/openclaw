@@ -1,9 +1,9 @@
-// Exercise the public TTS runtime with the actual OpenAI speech provider in one module graph.
 import { randomUUID } from "node:crypto";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import * as timers from "node:timers";
+import { expectDefined } from "@openclaw/normalization-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
@@ -18,7 +18,6 @@ import { buildOpenAISpeechProvider } from "./speech-provider.js";
 const REQUEST_TIMEOUT_MS = 100;
 const STALLED_REQUEST_WATCHDOG_MS = 1_000;
 const TIMEOUT_CASE_MS = 2_000;
-// Vitest also replaces node:timers exports; retain the real watchdog functions first.
 const { clearTimeout: clearWatchdog, setTimeout: setWatchdog } = timers;
 
 const { resolveTtsConfig, getTtsProvider } = ttsRuntime;
@@ -27,14 +26,6 @@ const { parseTtsDirectives, resolveModelOverridePolicy, getResolvedSpeechProvide
 
 function asLegacyTtsConfig(value: unknown): OpenClawConfig {
   return value as OpenClawConfig;
-}
-
-function mockCallAt(mock: { mock: { calls: Array<Array<unknown>> } }, index: number): unknown[] {
-  const call = mock.mock.calls[index];
-  if (!call) {
-    throw new Error(`expected mock call at index ${index}`);
-  }
-  return call;
 }
 
 function createOpenAiSpeechCfg(model: "tts-1" | "gpt-4o-mini-tts"): OpenClawConfig {
@@ -66,7 +57,6 @@ async function withHangingSpeechServer<T>(
   ) => Promise<void>,
 ): Promise<void> {
   const startedAt = Date.now();
-  // Keep setup finite and leave one caller timeout for drainage before the case deadline.
   const watchdogDeadline = startedAt + TIMEOUT_CASE_MS - REQUEST_TIMEOUT_MS;
   const watchdogFailure = createDeferred<never>();
   const requestStarted = createDeferred<void>();
@@ -104,7 +94,6 @@ async function withHangingSpeechServer<T>(
           res.writeHead(200, { "content-type": "audio/mpeg" });
           res.write(Buffer.alloc(16));
         }
-        // Leave the response unfinished to prove the provider deadline also closes the connection.
       },
       async (baseUrl) => {
         armWatchdog(watchdogDeadline);
@@ -122,7 +111,6 @@ async function withHangingSpeechServer<T>(
     );
   } finally {
     clearWatchdog(watchdog);
-    // Socket teardown must precede drainage when the watchdog interrupts a hanging response.
     await settlement;
   }
 }
@@ -219,25 +207,7 @@ describe("OpenAI speech public runtime contract", () => {
         expected: "https://api.openai.com/v1",
       },
       {
-        name: "env override",
-        cfg: baseCfg,
-        env: { OPENAI_TTS_BASE_URL: "http://localhost:8880/v1" },
-        expected: "http://localhost:8880/v1",
-      },
-      {
         name: "config wins over env",
-        cfg: asLegacyTtsConfig({
-          ...baseCfg,
-          tts: {
-            ...baseCfg.tts,
-            providers: { openai: { baseUrl: "http://my-server:9000/v1" } },
-          },
-        }),
-        env: { OPENAI_TTS_BASE_URL: "http://localhost:8880/v1" },
-        expected: "http://my-server:9000/v1",
-      },
-      {
-        name: "config slash trimming",
         cfg: asLegacyTtsConfig({
           ...baseCfg,
           tts: {
@@ -245,7 +215,7 @@ describe("OpenAI speech public runtime contract", () => {
             providers: { openai: { baseUrl: "http://my-server:9000/v1///" } },
           },
         }),
-        env: { OPENAI_TTS_BASE_URL: undefined },
+        env: { OPENAI_TTS_BASE_URL: "http://localhost:8880/v1" },
         expected: "http://my-server:9000/v1",
       },
       {
@@ -312,7 +282,10 @@ describe("OpenAI speech public runtime contract", () => {
 
         expect(result.success).toBe(true);
         expect(fetchMock).toHaveBeenCalledTimes(1);
-        const [, init] = mockCallAt(fetchMock, 0) as [string, RequestInit];
+        const [, init] = expectDefined(fetchMock.mock.calls[0], "speech fetch call") as [
+          string,
+          RequestInit,
+        ];
         expect(typeof init.body).toBe("string");
         const body = JSON.parse(init.body as string) as Record<string, unknown>;
         expect(body).toMatchObject({
@@ -360,7 +333,6 @@ describe("OpenAI speech public runtime contract", () => {
     { timeout: TIMEOUT_CASE_MS },
     async (testCase) => {
       if (!testCase.partialBody) {
-        // Reach the header stall before advancing the caller's deadline; connection setup varies.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       }
       await withHangingSpeechServer(

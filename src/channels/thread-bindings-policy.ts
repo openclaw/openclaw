@@ -4,6 +4,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
 import { normalizeAccountId } from "../routing/session-key.js";
 import {
   resolveThreadBindingLifecycle as resolveSharedThreadBindingLifecycle,
@@ -50,7 +51,6 @@ function resolveThreadBindingHoursMs(raw: unknown, fallbackHours: number): numbe
   return Math.min(durationMs, MAX_DATE_TIMESTAMP_MS);
 }
 
-/** Resolves thread-binding idle timeout with channel/account override before session default. */
 export function resolveThreadBindingIdleTimeoutMs(params: {
   channelIdleHoursRaw: unknown;
   sessionIdleHoursRaw: unknown;
@@ -61,7 +61,6 @@ export function resolveThreadBindingIdleTimeoutMs(params: {
   );
 }
 
-/** Resolves thread-binding max age with channel/account override before session default. */
 export function resolveThreadBindingMaxAgeMs(params: {
   channelMaxAgeHoursRaw: unknown;
   sessionMaxAgeHoursRaw: unknown;
@@ -96,10 +95,13 @@ function resolveChannelThreadBindings(params: {
   account?: SessionThreadBindingsConfigShape;
 } {
   const channels = params.cfg.channels as Record<string, unknown> | undefined;
-  const channelConfig = channels?.[normalizeLowercaseStringOrEmpty(params.channel)] as
-    | ChannelThreadBindingsContainerShape
-    | undefined;
-  const accountConfig = channelConfig?.accounts?.[normalizeAccountId(params.accountId)];
+  const channel = normalizeLowercaseStringOrEmpty(params.channel);
+  const channelConfig = channels?.[channel] as ChannelThreadBindingsContainerShape | undefined;
+  const accountConfig = resolveChannelAccountEntry(
+    channelConfig?.accounts,
+    normalizeAccountId(params.accountId),
+    channel,
+  );
   return {
     root: channelConfig?.threadBindings,
     account: accountConfig?.threadBindings,
@@ -110,7 +112,6 @@ function normalizeSpawnContext(value: unknown): ThreadBindingSpawnContext | unde
   return value === "isolated" || value === "fork" ? value : undefined;
 }
 
-/** Resolves effective spawn policy from account, channel, then global thread-binding config. */
 export function resolveThreadBindingSpawnPolicy(params: {
   cfg: OpenClawConfig;
   channel: string;

@@ -1,11 +1,7 @@
 import type { ContextEngineRegistration } from "../plugins/registry-contribution-types.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
+import { getSelectedContextEngineOwner } from "../plugins/runtime/load-context-state.js";
 
-/**
- * Scoped production handles stay in discovery mode so full-only plugins cannot
- * mutate process-global backends. Runtime context engines are adopted from the
- * composition-root registry instead of re-running `registrationMode: "full"`.
- */
 export function adoptRuntimeContextEngineRegistrations(
   targetRegistry: PluginRegistry,
   runtimeRegistry: PluginRegistry,
@@ -13,6 +9,10 @@ export function adoptRuntimeContextEngineRegistrations(
   let adopted: Map<string, ContextEngineRegistration> | undefined;
   for (const [id, runtime] of runtimeRegistry.contextEngines) {
     if (runtime.lifecycle !== "runtime") {
+      continue;
+    }
+    const selectedOwner = getSelectedContextEngineOwner(targetRegistry, id);
+    if (selectedOwner !== undefined && selectedOwner !== runtime.owner) {
       continue;
     }
     const target = targetRegistry.contextEngines.get(id);
@@ -28,7 +28,6 @@ export function adoptRuntimeContextEngineRegistrations(
     }
     const targetPlugin = targetRegistry.plugins.find((plugin) => plugin.id === pluginId);
     const runtimePlugin = runtimeRegistry.plugins.find((plugin) => plugin.id === pluginId);
-    // Same ids can come from workspace shadows; only adopt from the same trusted source.
     if (
       targetPlugin?.status === "loaded" &&
       runtimePlugin?.status === "loaded" &&
@@ -41,7 +40,6 @@ export function adoptRuntimeContextEngineRegistrations(
   if (!adopted) {
     return targetRegistry;
   }
-  // Copy-on-write so cached discovery snapshots are not mutated into runtime handles.
   return { ...targetRegistry, contextEngines: adopted };
 }
 

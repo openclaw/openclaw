@@ -1,8 +1,10 @@
 import type { File as TelegramFile } from "grammy/types";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as keyedAsyncQueue from "openclaw/plugin-sdk/keyed-async-queue";
 import type { SavedRemoteMedia } from "openclaw/plugin-sdk/media-runtime";
-import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
+import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { setLoggerOverride, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   holdTelegramMediaTimeouts,
@@ -45,6 +47,7 @@ const { MediaFetchError } = await import("openclaw/plugin-sdk/media-runtime");
 
 function createTelegramBot(opts: Partial<import("./bot.types.js").TelegramBotOptions> = {}) {
   return createTelegramBotBase({
+    buildContext: buildChannelInboundEventContext,
     token: "tok",
     botInfo: telegramBotInfoForTest,
     telegramTransport: {
@@ -58,8 +61,11 @@ function createTelegramBot(opts: Partial<import("./bot.types.js").TelegramBotOpt
 
 const loadConfig = getLoadConfigMock();
 type TelegramConfig = NonNullable<OpenClawConfig["channels"]>["telegram"];
-const setTelegramConfig = (telegram: TelegramConfig, messages?: OpenClawConfig["messages"]) =>
-  loadConfig.mockReturnValue({ channels: { telegram }, ...(messages ? { messages } : {}) });
+const setTelegramConfig = (telegram: TelegramConfig, messages?: OpenClawConfig["messages"]) => {
+  const cfg = { channels: { telegram }, ...(messages ? { messages } : {}) };
+  loadConfig.mockReturnValue(cfg);
+  setRuntimeConfigSnapshot(cfg);
+};
 
 const TELEGRAM_TEST_TIMINGS = {
   mediaGroupFlushMs: 20,
@@ -189,10 +195,6 @@ function expectTelegramIngestHook(messageIds: number[], expectedCalls = 1) {
   );
 }
 
-function setOpenTelegramDirectConfig(mediaMaxMb?: number) {
-  setTelegramConfig({ dmPolicy: "open", allowFrom: ["*"], mediaMaxMb });
-}
-
 const commandEntities = (text: string, offset = 0) => [
   { type: "bot_command", offset, length: text.length - offset },
 ];
@@ -212,11 +214,6 @@ function expectTelegramDownloadWarning(messageId: number, warning?: string, chat
 
 function mediaFile(fileId: string, file_path: string): TelegramFile {
   return { file_id: fileId, file_unique_id: `unique-${fileId}`, file_path };
-}
-
-function expectOversizedDocument(messageId: number, limit: string) {
-  expectTelegramDownloadWarning(messageId, `⚠️ File too large. Maximum size is ${limit}.`);
-  expectUnavailableMediaPayload("document", "", `[media unavailable: file exceeds ${limit} limit]`);
 }
 
 describe("createTelegramBot channel_post media", () => {
@@ -242,15 +239,137 @@ describe("createTelegramBot channel_post media", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it.each([
+    ["cloud", undefined, 20, 99100],
+    ["local Bot API server", "http://localhost:8081/", 100, 99200],
+  ] as const)(
+    "applies the cloud 20 MB getFile limit before getFile and reads live overrides (%s)",
+    async (_name, apiRoot, platformMb, messageId) => {
+      const telegram = { dmPolicy: "open" as const, allowFrom: ["*"], apiRoot };
+      const cfgA = { channels: { telegram } };
+      loadConfig.mockReturnValue(cfgA);
+      setRuntimeConfigSnapshot(cfgA);
+      createImageFetchSpy();
+      await createTelegramBot({ config: cfgA });
+      const handler = handleUpdate();
+      const small = createTelegramPrivateMediaContext({ messageId, fileId: `small-${messageId}` });
+      await handler(small);
+      expect(saveRemoteMedia).toHaveBeenLastCalledWith(
+        expect.objectContaining({ maxBytes: platformMb * 1024 * 1024 }),
+      );
+
+      const getFile = vi.fn(async () => mediaFile(`large-${messageId}`, "documents/large.pdf"));
+      const large = createTelegramPrivateMediaContext({
+        messageId: messageId + 1,
+        fileId: `large-${messageId}`,
+        fileName: "large.pdf",
+        getFile,
+      });
+      if (!("document" in large.message)) {
+        throw new Error("Expected a document message fixture");
+      }
+      await handler({
+        ...large,
+        message: {
+          ...large.message,
+          document: { ...large.message.document, file_size: 30 * 1024 * 1024 },
+        },
+      });
+      if (platformMb === 20) {
+        expect(getFile).not.toHaveBeenCalled();
+        expectTelegramDownloadWarning(
+          messageId + 1,
+          "⚠️ Telegram Bot API cannot download files larger than 20 MB. Send a smaller file or share it another way.",
+        );
+        expect(replySpy.mock.lastCall?.[0].Body).toContain("file exceeds 20MB limit");
+      } else {
+        expect(getFile).toHaveBeenCalledOnce();
+      }
+
+      const cfgB = { channels: { telegram: { ...telegram, mediaMaxMb: 40 } } };
+      loadConfig.mockReturnValue(cfgB);
+      setRuntimeConfigSnapshot(cfgB);
+      const getNextFile = vi.fn(async () => mediaFile(`next-${messageId}`, "documents/next.pdf"));
+      const next = createTelegramPrivateMediaContext({
+        messageId: messageId + 2,
+        fileId: `next-${messageId}`,
+        fileName: "next.pdf",
+        getFile: getNextFile,
+      });
+      if (!("document" in next.message)) {
+        throw new Error("Expected a document message fixture");
+      }
+      await handler({
+        ...next,
+        message: {
+          ...next.message,
+          document: { ...next.message.document, file_size: 30 * 1024 * 1024 },
+        },
+      });
+      if (platformMb === 20) {
+        expect(getNextFile).not.toHaveBeenCalled();
+        expectTelegramDownloadWarning(
+          messageId + 2,
+          "⚠️ Telegram Bot API cannot download files larger than 20 MB. Send a smaller file or share it another way.",
+        );
+        const cfgC = { channels: { telegram: { ...telegram, mediaMaxMb: 10 } } };
+        loadConfig.mockReturnValue(cfgC);
+        setRuntimeConfigSnapshot(cfgC);
+        await handler(
+          createTelegramPrivateMediaContext({
+            messageId: messageId + 3,
+            fileId: `lower-${messageId}`,
+          }),
+        );
+        expect(saveRemoteMedia).toHaveBeenLastCalledWith(
+          expect.objectContaining({ maxBytes: 10 * 1024 * 1024 }),
+        );
+        for (const [offset, sizeMb, expected] of [
+          [
+            4,
+            30,
+            "⚠️ Telegram Bot API cannot download files larger than 20 MB; the current limit is 10MB.",
+          ],
+          [5, 15, "operator can raise channels.telegram.mediaMaxMb"],
+        ] as const) {
+          const sized = createTelegramPrivateMediaContext({
+            messageId: messageId + offset,
+            fileId: `sized-${messageId}-${offset}`,
+            fileName: "sized.pdf",
+          });
+          if (!("document" in sized.message)) {
+            throw new Error("Expected a document message fixture");
+          }
+          await handler({
+            ...sized,
+            message: {
+              ...sized.message,
+              document: { ...sized.message.document, file_size: sizeMb * 1024 * 1024 },
+            },
+          });
+          expectTelegramDownloadWarning(messageId + offset, expect.stringContaining(expected));
+          expect(replySpy.mock.lastCall?.[0].Body).toContain("file exceeds 10MB limit");
+        }
+      } else {
+        expect(getNextFile).toHaveBeenCalledOnce();
+        expect(saveRemoteMedia).toHaveBeenLastCalledWith(
+          expect.objectContaining({ maxBytes: 40 * 1024 * 1024 }),
+        );
+      }
+    },
+  );
+
+  it.each([
     ["Bot API cap", 100021, 100, "20MB", true],
-    ["fractional Bot API cap", 100022, 0.5, "512KB", true],
-    ["non-binary-exact Bot API cap", 100023, 0.3, "307.20KB", true],
-    ["permanent oversized media", 98077, undefined, "100MB", false],
-    ["retryable shutdown abort", 98076, undefined, undefined, false],
+    ["fractional cap below the Bot API cap", 100024, 0.5, "512KB", true],
+    ["non-binary-exact cap below the Bot API cap", 100025, 0.3, "307.20KB", true],
+    ["fractional configured cap", 100022, 0.5, "512KB", false],
+    ["non-binary-exact configured cap", 100023, 0.3, "307.20KB", false],
+    ["permanent oversized media", 98077, undefined, "20MB", false],
+    ["abort without an aborted owner", 98076, undefined, undefined, false],
   ] as const)(
     "reports and settles %s correctly (#98076)",
     async (_name, messageId, limit, reportedLimit, botApiCap) => {
-      setOpenTelegramDirectConfig(limit);
+      setTelegramConfig({ dmPolicy: "open", allowFrom: ["*"], mediaMaxMb: limit });
       saveRemoteMedia.mockRejectedValue(
         reportedLimit
           ? new MediaFetchError("max_bytes", "payload exceeds maxBytes 10")
@@ -258,9 +377,15 @@ describe("createTelegramBot channel_post media", () => {
               cause: Object.assign(new Error("aborted"), { name: "AbortError" }),
             }),
       );
-      const warning = reportedLimit
-        ? `⚠️ File too large. Maximum size is ${reportedLimit}.`
-        : undefined;
+      const warning = botApiCap
+        ? `⚠️ Telegram Bot API cannot download files larger than 20 MB${reportedLimit === "20MB" ? "" : `; the current limit is ${reportedLimit}`}. Send a smaller file or share it another way.`
+        : reportedLimit
+          ? expect.stringContaining(
+              limit === undefined
+                ? "20MB file limit of telegram"
+                : "operator can raise channels.telegram.mediaMaxMb",
+            )
+          : "⚠️ Failed to download media. Please try again.";
       await createTelegramBot();
       const update = { update_id: messageId };
       const ctx = createTelegramPrivateMediaContext({
@@ -276,8 +401,6 @@ describe("createTelegramBot channel_post media", () => {
             }
           : {}),
       });
-      // Durable ingress reads the participant's settlement when the handler
-      // created one; the frame result covers handlers that never reached it.
       const { value: participantResult, result: frameResult } =
         await runWithTelegramUpdateProcessingFrame(async () => {
           const replay = await runWithTelegramSpooledReplayUpdate(update, async () => {
@@ -286,18 +409,15 @@ describe("createTelegramBot channel_post media", () => {
           });
           return replay.value;
         });
-      expect(participantResult ?? frameResult).toEqual(
-        reportedLimit
-          ? { kind: "completed" }
-          : { kind: "failed-retryable", error: expect.any(MediaFetchError) },
+      expect(participantResult ?? frameResult).toEqual({ kind: "completed" });
+      expect(sendMessageSpy).toHaveBeenCalledOnce();
+      expect(replySpy).toHaveBeenCalledOnce();
+      expectTelegramDownloadWarning(messageId, warning);
+      expectUnavailableMediaPayload(
+        "document",
+        "",
+        `[media unavailable: ${reportedLimit ? `file exceeds ${reportedLimit} limit` : "download failed"}]`,
       );
-      const expectedWarnings = warning ? 1 : 0;
-      expect(sendMessageSpy).toHaveBeenCalledTimes(expectedWarnings);
-      expect(replySpy).toHaveBeenCalledTimes(expectedWarnings);
-      expect(sendMessageSpy.mock.calls[0]?.[1]).toBe(warning);
-      if (reportedLimit) {
-        expectOversizedDocument(messageId, reportedLimit);
-      }
       if (botApiCap) {
         expect(saveRemoteMedia).not.toHaveBeenCalled();
       }
@@ -388,8 +508,10 @@ describe("createTelegramBot channel_post media", () => {
         mediaFile(fileId, "photos/ingested-album.jpg"),
       );
       try {
-        await createTelegramBot({ testTimings: TELEGRAM_TEST_TIMINGS });
-        // Admit both messages inside one window, including their awaited state writes.
+        await createTelegramBot({
+          buildContext: buildChannelInboundEventContext,
+          testTimings: TELEGRAM_TEST_TIMINGS,
+        });
         for (const [index, messageId] of messageIds.entries()) {
           const commandCaption = unauthorizedCommand && index === 1;
           const captions = unauthorizedCommand
@@ -408,7 +530,6 @@ describe("createTelegramBot channel_post media", () => {
         expect(getFile).not.toHaveBeenCalled();
         expect(albumWork()).toHaveLength(1);
         vi.advanceTimersByTime(TELEGRAM_TEST_TIMINGS.mediaGroupFlushMs);
-        // Queue settlement includes real state-worker writes after the controlled debounce.
         await Promise.all(albumWork());
         expect(getFile).toHaveBeenCalledTimes(unauthorizedCommand ? 0 : 2);
         expect(fetchSpy).toHaveBeenCalledTimes(deniedMention ? 1 : 0);
@@ -418,7 +539,6 @@ describe("createTelegramBot channel_post media", () => {
       } finally {
         try {
           vi.advanceTimersByTime(TELEGRAM_TEST_TIMINGS.mediaGroupFlushMs);
-          // Admitted work still owns these mocks if an assertion fails before settlement.
           await Promise.all(albumWork());
         } finally {
           enqueueSpy.mockRestore();
@@ -467,10 +587,26 @@ describe("createTelegramBot channel_post media", () => {
     expectUnavailableMediaPayload("image", "caption" in testCase ? testCase.caption : "");
   });
 
+  it("prints a failed media save on the console, not only in the log file", async () => {
+    setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "compact" });
+    const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      setTelegramIngestGroupConfig({ groups: { "*": { requireMention: false } } });
+      saveRemoteMedia.mockRejectedValueOnce(new Error("EINVAL: invalid argument, rename"));
+      await createTelegramBot();
+      await dispatchTelegramGroupPhoto({ messageId: 193172 });
+      await waitForTelegramMockCalls(sendMessageSpy, 1);
+      expectTelegramDownloadWarning(193172, undefined, -100456);
+      expect(consoleWarn.mock.calls.flat().join("\n")).toMatch(/media fetch failed.*EINVAL/su);
+    } finally {
+      setLoggerOverride(null);
+    }
+  });
+
   it.each([
     { failure: "shutdown aborts a download", shutdownAbort: true },
     { failure: "Telegram temporarily throttles a download", shutdownAbort: false },
-  ])("durably retries every spooled album update when $failure", async ({ shutdownAbort }) => {
+  ])("settles every spooled album update when $failure", async ({ shutdownAbort }) => {
     setOpenChannelPostConfig();
     const shutdown = new AbortController();
     saveRemoteMedia.mockImplementationOnce(async () => {
@@ -484,6 +620,7 @@ describe("createTelegramBot channel_post media", () => {
 
     await withHeldAlbum(async (flush) => {
       await createTelegramBot({
+        buildContext: buildChannelInboundEventContext,
         testTimings: TELEGRAM_TEST_TIMINGS,
         fetchAbortSignal: shutdown.signal,
       });
@@ -506,15 +643,21 @@ describe("createTelegramBot channel_post media", () => {
       );
       expect(runs.map(({ deferredWork }) => Boolean(deferredWork))).toEqual([true, true]);
       await flush(0);
-      expect(await Promise.all(runs.map(({ deferredWork }) => deferredWork!.task))).toEqual([
-        { kind: "failed-retryable", error: expect.any(MediaFetchError) },
-        { kind: "failed-retryable", error: expect.any(MediaFetchError) },
-      ]);
-      expectSilent();
+      const results = await Promise.all(runs.map(({ deferredWork }) => deferredWork!.task));
+      if (shutdownAbort) {
+        expect(results).toEqual([
+          { kind: "failed-retryable", error: expect.any(MediaFetchError) },
+          { kind: "failed-retryable", error: expect.any(MediaFetchError) },
+        ]);
+        expectSilent();
+        return;
+      }
+      expect(results).toEqual([{ kind: "completed" }, { kind: "completed" }]);
+      expect(replySpy).toHaveBeenCalledOnce();
     });
   });
 
-  it("drops the media group when a non-recoverable media error occurs", async () => {
+  it("delivers the media group without an attachment whose getFile returns no path", async () => {
     replySpy.mockReset();
     setOpenChannelPostConfig();
     saveRemoteMedia.mockResolvedValueOnce({
@@ -527,6 +670,7 @@ describe("createTelegramBot channel_post media", () => {
     const runtimeError = vi.fn();
     await withHeldAlbum(async (flush) => {
       await createTelegramBot({
+        buildContext: buildChannelInboundEventContext,
         testTimings: TELEGRAM_TEST_TIMINGS,
         runtime: { error: runtimeError } as unknown as RuntimeEnv,
       });
@@ -540,14 +684,9 @@ describe("createTelegramBot channel_post media", () => {
       expect(replySpy).not.toHaveBeenCalled();
       await flush(1_075);
 
-      expect(runtimeError).toHaveBeenCalledWith(
-        expect.stringContaining("media group handler failed"),
-      );
-      expect(runtimeError).toHaveBeenCalledWith(
-        expect.stringContaining("Telegram getFile returned no file_path"),
-      );
+      expect(runtimeError).not.toHaveBeenCalled();
       expect(saveRemoteMedia).toHaveBeenCalledTimes(1);
-      expect(replySpy).not.toHaveBeenCalled();
+      expect(replySpy).toHaveBeenCalledOnce();
     });
   });
 });

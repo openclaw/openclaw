@@ -5,6 +5,8 @@ import {
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { describe, expect, it } from "vitest";
 import {
+  canRepairIndexConfiguration,
+  canUpgradeMemoryIndexProviderKey,
   MEMORY_INDEX_PROVENANCE_VERSION,
   resolveConfiguredScopeHash,
   resolveConfiguredSourcesForMeta,
@@ -58,6 +60,107 @@ const scope = (
 ) => resolveConfiguredScopeHash({ workspaceDir: "/tmp/workspace", extraPaths, multimodal });
 
 describe("memory reindex state", () => {
+  it("limits identity rebuilds to confirmed predecessor settings and matching content", () => {
+    const model = "old-instance";
+    const cacheKeyData = { provider: "openai", model };
+    const documentPrefix = "passage: ";
+    const [previous] = resolveMemoryIndexProviderIdentities({
+      provider: { id: "openai", model },
+      cacheKeyData,
+      documentPrefix,
+    });
+    const params = createIdentityParams({
+      meta: createMeta({ model, providerKey: previous?.providerKey }),
+      providerRebuildFrom: { model, cacheKeyData },
+      documentPrefix,
+    });
+    const check = (overrides: Partial<typeof params> = {}) =>
+      resolveMemoryIndexIdentityState({ ...params, ...overrides });
+    expect(check()).toMatchObject({
+      status: "mismatched",
+      owner: "openclaw",
+      code: "embedding_weights",
+      versionOrder: "older",
+      lexicalCompatible: true,
+    });
+    for (const change of [
+      { configuredSources: ["memory", "sessions"] as MemorySource[] },
+      { configuredScopeHash: "different" },
+      { chunkTokens: params.chunkTokens + 1 },
+      { chunkOverlap: params.chunkOverlap + 1 },
+      { ftsTokenizer: "trigram" },
+      { documentPrefix: "" },
+      { providerKeyKnown: false },
+      { provider: { id: "other", model: "mock-embed-v1" } },
+      { providerRebuildFrom: undefined },
+    ]) {
+      const state = check(change);
+      expect(state).toMatchObject({ status: "mismatched", owner: "configuration", code: "model" });
+      expect(canRepairIndexConfiguration(state, params.meta)).toBe(false);
+    }
+  });
+
+  it("rebuilds an index only for a changed or previously unknown weight digest in the same settings", () => {
+    const provider = { id: "local", model: "https://models.example/model.gguf" };
+    const key = (weightsSha256?: string, dimensions = 768) =>
+      resolveMemoryIndexProviderIdentities({
+        provider: { ...provider, weightsSha256 },
+        cacheKeyData: { dimensions },
+      })[0]!.providerKey;
+    const first = "a".repeat(64);
+    const second = "b".repeat(64);
+    const compare = (published: string, current = key(second)) =>
+      identity({
+        provider,
+        providerKey: current,
+        meta: createMeta({ provider: provider.id, model: provider.model, providerKey: published }),
+      });
+    for (const old of [key(), key(first)]) {
+      expect(compare(old)).toMatchObject({ status: "mismatched", code: "embedding_weights" });
+    }
+    expect(compare(key(second))).toEqual({ status: "valid" });
+    expect(compare(key(first), key())).toMatchObject({ code: "embedding_weights" });
+    expect(compare(`${key()}:other`, key())).toMatchObject({ code: "provider_settings" });
+    expect(compare(key(first, 256))).toMatchObject({ code: "provider_settings" });
+  });
+
+  it.each<[string, Partial<MemoryIndexMeta>, boolean]>([
+    ["valid", {}, true],
+    ["older chunking", { chunkingVersion: MEMORY_CHUNKING_VERSION - 1 }, true],
+    ["newer chunking", { chunkingVersion: MEMORY_CHUNKING_VERSION + 1 }, false],
+    ["older provenance", { provenanceVersion: MEMORY_INDEX_PROVENANCE_VERSION - 1 }, false],
+    ["newer provenance", { provenanceVersion: MEMORY_INDEX_PROVENANCE_VERSION + 1 }, false],
+    ["older format", { embeddingInputFormatVersion: 0 }, false],
+    ["newer format", { embeddingInputFormatVersion: 2 }, false],
+    [
+      "older chunking and format",
+      { chunkingVersion: MEMORY_CHUNKING_VERSION - 1, embeddingInputFormatVersion: 0 },
+      false,
+    ],
+    ["changed scope", { scopeHash: "other" }, false],
+    ["undeclared provider", { provider: "other" }, false],
+    ["undeclared model", { model: "other" }, false],
+    ["undeclared key", { providerKey: "other" }, false],
+    ["already canonical", { providerKey: "current" }, false],
+  ])("promotes only compatible published aliases: %s", (_name, overrides, eligible) => {
+    const provider = { id: "openai", model: "embeddinggemma" };
+    const alias = { model: provider.model, providerKey: "legacy" };
+    const meta = createMeta({
+      ...alias,
+      embeddingInputFormatVersion: 1,
+      ...overrides,
+    });
+    const state = resolveMemoryIndexIdentityState(
+      createIdentityParams({ provider, providerKey: "current", providerAliases: [alias], meta }),
+    );
+    expect(
+      canUpgradeMemoryIndexProviderKey(state, meta, [
+        { provider: provider.id, model: provider.model, providerKey: "current" },
+        { provider: provider.id, ...alias },
+      ]),
+    ).toBe(eligible);
+  });
+
   it("automatically upgrades raw EmbeddingGemma indexes before checking the changed cache key", () => {
     expect(
       identity({
@@ -139,6 +242,16 @@ describe("memory reindex state", () => {
     expect(
       resolveMemoryIndexProviderIdentities({
         provider,
+        aliases: [alias],
+        documentPrefix: "title: none | text: ",
+      }),
+    ).not.toEqual(identities);
+    expect(
+      resolveMemoryIndexProviderIdentities({ provider, aliases: [alias], documentPrefix: "" }),
+    ).not.toEqual(identities);
+    expect(
+      resolveMemoryIndexProviderIdentities({
+        provider,
         cacheKeyData: { embeddingInputFormatVersion: 1 },
       }),
     ).not.toEqual(
@@ -152,6 +265,14 @@ describe("memory reindex state", () => {
     ).toMatchObject([
       { providerKey: hashText(JSON.stringify({ provider: "local", model: "other" })) },
     ]);
+    expect(
+      resolveMemoryIndexProviderIdentities({
+        provider: { id: "local", model: "other" },
+        documentPrefix: "",
+      }),
+    ).not.toEqual(
+      resolveMemoryIndexProviderIdentities({ provider: { id: "local", model: "other" } }),
+    );
   });
   it("invalidates indexes with missing provenance version as OpenClaw-owned", () => {
     expect(identity({ meta: createMeta({ provenanceVersion: undefined }) })).toEqual({
@@ -299,6 +420,23 @@ describe("memory reindex state", () => {
     });
   });
 
+  it("repairs known vector width drift only for the selected provider identity", () => {
+    const provider = { id: "openai", model: "mock-embed-v1", dimensions: 256 };
+    const meta = createMeta({ vectorDims: 1024 });
+    const mismatch = identity({ provider, meta });
+    expect(mismatch).toMatchObject({ status: "mismatched", code: "vector_dims" });
+    expect(canRepairIndexConfiguration(mismatch, meta)).toBe(true);
+    expect(identity({ provider, meta, hasIndexedChunks: false })).toEqual({ status: "valid" });
+    expect(identity({ provider, meta, providerKeyKnown: false })).toEqual({ status: "valid" });
+    const changed = identity({ provider, meta, providerKey: "other" });
+    expect(changed).toMatchObject({ code: "provider_settings" });
+    expect(canRepairIndexConfiguration(changed, meta)).toBe(false);
+    const missing = createMeta();
+    const unknown = identity({ provider, meta: missing, vectorReady: true });
+    expect(unknown).toMatchObject({ code: "vector_dims" });
+    expect(canRepairIndexConfiguration(unknown, missing)).toBe(false);
+  });
+
   it("does not mark identity dirty for vector dimensions before chunks exist", () => {
     expect(
       identity({
@@ -321,6 +459,29 @@ describe("memory reindex state", () => {
     ).toMatchObject({ status: "mismatched", code: "scope", owner: "configuration" });
   });
 
+  it("keeps the default scope and invalidates it only for opted-in exclusions", () => {
+    const base = {
+      workspaceDir: "/tmp/workspace",
+      extraPaths: [] as string[],
+      multimodal: { enabled: false, modalities: [], maxFileBytes: 20 * 1024 * 1024 },
+    };
+    const original = resolveConfiguredScopeHash(base);
+    expect(resolveConfiguredScopeHash({ ...base, excludePaths: [] })).toBe(original);
+    const excluded = resolveConfiguredScopeHash({
+      ...base,
+      excludePaths: ["memory/dreaming/**"],
+    });
+    expect(excluded).not.toBe(original);
+    expect(
+      resolveMemoryIndexIdentityState(
+        createIdentityParams({
+          meta: createMeta({ scopeHash: original }),
+          configuredScopeHash: excluded,
+        }),
+      ),
+    ).toMatchObject({ status: "mismatched", code: "scope", owner: "configuration" });
+  });
+
   it("includes extra path patterns in stable scope identity", () => {
     const paths = [
       { path: "notes", pattern: "runbooks/**/*.md" },
@@ -339,6 +500,26 @@ describe("memory reindex state", () => {
         configuredScopeHash: changedScopeHash,
       }).status !== "valid",
     ).toBe(true);
+  });
+
+  it("keeps extra path scope hashes in persisted code-unit order", () => {
+    const paths = [
+      { path: "notes/备", pattern: "reference/**/*.md" },
+      { path: "notes/阿", pattern: "reference/**/*.md" },
+    ];
+
+    const persistedScopeHash = "64b0edd0082f34c4531b871e3fb2bc509ae1d6a7b37fa053afb5ec92a5906ee2";
+
+    expect(scope(paths)).toBe(persistedScopeHash);
+    expect(scope(paths.toReversed())).toBe(persistedScopeHash);
+  });
+
+  it("orders distinct Unicode path spellings independently of input order", () => {
+    const composed = { path: "notes/é", pattern: "reference/**/*.md" };
+    const decomposed = { path: "notes/e\u0301", pattern: "reference/**/*.md" };
+
+    expect(scope([composed, decomposed])).toBe(scope([decomposed, composed]));
+    expect(scope([composed, decomposed])).not.toBe(scope([composed]));
   });
 
   it("keeps scope identity stable when only extra-path recency policy changes", () => {

@@ -4,8 +4,13 @@ import path from "node:path";
 import { asOptionalRecord, expectDefined } from "@openclaw/normalization-core";
 import { CURRENT_SESSION_VERSION } from "openclaw/plugin-sdk/agent-sessions";
 import { expect, vi } from "vitest";
+import {
+  GATEWAY_CLIENT_MODES as MODES,
+  GATEWAY_CLIENT_NAMES as NAMES,
+} from "../../../packages/gateway-protocol/src/client-info.js";
 import { createFixtureLifetime } from "../../../test/helpers/fixture-lifetime.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { inheritLegacyDefaultAgentId } from "../../config/legacy.default-agent-owner.js";
 import {
   loadExactSessionEntryCandidates,
@@ -31,13 +36,103 @@ import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { resolveSessionStoreAgentId } from "../session-store-key.js";
+import { createScopedCliClient } from "./chat-client.test-support.js";
 import { readChatSendDedupeResponse } from "./chat-send-reservation.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions, RespondFn } from "./types.js";
+
+export const handedOffDashboardSession = {
+  createdVia: "spawn",
+  spawnedBy: "agent:main:main",
+  parentSessionKey: "agent:main:main",
+  spawnDepth: 1,
+} as const;
+
+export const lazyChatCronAuthorityCases = [
+  [NAMES.CONTROL_UI, MODES.WEBCHAT, "web", "operator.admin", true],
+  [NAMES.CLI, MODES.CLI, "darwin", "operator.admin", true],
+  [NAMES.CONTROL_UI, MODES.WEBCHAT, "web", "operator.write", false],
+  [NAMES.CONTROL_UI, MODES.WEBCHAT, "web", "operator.write", true],
+  [NAMES.CONTROL_UI, MODES.WEBCHAT, "web", "operator.cron", false],
+  [NAMES.CONTROL_UI, MODES.WEBCHAT, "web", "operator.write", "resumed"],
+] as const;
+
+export function admittedInternal(scope: string, internal: Record<string, unknown> = {}) {
+  return {
+    ...internal,
+    operatorRunAuthority: createTestOperatorAuthority({
+      profileId: "gateway-owner",
+      scopes: [scope],
+    }),
+  };
+}
+
+export const deniedChatCronAuthorityCases = [
+  {
+    name: "internal re-entry, including Talk consults",
+    client: { internal: { isLocalClient: true }, scopes: ["operator.admin"] },
+    directExternal: false,
+    message: "Talk realtime agent consult prompt",
+  },
+  {
+    name: "incognito session",
+    client: { internal: { isLocalClient: true }, scopes: ["operator.admin"] },
+    sessionEntry: { incognito: true },
+  },
+  {
+    name: "synthetic client",
+    client: {
+      internal: { isLocalClient: true, syntheticClient: true },
+      scopes: ["operator.admin"],
+    },
+  },
+  {
+    name: "input provenance",
+    client: { internal: { isLocalClient: true }, scopes: ["operator.admin"] },
+    requestParams: { systemInputProvenance: { kind: "external_user" } },
+  },
+  {
+    name: "explicit origin",
+    client: { internal: { isLocalClient: true }, scopes: ["operator.admin"] },
+    requestParams: { originatingChannel: "slack", originatingTo: "D123" },
+  },
+  {
+    name: "delegated handoff",
+    client: {
+      internal: { isLocalClient: true, delegatedToolPolicyHandoffId: "handoff-1" },
+      scopes: ["operator.admin"],
+    },
+  },
+  {
+    name: "spawned lineage",
+    client: { internal: { isLocalClient: true }, scopes: ["operator.admin"] },
+    sessionEntry: { spawnedBy: "agent:main:parent" },
+  },
+  {
+    name: "persisted cron continuation",
+    client: { internal: { isLocalClient: true }, scopes: ["operator.admin"] },
+    sessionEntry: {
+      cronRunContinuation: { lifecycleRevision: "revision-1", phase: "running" },
+    },
+  },
+];
+
+export function createAdmittedAcpClient() {
+  return {
+    ...createScopedCliClient(["operator.admin"], { id: "cli", displayName: "ACP", version: "acp" }),
+    internal: {
+      operatorRunAuthority: createTestOperatorAuthority({
+        profileId: "acp-owner",
+        scopes: ["operator.admin"],
+      }),
+    },
+  };
+}
 
 export function createExpectedAcpUserTurn(params: {
   content: string;
   idempotencyKey: string;
   senderIsOwner?: boolean;
+  operatorProfileId?: string;
   provenance?: InputProvenance;
 }) {
   return {
@@ -47,10 +142,12 @@ export function createExpectedAcpUserTurn(params: {
     idempotencyKey: params.idempotencyKey,
     __openclaw: {
       chatRequestIdentity: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      modelSelection: { provider: "openai", model: "gpt-6-astra" },
       requesterOrigin: {
         sessionKey: "agent:main:main",
         messageProvider: "webchat",
         chatType: "direct",
+        ...(params.operatorProfileId ? { operatorProfileId: params.operatorProfileId } : {}),
       },
       ...(params.senderIsOwner === undefined ? {} : { senderIsOwner: params.senderIsOwner }),
       transport: { clients: [{ id: "cli", mode: "cli", displayName: "ACP" }] },
@@ -106,7 +203,6 @@ export class ChatDirectiveDedupe extends Map<string, DedupeEntry> {
       }
     }
     this.signal.throwIfAborted();
-    // Admission retains request identity before a response-bearing receipt exists.
     expect(readChatSendDedupeResponse(this, runId)).toBeDefined();
   }
 }
@@ -117,7 +213,6 @@ type ChatDirectiveSendContext = GatewayRequestContext & {
   broadcast: ReturnType<typeof vi.fn<GatewayRequestContext["broadcast"]>>;
 };
 
-/** The suite binds handlers after installing its module mocks. */
 export function createChatDirectiveSender(handlers: {
   internal: (options: GatewayRequestHandlerOptions) => Promise<void>;
   external: (options: GatewayRequestHandlerOptions) => Promise<void>;
@@ -203,8 +298,15 @@ export function readChatDirectiveConfig(
   state: Pick<ChatDirectiveSessionState, "config" | "mainSessionKey" | "storePath">,
 ): OpenClawConfig {
   const session = state.config.session as OpenClawConfig["session"];
-  return inheritLegacyDefaultAgentId(state.config, {
-    ...state.config,
+  const agents = state.config.agents as OpenClawConfig["agents"];
+  const withModel = agents?.defaults?.model
+    ? state.config
+    : {
+        ...state.config,
+        agents: { ...agents, defaults: { ...agents?.defaults, model: "openai/gpt-6-astra" } },
+      };
+  return inheritLegacyDefaultAgentId(withModel, {
+    ...withModel,
     session: {
       ...session,
       mainKey: state.mainSessionKey,
@@ -245,11 +347,9 @@ export function createChatDirectiveSuiteResources() {
         }
       }
     },
-    // The caller retains cleanup ownership before opening can fail.
     open() {
       setTestEnvValue("OPENCLAW_STATE_DIR", root);
       openOpenClawAgentDatabase({ agentId: "main", env, path: databasePath });
-      // Session cases share the installed inventory through per-case runtime resets.
       metadataOwner = retainGatewayPluginMetadata(createTestGatewayScheduler());
       const snapshot = metadataOwner.runBootstrap(() =>
         loadPluginMetadataSnapshot({ config: {}, allowCurrent: false }),
@@ -335,7 +435,6 @@ export async function seedChatDirectiveFileTranscript(
     cwd: "/tmp",
   };
   fs.writeFileSync(sessionFile, `${JSON.stringify(header)}\n`, "utf-8");
-  // The accessor resolves transcript targets from the persisted store, not the mocked Gateway.
   await replaceSessionEntry(scope, { sessionId, updatedAt: Date.now() });
 }
 
@@ -384,8 +483,6 @@ export function createChatDirectiveReplyBackend(params: {
           isStreaming: params.isStreaming,
         }
       : {
-          // Production steering adapters use V2. The mock queue is this fixture
-          // backend's final handoff, so retain the source guard at that boundary.
           messageInjectionV2: {
             version: 2 as const,
             isAvailable: () => true,

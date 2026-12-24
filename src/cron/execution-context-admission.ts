@@ -1,31 +1,39 @@
-/**
- * Admits one scheduled occurrence: reads the parent row once, runs the
- * requester's owner check and holds the parent generation for the whole
- * occurrence. Each admitted run then mints its context from those facts. A
- * failure here never fails the run.
- */
-import { access } from "node:fs/promises";
-import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { resolveScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
-import { prepareCommandOwnerAuthority } from "../auto-reply/command-auth.js";
+import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
+import { captureTelegramPostingRestrictions } from "../channels/telegram-posting-restrictions.js";
+import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
+import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { prepareSessionGenerationFacts } from "../config/sessions/session-delivery-generation.js";
+import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import {
+  acquireTranscriptLease,
+  type TranscriptLease,
+} from "../config/sessions/transcript-lease.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
-import { decodeGatewayOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
-import { captureResidentUserProfileAccess } from "../state/user-profile-list.js";
+import { admitScheduledRequesterGrant } from "../gateway/operator-admission.js";
+import { chatRef } from "../sessions/chat-ref.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
+import { hasExternalDeliveryTarget } from "../utils/delivery-context.shared.js";
+import { noteActiveCronJobOperator } from "./active-jobs.js";
+import { resolveCronCreatorActor } from "./creator-actor.js";
+import { bindScheduledExecutionContext } from "./execution-context-registry.js";
 import {
   buildScheduledExecutionContext,
   classifyScheduledParent,
   resolveScheduledPrincipal,
+  resolveScheduledRequester,
   type ScheduledAdmissionFacts,
   type ScheduledExecutionContextResult,
   type ScheduledRequesterRef,
 } from "./execution-context.js";
+import { cronExecutionActor } from "./human-owner.js";
+import { readCronOperatorSnapshot, resolveCronCreatorSandbox } from "./operator-source-snapshot.js";
+import { type ParentResetWatch, watchParentReset } from "./parent-reset-watch.js";
 import {
   failedScheduledExecution,
   type ScheduledExecutionContext,
@@ -33,6 +41,8 @@ import {
   unadmittedScheduledOccurrence,
 } from "./scheduled-occurrence.js";
 import { resolveCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
+import { assertCronScriptToolScopes } from "./script-activation.js";
+import { resolveCronSessionTargetSessionKey } from "./session-target.js";
 import type { CronParentUnavailable, CronStoredJob } from "./types.js";
 
 type OccurrenceAdmissionParams = {
@@ -40,7 +50,6 @@ type OccurrenceAdmissionParams = {
   job: CronStoredJob;
   agentId: string;
   trigger: "cron" | "event";
-  /** Event-triggered runs name their ingress boundary. */
   ingressBoundary?: string;
 };
 
@@ -51,70 +60,24 @@ function ingressFor(boundary: string | undefined): ScheduledAdmissionFacts["ingr
   return boundary === "gateway.hooks.agent" ? "webhook" : "channel-join";
 }
 
-/** Owner check for requesters the occurrence can verify; operator sources are checked per run. */
-async function checkRequesterOwner(
-  cfg: OpenClawConfig,
-  requester: Exclude<ScheduledRequesterRef, { kind: "operator-source" }>,
-): Promise<boolean> {
-  switch (requester.kind) {
-    case "channel": {
-      const prepared = await prepareCommandOwnerAuthority(cfg, requester.requester);
-      return prepared.source !== undefined && prepared.isCurrent(cfg);
-    }
-    case "profile":
-      try {
-        captureResidentUserProfileAccess(requester.profileId).assertCurrent();
-      } catch {
-        return false;
-      }
-      // Named roles describe team operators; only an untiered install or the
-      // Gateway owner profile carries owner authority.
-      return !cfg.gateway?.roles || requester.profileId === GATEWAY_OWNER_PROFILE_ID;
-    case "unknown":
-      return false;
-  }
-  return false;
+export function scheduledParentOf(job: CronStoredJob, agentId: string) {
+  const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId });
+  return "parent" in principal ? principal.parent : undefined;
 }
 
-type ScheduledParentLink = Readonly<{
-  sessionKey: string;
-  sessionId: string;
-  lifecycleRevision?: string;
-}>;
-
-/**
- * The stored parent link, with the builder's principal precedence: the operator
- * source names the exact incarnation, then the creating conversation. Shared with
- * the development replay.
- */
-export function scheduledParentLinkOf(job: CronStoredJob): ScheduledParentLink | undefined {
-  if (job.operatorSource) {
-    try {
-      return decodeGatewayOperatorRecoverySource(job.operatorSource.source);
-    } catch {
-      return undefined;
-    }
-  }
-  return job.sourceConversation;
-}
-
-async function readParentRow(
-  parentSessionKey: string,
-  storePath: string,
-): Promise<NonNullable<ScheduledAdmissionFacts["parentRow"]>> {
+async function readParent(cfg: OpenClawConfig, parent: { agentId: string; sessionKey: string }) {
+  const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId: parent.agentId });
   const entry = await readSessionEntryInWorker({
-    sessionKey: parentSessionKey,
+    sessionKey: parent.sessionKey,
     storePath,
     readConsistency: "latest",
+    projection: "list",
   });
-  const worktreePath = entry?.worktree ? entry.spawnedCwd : undefined;
-  const worktreeExists = worktreePath
-    ? await access(worktreePath).then(
-        () => true,
-        () => false,
-      )
-    : false;
-  return parentRowFactsFromEntry(entry, worktreeExists);
+  return {
+    entry,
+    ref: chatRef({ ...parent, storePath }),
+    row: parentRowFactsFromEntry(entry),
+  };
 }
 
 type ParentEntry = Pick<
@@ -126,29 +89,32 @@ type ParentEntry = Pick<
   | "spawnedCwd"
   | "worktree"
   | "sandbox"
+  | "spawnedBy"
 >;
 
-/** Builder facts for a parent session row; shared with the development replay. */
 export function parentRowFactsFromEntry(
   entry: ParentEntry | undefined,
-  worktreeExists: boolean,
 ): NonNullable<ScheduledAdmissionFacts["parentRow"]> {
   if (!entry?.sessionId) {
     return { missing: true };
   }
   const worktreePath = entry.worktree ? entry.spawnedCwd : undefined;
+  const workspaceDir = resolveIngressWorkspaceOverrideForSessionRun({
+    spawnedBy: entry.spawnedBy,
+    workspaceDir: entry.spawnedWorkspaceDir,
+    cwd: entry.spawnedCwd,
+  });
   return {
     sessionId: entry.sessionId,
     ...(entry.lifecycleRevision ? { lifecycleRevision: entry.lifecycleRevision } : {}),
     archived: typeof entry.archivedAt === "number",
-    ...(entry.spawnedWorkspaceDir ? { workspaceDir: entry.spawnedWorkspaceDir } : {}),
+    ...(workspaceDir ? { workspaceDir } : {}),
     ...(entry.spawnedCwd ? { cwd: entry.spawnedCwd } : {}),
-    ...(worktreePath ? { worktree: { path: worktreePath, exists: worktreeExists } } : {}),
+    ...(worktreePath ? { worktree: { path: worktreePath } } : {}),
     sandboxRequired: entry.sandbox === "required",
   };
 }
 
-/** Admission facts from already-read inputs; shared with the development replay. */
 export function assembleScheduledAdmissionFacts(
   params: {
     cfg: OpenClawConfig;
@@ -158,11 +124,20 @@ export function assembleScheduledAdmissionFacts(
     runId: string;
     agentId: string;
     runSessionKey: string;
-    toolsAllow?: readonly string[];
+    toolsAllow?: ToolGrant<readonly string[]>;
+    creatorRoleSandbox?: "required" | "none";
+    creatorActor?: SessionCreatedActor;
+    operatorAuthority?: AdmittedRunOperatorAuthority;
   },
   parentRow: ScheduledAdmissionFacts["parentRow"],
   owner: boolean | undefined,
 ): ScheduledAdmissionFacts {
+  let operatorSnapshot: ReturnType<typeof readCronOperatorSnapshot>;
+  try {
+    operatorSnapshot = readCronOperatorSnapshot(params.job);
+  } catch {
+    operatorSnapshot = undefined;
+  }
   return {
     trigger: params.trigger,
     ...(params.trigger === "event" ? { ingress: ingressFor(params.ingressBoundary) } : {}),
@@ -174,7 +149,12 @@ export function assembleScheduledAdmissionFacts(
     runSessionKey: params.runSessionKey,
     agentMainSessionKey: resolveAgentMainSessionKey({ cfg: params.cfg, agentId: params.agentId }),
     agentSandboxMode: resolveSandboxConfigForAgent(params.cfg, params.agentId).mode,
-    ...(resolveCreatorSandbox(params.cfg, { actor: params.job.createdActor })
+    ...((params.creatorRoleSandbox ??
+      resolveCronCreatorSandbox(params.cfg, {
+        actor: "creatorActor" in params ? params.creatorActor : cronExecutionActor(params.job),
+        snapshot: operatorSnapshot,
+        operatorAuthority: params.operatorAuthority,
+      })) === "required"
       ? { creatorRoleSandbox: "required" as const }
       : {}),
     ...(params.toolsAllow ? { resolvedToolsAllow: params.toolsAllow } : {}),
@@ -183,11 +163,6 @@ export function assembleScheduledAdmissionFacts(
   };
 }
 
-/**
- * Admits one occurrence. The single call site for stored jobs is the cron
- * service's `executeJobCore`; hook and join-intro turns admit with
- * `trigger: "event"`. Errors become `fail` results for every run it mints.
- */
 export async function admitScheduledOccurrence(
   params: OccurrenceAdmissionParams,
 ): Promise<ScheduledOccurrence> {
@@ -198,60 +173,106 @@ export async function admitScheduledOccurrence(
     agentId: params.agentId,
   });
   let parentRow: ScheduledAdmissionFacts["parentRow"];
-  let owner: boolean | undefined;
-  let generation: Awaited<ReturnType<typeof prepareSessionGenerationFacts>> | undefined;
+  let requester: ScheduledRequesterRef | undefined;
+  let generation: TranscriptLease | undefined;
   let pause: CronParentUnavailable | undefined;
+  let childParent: ScheduledOccurrence["childParent"];
+  let parentWatch: ParentResetWatch | undefined;
   try {
+    if (params.trigger === "cron" && !job.operatorSource) {
+      requester = resolveScheduledRequester(job);
+    }
+    const ownRunSession =
+      job.sessionTarget !== "main" && !resolveCronSessionTargetSessionKey(job.sessionTarget);
+    if (!("error" in principal) && principal.kind === "unbound-parent" && ownRunSession) {
+      parentRow = await readParent(params.cfg, principal.parent).then(
+        (parent) => parent.row,
+        () => undefined,
+      );
+    }
     if (!("error" in principal) && principal.kind === "parent") {
-      const storePath = resolveSessionStorePathCore(params.cfg.session?.store, {
-        agentId: params.agentId,
-      });
-      parentRow = await readParentRow(principal.parent.sessionKey, storePath);
-      if (principal.requester.kind !== "operator-source") {
-        owner = await checkRequesterOwner(params.cfg, principal.requester);
-      }
-      const parentState = classifyScheduledParent(principal.parent, parentRow);
+      const parent = await readParent(params.cfg, principal.parent);
+      parentRow = parent.row;
+      requester ??= principal.requester;
+      const live = classifyScheduledParent(parentRow);
       const parentSessionKey = principal.parent.sessionKey;
-      // A reset parent keeps running as an unbound parent; a failed read never pauses.
-      if (parentState === "removed" || parentState === "archived") {
-        pause = { reason: parentState, parentSessionKey };
-      } else if (
-        parentState === "current" &&
-        !parentRow.missing &&
-        parentRow.worktree &&
-        !parentRow.worktree.exists
-      ) {
-        pause = {
-          reason: "worktree-missing",
-          parentSessionKey,
-          worktreePath: parentRow.worktree.path,
+      if (typeof live === "string") {
+        pause = { reason: live, parentSessionKey };
+      }
+      if (typeof live !== "string" && ownRunSession && parent.entry) {
+        const entry = parent.entry;
+        childParent = {
+          ...(live.workspaceDir || live.cwd || live.worktree
+            ? { binding: { sessionKey: parentSessionKey, entry } }
+            : {}),
+          ...(entry.sandbox === "required" ? { sandbox: "required" as const } : {}),
+          assertCurrent: () => {
+            if (!generation) {
+              throw new Error("Scheduled occurrence has settled");
+            }
+            generation.assertCurrent();
+          },
         };
       }
-      if (parentState === "current") {
-        // A revisionless link holds the generation classification just validated.
-        const observedRevision = parentRow.missing ? undefined : parentRow.lifecycleRevision;
-        generation = await prepareSessionGenerationFacts({
-          agentId: params.agentId,
-          storePath,
-          sessionKey: principal.parent.sessionKey,
-          sessionId: principal.parent.sessionId,
-          lifecycleRevision: principal.parent.lifecycleRevision ?? observedRevision ?? null,
+      if (typeof live !== "string") {
+        generation = await acquireTranscriptLease(
+          parent.ref,
+          { sessionId: live.sessionId, lifecycleRevision: live.lifecycleRevision },
+          { exact: "lifecycle" },
+        );
+      }
+      if (childParent?.binding && generation) {
+        parentWatch = watchParentReset({
+          parentSessionKey: principal.parent.sessionKey,
+          assertCurrent: childParent.assertCurrent,
         });
+        childParent = { ...childParent, signal: parentWatch.signal };
       }
     }
   } catch (error) {
+    parentWatch?.stop();
     generation?.release();
     return unadmittedScheduledOccurrence(error instanceof Error ? error.message : String(error));
   }
   const operatorSourceRequester =
-    !("error" in principal) &&
-    principal.kind === "parent" &&
-    principal.requester.kind === "operator-source";
+    params.trigger === "cron" && !("error" in principal) && job.operatorSource !== undefined;
+  const admitRequester = async (run: Parameters<ScheduledOccurrence["admitRequester"]>[0]) => {
+    if (
+      operatorSourceRequester ||
+      run.operatorAuthority ||
+      (requester?.kind !== "channel" && requester?.kind !== "profile")
+    ) {
+      return undefined;
+    }
+    const admission = await admitScheduledRequesterGrant(
+      await captureRuntimeConfigAsyncReader()(),
+      run.agentId,
+      requester,
+    );
+    noteActiveCronJobOperator(
+      job.id,
+      admission?.principal.kind === "profile" ? admission.principal.profileId : undefined,
+    );
+    return admission;
+  };
   return {
     ...(pause ? { pause } : {}),
-    mint(run) {
+    ...(childParent ? { childParent } : {}),
+    async admitRequester(run) {
+      await admitRequester(run);
+    },
+    async mint(run) {
       let result: ScheduledExecutionContextResult;
+      let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
+      let requesterCeiling: ScheduledExecutionContext["requesterCeiling"];
       try {
+        const requesterAdmission = await admitRequester(run);
+        if (
+          requesterAdmission?.ceiling &&
+          (job.payload.kind === "script" || job.trigger !== undefined)
+        ) {
+          assertCronScriptToolScopes(requesterAdmission.ceiling, run.toolsAllow);
+        }
         const facts = assembleScheduledAdmissionFacts(
           {
             cfg: run.cfg,
@@ -262,11 +283,30 @@ export async function admitScheduledOccurrence(
             agentId: run.agentId,
             runSessionKey: run.runSessionKey,
             toolsAllow: run.toolsAllow,
+            operatorAuthority: operatorSourceRequester ? run.operatorAuthority : undefined,
+            creatorActor: await resolveCronCreatorActor(run.cfg, job, cronExecutionActor(job)),
           },
           parentRow,
-          operatorSourceRequester ? run.operatorAuthorityRestored : owner,
+          operatorSourceRequester
+            ? run.operatorAuthority?.grant.owner === true
+            : requesterAdmission?.grant.owner,
         );
-        result = buildScheduledExecutionContext(job, facts);
+        requesterCeiling = requesterAdmission?.ceiling;
+        result = buildScheduledExecutionContext(
+          job,
+          run.operatorAuthority ? { ...facts, operatorGrant: run.operatorAuthority.grant } : facts,
+        );
+        if (
+          result.status === "ready" &&
+          (params.trigger === "cron" ||
+            result.facts.placement !== "in-session" ||
+            !hasExternalDeliveryTarget(run.executionSessionDelivery))
+        ) {
+          telegramPostingRestrictions = await captureTelegramPostingRestrictions(
+            run.cfg,
+            run.agentId,
+          );
+        }
       } catch (error) {
         return failedScheduledExecution(error instanceof Error ? error.message : String(error));
       }
@@ -276,37 +316,54 @@ export async function admitScheduledOccurrence(
           ? () => lease.assertCurrent()
           : () => {};
       let context: ScheduledExecutionContext | undefined;
+      let unbind = () => {};
       return {
         result,
-        bind(assertAdmitted) {
+        bind(admittedRun, assertAdmitted) {
           if (result.status !== "ready") {
             return;
           }
+          let released = false;
+          const assertCurrent = () => {
+            if (released) {
+              throw new Error("Scheduled occurrence has settled");
+            }
+            assertAdmitted();
+            assertParentCurrent();
+          };
           context = {
             ...result.facts,
-            assertCurrent: () => {
-              assertAdmitted();
-              assertParentCurrent();
-            },
+            telegramPostingRestrictions,
+            ...(requesterCeiling ? { requesterCeiling } : {}),
+            assertCurrent,
+            ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),
+          };
+          const unbindContext = bindScheduledExecutionContext(admittedRun, context);
+          unbind = () => {
+            released = true;
+            unbindContext();
           };
         },
         current: () => context,
         release() {
+          unbind();
+          unbind = () => {};
           context = undefined;
         },
       };
     },
     release() {
+      parentWatch?.stop();
+      parentWatch = undefined;
       generation?.release();
       generation = undefined;
     },
   };
 }
 
-/** The prompt executor's scheduled tool policy, from the job's stored authority fields. */
 export function resolveCronJobToolPolicyContext(
   job: CronStoredJob,
-  toolsAllow: string[] | undefined,
+  toolsAllow: ToolGrant | undefined,
 ) {
   return resolveScheduledToolPolicyContext({
     toolsAllow,

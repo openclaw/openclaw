@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getEnvironmentData } from "node:worker_threads";
 import pg from "pg";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   createBuiltRuntime,
@@ -15,32 +15,22 @@ import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { acquireTestPortBlock } from "../../test-utils/port-claims.js";
 import { startRuntimePty, type PtyRun } from "../../tui/tui-pty-test-support.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
+import {
+  cliSqliteFiles,
+  dropCliSchemas,
+  inspectPostgresCliStore,
+} from "./cli-storage.test-support.js";
 
 const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
 const connection = typeof configured === "string" ? configured : undefined;
 const roots = useAutoCleanupTempDirTracker(afterAll);
 const nodeExecutable = resolveTestNodeExecPath();
 const commandTimeoutMs = 60_000;
-const localStores = new Map([
-  [
-    path.join("state", "openclaw-quarantine.sqlite"),
-    ["agent_integrity_verifications", "quarantined_databases"],
-  ],
-  [
-    path.join("control", "services.sqlite"),
-    ["daemon_runtime_pin_migration", "daemon_runtime_pins"],
-  ],
-  [
-    path.join("client", "credentials.sqlite"),
-    [
-      "client_credential_migration",
-      "device_auth_tokens",
-      "device_identities",
-      "gateway_origin_device_tokens",
-      "native_exec_socket_credentials",
-    ],
-  ],
-]);
+let runtimeRoot: string;
+
+beforeAll(() => {
+  runtimeRoot = createBuiltRuntime(roots.make("interactive-runtime-"));
+});
 
 async function answer(run: PtyRun, prompt: string, input = "\r") {
   await run.waitForOutput(prompt);
@@ -69,14 +59,11 @@ for (const engine of ["sqlite", "postgres"] as const) {
         label,
         async () => {
           const root = roots.make(`interactive-${entry}-${engine}-`);
-          const runtimeRoot = createBuiltRuntime(root);
           const stateDir = path.join(root, ".openclaw");
           const configPath = path.join(stateDir, "openclaw.json");
           const workspace = path.join(stateDir, "workspace");
           const prefix = `interactive_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
           const port = await acquireTestPortBlock({ offsets: [0] });
-          // PTY helpers inherit their parent's environment. Explicitly clear it so
-          // discovery cannot borrow a real account, provider key, or operator state.
           const env: NodeJS.ProcessEnv = {
             ...Object.fromEntries(Object.keys(process.env).map((key) => [key, undefined])),
             PATH: path.dirname(nodeExecutable),
@@ -143,11 +130,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
             expect(await fs.readFile(configPath, "utf8")).toBe(
               `synthetic warning\n${initialConfig}`,
             );
-            expect(
-              (await fs.readdir(stateDir, { recursive: true })).filter((file) =>
-                file.endsWith(".sqlite"),
-              ),
-            ).toEqual([]);
+            expect(await cliSqliteFiles(stateDir)).toEqual([]);
           };
           try {
             const args: string[] = entry === "bare-root" ? [] : [entry];
@@ -175,15 +158,13 @@ for (const engine of ["sqlite", "postgres"] as const) {
             await answer(setup, "No thanks");
             if (entry === "crestodian") {
               await answer(setup, "What would you like to create?");
-              await answer(setup, "What should we call your first agent?");
             } else {
               await answer(setup, "How should I set things up?", "\x1b[B\r");
               await answer(setup, "May I look around to find your AI access?", "\x1b[B\r");
             }
-            // The provider picker always offers Skip last. No inference call is
-            // needed to prove setup persistence or process ownership handoff.
             await answer(setup, "Model/auth provider", "\x1b[A\r");
             await setup.waitForOutput("Add AI later:");
+            expect.soft(setup.output()).not.toContain("agent database clean-close receipt:");
             expect((await setup.waitForExit()).exitCode, setup.output()).toBe(0);
 
             const config = JSON.parse(await fs.readFile(configPath, "utf8"));
@@ -200,33 +181,24 @@ for (const engine of ["sqlite", "postgres"] as const) {
               expect(await fs.readFile(path.join(workspace, "AGENTS.md"), "utf8")).not.toBe("");
             }
 
-            const databases = (await fs.readdir(stateDir, { recursive: true }))
-              .filter((file) => file.endsWith(".sqlite"))
-              .map((file) => path.join(stateDir, file));
+            const databases = (await cliSqliteFiles(stateDir)).map((file) =>
+              path.join(stateDir, file),
+            );
             expect(databases.length).toBeGreaterThan(0);
             let onboardingState: unknown;
             let stateSchema: string | undefined;
             for (const database of databases) {
               const relative = path.relative(stateDir, database);
-              using local = openNodeSqliteDatabase(database, { readOnly: true });
               if (engine === "postgres") {
-                const localStore = localStores.get(relative);
-                expect(
-                  local
-                    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-                    .all(),
-                  `${entry} left application state in ${relative}`,
-                ).toEqual((localStore ?? ["openclaw_engine_anchor"]).map((name) => ({ name })));
-                if (!localStore) {
-                  const anchor = local
-                    .prepare("SELECT engine, schema FROM openclaw_engine_anchor")
-                    .get();
-                  expect(anchor?.engine).toBe(engine);
-                  if (relative === path.join("state", "openclaw.sqlite")) {
-                    stateSchema = String(anchor?.schema);
-                  }
+                const schema = inspectPostgresCliStore(database, stateDir, entry);
+                if (relative === path.join("state", "openclaw.sqlite")) {
+                  stateSchema = schema;
                 }
-              } else if (relative === path.join("state", "openclaw.sqlite")) {
+              } else if (
+                entry !== "crestodian" &&
+                relative === path.join("state", "openclaw.sqlite")
+              ) {
+                using local = openNodeSqliteDatabase(database, { readOnly: true });
                 onboardingState = local
                   .prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?")
                   .get(localOnboardingStateKey(configPath))?.value_json;
@@ -234,6 +206,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
             }
             if (client) {
               expect(stateSchema).toBeDefined();
+            }
+            if (client && entry !== "crestodian") {
               const stored = await client.query<{ value_json: string }>(
                 `SELECT value_json FROM "${stateSchema!.replaceAll('"', '""')}".config_machine_state WHERE state_key = $1`,
                 [localOnboardingStateKey(configPath)],
@@ -281,20 +255,19 @@ for (const engine of ["sqlite", "postgres"] as const) {
             expect(gateway.output()).toContain(
               "Onboarding parent retained its CLI role after child shutdown",
             );
-            expect(gateway.output()).toContain("completed cleanly in");
+            expect(gateway.output()).not.toMatch(
+              /startup phase:|worker startup state:|client connected|clean-close receipt:/,
+            );
+            expect(await fs.readFile(path.join(root, "gateway.log"), "utf8")).toContain(
+              "completed cleanly in",
+            );
           } finally {
             for (const run of runs) {
               await run.forceKill();
             }
             if (client) {
               try {
-                const schemas = await client.query<{ schema_name: string }>(
-                  "SELECT schema_name FROM information_schema.schemata WHERE starts_with(schema_name, $1)",
-                  [`${prefix}_`],
-                );
-                for (const { schema_name: schema } of schemas.rows) {
-                  await client.query(`DROP SCHEMA "${schema}" CASCADE`);
-                }
+                await dropCliSchemas(client, prefix);
               } finally {
                 await client.end();
               }

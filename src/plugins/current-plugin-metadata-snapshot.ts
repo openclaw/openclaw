@@ -25,6 +25,7 @@ import {
   getScopedPluginCache,
   runOutsidePluginCache,
   withPluginCache,
+  type PluginCache,
 } from "./plugin-cache.js";
 import {
   resolvePluginControlPlaneFingerprint,
@@ -57,13 +58,15 @@ type CurrentPluginMetadataSnapshotOptions = {
   config?: OpenClawConfig;
   compatibleConfigs?: readonly OpenClawConfig[];
   env?: NodeJS.ProcessEnv;
-  /** Only immutable runtime generations may trust identity across policy drift. */
   trustConfigIdentity?: boolean;
   workspaceDir?: string;
 };
 
+type PluginMetadataSnapshotScopeOptions = CurrentPluginMetadataSnapshotOptions & {
+  cache?: PluginCache;
+};
+
 export type CurrentPluginMetadataSnapshotParams = {
-  /** Stop before policy-state validation so async owners can prepare it before retrying. */
   allowSynchronousPolicyRead?: boolean;
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -84,7 +87,6 @@ export type PluginMetadataSnapshotScopeRunner = <T>(
 ) => T;
 
 function resolveAgentWorkspaceFingerprint(config: OpenClawConfig, env?: NodeJS.ProcessEnv): string {
-  // Discovery order determines schema precedence; retain the canonical resolver's order.
   return JSON.stringify(listAgentWorkspaceDirs(config, env));
 }
 
@@ -146,7 +148,6 @@ function prepareConfigCompatibility(
   snapshot: PluginMetadataSnapshot,
   options: CurrentPluginMetadataSnapshotOptions,
   fingerprint: (config: OpenClawConfig, policyHash: string | undefined) => string,
-  trustConfigIdentity = false,
 ) {
   const compatiblePolicyHashes = options.compatibleConfigs?.map((config) =>
     resolveInstalledPluginIndexPolicyHash(config, options.env),
@@ -157,11 +158,7 @@ function prepareConfigCompatibility(
   const configIdentities = [...(options.compatibleConfigs ?? [])];
   if (options.config) {
     const policyHash = resolveInstalledPluginIndexPolicyHash(options.config, options.env);
-    if (
-      trustConfigIdentity ||
-      policyHash === snapshot.policyHash ||
-      compatiblePolicyHashes?.includes(policyHash)
-    ) {
+    if (policyHash === snapshot.policyHash || compatiblePolicyHashes?.includes(policyHash)) {
       configIdentities.push(options.config);
     }
   }
@@ -226,7 +223,6 @@ function prepareCurrentPluginMetadataSnapshotPublication(
   };
 }
 
-/** Prepares fingerprints before the Gateway's synchronous runtime publication edge. */
 export function prepareGatewayPluginMetadataSnapshotPublication(
   snapshot: PluginMetadataSnapshot,
   options: CurrentPluginMetadataSnapshotOptions = {},
@@ -244,7 +240,6 @@ export function prepareGatewayPluginMetadataSnapshotPublication(
   };
 }
 
-/** Only the Gateway lifecycle publishes a complete replacement inventory. */
 export function setGatewayPluginMetadataSnapshot(
   snapshot: PluginMetadataSnapshot | undefined,
   options: CurrentPluginMetadataSnapshotOptions = {},
@@ -254,7 +249,6 @@ export function setGatewayPluginMetadataSnapshot(
   }
 }
 
-/** Publishes a prepared CLI snapshot without displacing a lifecycle owner. */
 export function adoptCurrentPluginMetadataSnapshotIfAbsent(
   snapshot: PluginMetadataSnapshot,
   options: CurrentPluginMetadataSnapshotOptions = {},
@@ -268,7 +262,6 @@ export function adoptCurrentPluginMetadataSnapshotIfAbsent(
   prepareCurrentPluginMetadataSnapshotPublication(snapshot, options)();
 }
 
-/** Explicit installation refreshes the command before its next metadata phase. */
 function clearCurrentPluginMetadataOperation(): void {
   const caches = new Set(getScopedPluginCaches());
   const runtimeCaches = new Set();
@@ -294,23 +287,24 @@ function isScopedSnapshotInCurrentCache(scoped: ScopedPluginMetadataSnapshot): b
   return cache?.kind !== "operation" || scoped.cache === cache;
 }
 
-/** Carries one owner-prepared metadata generation through nested async plugin lookups. */
 export function withPluginMetadataSnapshotScope<T>(
   snapshot: PluginMetadataSnapshot,
   run: () => T,
-  options: CurrentPluginMetadataSnapshotOptions = {},
+  options: PluginMetadataSnapshotScopeOptions = {},
 ): T {
   return runWithPluginExecutionFrame(createPluginMetadataSnapshotFrame(snapshot, options), run);
 }
 
-/** Compose metadata and its cache before the runtime owner enters the async scope. */
 export function createPluginMetadataSnapshotFrame(
   snapshot: PluginMetadataSnapshot,
-  options: CurrentPluginMetadataSnapshotOptions = {},
+  options: PluginMetadataSnapshotScopeOptions = {},
 ): PluginExecutionFrame {
   const current = getPluginExecutionFrame();
-  const cache = getPluginMetadataSnapshotCache(snapshot);
-  // A retained metadata owner can be borrowed inside a different private state view.
+  const cache = options.cache ?? getPluginMetadataSnapshotCache(snapshot);
+  const immutableRuntimeGeneration =
+    options.trustConfigIdentity === true ||
+    (snapshot.pluginIds === undefined &&
+      isCurrentPluginMetadataSnapshotRuntimeGeneration(snapshot));
   preparePluginNativeAdmissions(snapshot.index, cache);
   const workspaceDir = options.workspaceDir ?? snapshot.workspaceDir;
   const fingerprint = (config: OpenClawConfig, policyHash: string | undefined) =>
@@ -323,16 +317,14 @@ export function createPluginMetadataSnapshotFrame(
       policyHash,
       workspaceDir,
     });
-  const { compatibleConfigFingerprints, configIdentities } = prepareConfigCompatibility(
-    snapshot,
-    options,
-    fingerprint,
-    options.trustConfigIdentity === true,
-  );
-  const configFingerprint = options.config
-    ? fingerprint(options.config, snapshot.policyHash)
-    : snapshot.configFingerprint;
-  const capturedConfigIdentities = new WeakSet(configIdentities);
+  const compatibility = immutableRuntimeGeneration
+    ? undefined
+    : prepareConfigCompatibility(snapshot, options, fingerprint);
+  const configFingerprint =
+    !immutableRuntimeGeneration && options.config
+      ? fingerprint(options.config, snapshot.policyHash)
+      : snapshot.configFingerprint;
+  const capturedConfigIdentities = compatibility && new WeakSet(compatibility.configIdentities);
   return createPluginExecutionFrame(
     {
       ...current,
@@ -343,9 +335,11 @@ export function createPluginMetadataSnapshotFrame(
         metadata: cache.metadata,
         configFingerprint,
         envFingerprint: resolvePluginMetadataEnvFingerprint(options.env),
-        compatibleConfigFingerprints,
-        hasConfigIdentity: (config) => capturedConfigIdentities.has(config),
-        immutableRuntimeGeneration: options.trustConfigIdentity === true,
+        compatibleConfigFingerprints: compatibility?.compatibleConfigFingerprints,
+        hasConfigIdentity: capturedConfigIdentities
+          ? (config) => capturedConfigIdentities.has(config)
+          : undefined,
+        immutableRuntimeGeneration,
         parent: current?.metadataScope,
       },
     },
@@ -372,8 +366,6 @@ function resolveCompatiblePluginMetadataSnapshot(
   if (!snapshot) {
     return undefined;
   }
-  // Runtime selection projects the boot inventory in memory. Policy, run workspaces,
-  // and narrower scopes must never send a runtime reader back into discovery.
   if (candidate.immutableRuntimeGeneration) {
     return snapshot;
   }
@@ -451,7 +443,6 @@ function resolveCompatiblePluginMetadataSnapshot(
   return snapshot;
 }
 
-/** Reads Gateway-owned metadata from an operation cache only when its inputs still match. */
 export function getCompatibleProcessGatewayPluginMetadataSnapshot(
   params: CurrentPluginMetadataSnapshotParams = {},
 ): PluginMetadataSnapshot | undefined {
@@ -500,8 +491,6 @@ export function getCurrentPluginMetadataSnapshot(
     if (!isScopedSnapshotInCurrentCache(scoped)) {
       continue;
     }
-    // An explicit async owner scope is the discovery context for nested configless readers.
-    // Global snapshots still require proof that they match the default discovery context.
     const compatibleScoped = resolveCompatiblePluginMetadataSnapshot(scoped, params, {
       scopedOwnerContext: true,
     });
@@ -530,8 +519,6 @@ export function getCurrentPluginMetadataSnapshot(
   return compatible === NEEDS_PREPARED_POLICY ? undefined : compatible;
 }
 
-// Register before callers can publish a snapshot; current-only light bridge
-// reads consume this owner without loading a cold metadata graph.
 registerPluginMetadataSnapshotReaders({
   adoptCurrentPluginMetadataSnapshotIfAbsent,
   getCurrentPluginMetadataSnapshot,

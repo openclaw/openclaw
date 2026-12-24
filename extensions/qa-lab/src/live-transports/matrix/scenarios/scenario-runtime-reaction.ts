@@ -1,10 +1,6 @@
 import { createMatrixQaClient } from "../substrate/client.js";
 import type { MatrixQaObservedEvent } from "../substrate/events.js";
-import {
-  assertNoSutReplyWindow,
-  type MatrixQaActorId,
-  type MatrixQaScenarioContext,
-} from "./scenario-runtime-shared.js";
+import { assertNoSutReplyWindow, type MatrixQaScenarioContext } from "./scenario-runtime-shared.js";
 import type { MatrixQaScenarioExecution } from "./scenario-types.js";
 
 export function buildMatrixQaReactionDetailLines(params: {
@@ -24,7 +20,6 @@ export function buildMatrixQaReactionDetailLines(params: {
 }
 
 export async function observeReactionScenario(params: {
-  actorId: MatrixQaActorId;
   actorUserId: string;
   accessToken: string;
   baseUrl: string;
@@ -33,18 +28,13 @@ export async function observeReactionScenario(params: {
   roomId: string;
   timeoutMs: number;
 }) {
-  // A shared actor stream may observe the sender's remote echo between the send
-  // response and predicate registration. Prime a scenario-owned cursor so the
-  // reaction and any follow-up observation share one deterministic boundary.
   const client = createMatrixQaClient({
     accessToken: params.accessToken,
     baseUrl: params.baseUrl,
   });
   const startSince = await client.primeRoom();
   if (!startSince) {
-    throw new Error(
-      `Matrix ${params.actorId} reaction observer did not return a next_batch cursor`,
-    );
+    throw new Error("Matrix driver reaction observer did not return a next_batch cursor");
   }
   const reactionEmoji = "👍";
   const reactionEventId = await client.sendReaction({
@@ -66,7 +56,6 @@ export async function observeReactionScenario(params: {
     timeoutMs: params.timeoutMs,
   });
   return {
-    actorId: params.actorId,
     actorUserId: params.actorUserId,
     client,
     event: matched.event,
@@ -94,7 +83,6 @@ function observeCanaryReaction(context: MatrixQaScenarioContext, scenarioLabel: 
     throw new Error(`${scenarioLabel} requires a canary reply event id`);
   }
   return observeReactionScenario({
-    actorId: "driver",
     actorUserId: context.driverUserId,
     accessToken: context.driverAccessToken,
     baseUrl: context.baseUrl,

@@ -4,6 +4,7 @@ import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import * as transcriptRedact from "../../agents/transcript-sanitize.js";
 import {
   beginConversationDeliveryOperation,
@@ -17,6 +18,8 @@ import {
   resolveSqliteReadScope,
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
+import * as transcriptEvent from "../../config/sessions/session-transcript-event.js";
+import { resolveStateDir } from "../../config/state-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readConversationDeliveryStateForTest } from "../../gateway/conversation-delivery.test-support.js";
 import { buildConversationRef } from "../../routing/conversation-ref.js";
@@ -86,6 +89,32 @@ async function setupReefConversation(options: { agentId?: string; storePath?: st
   };
 }
 
+type ConversationSetup = Awaited<ReturnType<typeof setupReefConversation>>;
+
+function replaceCaptureTarget(
+  setup: ConversationSetup,
+  outcome: "replace" | "lifecycle" | "writer",
+) {
+  const scope = { ...setup.scope, sessionKey: setup.sessionKey };
+  const entry = sessionAccessor.loadSessionEntryReadOnly(scope)!;
+  sessionAccessor.replaceSessionEntrySync(scope, {
+    ...entry,
+    ...(outcome === "replace"
+      ? { sessionId: "replacement" }
+      : outcome === "lifecycle"
+        ? { lifecycleRevision: "replacement-lifecycle" }
+        : { activeWriterRunId: "replacement-writer" }),
+  });
+}
+
+function readMainTranscript(setup: ConversationSetup) {
+  return sessionAccessor.loadTranscriptEvents({
+    agentId: "main",
+    sessionId: setup.sessionId,
+    storePath: setup.storePath,
+  });
+}
+
 async function persistSentOperation(params: {
   scope: { agentId: string; storePath: string };
   operationId: string;
@@ -108,8 +137,10 @@ async function persistSentOperation(params: {
 }
 
 function inboundReply(
-  setup: Awaited<ReturnType<typeof setupReefConversation>>,
+  setup: ConversationSetup,
   outboundMessageId: string,
+  overrides: Partial<FinalizedRuntimeMsgContext> = {},
+  text = "ordinary reply",
 ) {
   return {
     AgentId: setup.scope.agentId,
@@ -122,27 +153,33 @@ function inboundReply(
     NativeDirectUserId: "peer-agent",
     MessageSidFull: "inbound-admission",
     ReplyToIdFull: outboundMessageId,
-    RawBody: "ordinary reply",
-    BodyForAgent: "ordinary reply",
-    commandText: "ordinary reply",
-    agentText: "ordinary reply",
-    rawText: "ordinary reply",
+    RawBody: text,
+    BodyForAgent: text,
+    commandText: text,
+    agentText: text,
+    rawText: text,
+    ...overrides,
   } as FinalizedRuntimeMsgContext;
 }
 
+function captureReply(setup: ConversationSetup, id: string) {
+  return capturePendingConversationTurnReply({ cfg: setup.cfg, ctx: inboundReply(setup, id) });
+}
+
 async function registerCapture(
-  setup: Awaited<ReturnType<typeof setupReefConversation>>,
+  setup: ConversationSetup,
   id: string,
+  { outboundMessageId = id, timeoutMs = 50 } = {},
 ) {
-  await persistSentOperation({ ...setup, operationId: id, outboundMessageId: id });
+  await persistSentOperation({ ...setup, operationId: id, outboundMessageId });
   const pending = registerPendingConversationTurn({
     agentId: setup.scope.agentId,
     id,
     conversationRef: setup.conversationRef,
     sessionId: setup.sessionId,
-    timeoutMs: 50,
+    timeoutMs,
   });
-  pending.setOutboundMessageId(id);
+  pending.setOutboundMessageId(outboundMessageId);
   return pending;
 }
 
@@ -155,8 +192,7 @@ describe("conversation turn capture", () => {
       const id = `admission-${outcome}`;
       const pending = await registerCapture(setup, id);
       pending.markReady();
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
+      const enteredGate = createEnteredGate();
       const prepared = createDeferredCore();
       const originalRedact = transcriptRedact.sanitizeTranscriptMessage;
       vi.spyOn(transcriptRedact, "sanitizeTranscriptMessage").mockImplementation((...args) => {
@@ -166,18 +202,12 @@ describe("conversation turn capture", () => {
       });
       const blocker = runOpenClawAgentWriteAdmission(
         toDatabaseOptions(resolveSqliteReadScope(setup.scope)),
-        async () => {
-          entered.resolve();
-          await release.promise;
-        },
+        enteredGate.wait,
       );
-      await entered.promise;
+      await enteredGate.entered;
       let capture: Promise<boolean> | undefined;
       try {
-        capture = capturePendingConversationTurnReply({
-          cfg: setup.cfg,
-          ctx: inboundReply(setup, id),
-        });
+        capture = captureReply(setup, id);
         await prepared.promise;
         expect(readConversationDeliveryStateForTest(setup.scope, id)?.status).toBe("sent");
         if (outcome === "cancel") {
@@ -187,16 +217,9 @@ describe("conversation turn capture", () => {
           await vi.advanceTimersByTimeAsync(50);
         }
         if (outcome === "replace" || outcome === "lifecycle") {
-          const scope = { ...setup.scope, sessionKey: setup.sessionKey };
-          const entry = sessionAccessor.loadSessionEntryReadOnly(scope)!;
-          sessionAccessor.replaceSessionEntrySync(scope, {
-            ...entry,
-            ...(outcome === "replace"
-              ? { sessionId: "replacement" }
-              : { lifecycleRevision: "replacement-lifecycle" }),
-          });
+          replaceCaptureTarget(setup, outcome);
         }
-        release.resolve();
+        enteredGate.release();
         await blocker;
         await expect(capture).resolves.toBe(outcome === "complete");
         const record = await getConversationDeliveryOperation(setup.scope, id);
@@ -216,7 +239,7 @@ describe("conversation turn capture", () => {
         }
       } finally {
         pending.cancel();
-        release.resolve();
+        enteredGate.release();
         await blocker;
         await capture;
         vi.useRealTimers();
@@ -239,24 +262,13 @@ describe("conversation turn capture", () => {
           if (outcome === "timeout") {
             await vi.advanceTimersByTimeAsync(50);
           } else {
-            const scope = { ...setup.scope, sessionKey: setup.sessionKey };
-            const entry = sessionAccessor.loadSessionEntryReadOnly(scope)!;
-            sessionAccessor.replaceSessionEntrySync(scope, {
-              ...entry,
-              ...(outcome === "replace"
-                ? { sessionId: "replacement" }
-                : outcome === "lifecycle"
-                  ? { lifecycleRevision: "replacement-lifecycle" }
-                  : { activeWriterRunId: "replacement-writer" }),
-            });
+            replaceCaptureTarget(setup, outcome);
           }
           return committed;
         },
       );
       try {
-        await expect(
-          capturePendingConversationTurnReply({ cfg: setup.cfg, ctx: inboundReply(setup, id) }),
-        ).resolves.toBe(true);
+        await expect(captureReply(setup, id)).resolves.toBe(true);
         if (outcome === "timeout") {
           await expect(pending.wait()).resolves.toBeUndefined();
         } else {
@@ -296,20 +308,10 @@ describe("conversation turn capture", () => {
           return claimReply(...args);
         },
       );
-      const capture = capturePendingConversationTurnReply({
-        cfg: setup.cfg,
-        ctx: inboundReply(setup, id),
-      });
+      const capture = captureReply(setup, id);
       try {
         await correlating.promise;
-        const scope = { ...setup.scope, sessionKey: setup.sessionKey };
-        const entry = sessionAccessor.loadSessionEntryReadOnly(scope)!;
-        sessionAccessor.replaceSessionEntrySync(scope, {
-          ...entry,
-          ...(outcome === "replace"
-            ? { sessionId: "replacement" }
-            : { lifecycleRevision: "replacement-lifecycle" }),
-        });
+        replaceCaptureTarget(setup, outcome);
         pending.markReady();
         await expect(capture).resolves.toBe(false);
         expect((await getConversationDeliveryOperation(setup.scope, id))?.reply).toBeUndefined();
@@ -337,10 +339,7 @@ describe("conversation turn capture", () => {
       toDatabaseOptions(resolveSqliteReadScope(setup.scope)),
       () => release.promise,
     );
-    const capture = capturePendingConversationTurnReply({
-      cfg: setup.cfg,
-      ctx: inboundReply(setup, id),
-    });
+    const capture = captureReply(setup, id);
     try {
       await setImmediate();
       expect(readConversationDeliveryStateForTest(setup.scope, id)?.status).toBe("queued");
@@ -377,10 +376,7 @@ describe("conversation turn capture", () => {
       vi.useFakeTimers();
       const id = `state-${refused}`;
       const pending = await registerCapture(setup, id);
-      const capture = capturePendingConversationTurnReply({
-        cfg: setup.cfg,
-        ctx: inboundReply(setup, id),
-      });
+      const capture = captureReply(setup, id);
       const refusalEnv = refused === "source" ? sourceEnv : ambientEnv;
       try {
         recordAgentDatabaseAdmissions(
@@ -423,9 +419,7 @@ describe("conversation turn capture", () => {
     const pending = await registerCapture(setup, id);
     pending.markReady();
     try {
-      await expect(
-        capturePendingConversationTurnReply({ cfg: setup.cfg, ctx: inboundReply(setup, id) }),
-      ).resolves.toBe(true);
+      await expect(captureReply(setup, id)).resolves.toBe(true);
       await expect(pending.wait()).resolves.toMatchObject({ messageId: "inbound-admission" });
       expect((await getConversationDeliveryOperation(setup.scope, id))?.status).toBe("replied");
       expect(physical.agentId).toBe("schema-owner");
@@ -441,7 +435,7 @@ describe("conversation turn capture", () => {
   it("retains a relative configured store when the working directory changes during correlation", async () => {
     const setup = await setupReefConversation();
     const cfg = {
-      session: { store: path.relative(process.cwd(), setup.storePath) },
+      session: { store: path.relative(resolveStateDir(), setup.storePath) },
     } as OpenClawConfig;
     const movedDirectory = tempDirs.make("capture-moved-cwd-");
     vi.useFakeTimers();
@@ -469,10 +463,7 @@ describe("conversation turn capture", () => {
     vi.useFakeTimers();
     const id = "replaced-owner-capture";
     const pending = await registerCapture(setup, id);
-    const capture = capturePendingConversationTurnReply({
-      cfg: setup.cfg,
-      ctx: inboundReply(setup, id),
-    });
+    const capture = captureReply(setup, id);
     try {
       await closeOpenClawAgentDatabasesAsync();
       closeOpenClawAgentDatabasesForTest();
@@ -529,42 +520,23 @@ describe("conversation turn capture", () => {
   it("consumes a correlated reply inline and persists only a side artifact", async () => {
     const setup = await setupReefConversation();
     const operationId = "turn-full-id";
-    await persistSentOperation({
-      scope: setup.scope,
-      operationId,
-      conversationRef: setup.conversationRef,
+    const pending = await registerCapture(setup, operationId, {
       outboundMessageId: "reef-outbound-full",
-    });
-    const pending = registerPendingConversationTurn({
-      agentId: "main",
-      id: operationId,
-      conversationRef: setup.conversationRef,
-      sessionId: setup.sessionId,
       timeoutMs: 5_000,
     });
-    pending.setOutboundMessageId("reef-outbound-full");
     pending.markReady();
 
-    const inboundContext = {
-      AgentId: "main",
-      SessionKey: setup.sessionKey,
-      ChatType: "direct",
-      Provider: "reef",
-      InboundAccessAuthorized: true,
-      OriginatingChannel: "reef",
-      OriginatingTo: "reef:peer-agent",
-      NativeDirectUserId: "peer-agent",
+    const inboundContext = inboundReply(setup, "reef-outbound-full", {
       MessageSid: "reef-inbound-short",
       MessageSidFull: "reef-inbound-full",
       ReplyToId: "wrong-short-id",
-      ReplyToIdFull: "reef-outbound-full",
       RawBody: "peer acknowledged",
       BodyForAgent: "trusted provenance\n\n<reef-message>peer acknowledged</reef-message>",
       commandText: "peer acknowledged",
       agentText: "trusted provenance\n\n<reef-message>peer acknowledged</reef-message>",
       rawText: "peer acknowledged",
       Timestamp: 1_710_000_000,
-    } as FinalizedRuntimeMsgContext;
+    });
     const sql = observeHostDataSql();
     try {
       await expect(
@@ -593,11 +565,7 @@ describe("conversation turn capture", () => {
         text: "trusted provenance\n\n<reef-message>peer acknowledged</reef-message>",
       },
     });
-    const events = await sessionAccessor.loadTranscriptEvents({
-      agentId: "main",
-      sessionId: setup.sessionId,
-      storePath: setup.storePath,
-    });
+    const events = await readMainTranscript(setup);
     expect(events.filter((event) => "message" in (event as Record<string, unknown>))).toEqual([]);
     expect(events).toContainEqual(
       expect.objectContaining({
@@ -632,13 +600,7 @@ describe("conversation turn capture", () => {
         } as FinalizedRuntimeMsgContext,
       }),
     ).resolves.toBe(false);
-    expect(
-      await sessionAccessor.loadTranscriptEvents({
-        agentId: "main",
-        sessionId: setup.sessionId,
-        storePath: setup.storePath,
-      }),
-    ).toHaveLength(1);
+    expect(await readMainTranscript(setup)).toHaveLength(1);
   });
 
   it("preserves the durable reply and its audit artifact despite log patterns", async () => {
@@ -647,20 +609,10 @@ describe("conversation turn capture", () => {
     const outboundMessageId = "reef-outbound-redacted";
     const replyValue = "sensitive-reply-value";
     const replyText = `trusted provenance\n\n<reef-message>secret ${replyValue}</reef-message>`;
-    await persistSentOperation({
-      scope: setup.scope,
-      operationId,
-      conversationRef: setup.conversationRef,
+    const pending = await registerCapture(setup, operationId, {
       outboundMessageId,
-    });
-    const pending = registerPendingConversationTurn({
-      agentId: "main",
-      id: operationId,
-      conversationRef: setup.conversationRef,
-      sessionId: setup.sessionId,
       timeoutMs: 5_000,
     });
-    pending.setOutboundMessageId(outboundMessageId);
     pending.markReady();
 
     await expect(
@@ -671,93 +623,51 @@ describe("conversation turn capture", () => {
             redactPatterns: ["sensitive-reply-[a-z]+"],
           },
         },
-        ctx: {
-          AgentId: "main",
-          SessionKey: setup.sessionKey,
-          ChatType: "direct",
-          Provider: "reef",
-          InboundAccessAuthorized: true,
-          OriginatingChannel: "reef",
-          OriginatingTo: "reef:peer-agent",
-          NativeDirectUserId: "peer-agent",
+        ctx: inboundReply(setup, outboundMessageId, {
           MessageSidFull: "reef-inbound-redacted",
-          ReplyToIdFull: outboundMessageId,
           RawBody: `secret ${replyValue}`,
           BodyForAgent: replyText,
           commandText: `secret ${replyValue}`,
           agentText: replyText,
           rawText: `secret ${replyValue}`,
-        } as FinalizedRuntimeMsgContext,
+        }),
       }),
     ).resolves.toBe(true);
     await expect(pending.wait()).resolves.toMatchObject({ text: replyText });
 
     const operation = await getConversationDeliveryOperation(setup.scope, operationId);
     expect(operation?.reply?.text).toBe(replyText);
-    const events = await sessionAccessor.loadTranscriptEvents({
-      agentId: "main",
-      sessionId: setup.sessionId,
-      storePath: setup.storePath,
-    });
+    const events = await readMainTranscript(setup);
     expect(JSON.stringify(events)).toContain(replyValue);
   });
 
   it("completes the durable reply when optional audit persistence throws", async () => {
     const setup = await setupReefConversation();
-    const database = openOpenClawAgentDatabase(
-      toDatabaseOptions(resolveSqliteReadScope(setup.scope)),
-    );
-    database.db.exec(`
-      CREATE TRIGGER refuse_reply_audit BEFORE INSERT ON transcript_events
-      WHEN json_extract(NEW.event_json, '$.customType') = 'openclaw.conversation-turn-reply'
-      BEGIN SELECT RAISE(ABORT, 'audit store unavailable'); END;
-    `);
     const operationId = "turn-audit-failure";
-    const outboundMessageId = "reef-outbound-audit-failure";
-    await persistSentOperation({
-      scope: setup.scope,
-      operationId,
-      conversationRef: setup.conversationRef,
-      outboundMessageId,
-    });
-    const pending = registerPendingConversationTurn({
-      agentId: "main",
-      id: operationId,
-      conversationRef: setup.conversationRef,
-      sessionId: setup.sessionId,
-      timeoutMs: 5_000,
-    });
-    pending.setOutboundMessageId(outboundMessageId);
+    const pending = await registerCapture(setup, operationId, { timeoutMs: 5_000 });
     pending.markReady();
-    await expect(
-      capturePendingConversationTurnReply({
-        cfg: setup.cfg,
-        ctx: {
-          AgentId: "main",
-          SessionKey: setup.sessionKey,
-          ChatType: "direct",
-          Provider: "reef",
-          InboundAccessAuthorized: true,
-          OriginatingChannel: "reef",
-          OriginatingTo: "reef:peer-agent",
-          NativeDirectUserId: "peer-agent",
-          MessageSidFull: "reef-inbound-audit-failure",
-          ReplyToIdFull: outboundMessageId,
-          RawBody: "reply survives audit failure",
-          BodyForAgent: "reply survives audit failure",
-          commandText: "reply survives audit failure",
-          agentText: "reply survives audit failure",
-          rawText: "reply survives audit failure",
-        } as FinalizedRuntimeMsgContext,
+    // mock-isolation: Fail only the optional audit append, preserving canonical schema admission.
+    const appendAudit = vi
+      .spyOn(transcriptEvent, "appendPreparedTranscriptEvent")
+      .mockRejectedValueOnce(new Error("audit store unavailable"));
+    await expect(captureReply(setup, operationId)).resolves.toBe(true);
+    expect(appendAudit).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: setup.sessionId, sessionKey: setup.sessionKey }),
+      expect.objectContaining({
+        id: `conversation-turn-reply-${operationId}`,
+        customType: "openclaw.conversation-turn-reply",
+        appendMode: "side",
       }),
-    ).resolves.toBe(true);
+      expect.any(Function),
+    );
     const reply = await pending.wait();
-    expect(reply).toMatchObject({ text: "reply survives audit failure" });
+    expect(reply).toMatchObject({ text: "ordinary reply" });
     expect(reply).not.toHaveProperty("transcriptArtifactId");
     expect(await getConversationDeliveryOperation(setup.scope, operationId)).toMatchObject({
       status: "replied",
-      reply: { text: "reply survives audit failure" },
+      reply: { text: "ordinary reply" },
     });
+    expect(appendAudit).toHaveBeenCalledOnce();
   });
 
   it("does not make an ordinary post-restart reply replayable inline", async () => {
@@ -775,23 +685,12 @@ describe("conversation turn capture", () => {
     await expect(
       capturePendingConversationTurnReply({
         cfg: setup.cfg,
-        ctx: {
-          AgentId: "main",
-          SessionKey: setup.sessionKey,
-          ChatType: "direct",
-          Provider: "reef",
-          InboundAccessAuthorized: true,
-          OriginatingChannel: "reef",
-          OriginatingTo: "reef:peer-agent",
-          NativeDirectUserId: "peer-agent",
-          MessageSidFull: "reef-inbound-restart",
-          ReplyToIdFull: "reef-outbound-restart",
-          RawBody: "reply after restart",
-          BodyForAgent: "reply after restart",
-          commandText: "reply after restart",
-          agentText: "reply after restart",
-          rawText: "reply after restart",
-        } as FinalizedRuntimeMsgContext,
+        ctx: inboundReply(
+          setup,
+          "reef-outbound-restart",
+          { MessageSidFull: "reef-inbound-restart" },
+          "reply after restart",
+        ),
       }),
     ).resolves.toBe(false);
 
@@ -802,13 +701,7 @@ describe("conversation turn capture", () => {
     expect(
       (await getConversationDeliveryOperation(setup.scope, operationId))?.reply,
     ).toBeUndefined();
-    expect(
-      await sessionAccessor.loadTranscriptEvents({
-        agentId: "main",
-        sessionId: setup.sessionId,
-        storePath: setup.storePath,
-      }),
-    ).toEqual([]);
+    expect(await readMainTranscript(setup)).toEqual([]);
   });
 
   it("leaves replies to plain sends for ordinary inbound dispatch", async () => {
@@ -826,23 +719,9 @@ describe("conversation turn capture", () => {
     await expect(
       capturePendingConversationTurnReply({
         cfg: setup.cfg,
-        ctx: {
-          AgentId: "main",
-          SessionKey: setup.sessionKey,
-          ChatType: "direct",
-          Provider: "reef",
-          InboundAccessAuthorized: true,
-          OriginatingChannel: "reef",
-          OriginatingTo: "reef:peer-agent",
-          NativeDirectUserId: "peer-agent",
+        ctx: inboundReply(setup, "reef-outbound-send", {
           MessageSidFull: "reef-inbound-send-reply",
-          ReplyToIdFull: "reef-outbound-send",
-          RawBody: "ordinary reply",
-          BodyForAgent: "ordinary reply",
-          commandText: "ordinary reply",
-          agentText: "ordinary reply",
-          rawText: "ordinary reply",
-        } as FinalizedRuntimeMsgContext,
+        }),
       }),
     ).resolves.toBe(false);
     expect(await getConversationDeliveryOperation(setup.scope, operationId)).toMatchObject({
@@ -855,39 +734,20 @@ describe("conversation turn capture", () => {
     const setup = await setupReefConversation();
     const operationId = "turn-promoted-thread";
     const outboundMessageId = "reef-promoted-root";
-    await persistSentOperation({
-      scope: setup.scope,
-      operationId,
-      conversationRef: setup.conversationRef,
+    const pending = await registerCapture(setup, operationId, {
       outboundMessageId,
-    });
-    const pending = registerPendingConversationTurn({
-      agentId: "main",
-      id: operationId,
-      conversationRef: setup.conversationRef,
-      sessionId: setup.sessionId,
       timeoutMs: 5_000,
     });
-    pending.setOutboundMessageId(outboundMessageId);
     pending.markReady();
-    const inboundContext = {
-      AgentId: "main",
-      SessionKey: setup.sessionKey,
-      ChatType: "direct",
-      Provider: "reef",
-      InboundAccessAuthorized: true,
-      OriginatingChannel: "reef",
-      OriginatingTo: "reef:peer-agent",
-      NativeDirectUserId: "peer-agent",
-      MessageThreadId: outboundMessageId,
-      MessageSidFull: "reef-promoted-reply",
-      ReplyToIdFull: outboundMessageId,
-      RawBody: "thread-promoted reply",
-      BodyForAgent: "thread-promoted reply",
-      commandText: "thread-promoted reply",
-      agentText: "thread-promoted reply",
-      rawText: "thread-promoted reply",
-    } as FinalizedRuntimeMsgContext;
+    const inboundContext = inboundReply(
+      setup,
+      outboundMessageId,
+      {
+        MessageThreadId: outboundMessageId,
+        MessageSidFull: "reef-promoted-reply",
+      },
+      "thread-promoted reply",
+    );
 
     await expect(
       capturePendingConversationTurnReply({ cfg: setup.cfg, ctx: inboundContext }),

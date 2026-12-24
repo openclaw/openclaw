@@ -1,3 +1,5 @@
+import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withConsoleSubsystemsSuppressed } from "../logging/console.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -7,6 +9,7 @@ import type {
   SetupInferenceFailureStatus,
 } from "../system-agent/setup-inference.js";
 import { t } from "../wizard/i18n/index.js";
+import { runWizardStepWithBackFromFirstPrompt } from "../wizard/navigation-prompter.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
 import type { AuthChoiceGroup } from "./auth-choice-options.static.js";
 
@@ -25,32 +28,37 @@ const SETUP_FAILURE_REASON_KEYS: Record<SetupInferenceFailureStatus, string> = {
 
 export async function runManualStage(params: {
   detection: SetupInferenceDetection;
+  refreshSavedCandidates?: () => Promise<SetupInferenceCandidate[]>;
   config: OpenClawConfig;
   workspace: string;
   runtime: RuntimeEnv;
   prompter: WizardPrompter;
   activate: ActivateSetupInference;
 }): Promise<string[] | null> {
-  const detectedOptions = params.detection.candidates.map((candidate) => ({
-    value: `candidate:${candidate.kind}`,
-    label: t("wizard.guided.tryCandidate", {
-      label: candidate.label,
-      detail: candidate.detail,
-    }),
-  }));
-  const additionalGroups: AuthChoiceGroup[] = detectedOptions.length
-    ? [
-        {
-          value: "detected-ai",
-          label: t("wizard.guided.detectedGroupLabel"),
-          hint: params.detection.candidates.map((candidate) => candidate.label).join(", "),
-          methodMessage: t("wizard.guided.detectedGroupPrompt"),
-          options: detectedOptions,
-        },
-      ]
-    : [];
+  const { detection } = params;
+  const candidatesByKind = new Map(detection.candidates.map((entry) => [entry.kind, entry]));
+  const savedRetryKinds = new Set<SetupInferenceCandidate["kind"]>();
   const { promptAuthChoiceGrouped } = await import("./auth-choice-prompt.js");
   while (true) {
+    const candidates = Array.from(candidatesByKind.values());
+    const detectedOptions = candidates.map((candidate) => ({
+      value: `candidate:${candidate.kind}`,
+      label: t("wizard.guided.tryCandidate", {
+        label: candidate.label,
+        detail: candidate.detail,
+      }),
+    }));
+    const additionalGroups: AuthChoiceGroup[] = detectedOptions.length
+      ? [
+          {
+            value: "detected-ai",
+            label: t("wizard.guided.detectedGroupLabel"),
+            hint: candidates.map((candidate) => candidate.label).join(", "),
+            methodMessage: t("wizard.guided.detectedGroupPrompt"),
+            options: detectedOptions,
+          },
+        ]
+      : [];
     const choice = await promptAuthChoiceGrouped({
       prompter: params.prompter,
       includeSkip: true,
@@ -66,16 +74,16 @@ export async function runManualStage(params: {
     let candidate: SetupInferenceCandidate | undefined;
     if (choice.startsWith("candidate:")) {
       const kind = choice.slice("candidate:".length);
-      candidate = params.detection.candidates.find((item) => item.kind === kind);
+      candidate = candidates.find((item) => item.kind === kind);
       if (!candidate) {
         continue;
       }
     }
 
     const presentedOption = [
-      ...params.detection.manualProviders,
-      ...params.detection.authOptions,
-      ...(params.detection.prepareOptions ?? []),
+      ...detection.manualProviders,
+      ...detection.authOptions,
+      ...(detection.prepareOptions ?? []),
     ].find((option) => option.id === choice);
     const modelTarget = candidate
       ? candidate.modelTarget
@@ -87,28 +95,80 @@ export async function runManualStage(params: {
               workspaceDir: params.workspace,
             })
             .find((entry) => entry.option.value === choice)?.option.modelTarget;
-    const result = await withConsoleSubsystemsSuppressed(() =>
-      params.activate({
-        kind: candidate?.kind ?? "provider-auth",
-        ...(modelTarget ? { modelTarget } : {}),
-        ...(candidate ? { modelRef: candidate.modelRef } : { authChoice: choice }),
-        workspace: params.workspace,
-        surface: "cli",
-        runtime: params.runtime,
-        prompter: params.prompter,
-      }),
+    const ref =
+      candidate && !candidate.modelTarget && savedRetryKinds.has(candidate.kind)
+        ? parseProviderModelRef(splitTrailingAuthProfile(candidate.modelRef).model)
+        : undefined;
+    const outcome = await runWizardStepWithBackFromFirstPrompt(
+      params.prompter,
+      async (stepPrompter, lockBack) => {
+        let modelRef = candidate?.modelRef;
+        if (ref) {
+          const modelId = await stepPrompter.text({
+            message: t("wizard.guided.savedSignInModel", { provider: ref.provider }),
+            initialValue: ref.model,
+            validate: (value) => {
+              if (!value.trim()) {
+                return t("wizard.customProvider.modelIdRequired");
+              }
+              if (splitTrailingAuthProfile(ref.provider + "/" + value.trim()).profile) {
+                return t("wizard.guided.savedSignInModelNoProfile");
+              }
+              return undefined;
+            },
+          });
+          modelRef = ref.provider + "/" + modelId.trim();
+        }
+        return await withConsoleSubsystemsSuppressed(() =>
+          params.activate({
+            kind: candidate?.kind ?? "provider-auth",
+            ...(modelTarget ? { modelTarget } : {}),
+            ...(candidate ? { modelRef } : { authChoice: choice }),
+            workspace: params.workspace,
+            surface: "cli",
+            runtime: params.runtime,
+            prompter: stepPrompter,
+            beforePersistentEffect: lockBack,
+          }),
+        );
+      },
     );
+    if (outcome.status === "back") {
+      continue;
+    }
+    const result = outcome.value;
     if (result.ok) {
       return [
         ...result.lines,
         t("wizard.guided.repliedIn", { seconds: (result.latencyMs / 1000).toFixed(1) }),
       ];
     }
+    if (candidate?.kind.startsWith("saved-auth:")) {
+      savedRetryKinds.add(candidate.kind);
+    } else if (!candidate && params.refreshSavedCandidates) {
+      const saved = await params.refreshSavedCandidates();
+      for (const entry of saved) {
+        candidatesByKind.set(entry.kind, entry);
+        savedRetryKinds.add(entry.kind);
+      }
+    }
+    const canChangeSavedModel = Array.from(candidatesByKind.values()).some(
+      (entry) => savedRetryKinds.has(entry.kind) && !entry.modelTarget,
+    );
+    const { MODEL_NOT_FOUND_USER_TEXT } =
+      await import("../agents/embedded-agent-helpers/error-text.js");
     await params.prompter.note(
       t("wizard.guided.testFailure", {
         label: candidate?.label ?? choice,
         reason: t(SETUP_FAILURE_REASON_KEYS[result.status]),
-        detail: result.error,
+        detail: canChangeSavedModel
+          ? result.error.replace(
+              MODEL_NOT_FOUND_USER_TEXT,
+              t("wizard.guided.savedSignInModelNotFound", {
+                group: t("wizard.guided.detectedGroupLabel"),
+              }),
+            )
+          : result.error,
       }),
       t("wizard.guided.aiAccessTitle"),
     );

@@ -39,7 +39,17 @@ function formatPlan(plan: MigrationPlan, mode: FormatMode): string[] {
       const message = formatItemMessage(item, mode);
       const messageSuffix = message ? ` ${theme.muted(`(${message})`)}` : "";
       const sensitive = item.sensitive ? " [sensitive]" : "";
-      const prefix = formatItemPrefix(item);
+      let prefix = "• ";
+      if (item.kind === "manual") {
+        prefix = "🔍 ";
+      } else if (item.kind === "archive") {
+        prefix = "📖 ";
+      } else {
+        const glyph = RESULT_STATUS_GLYPHS[item.status];
+        if (glyph) {
+          prefix = `${glyph} `;
+        }
+      }
       lines.push(`${prefix}${name}${sensitive}${messageSuffix}`);
     }
   }
@@ -69,12 +79,10 @@ const KNOWN_KINDS = new Set(ITEM_GROUPS.map((group) => group.kind));
 
 type FormatMode = "preview" | "result";
 
-/** Formats a redaction-safe migration preview for terminal output. */
 export function formatMigrationPreview(plan: MigrationPlan): string[] {
   return formatPlan(redactMigrationPlan(plan), "preview");
 }
 
-/** Formats redaction-safe migration apply results for terminal output. */
 export function formatMigrationResult(plan: MigrationPlan): string[] {
   const safePlan = redactMigrationPlan(plan);
   const lines = formatPlan(safePlan, "result");
@@ -102,7 +110,6 @@ const REASON_CODE_MESSAGES: Record<string, string> = {
   "not selected for migration": "Skipped because it was not selected for migration",
 };
 
-// Selection hints use phrases; preview/result rows capitalize them as sentences.
 export const MIGRATION_CONFLICT_REASON_PHRASES: Record<string, string> = {
   "target exists": "already installed in workspace",
   "plugin exists": "already installed in workspace",
@@ -162,21 +169,6 @@ const RESULT_STATUS_GLYPHS: Record<string, string> = {
   conflict: "⚠️ ",
 };
 
-function formatItemPrefix(item: MigrationItem): string {
-  if (item.kind === "manual") {
-    return "🔍 ";
-  }
-  if (item.kind === "archive") {
-    return "📖 ";
-  }
-  const glyph = RESULT_STATUS_GLYPHS[item.status];
-  if (glyph) {
-    return `${glyph} `;
-  }
-  return "• ";
-}
-
-/** Throws when a plan still contains conflicts that require explicit overwrite. */
 export function assertConflictFreePlan(plan: MigrationPlan, providerId: string): void {
   if (plan.summary.conflicts > 0) {
     throw new Error(
@@ -185,7 +177,6 @@ export function assertConflictFreePlan(plan: MigrationPlan, providerId: string):
   }
 }
 
-/** Writes apply results as redacted JSON or terminal text with backup/report paths. */
 export function writeApplyResult(
   runtime: RuntimeEnv,
   opts: MigrateApplyOptions,
@@ -206,7 +197,6 @@ export function writeApplyResult(
   }
 }
 
-/** Throws when apply completed with conflicts or errors. */
 export function assertApplySucceeded(result: MigrationApplyResult): void {
   if (result.summary.errors === 0 && result.summary.conflicts === 0) {
     return;

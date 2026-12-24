@@ -7,7 +7,7 @@ import type {
   SessionBranchSummaryReadRequest,
   SessionBranchSummaryReadResult,
 } from "./session-accessor.sqlite-branches.js";
-import { readSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
+import { readSessionEntryIdentity } from "./session-accessor.sqlite-entry-read.js";
 import { readSessionTranscriptHotWatermark } from "./session-accessor.sqlite-transcript-watermark-read.js";
 
 export function readSessionBranchSnapshot(
@@ -18,11 +18,10 @@ export function readSessionBranchSnapshot(
     database.db,
     () => {
       const databaseIdentity = readOpenClawAgentDatabaseIdentity(database).identity;
-      const entry = readSessionEntryRow(database, request.sessionKey, "list")?.entry;
+      const entry = readSessionEntryIdentity(database, request.sessionKey);
       if (!entry?.sessionId) {
         return { status: "missing-session" };
       }
-      // The watermark and rows must describe the same snapshot, even when a peer appends.
       const watermark = readSessionTranscriptHotWatermark(database, entry.sessionId, {
         requireHot: true,
       });
@@ -52,7 +51,6 @@ export function readSessionBranchSnapshot(
   );
 }
 
-/** Reuse the worker's reader without retaining a read snapshot between requests. */
 export function readSessionBranchSummariesInWorker(
   request: SessionBranchSummaryReadRequest,
 ): SessionBranchSummaryReadResult {

@@ -1,8 +1,8 @@
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { promisify } from "node:util";
 import type { Context } from "@openclaw/llm-core";
 import { afterEach, describe, expect, it } from "vitest";
+import { listenLoopback } from "../../../../test/helpers/gateway-integration-fixtures.js";
 import { cleanupSessionResources } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 import {
@@ -18,7 +18,6 @@ const context: Context = {
   tools: [],
 };
 
-// Real HTTP/SSE verifies wire bytes through the unmocked OpenAI SDK.
 async function runOnce(compat?: Record<string, boolean>) {
   const requests: Array<Record<string, unknown>> = [];
   const server = createServer((req, res) => {
@@ -35,21 +34,17 @@ async function runOnce(compat?: Record<string, boolean>) {
       );
     });
   });
-  await new Promise<void>((resolve) => {
-    server.listen(0, "127.0.0.1", resolve);
-  });
+  const baseUrl = await listenLoopback(server);
   try {
-    const { port } = server.address() as AddressInfo;
     const model = Object.assign(
       createModel({
         id: "scripted-model",
         name: "Scripted Model",
         provider: "custom-provider",
-        baseUrl: `http://127.0.0.1:${port}/v1`,
+        baseUrl: `${baseUrl}/v1`,
         ...(compat ? { compat } : {}),
       }),
       {
-        // Share the registry key without a packages/ai -> src/agents dependency.
         [Symbol.for("openclaw.modelProviderRequestTransport")]: { allowPrivateNetwork: true },
       },
     );
@@ -74,7 +69,6 @@ describe("real HTTP/SSE Responses instructions policy", () => {
   it("embeds the prompt in input for an unverified proxy", async () => {
     const wireRequest = await runOnce();
     expect(wireRequest).not.toHaveProperty("instructions");
-    // Reasoning models default to developer rather than system.
     expect((wireRequest?.input as Array<{ role?: string }> | undefined)?.[0]?.role).toBe(
       "developer",
     );

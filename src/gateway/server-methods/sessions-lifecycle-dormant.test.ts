@@ -1,4 +1,3 @@
-// Preserve the real registry fixture's module setup before importing handlers.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "../../agents/subagents/registry/subagent-control.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -9,6 +8,7 @@ import { writeSubagentSessionEntry } from "../../agents/subagents/registry/subag
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
+import { expectRpcFailure } from "../rpc-frame.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { deleteGatewaySession } from "./sessions-delete.js";
 import { seedYieldedSession } from "./sessions.abort-lifecycle.test-support.js";
@@ -26,14 +26,13 @@ it.each([false, true])(
   "deleting a paused child preserves storage iff retirement fails (%s)",
   async (fails) => {
     await captureRuntimeConfigAsyncReader()();
-    // Only requester delivery is unavailable; lifecycle, registry, and storage stay real.
     fixture.wake.mockResolvedValue(false);
     await writeSubagentSessionEntry({
       stateDir: fixture.stateDir,
       ...parentTarget,
       defaultSessionId: "paused-child-requester-session",
     });
-    const startedAt = await seedYieldedSession(fixture.stateDir, childKey, childId, childRunId);
+    await seedYieldedSession(fixture.stateDir, childKey, childId, childRunId);
     await registry.registerSubagentRun({
       runId: childRunId,
       childSessionKey: childKey,
@@ -53,6 +52,10 @@ it.each([false, true])(
       hasPendingWork: () => false,
     });
     expect(claimed).toEqual({ messageWaitRegistered: true });
+    const startedAt = expectDefined(
+      subagentRuns.get(childRunId)?.execution.startedAt,
+      "registered child attempt",
+    );
     emitAgentEvent({
       ...runTarget,
       stream: "lifecycle",
@@ -74,10 +77,7 @@ it.each([false, true])(
       context: createDirectChatContext({ getRuntimeConfig }),
     });
     if (fails) {
-      expect(result).toMatchObject({
-        ok: false,
-        error: { code: "UNAVAILABLE", message: expect.stringContaining(failure) },
-      });
+      expectRpcFailure(result, { code: "UNAVAILABLE", message: expect.stringContaining(failure) });
       expect(loadSessionEntry(target)).toMatchObject({ sessionId: childId });
       return;
     }

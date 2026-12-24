@@ -2,11 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { buildBackupArchivePath } from "../commands/backup-shared.js";
 import type { BackupManifest } from "../commands/backup-verify-manifest.js";
 import { CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { readStateSchemaContentVersion } from "../state/openclaw-state-db-schema-version.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { buildBackupArchivePath } from "./backup-archive-path-policy.js";
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { readIndependentClientCredentialSource } from "./client-credential-native-bootstrap.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
@@ -53,7 +53,8 @@ function portSharedIdentity(snapshotPath: string, sharedPath: string) {
   return { engine: "sqlite" as const, identity: `${sharedPath}:${createdAt}` };
 }
 
-/** Capture only receipt metadata; credential rows remain in their existing local owner. */
+export class PortClientCredentialMismatchError extends Error {}
+
 export function capturePortClientCredentialBinding(options: {
   env: NodeJS.ProcessEnv;
   sourcePath: string;
@@ -73,7 +74,9 @@ export function capturePortClientCredentialBinding(options: {
         stored.receipt.source.engine !== identity.engine ||
         stored.receipt.source.identity !== identity.identity))
   ) {
-    throw new Error("Database port credentials do not match the captured shared database.");
+    throw new PortClientCredentialMismatchError(
+      "Database port credentials do not match the captured shared database.",
+    );
   }
   const localFile = readClientCredentialFileIdentity(owner.path);
   if (!localFile) {
@@ -82,7 +85,6 @@ export function capturePortClientCredentialBinding(options: {
   return { localFile, receipt: JSON.stringify(stored.receipt) };
 }
 
-/** Called after durable port completion, when recovery can resume but cannot roll back. */
 export function rebindPortedClientCredentials(options: {
   env: NodeJS.ProcessEnv;
   binding: unknown;
@@ -138,7 +140,6 @@ export function rebindPortedClientCredentials(options: {
   });
 }
 
-/** Doctor supplies the original identity only after a verified byte-identical rewrite. */
 export function rebindRewrittenClientCredentials(options: {
   env: NodeJS.ProcessEnv;
   previousSharedFile: ClientCredentialFileIdentity;
@@ -184,6 +185,7 @@ function prepareMatchedReceipt(options: {
   originalSharedFile?: ClientCredentialFileIdentity;
   postgresStoreId?: string;
   postgresExportDirectory?: string;
+  postgresCompanion?: { storeId: string; namespace: string };
   projectPostgresToSqlite?: boolean;
   preserveCopiedPhase?: boolean;
 }) {
@@ -209,43 +211,51 @@ function prepareMatchedReceipt(options: {
     using database = openNodeSqliteDatabase(options.sharedPath, { readOnly: true });
     const anchor = readEngineAnchor(database)?.[0];
     if (anchor) {
-      if (!options.postgresExportDirectory) {
-        throw new Error("Restored client credentials are missing their PostgreSQL capture.");
+      if (options.postgresCompanion) {
+        if (
+          anchor.engine !== "postgres" ||
+          anchor.store_id !== options.postgresCompanion.storeId ||
+          anchor.schema !== options.postgresCompanion.namespace ||
+          (source && (source.engine !== "postgres" || source.identity !== anchor.store_id))
+        ) {
+          throw new Error("Restored client credentials have a different PostgreSQL identity.");
+        }
+      } else {
+        if (!options.postgresExportDirectory) {
+          throw new Error("Restored client credentials are missing their PostgreSQL capture.");
+        }
+        using capturedAnchor = openNodeSqliteDatabase(
+          path.join(options.postgresExportDirectory, "anchor.sqlite"),
+          { readOnly: true },
+        );
+        const captured = readEngineAnchor(capturedAnchor)?.[0];
+        if (
+          (options.postgresStoreId && options.postgresStoreId !== anchor.store_id) ||
+          captured?.store_id !== anchor.store_id ||
+          captured?.schema !== anchor.schema ||
+          (source && (source.engine !== "postgres" || source.identity !== anchor.store_id))
+        ) {
+          throw new Error("Restored client credentials have a different PostgreSQL identity.");
+        }
+        using image = openNodeSqliteDatabase(
+          path.join(options.postgresExportDirectory, "database.sqlite"),
+          { readOnly: true },
+        );
+        if (readStateSchemaContentVersion(image) < CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION) {
+          return null;
+        }
+        if (options.projectPostgresToSqlite && source) {
+          const createdAt = image // sqlite-allow-raw -- Private rehearsal projects the verified export's immutable store identity.
+            .prepare("SELECT created_at FROM schema_meta WHERE meta_key='primary'")
+            .get()?.created_at;
+          source.engine = "sqlite";
+          source.identity = `${options.restoredSharedPath}:${String(createdAt)}`;
+        }
       }
-      using capturedAnchor = openNodeSqliteDatabase(
-        path.join(options.postgresExportDirectory, "anchor.sqlite"),
-        { readOnly: true },
-      );
-      const captured = readEngineAnchor(capturedAnchor)?.[0];
-      if (
-        (options.postgresStoreId && options.postgresStoreId !== anchor.store_id) ||
-        captured?.store_id !== anchor.store_id ||
-        captured?.schema !== anchor.schema ||
-        (source && (source.engine !== "postgres" || source.identity !== anchor.store_id))
-      ) {
-        throw new Error("Restored client credentials have a different PostgreSQL identity.");
-      }
-      using image = openNodeSqliteDatabase(
-        path.join(options.postgresExportDirectory, "database.sqlite"),
-        { readOnly: true },
-      );
-      if (readStateSchemaContentVersion(image) < CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION) {
-        return null;
-      }
-      if (options.projectPostgresToSqlite && source) {
-        const createdAt = image // sqlite-allow-raw -- Private rehearsal projects the verified export's immutable store identity.
-          .prepare("SELECT created_at FROM schema_meta WHERE meta_key='primary'")
-          .get()?.created_at;
-        source.engine = "sqlite";
-        source.identity = `${options.restoredSharedPath}:${String(createdAt)}`;
-      }
-      // A fresh binding has no migration source. Its verified shared/local capture
-      // still belongs together; the restore owner alone may replace the inode witness.
     } else {
-      if (options.postgresStoreId) {
+      if (options.postgresStoreId || options.postgresCompanion) {
         throw new Error("Restored client credentials are missing their PostgreSQL anchor.");
       }
-      // A restored predecessor owns its rows; its ignored local orphan remains fenced.
       if (readStateSchemaContentVersion(database) < CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION) {
         return null;
       }
@@ -296,7 +306,6 @@ function publishRestoredReceipt(
   );
 }
 
-/** The snapshot owner supplies only the admitted shared/local pair and its source witness. */
 export function rebindRehearsalClientCredentials(options: ClientCredentialRehearsalBinding): void {
   const receipt = prepareMatchedReceipt({
     localPath: options.localPath,
@@ -319,7 +328,6 @@ export function rebindRehearsalClientCredentials(options: ClientCredentialRehear
   }
 }
 
-/** Validate archive captures before their owner publishes the final shared/local pair. */
 export function prepareRestoredClientCredentials(options: {
   manifest: BackupManifest;
   targetPath: string;
@@ -346,8 +354,13 @@ export function prepareRestoredClientCredentials(options: {
     originalSharedPath: manifest.paths?.sharedDatabaseSourcePath ?? shared.sourcePath,
     originalStateRoot: manifest.paths?.stateDir ?? state.sourcePath,
     restoredSharedPath: sharedPath,
-    // The export is nested beneath this manifest-declared global snapshot.
-    postgresExportDirectory: `${sharedPath}.postgres`,
+    ...(manifest.profile === "local-companion"
+      ? {
+          postgresCompanion: manifest.postgresAnchors?.find(
+            (anchor) => anchor.sourcePath === shared.sourcePath,
+          ),
+        }
+      : { postgresExportDirectory: `${sharedPath}.postgres` }),
   });
   if (receipt) {
     return () => publishRestoredReceipt(receipt, sharedPath, env);
@@ -355,7 +368,6 @@ export function prepareRestoredClientCredentials(options: {
   return undefined;
 }
 
-/** Validate captured bytes before replacement; publish only under the restore owner's custody. */
 export function prepareUpdateClientCredentialRestore(options: {
   backup: UpdateDatabaseBackup;
   env: NodeJS.ProcessEnv;
@@ -368,7 +380,6 @@ export function prepareUpdateClientCredentialRestore(options: {
   );
   const shared = options.backup.databases.find((entry) => entry.path === sharedPath);
   const local = options.backup.databases.find((entry) => entry.path === localPath);
-  // Published pre-cutover drivers have no local image. Their orphan remains fenced.
   if (!shared || !local) {
     return undefined;
   }

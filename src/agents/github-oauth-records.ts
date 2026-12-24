@@ -29,7 +29,6 @@ const agentId = z
   .max(128)
   .refine((value) => normalizeAgentId(value) === value);
 const authorValue = z.string().refine((value) => value.trim().length > 0);
-// Zod drops __proto__ before strict-object checks; shared records reject that extra key.
 function strictRecord<T extends z.ZodRawShape>(shape: T) {
   return z
     .unknown()
@@ -50,7 +49,7 @@ const agentLifecycleBinding = strictRecord({
   agentId,
   provenance: strictRecord({
     agentId,
-    createdVia: z.enum(["operator", "agent", "claw"]),
+    createdVia: z.enum(["operator", "agent", "template"]),
     creatorAgentId: agentId.nullable(),
     createdAtMs: timestamp,
   }).nullable(),
@@ -61,7 +60,6 @@ const authorizationFields = {
   agentId,
   scope,
   expectedIdentity: identityConfig,
-  // Invalid bindings were historically discarded for System records, but never for agents.
   agentLifecycleBinding: agentLifecycleBinding.optional().catch(undefined),
 };
 function validAgentBinding(record: z.infer<z.ZodObject<typeof authorizationFields>>): boolean {
@@ -100,7 +98,6 @@ const oauthRecordSchema = strictRecord({
   scope,
   ...githubOAuthRefreshFields,
   scopes: githubOAuthScopes.refine((values) => {
-    // Shared records require canonical ordering; personal records preserve their scope order.
     const canonical = [...new Set(values)].toSorted((left, right) => left.localeCompare(right));
     return (
       canonical.length === values.length &&
@@ -225,15 +222,16 @@ export async function listGitHubDeviceAuthorizationRecords(): Promise<
     record: GitHubDeviceAuthorizationRecord | undefined;
   }>
 > {
-  return (await listHiddenGitHubSecretRecords({ prefix: "github-device" })).flatMap(
-    ({ name, value }) => {
-      if (!DEVICE_REQUEST_ID_PATTERN.test(name)) {
-        return [];
-      }
-      const record = parseGitHubRecord(value, deviceRecordSchema);
-      return [{ requestId: name, record: record?.requestId === name ? record : undefined }];
-    },
-  );
+  return parseDeviceRecords(await listHiddenGitHubSecretRecords({ prefix: "github-device" }));
+}
+
+function parseDeviceRecords(rows: Array<{ name: string; value: string }>) {
+  return rows.flatMap(({ name, value }) => {
+    if (!DEVICE_REQUEST_ID_PATTERN.test(name)) {
+      return [];
+    }
+    return [{ requestId: name, record: parseGitHubDeviceAuthorizationRecord(value, name) }];
+  });
 }
 
 export async function writeGitHubOAuthRecord(
@@ -282,14 +280,17 @@ export async function listGitHubOAuthRecords(): Promise<
     record: GitHubOAuthRecord | undefined;
   }>
 > {
-  return (await listHiddenGitHubSecretRecords({ prefix: "github-oauth" })).flatMap(
-    ({ name, value }) => {
-      const profileId = parseGitHubOAuthProfileId(name);
-      if (!profileId) {
-        return [];
-      }
-      const record = parseGitHubRecord(value, oauthRecordSchema);
-      return [{ profileId, record: record?.profileId === profileId ? record : undefined }];
-    },
-  );
+  return parseOAuthRecords(await listHiddenGitHubSecretRecords({ prefix: "github-oauth" }));
+}
+
+function parseOAuthRecords(rows: Array<{ name: string; value: string }>) {
+  return rows.flatMap(({ name, value }) => {
+    const profileId = parseGitHubOAuthProfileId(name);
+    return profileId ? [{ profileId, record: parseGitHubOAuthRecord(value, profileId) }] : [];
+  });
+}
+
+export async function listGitHubAuthorizationRecords() {
+  const rows = await listHiddenGitHubSecretRecords({});
+  return { deviceRecords: parseDeviceRecords(rows), oauthRecords: parseOAuthRecords(rows) };
 }

@@ -8,7 +8,6 @@ import {
   observeTranscriptOffset,
   TranscriptOffsetState,
 } from "../pages/chat/components/chat-transcript-offset-observer.ts";
-import { TranscriptPrependAnchor } from "../pages/chat/components/chat-transcript-prepend-anchor.ts";
 import { mountSolid } from "../test-helpers/solid-render.tsx";
 import {
   SessionProgressCard,
@@ -26,8 +25,11 @@ export function observeTranscript(container: HTMLElement, cleanups: Array<() => 
   const owner = {
     state,
     getScrollElement: () => (thread.isConnected ? thread : null),
-    prependAnchor: new TranscriptPrependAnchor(new Map()),
-    endAnchor: new TranscriptEndAnchor(),
+    hasPrepend: () => false,
+    readerMoved() {},
+    releaseAnchor() {},
+    motionSettled() {},
+    endAnchor: new TranscriptEndAnchor(() => {}),
     canFollowEnd: () => true,
     isProgrammaticScroll: () => false,
     cancelScroll() {
@@ -55,14 +57,11 @@ export function observeTranscript(container: HTMLElement, cleanups: Array<() => 
     },
     onChange() {},
   });
-  // The core virtualizer exposes its adapter lifecycle with underscore names.
   // eslint-disable-next-line no-underscore-dangle
   const cleanup = virtualizer._didMount();
   // eslint-disable-next-line no-underscore-dangle
   virtualizer._willUpdate();
   cleanups.push(cleanup);
-  // jsdom does not scroll from input. Simulate only the native offset boundary;
-  // the E2E suite proves browser consumption, cancellation, and touch momentum.
   const scroll = (distance: number) => {
     thread.scrollTop -= distance;
     thread.dispatchEvent(new Event("scroll"));

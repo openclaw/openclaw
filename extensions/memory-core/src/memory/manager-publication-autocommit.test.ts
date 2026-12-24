@@ -180,25 +180,12 @@ it("publishes one revision per source batch and rolls back both rows and revisio
 
 it("retains the cache count across writes and reloads after rollback or an unscoped clear", () => {
   using fixture = createPublication({ cacheEnabled: true });
-  const { db, backend, expectResult } = fixture;
+  const { db, backend, expectResult, writeCache: write } = fixture;
   db.exec(`CREATE TEMP TRIGGER reject_cache_fixture BEFORE INSERT ON memory_embedding_cache
     WHEN NEW.hash = 'fail' BEGIN SELECT RAISE(ABORT, 'fixture refusal'); END`);
   const sql = observeHostDataSql();
   const counts = () =>
     sql.queries.filter((query) => /select count\(\*\).*memory_embedding_cache/i.test(query)).length;
-  const write = (hashes: string[], maxEntries = 10) =>
-    backend.execute({
-      type: "cache.write.inline",
-      input: {
-        header: {
-          agentId: "main",
-          provider: { id: "test", model: "test" },
-          providerKey: "test",
-          maxEntries,
-        },
-        entries: hashes.map((hash) => ({ hash, embedding: [1] })),
-      },
-    });
   const prune = (maxEntries: number) =>
     backend.execute({ type: "cache.prune", input: { maxEntries } });
   const hashes = () => db.prepare("SELECT hash FROM memory_embedding_cache ORDER BY hash").all();
@@ -210,16 +197,13 @@ it("retains the cache count across writes and reloads after rollback or an unsco
     expect(write(["a"])).toMatchObject({ ok: true });
     expect(hashes()).toEqual([{ hash: "a" }, { hash: "b" }]);
     expect(counts()).toBe(coldCounts);
-    // Replacements may inflate the retained upper bound but must not evict live rows.
     expect(prune(2)).toMatchObject({ ok: true });
     expect(hashes()).toEqual([{ hash: "a" }, { hash: "b" }]);
     expect(prune(2)).toMatchObject({ ok: true, value: false });
 
-    // One insert succeeds before the second aborts: neither the rows nor count may leak.
     expect(write(["c", "fail"], 4)).toMatchObject({ ok: false, committed: false });
     expect(prune(2)).toMatchObject({ ok: true, value: false });
     expect(hashes()).toEqual([{ hash: "a" }, { hash: "b" }]);
-    // Failed writes invalidate receipts even when SQLite rolls back all rows.
     const settledCounts = counts();
 
     expectResult({
@@ -231,7 +215,6 @@ it("retains the cache count across writes and reloads after rollback or an unsco
     expect(counts()).toBe(settledCounts);
 
     expect(write(["a", "b"])).toMatchObject({ ok: true });
-    // Forget/repair writers are deliberately unscoped and invalidate the retained count.
     db.exec("DELETE FROM memory_embedding_cache");
     expect(prune(0)).toMatchObject({ ok: true, value: false });
     expect(counts()).toBeGreaterThan(settledCounts);
@@ -244,29 +227,47 @@ it("retains the cache count across writes and reloads after rollback or an unsco
   }
 });
 
+it.each(["cold", "invalidated"])(
+  "recounts the %s cache once inside each mandatory prune",
+  (initial) => {
+    using fixture = createPublication({ cacheEnabled: true });
+    const { db, backend, writeCache: write } = fixture;
+    if (initial === "invalidated") {
+      expect(write(["old"])).toMatchObject({ ok: true });
+      db.exec("DELETE FROM memory_embedding_cache");
+    }
+    let executedCounts = 0;
+    const sql = observeHostDataSql((query, database) => {
+      if (database === undefined && /select count\(\*\).*memory_embedding_cache/i.test(query)) {
+        executedCounts += 1;
+      }
+    });
+    const prune = () =>
+      backend.execute({ type: "cache.prune", input: { maxEntries: 2, recount: true } });
+    try {
+      expect(prune()).toMatchObject({ ok: true, value: false });
+      expect(executedCounts).toBe(1);
+      expect(write(["current"])).toMatchObject({ ok: true });
+      expect(prune()).toMatchObject({ ok: true, value: false });
+      expect(executedCounts).toBe(2);
+      expect(db.prepare("SELECT hash FROM memory_embedding_cache").all()).toEqual([
+        { hash: "current" },
+      ]);
+    } finally {
+      sql.restore();
+    }
+  },
+);
+
 it("reuses exact cache counts through capacity writes and bounded prune batches", () => {
   using fixture = createPublication({ cacheEnabled: true });
-  const { db, backend } = fixture;
+  const { db, backend, writeCache: write } = fixture;
   let executedCounts = 0;
   const sql = observeHostDataSql((query, database) => {
-    // Prepare callbacks carry a database; only native statement executions omit it.
     if (database === undefined && /select count\(\*\).*memory_embedding_cache/i.test(query)) {
       executedCounts += 1;
     }
   });
-  const write = (hashes: string[], maxEntries: number) =>
-    backend.execute({
-      type: "cache.write.inline",
-      input: {
-        header: {
-          agentId: "main",
-          provider: { id: "test", model: "test" },
-          providerKey: "test",
-          maxEntries,
-        },
-        entries: hashes.map((hash) => ({ hash, embedding: [1] })),
-      },
-    });
   const prune = (maxEntries: number) =>
     backend.execute({ type: "cache.prune", input: { maxEntries } });
   try {
@@ -282,13 +283,11 @@ it("reuses exact cache counts through capacity writes and bounded prune batches"
       { hash: "e" },
     ]);
 
-    // An ordinary replacement produces an upper bound, so correct it once before pruning.
     expect(write(["d"], 10)).toMatchObject({ ok: true });
     expect(prune(2)).toMatchObject({ ok: true });
     expect(executedCounts).toBe(admittedCounts + 1);
     expect(prune(2)).toMatchObject({ ok: true, value: false });
 
-    // A sibling write invalidates both the size and its precision through the existing receipt.
     db.exec("DELETE FROM memory_embedding_cache");
     expect(
       write(
@@ -300,11 +299,14 @@ it("reuses exact cache counts through capacity writes and bounded prune batches"
     });
     const reseededCounts = executedCounts;
     expect(reseededCounts).toBe(admittedCounts + 2);
-    expect(prune(2)).toMatchObject({ ok: true, value: true });
-    expect(prune(2)).toMatchObject({ ok: true, value: true });
-    expect(prune(2)).toMatchObject({ ok: true, value: true });
-    expect(prune(2)).toMatchObject({ ok: true, value: false });
+    const recount = () =>
+      backend.execute({ type: "cache.prune", input: { maxEntries: 2, recount: true } });
+    expect(recount()).toMatchObject({ ok: true, value: true });
+    expect(recount()).toMatchObject({ ok: true, value: true });
+    expect(recount()).toMatchObject({ ok: true, value: true });
     expect(executedCounts).toBe(reseededCounts);
+    expect(recount()).toMatchObject({ ok: true, value: false });
+    expect(executedCounts).toBe(reseededCounts + 1);
     expect(db.prepare("SELECT COUNT(*) AS count FROM memory_embedding_cache").get()).toEqual({
       count: 2,
     });

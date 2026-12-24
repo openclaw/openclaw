@@ -1,4 +1,3 @@
-// Memory Core tests cover manager registry behavior.
 import path from "node:path";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
@@ -131,6 +130,28 @@ describe("memory index", () => {
     expect((third as unknown as { closed: boolean }).closed).toBe(false);
   });
 
+  it("separates cached query configuration without re-embedding unchanged documents", async () => {
+    const cfg = createCfg({ minScore: 0 });
+    const first = await acquire(cfg);
+    await first.sync({ reason: "test" });
+    await first.search("alpha");
+    const batchCalls = providerFixture.embedBatchCalls;
+    const changed = {
+      ...cfg,
+      memory: {
+        ...cfg.memory,
+        search: { ...cfg.memory?.search, queryInstruction: "search_query: " },
+      },
+    };
+    const second = await acquire(changed);
+    expect(second).not.toBe(first);
+    expect(await second.search("alpha")).not.toEqual([]);
+    await (second as unknown as { awaitManagerIdle(): Promise<void> }).awaitManagerIdle();
+    expect(providerFixture.embeddedQueryTexts).toContain("search_query: alpha");
+    expect(providerFixture.embedBatchCalls).toBe(batchCalls);
+    expect(await acquire(changed)).toBe(second);
+  });
+
   it("canonicalizes agent ids before builtin manager acquisition", async () => {
     const cfg = createCfg({ model: "canonical-model" });
     const first = await RuntimeMemoryIndexManager.get({
@@ -237,14 +258,18 @@ describe("memory index", () => {
     expect((replacement as unknown as { closed: boolean }).closed).toBe(true);
   });
 
-  it("declines a maintenance manager that arrives during global teardown", async () => {
+  it("stops new work on every agent while a provider holds up global teardown", async () => {
     const cfg = createCfg({});
     await initialized(cfg);
+    const other = await acquire(cfg, { agentId: "other" });
     const releaseProviderClose = holdProviderClose();
 
     const globalClose = closeAllMemoryIndexManagers();
     try {
       await vi.waitFor(() => expect(providerFixture.providerCloseCalls).toBe(1));
+      await expect(other.probeVectorAvailability()).rejects.toThrow(
+        "Memory index manager is closed",
+      );
       await expect(
         RuntimeMemoryIndexManager.get({
           runInBackgroundContext: runInMemoryTestBackgroundContext,
@@ -255,8 +280,8 @@ describe("memory index", () => {
       ).resolves.toBeNull();
     } finally {
       releaseProviderClose();
+      await globalClose;
     }
-    await globalClose;
   });
 
   it("retains failed reload retirement through healthy acquisition and final close", async () => {

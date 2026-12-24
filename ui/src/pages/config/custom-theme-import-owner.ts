@@ -9,12 +9,6 @@ type CustomThemeImportViewState = {
   completion?: Promise<void>;
 };
 
-type ImportMessages = {
-  blocked: (reason: "loading" | "unsaved") => string;
-  imported: (label: string) => string;
-};
-
-/** Keeps delayed imports scoped to their page and the latest import URL. */
 export class CustomThemeImportOwner {
   private currentImport: { resolve: () => void } | null = null;
   private gatewayScope = "";
@@ -73,7 +67,10 @@ export class CustomThemeImportOwner {
     readTheme: () => ThemeName;
     load: (url: string) => Promise<ImportedCustomTheme>;
     apply: (theme: ImportedCustomTheme, activate: boolean) => void;
-    messages: ImportMessages;
+    messages: {
+      blocked: (reason: "loading" | "unsaved") => string;
+      imported: (label: string) => string;
+    };
   }): Promise<void> | undefined {
     const blockedReason = this.blockedReason(params.config);
     if (blockedReason) {
@@ -94,7 +91,6 @@ export class CustomThemeImportOwner {
         if (this.currentImport !== ticket) {
           return;
         }
-        // Equal-valued server selection edges are best effort; the displayed choice wins.
         const currentTheme = params.readTheme();
         params.apply(
           theme,
@@ -116,7 +112,6 @@ export class CustomThemeImportOwner {
         }
       }
     })();
-    // Retired transports may settle later; release their presentation immediately.
     const admitted = Promise.race([completion, ticket.promise]);
     this.update({ expanded: true, message: null, completion: admitted });
     return admitted;

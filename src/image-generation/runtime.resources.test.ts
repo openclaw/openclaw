@@ -1,7 +1,7 @@
-import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, expect, it } from "vitest";
+import { writeFixtureJson } from "../plugins/loader-fixture-builders.test-support.js";
 import { acquirePluginRegistryForInspection, loadPluginRegistryHandle } from "../plugins/loader.js";
 import {
   cleanupPluginLoaderFixturesForTest,
@@ -10,17 +10,18 @@ import {
   useNoBundledPlugins,
   writePlugin,
 } from "../plugins/loader.test-fixtures.js";
+import { cleanupNativeFixture, nativeFixtureEnv } from "../plugins/native-resource.test-support.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import type { ImageGenerationRequest } from "./provider-types.js";
 import { generateImage, type GenerateImageParams } from "./runtime.js";
-import type { ImageGenerationRequest } from "./types.js";
 
 const png = Buffer.from("synthetic-image");
 const cleanups: Array<() => Promise<void>> = [];
 
-function createNativeImageFixture(id = "native-image-owner", rejectGeneration = false) {
+function createNativeImageFixture(id: string, rejectGeneration: boolean) {
   useNoBundledPlugins();
   const dir = makePluginLoaderTempDir();
   const key = `__openclaw_image_resources_${path.basename(dir)}`;
@@ -75,44 +76,21 @@ function createNativeImageFixture(id = "native-image-owner", rejectGeneration = 
     });
 `,
   });
-  fs.writeFileSync(
-    path.join(dir, "openclaw.plugin.json"),
-    JSON.stringify({
-      id,
-      contracts: { imageGenerationProviders: [id] },
-      configSchema: { type: "object", additionalProperties: false, properties: {} },
-    }),
-  );
-  const config = {
-    plugins: { allow: [id], load: { paths: [plugin.file] }, slots: { memory: "none" } },
-  };
-  const params: GenerateImageParams = {
-    cfg: config,
-    prompt: "synthetic native image resource proof",
-    modelOverride: `${id}-alias/fixture-model`,
-    autoProviderFallback: false,
-    inputImages: [{ buffer: png, mimeType: "image/png" }],
-    timeoutMs: 12_345,
-    providerOptions: { fixture: "kept" },
-    ssrfPolicy: { allowRfc2544BenchmarkRange: true },
-  };
+  writeFixtureJson(dir, "openclaw.plugin.json", {
+    id,
+    contracts: { imageGenerationProviders: [id] },
+    configSchema: { type: "object", additionalProperties: false, properties: {} },
+  });
   cleanups.push(async () => {
     resume.resolve();
     await pending;
-    for (const { database } of connections) {
-      if (database.isOpen) {
-        database.close();
-      }
-    }
-    Reflect.deleteProperty(globalThis, key);
+    cleanupNativeFixture(key, connections);
   });
   return {
     plugin,
     connections,
     resume,
-    config,
-    params,
-    async start(operation = generateImage(params)) {
+    async start(operation: ReturnType<typeof generateImage>) {
       pending = settle(operation);
       await Promise.race([
         started.promise,
@@ -127,11 +105,7 @@ function createNativeImageFixture(id = "native-image-owner", rejectGeneration = 
       resume.resolve();
       return await pending!;
     },
-    env: {
-      OPENCLAW_HOME: dir,
-      OPENCLAW_STATE_DIR: dir,
-      OPENCLAW_CONFIG_PATH: path.join(dir, "config.json"),
-    },
+    env: nativeFixtureEnv(dir),
   };
 }
 
@@ -168,19 +142,28 @@ it.each(["cold", "managed", "raw", "fallback"] as const)(
             fallbacks: ["second-image-owner-alias/fixture-model"],
           }
         : undefined;
-      const cfg = { ...fixture.config, agents: { defaults: { mediaModels: { image } } } };
-      if (first) {
-        cfg.plugins.allow.unshift(first.plugin.id);
-        cfg.plugins.load.paths.unshift(first.plugin.file);
-      }
+      const plugins = first ? [first.plugin, fixture.plugin] : [fixture.plugin];
+      const cfg = {
+        agents: { defaults: { mediaModels: { image } } },
+        plugins: {
+          allow: plugins.map((plugin) => plugin.id),
+          load: { paths: plugins.map((plugin) => plugin.file) },
+          slots: { memory: "none" },
+        },
+      };
+      const params: GenerateImageParams = {
+        cfg,
+        prompt: "synthetic native image resource proof",
+        modelOverride: first ? undefined : `${fixture.plugin.id}-alias/fixture-model`,
+        autoProviderFallback: false,
+        inputImages: [{ buffer: png, mimeType: "image/png" }],
+        timeoutMs: 12_345,
+        providerOptions: { fixture: "kept" },
+        ssrfPolicy: { allowRfc2544BenchmarkRange: true },
+      };
       const inspection =
         owner === "managed" ? await acquirePluginRegistryForInspection({ config: cfg }) : undefined;
-      const run = () =>
-        generateImage({
-          ...fixture.params,
-          cfg,
-          modelOverride: first ? undefined : fixture.params.modelOverride,
-        });
+      const run = () => generateImage(params);
       try {
         const operation =
           owner === "managed" || owner === "raw"
@@ -204,9 +187,9 @@ it.each(["cold", "managed", "raw", "fallback"] as const)(
           expect(connection.requests[0]).toMatchObject({
             provider: "native-image-owner-alias",
             timeoutMs: 12_345,
-            inputImages: fixture.params.inputImages,
-            providerOptions: fixture.params.providerOptions,
-            ssrfPolicy: fixture.params.ssrfPolicy,
+            inputImages: params.inputImages,
+            providerOptions: params.providerOptions,
+            ssrfPolicy: params.ssrfPolicy,
           });
           expect(connection.reads).toEqual([42, 42, 42]);
         } else {

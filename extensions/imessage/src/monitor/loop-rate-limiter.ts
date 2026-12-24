@@ -1,8 +1,3 @@
-/**
- * Per-conversation rate limiter that detects rapid-fire identical echo
- * patterns and suppresses them before they amplify into queue overflow.
- */
-
 const DEFAULT_WINDOW_MS = 60_000;
 const DEFAULT_MAX_HITS = 5;
 const CLEANUP_INTERVAL_MS = 120_000;

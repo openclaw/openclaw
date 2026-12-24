@@ -89,6 +89,19 @@ const settledItems = () => [
   { type: "function_call_output", call_id: "call-2", output: "sent" },
 ];
 
+it("captures a continuation against its persisted prompt from an earlier native turn", async () => {
+  const persistedPrompt = user("Send it.", "turn-1:prompt");
+  const settledMessages = [persistedPrompt, ...settledTurn().slice(1)];
+  const history = [user("Older context.", "older:prompt"), ...settledMessages];
+  const context = await captureContext(settledMessages, history, {
+    promptIdentity: "turn-1:prompt",
+  });
+  expect(context?.data).toEqual([userItem("Older context."), ...settledItems()]);
+  await expect(
+    captureContext(settledMessages, history.slice(2), { promptIdentity: "turn-1:prompt" }),
+  ).resolves.toBeUndefined();
+});
+
 beforeEach(() => {
   mocks.readHistory.mockReset();
 });
@@ -160,6 +173,66 @@ it("captures source selection and the exact settled branch", async () => {
     authProfileId: "openai:captured",
   });
 });
+
+it("captures a turn whose internal prompt was never mirrored, anchored at its first tool call", async () => {
+  const prior = [
+    user("Send the update to Alice.", "turn-1:prompt"),
+    message(
+      { role: "assistant", content: [{ type: "text", text: "Update: shipped." }] },
+      "turn-1:final",
+    ),
+  ];
+  const settledMessages = settledTurn().slice(1);
+  const historyMessages = [...prior, ...settledMessages];
+
+  const rejected = await captureContext(settledMessages, historyMessages);
+  expect(rejected).toBeUndefined();
+
+  const context = await captureContext(settledMessages, historyMessages, {
+    promptSuppressed: true,
+  });
+  expect(context?.data).toEqual([
+    userItem("Send the update to Alice."),
+    {
+      type: "message",
+      role: "assistant",
+      content: [{ type: "output_text", text: "Update: shipped." }],
+    },
+    ...settledItems().slice(1),
+  ]);
+});
+
+it("still rejects a suppressed-prompt turn whose evidence carries a prompt row", async () => {
+  const settledMessages = settledTurn();
+  const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => {});
+  try {
+    await expect(
+      captureContext(settledMessages, settledMessages, { promptSuppressed: true }),
+    ).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith("codex settled-turn finalization context capture failed", {
+      reason: "provenance_rejected",
+    });
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+it.each([{ sizes: [65536] }, { sizes: [65537] }, { sizes: [32768, 32768] }])(
+  "keeps current tool output in the finalization context for $sizes bytes",
+  async ({ sizes }) => {
+    const turn = settledTurn();
+    const content = sizes.map((size) => ({ type: "text", text: "x".repeat(size) }));
+    turn[2] = message(
+      { role: "toolResult", toolCallId: "call-2", toolName: "message", content },
+      "turn-2:tool:call-2:result",
+    );
+    const context = await captureContext(turn);
+    expect(context?.data?.at(-1)).toMatchObject({
+      type: "function_call_output",
+      output: content.map((part) => part.text).join("\n"),
+    });
+  },
+);
 
 it.each([
   { budget: "items", overflow: 1 },

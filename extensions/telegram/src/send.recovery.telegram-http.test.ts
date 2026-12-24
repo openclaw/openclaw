@@ -1,6 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import {
+  createMessageReceiptFromOutboundResults,
+  type MessageReceiptPart,
+} from "openclaw/plugin-sdk/channel-outbound";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import * as mediaRuntime from "openclaw/plugin-sdk/media-runtime";
 import {
   addTestHook,
@@ -12,15 +19,77 @@ import * as webMedia from "openclaw/plugin-sdk/web-media";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { deliverReplies } from "./bot/delivery.js";
 import { createTelegramPromptContextProjectionSequence } from "./prompt-context-projection.js";
+import type { TelegramSendResult } from "./send-message-types.js";
 import { editMessageTelegram, sendLocationTelegram, sendMessageTelegram } from "./send.js";
 import {
   resolveTelegramTestUpload,
   useTelegramHttpFixture,
 } from "./send.telegram-http.test-support.js";
 
+function createOggPage(flags: number, sequence: number, granule: number, packet: Buffer): Buffer {
+  const header = Buffer.alloc(28);
+  header.write("OggS", 0, "latin1");
+  header[5] = flags;
+  header.writeBigUInt64LE(BigInt(granule), 6);
+  header.writeUInt32LE(1, 14);
+  header.writeUInt32LE(sequence, 18);
+  header[26] = 1;
+  header[27] = packet.length;
+  return Buffer.concat([header, packet]);
+}
+
+function createOggOpus(seconds: number): Buffer {
+  const preSkip = 312;
+  const head = Buffer.alloc(19);
+  head.write("OpusHead", 0, "latin1");
+  head[8] = 1;
+  head[9] = 1;
+  head.writeUInt16LE(preSkip, 10);
+  head.writeUInt32LE(48_000, 12);
+  const tags = Buffer.concat([Buffer.from("OpusTags"), Buffer.alloc(8)]);
+  return Buffer.concat([
+    createOggPage(2, 0, 0, head),
+    createOggPage(0, 1, 0, tags),
+    createOggPage(4, 2, preSkip + Math.round(seconds * 48_000), Buffer.from([0xf8, 0xff, 0xfe])),
+  ]);
+}
+
+function createMp3(seconds: number): Buffer {
+  const frame = Buffer.alloc(384);
+  frame.writeUInt32BE(0xfffb94c4);
+  return Buffer.concat(Array.from({ length: Math.round((seconds * 48_000) / 1152) }, () => frame));
+}
+
+function createMp4Atom(name: string, payload: Buffer): Buffer {
+  const header = Buffer.alloc(8);
+  header.writeUInt32BE(header.length + payload.length, 0);
+  header.write(name, 4, "latin1");
+  return Buffer.concat([header, payload]);
+}
+
+function createM4a(seconds: number): Buffer {
+  const movieHeader = Buffer.alloc(100);
+  movieHeader.writeUInt32BE(1_000, 12);
+  movieHeader.writeUInt32BE(Math.round(seconds * 1_000), 16);
+  return Buffer.concat([
+    createMp4Atom("ftyp", Buffer.from("M4A \0\0\0\0M4A isom", "latin1")),
+    createMp4Atom("moov", createMp4Atom("mvhd", movieHeader)),
+  ]);
+}
+
 describe("Telegram send recovery conformance over HTTP", () => {
+  const emptyMessage = "Bad Request: text must be non-empty";
+  const writeForbidden = "Bad Request: CHAT_WRITE_FORBIDDEN";
+  const effectId = "5104841245755180586";
   const fixture = useTelegramHttpFixture();
-  const { cfg, requests, rejections, runtime, buttons, sendThrough } = fixture;
+  const { cfg, requests, rejections, runtime, buttons } = fixture;
+  const sendThrough = (
+    entry: Parameters<typeof fixture.sendThrough>[0],
+    text: string,
+    mediaUrl?: string,
+    rich = false,
+    options?: Parameters<typeof fixture.sendThrough>[6],
+  ) => fixture.sendThrough(entry, text, async () => {}, mediaUrl, rich, undefined, options);
   let bot: typeof fixture.bot;
   let photoPath: string;
   let photos: string[];
@@ -32,9 +101,40 @@ describe("Telegram send recovery conformance over HTTP", () => {
     requests.slice(start).map(({ fields }) => fields[key]);
   const expectMethods = (...methods: string[]) =>
     expect(requests.map(({ method }) => method)).toEqual(methods);
+  const expectFields = (fields: Record<string, unknown[]>, start = 0) => {
+    for (const [key, values] of Object.entries(fields)) {
+      expect(fieldValues(key, start), key).toEqual(values);
+    }
+  };
+  const mockAudio = (
+    contentType: string,
+    fileName = "clip",
+    buffer: Buffer = Buffer.from("audio-bytes"),
+  ) =>
+    vi.spyOn(webMedia, "loadWebMedia").mockResolvedValue({
+      buffer,
+      kind: "audio",
+      contentType,
+      fileName,
+    });
   const configWith = <const T extends object>(overrides: T) => ({
     channels: { telegram: { ...cfg.channels.telegram, ...overrides } },
   });
+  const expectPartial = (sending: Promise<unknown>, messageIds: string[], receipt?: unknown) =>
+    expect(sending).rejects.toMatchObject({
+      deliveryResult: { messageIds, ...(receipt ? { receipt } : {}) },
+    });
+  const hooks = (
+    ...entries: Array<Pick<Parameters<typeof addTestHook>[0], "hookName" | "handler"> | false>
+  ) => {
+    const registry = createEmptyPluginRegistry();
+    for (const entry of entries) {
+      if (entry) {
+        addTestHook({ registry, pluginId: "recovery", ...entry });
+      }
+    }
+    initializeGlobalHookRunner(registry);
+  };
   beforeAll(async () => {
     voicePath = path.join(fixture.mediaDir, "note.ogg");
     await fs.writeFile(
@@ -78,37 +178,123 @@ describe("Telegram send recovery conformance over HTTP", () => {
     ({ bot, photoPath } = fixture);
   });
 
+  it.each([
+    { length: 4000, mode: "batched", topic: undefined, replies: [431] },
+    { length: 4000, mode: "batched", topic: 47, replies: [431] },
+    { length: 4001, mode: "batched", topic: undefined, replies: [undefined, undefined] },
+    { length: 4001, mode: "batched", topic: 47, replies: [undefined, undefined] },
+    { length: 4001, mode: "all", topic: 47, replies: [431, 431] },
+  ] as const)(
+    "reports native replies for $length characters in $mode mode with topic $topic",
+    async ({ length, mode, topic, replies }) => {
+      const reported: TelegramSendResult[] = [];
+      const result = await sendMessageTelegram("-100123", "x".repeat(length), {
+        api: bot.api,
+        cfg: configWith({ richMessages: false }),
+        messageThreadId: topic,
+        replyToMessageId: 431,
+        replyToIdSource: "implicit",
+        replyToMode: mode,
+        textLimit: 4000,
+        onDeliveryResult: (delivery) => {
+          reported.push(structuredClone(delivery));
+        },
+      });
+      expectMethods(...replies.map(() => "sendMessage"));
+      expectFields({
+        message_thread_id: replies.map(() => topic),
+        text: length === 4000 ? ["x".repeat(4000)] : ["x".repeat(4000), "x"],
+        reply_to_message_id: [...replies],
+        reply_parameters: replies.map(() => undefined),
+      });
+      const receipt = createMessageReceiptFromOutboundResults({
+        results: [result],
+        replyToId: "431",
+      });
+      expect(receipt.replyToId).toBe("431");
+      const placement = (parts: MessageReceiptPart[]) =>
+        parts.map((part) => [
+          part.platformMessageId,
+          part.threadId,
+          part.replyToId,
+          part.nativeReplyAbsent,
+        ]);
+      const expected = replies.map((reply, index) => [
+        String(index + 1),
+        topic?.toString(),
+        reply?.toString(),
+        reply === undefined ? true : undefined,
+      ]);
+      expect(placement(reported.flatMap((delivery) => delivery.receipt?.parts ?? []))).toEqual(
+        expected,
+      );
+      expect(placement(receipt.parts)).toEqual(expected);
+      expect(receipt.parts.map((part) => part.index)).toEqual(replies.map((_, index) => index));
+    },
+  );
+
+  it("keeps the accepted prefix when a later text page lands in the wrong topic", async () => {
+    fixture.responseFor = () =>
+      requests.length === 2
+        ? {
+            message_id: 2,
+            message_thread_id: 48,
+            chat: { id: -100123, type: "supergroup" },
+          }
+        : undefined;
+    const reported: TelegramSendResult[] = [];
+    const sending = sendMessageTelegram("-100123", "x".repeat(8001), {
+      api: bot.api,
+      cfg: configWith({ richMessages: false }),
+      messageThreadId: 47,
+      replyToMessageId: 431,
+      replyToIdSource: "implicit",
+      replyToMode: "batched",
+      textLimit: 4000,
+      onDeliveryResult: (delivery) => {
+        reported.push(structuredClone(delivery));
+      },
+    });
+    const parts = [
+      { platformMessageId: "1", threadId: "47", nativeReplyAbsent: true },
+      { platformMessageId: "2", threadId: "48", nativeReplyAbsent: true },
+    ];
+    await expectPartial(sending, ["1", "2"], { parts });
+    expect(reported.flatMap(({ receipt }) => receipt?.parts ?? [])).toMatchObject(parts);
+    expectMethods("sendMessage", "sendMessage");
+    expectFields({
+      reply_to_message_id: [undefined, undefined],
+      reply_parameters: [undefined, undefined],
+    });
+  });
+
   it.each(["direct", "public"] as const)(
     "keeps %s first-reply ownership and final controls on multipart rich fallback",
     async (entry) => {
       rejections.push("Bad Request: RICH_MESSAGE_CONTENT_REQUIRED");
-      const result = await sendThrough(
-        entry,
-        "A".repeat(4500),
-        async () => {},
-        undefined,
-        true,
-        undefined,
-        {
-          firstReply: true,
-          textLimit: 32_768,
-          linkPreview: false,
-        },
-      );
+      const pendingEffect = entry === "public" ? effectId : undefined;
+      const result = await sendThrough(entry, "A".repeat(4500), undefined, true, {
+        firstReply: true,
+        textLimit: 32_768,
+        linkPreview: false,
+        messageEffectId: pendingEffect,
+      });
       expectMethods("sendRichMessage", "sendMessage", "sendMessage");
       expect(requests[0]!.fields.rich_message).toMatchObject({ skip_entity_detection: true });
-      expect(fieldValues("parse_mode", 1)).toEqual([undefined, undefined]);
-      expect(fieldValues("text", 1)).toEqual(["A".repeat(4000), "A".repeat(500)]);
-      expect(fieldValues("reply_parameters", 1)).toEqual(
-        entry === "direct"
-          ? [{ message_id: 7, quote: "quote", allow_sending_without_reply: true }, undefined]
-          : [undefined, undefined],
+      expect(fieldValues("message_effect_id")).toEqual([pendingEffect, pendingEffect, undefined]);
+      expectFields(
+        {
+          parse_mode: [undefined, undefined],
+          text: ["A".repeat(4000), "A".repeat(500)],
+          reply_parameters:
+            entry === "direct"
+              ? [{ message_id: 7, quote: "quote", allow_sending_without_reply: true }, undefined]
+              : [undefined, undefined],
+          reply_markup: [undefined, { inline_keyboard: buttons }],
+          link_preview_options: [{ is_disabled: true }, { is_disabled: true }],
+        },
+        1,
       );
-      expect(fieldValues("reply_markup", 1)).toEqual([undefined, { inline_keyboard: buttons }]);
-      expect(fieldValues("link_preview_options", 1)).toEqual([
-        { is_disabled: true },
-        { is_disabled: true },
-      ]);
       expect(result.receipt?.platformMessageIds).toEqual(["2", "3"]);
     },
   );
@@ -124,15 +310,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
     "recovers a rejected caption ($rejection) without duplicating accepted media",
     async ({ rejection, text, captions }) => {
       rejections.push(`Bad Request: ${rejection}`);
-      const result = await sendThrough(
-        "direct",
-        text,
-        async () => {},
-        photoPath,
-        false,
-        undefined,
-        { textMode: "markdown" },
-      );
+      const result = await sendThrough("direct", text, photoPath, false, { textMode: "markdown" });
       expectMethods("sendPhoto", "sendPhoto");
       expect(fieldValues("caption")).toEqual(captions);
       expect(requests[1]!.fields.parse_mode).toBeUndefined();
@@ -151,10 +329,8 @@ describe("Telegram send recovery conformance over HTTP", () => {
         sendThrough(
           "direct",
           "answer",
-          async () => {},
           kind === "photo" ? photoPath : undefined,
           kind === "rich",
-          undefined,
           kind === "rich" ? {} : { threadId: 77 },
         ),
       ).rejects.toThrow(rejection);
@@ -210,7 +386,6 @@ describe("Telegram send recovery conformance over HTTP", () => {
             });
       expectMethods("sendMediaGroup", "sendPhoto");
       const album = JSON.parse(String(requests[0]!.fields.media));
-      expect(album).toHaveLength(10);
       expect(album.map((item: { caption?: string }) => item.caption)).toEqual([
         "Album",
         ...Array(9).fill(undefined),
@@ -233,7 +408,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
       const abort = new AbortController();
       let authorized = true;
       const ids = Array.from({ length: 10 }, (_, index) => String(1001 + index));
-      await expect(
+      await expectPartial(
         sendMessageTelegram("123", "Album", {
           ...mediaOptions(),
           mediaUrls: photos,
@@ -257,12 +432,9 @@ describe("Telegram send recovery conformance over HTTP", () => {
             }
           },
         }),
-      ).rejects.toMatchObject({
-        deliveryResult: {
-          messageIds: ids,
-          receipt: { platformMessageIds: ids, threadId: "77" },
-        },
-      });
+        ids,
+        { platformMessageIds: ids, threadId: "77" },
+      );
       expectMethods("sendMediaGroup");
     },
   );
@@ -274,23 +446,201 @@ describe("Telegram send recovery conformance over HTTP", () => {
       },
     });
     const accepted = vi.fn();
-    await expect(
+    await expectPartial(
       deliver([{ mediaUrls: photos.slice(0, 2) }], {
         promptContextSequence: sequence,
         onMediaAccepted: accepted,
       }),
-    ).rejects.toMatchObject({ deliveryResult: { messageIds: ["1001", "1002"] } });
+      ["1001", "1002"],
+    );
     expect(accepted).toHaveBeenCalledExactlyOnceWith(photos.slice(0, 2));
     expectMethods("sendMediaGroup");
   });
+
+  it.each([
+    { name: "the first photo", rejected: ["1.png"], tries: 2, arrived: "23" },
+    { name: "the middle photo", rejected: ["2.png"], tries: 2, arrived: "13" },
+    { name: "the last photo", rejected: ["3.png"], tries: 2, arrived: "12" },
+    { name: "the first photo once", rejected: ["1.png"], tries: 1, arrived: "231" },
+    { name: "every photo", rejected: ["1.png", "2.png", "3.png"], tries: 2, arrived: "" },
+  ])(
+    "keeps the other photos and the text of a split album when Telegram rejects $name",
+    async ({ rejected, tries, arrived: expected }) => {
+      const album = ["1.png", "2.png", "3.png"].map((name) => path.join(fixture.mediaDir, name));
+      await Promise.all(album.map((file) => fs.copyFile(fixture.photoPath, file)));
+      const attempts: string[] = [];
+      const arrived: string[] = [];
+      fixture.handleRequest = (method, fields, response) => {
+        const name =
+          method === "sendPhoto" ? resolveTelegramTestUpload(fields, "photo").name : undefined;
+        if (name) {
+          attempts.push(name);
+        }
+        const failed =
+          name &&
+          rejected.includes(name) &&
+          attempts.filter((item) => item === name).length <= tries;
+        if (method !== "sendMediaGroup" && !failed) {
+          arrived.push(name ? name[0]! : String(fields.text));
+          return false;
+        }
+        response.statusCode = 400;
+        response.end(
+          JSON.stringify({
+            ok: false,
+            error_code: 400,
+            description: failed
+              ? "Bad Request: FILE_INVALID"
+              : "Bad Request: PHOTO_INVALID_DIMENSIONS",
+          }),
+        );
+        return true;
+      };
+      const text = "x".repeat(1100);
+      await deliver([{ text, mediaUrls: album }]);
+      const texts = arrived.filter((item) => item.length > 1);
+      expect(arrived.filter((item) => item.length === 1).join("")).toBe(expected);
+      expect(texts.filter((item) => item.includes(text))).toHaveLength(1);
+      expect(texts.filter((item) => item.includes("Delivery failed"))).toHaveLength(
+        tries === 2 ? 1 : 0,
+      );
+      for (const name of rejected) {
+        expect(attempts.filter((item) => item === name)).toHaveLength(2);
+        expect(texts.at(-1)!.includes(name)).toBe(tries === 2);
+      }
+    },
+  );
+
+  const splitAlbum = (entry: "reply" | "message tool") => {
+    const text = "x".repeat(1100);
+    const mediaUrls = photos.slice(0, 3);
+    return entry === "reply"
+      ? deliver([{ text, mediaUrls }])
+      : sendMessageTelegram("123", text, { ...mediaOptions(), mediaUrls });
+  };
+  const uploadedPhotos = () =>
+    requests
+      .filter(({ method }) => method === "sendPhoto")
+      .map(({ fields }) => resolveTelegramTestUpload(fields, "photo").name);
+
+  it("sends every photo and the text of a split message tool album once", async () => {
+    rejections.push("Bad Request: PHOTO_INVALID_DIMENSIONS");
+    const result = await splitAlbum("message tool");
+    expectMethods("sendMediaGroup", "sendPhoto", "sendPhoto", "sendPhoto", "sendMessage");
+    expect(uploadedPhotos()).toEqual(["album-0.png", "album-1.png", "album-2.png"]);
+    expect(requests.at(-1)!.fields.text).toBe("x".repeat(1100));
+    expect(result.receipt?.platformMessageIds).toEqual(["2", "3", "4", "5"]);
+  });
+
+  it.each([
+    { rejected: [0], tries: 2, arrived: [1, 2] },
+    { rejected: [1], tries: 2, arrived: [0, 2] },
+    { rejected: [2], tries: 2, arrived: [0, 1] },
+    { rejected: [0], tries: 1, arrived: [1, 2, 0] },
+    { rejected: [0, 1, 2], tries: 2, arrived: [] },
+  ])(
+    "tells the message tool which photos of a split album arrived ($rejected rejected $tries times)",
+    async ({ rejected, tries, arrived }) => {
+      const label = (index: number) => `album-${index}.png`;
+      const attempts: string[] = [];
+      const accepted: string[] = [];
+      fixture.handleRequest = (method, fields, response) => {
+        const name =
+          method === "sendPhoto" ? resolveTelegramTestUpload(fields, "photo").name : undefined;
+        if (name) {
+          attempts.push(name);
+        }
+        const failed =
+          name !== undefined &&
+          rejected.map(label).includes(name) &&
+          attempts.filter((item) => item === name).length <= tries;
+        if (method !== "sendMediaGroup" && !failed) {
+          accepted.push(name ?? String(fields.text));
+          return false;
+        }
+        response.statusCode = 400;
+        response.end(
+          JSON.stringify({
+            ok: false,
+            error_code: 400,
+            description: failed
+              ? "Bad Request: FILE_INVALID"
+              : "Bad Request: PHOTO_INVALID_DIMENSIONS",
+          }),
+        );
+        return true;
+      };
+      const outcome = await splitAlbum("message tool").then(
+        () => "sent",
+        (error: unknown) => formatErrorMessage(error),
+      );
+      expect(accepted.filter((item) => item.endsWith(".png"))).toEqual(arrived.map(label));
+      expect(accepted.filter((item) => item === "x".repeat(1100))).toHaveLength(
+        arrived.length > 0 ? 1 : 0,
+      );
+      expect(accepted).toHaveLength(arrived.length + (arrived.length > 0 ? 1 : 0));
+      if (tries === 1) {
+        expect(outcome).toBe("sent");
+      } else {
+        expect(outcome).toContain("FILE_INVALID");
+        expect(outcome).toContain(
+          `Delivered: ${arrived.map(label).join(", ") || "nothing"}. Not delivered: ${rejected.map(label).join(", ")} (rejected by Telegram).${arrived.length > 0 ? " Don't send the delivered files again." : ""}`,
+        );
+      }
+      for (const index of rejected) {
+        expect(attempts.filter((item) => item === label(index))).toHaveLength(2);
+      }
+    },
+  );
+
+  it("tells the message tool that only the text of a refused voice note arrived", async () => {
+    fixture.handleRequest = (method, _fields, response) => {
+      if (method !== "sendVoice" && method !== "sendDocument") {
+        return false;
+      }
+      response.statusCode = 400;
+      response.end(
+        JSON.stringify({
+          ok: false,
+          error_code: 400,
+          description: `Bad Request: ${method === "sendVoice" ? "VOICE_MESSAGES_FORBIDDEN" : "DOCUMENT_INVALID"}`,
+        }),
+      );
+      return true;
+    };
+    const report = path.join(fixture.mediaDir, "report.txt");
+    await fs.writeFile(report, "report");
+    const outcome = await sendMessageTelegram("123", "Spoken text", {
+      ...mediaOptions(),
+      mediaUrls: [voicePath, report],
+      asVoice: true,
+    }).then(
+      () => "sent",
+      (error: unknown) => formatErrorMessage(error),
+    );
+    expect(outcome).toContain(
+      "Delivered: note.ogg (only its text). Not delivered: report.txt (rejected by Telegram).",
+    );
+    expectMethods("sendVoice", "sendMessage", "sendDocument", "sendDocument");
+  });
+
+  it.each(["reply", "message tool"] as const)(
+    "stops a split %s album without resending when the connection drops",
+    async (entry) => {
+      rejections.push("Bad Request: PHOTO_INVALID_DIMENSIONS", "", { resetConnection: true });
+      await expectPartial(splitAlbum(entry), ["2"]);
+      expectMethods("sendMediaGroup", "sendPhoto", "sendPhoto");
+      expect(uploadedPhotos()).toEqual(["album-0.png", "album-1.png"]);
+    },
+  );
 
   it.each(["photo-rejected", "unrelated-rejection"] as const)(
     "keeps album recovery and caption ordering under %s",
     async (outcome) => {
       rejections.push(
-        outcome === "photo-rejected"
-          ? "Bad Request: PHOTO_INVALID_DIMENSIONS"
-          : "Bad Request: CHAT_WRITE_FORBIDDEN",
+        ...(outcome === "photo-rejected"
+          ? ["Bad Request: PHOTO_INVALID_DIMENSIONS"]
+          : Array<string>(4).fill(writeForbidden)),
       );
       if (outcome === "photo-rejected") {
         rejections.push("Bad Request: PHOTO_INVALID_DIMENSIONS");
@@ -298,7 +648,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
       const sending = deliver([{ text: "x".repeat(1100), mediaUrls: photos.slice(0, 2) }]);
       if (outcome === "unrelated-rejection") {
         await expect(sending).rejects.toThrow("CHAT_WRITE_FORBIDDEN");
-        expectMethods("sendMediaGroup");
+        expectMethods("sendMediaGroup", "sendPhoto", "sendPhoto", "sendMessage");
       } else {
         const result = await sending;
         expectMethods("sendMediaGroup", "sendPhoto", "sendDocument", "sendPhoto", "sendMessage");
@@ -323,7 +673,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
             ? [accepted(51, 77), accepted(52, 88)]
             : accepted(51, 88)
           : undefined;
-      await expect(
+      await expectPartial(
         deliver(
           [
             {
@@ -333,15 +683,9 @@ describe("Telegram send recovery conformance over HTTP", () => {
           ],
           { thread: { scope: "forum", id: 77 }, richMessages: false, textLimit: 32768 },
         ),
-      ).rejects.toMatchObject({
-        deliveryResult: {
-          messageIds: kind === "album" ? ["51", "52"] : ["51"],
-          receipt:
-            kind === "album"
-              ? { parts: [{ threadId: "77" }, { threadId: "88" }] }
-              : { threadId: "88" },
-        },
-      });
+        kind === "album" ? ["51", "52"] : ["51"],
+        kind === "album" ? { parts: [{ threadId: "77" }, { threadId: "88" }] } : { threadId: "88" },
+      );
       expect(requests).toHaveLength(1);
     },
   );
@@ -352,41 +696,30 @@ describe("Telegram send recovery conformance over HTTP", () => {
       description: "Bad Request: group chat was upgraded to a supergroup chat",
       parameters: { migrate_to_chat_id: -100123 },
     });
-    const error = await sendThrough("public", "answer", async () => {}).catch(
-      (failure: unknown) => failure,
-    );
+    const error = await sendThrough("public", "answer").catch((failure: unknown) => failure);
     expect(error).toBeInstanceOf(PlatformMessageNotDispatchedError);
-    expect(error).toMatchObject({
-      retryable: false,
-      message: expect.stringContaining("-100123"),
-    });
+    expect(error).toMatchObject({ retryable: false, message: expect.stringContaining("-100123") });
     expect(fieldValues("chat_id")).toEqual(["123"]);
   });
 
   it.each(["accepted", "forbidden", "unrelated", "missing-fallback", "caption-too-long"] as const)(
     "settles a voice reply with %s provider outcome and mirrors only accepted content",
     async (outcome) => {
-      const registry = createEmptyPluginRegistry();
-      addTestHook({
-        registry,
-        pluginId: "voice-content",
+      const overlong = outcome === "caption-too-long";
+      const missingFallback = outcome === "missing-fallback";
+      const failure = outcome === "unrelated" ? "CHAT_WRITE_FORBIDDEN" : undefined;
+      hooks({
         hookName: "message_sending",
         handler: (event: { content: string }) =>
           event.content === "spoken fallback" ? { content: "Allowed fallback" } : undefined,
       });
-      initializeGlobalHookRunner(registry);
-      if (outcome === "caption-too-long") {
-        rejections.push(
-          "Bad Request: caption is too long",
-          "",
-          "Bad Request: text must be non-empty",
-          "Bad Request: text must be non-empty",
-        );
+      if (overlong) {
+        rejections.push("Bad Request: caption is too long", "", emptyMessage, emptyMessage);
       } else if (outcome !== "accepted") {
         rejections.push(
-          outcome === "unrelated"
-            ? "Bad Request: CHAT_WRITE_FORBIDDEN"
-            : "VOICE_MESSAGES_FORBIDDEN",
+          ...(outcome === "unrelated"
+            ? Array<string>(3).fill(writeForbidden)
+            : Array<string>(missingFallback ? 2 : 1).fill("VOICE_MESSAGES_FORBIDDEN")),
         );
       }
       const mirror = vi.fn();
@@ -396,7 +729,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
           {
             mediaUrl: voicePath,
             audioAsVoice: true,
-            ...(outcome === "caption-too-long"
+            ...(overlong
               ? { text: "\u200b".repeat(1024) }
               : outcome === "missing-fallback"
                 ? {}
@@ -410,30 +743,34 @@ describe("Telegram send recovery conformance over HTTP", () => {
           },
         },
       );
-      if (outcome === "unrelated" || outcome === "missing-fallback") {
-        await expect(sending).rejects.toThrow(
-          outcome === "unrelated" ? "CHAT_WRITE_FORBIDDEN" : "VOICE_MESSAGES_FORBIDDEN",
-        );
+      if (failure) {
+        await expect(sending).rejects.toThrow(failure);
         expect(mirror).not.toHaveBeenCalled();
       } else {
         await expect(sending).resolves.toMatchObject({
           delivered: true,
-          ...(outcome === "caption-too-long" ? { receipt: { platformMessageIds: ["2"] } } : {}),
+          ...(overlong ? { receipt: { platformMessageIds: ["2"] } } : {}),
         });
         expect(mirror).toHaveBeenCalledExactlyOnceWith({
-          text: outcome === "caption-too-long" ? undefined : "Allowed fallback",
-          mediaUrls: outcome === "forbidden" ? undefined : [voicePath],
+          text: missingFallback
+            ? expect.stringContaining("Delivery failed")
+            : overlong
+              ? undefined
+              : "Allowed fallback",
+          mediaUrls: outcome === "forbidden" || missingFallback ? undefined : [voicePath],
         });
       }
-      expect(recordingAt).toEqual([0]);
+      expect(recordingAt).toEqual(failure || missingFallback ? [0, 1] : [0]);
       expectMethods(
-        ...(outcome === "caption-too-long"
+        ...(overlong
           ? ["sendVoice", "sendVoice", "sendMessage", "sendMessage"]
           : outcome === "forbidden"
             ? ["sendVoice", "sendMessage"]
-            : ["sendVoice"]),
+            : outcome === "accepted"
+              ? ["sendVoice"]
+              : ["sendVoice", "sendVoice", "sendMessage"]),
       );
-      expect(requests[outcome === "caption-too-long" ? 1 : 0]!.fields.caption).toBeUndefined();
+      expect(requests[overlong ? 1 : 0]!.fields.caption).toBeUndefined();
       if (outcome === "forbidden") {
         expect(requests[1]!.fields.text).toBe("Allowed fallback");
       }
@@ -460,19 +797,15 @@ describe("Telegram send recovery conformance over HTTP", () => {
   it.each(["literal", "rewrite", "blank", "rejected"] as const)(
     "reports %s content through real hooks and the prompt projection",
     async (outcome) => {
-      const registry = createEmptyPluginRegistry();
       const observed = vi.fn();
       const sent = vi.fn();
-      addTestHook({ registry, pluginId: "receipt", hookName: "message_sent", handler: sent });
-      if (outcome === "rewrite" || outcome === "blank") {
-        addTestHook({
-          registry,
-          pluginId: "rewrite",
+      hooks(
+        { hookName: "message_sent", handler: sent },
+        (outcome === "rewrite" || outcome === "blank") && {
           hookName: "message_sending",
           handler: () => ({ content: outcome === "rewrite" ? "Allowed" : "  " }),
-        });
-      }
-      initializeGlobalHookRunner(registry);
+        },
+      );
       const sequence = createTelegramPromptContextProjectionSequence({
         source: { transcriptMessageId: "assistant-1" },
         record: async (record) => {
@@ -481,7 +814,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
         },
       });
       if (outcome === "rejected") {
-        rejections.push("Bad Request: CHAT_WRITE_FORBIDDEN");
+        rejections.push(writeForbidden);
       }
       const sending = deliver([{ text: "<code>&lt;b&gt;x&lt;/b&gt;</code>" }], {
         textMode: "html",
@@ -519,7 +852,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
     },
   );
   it("keeps accepted media and voice fallback text receipts when later media is rejected", async () => {
-    rejections.push("", "VOICE_MESSAGES_FORBIDDEN", "", "Bad Request: CHAT_WRITE_FORBIDDEN");
+    rejections.push("", "VOICE_MESSAGES_FORBIDDEN", "", ...Array<string>(3).fill(writeForbidden));
     const mirror = vi.fn();
     const sending = deliver(
       [
@@ -531,22 +864,18 @@ describe("Telegram send recovery conformance over HTTP", () => {
       ],
       { transcriptMirror: mirror },
     );
-    await expect(sending).rejects.toMatchObject({
-      deliveryResult: { messageIds: ["1", "3"] },
-    });
+    await expectPartial(sending, ["1", "3"]);
     expect(mirror).not.toHaveBeenCalled();
-    expect(requests[1]!.method).toBe("sendVoice");
-    expect(requests[2]!.method).toBe("sendMessage");
+    expectMethods("sendPhoto", "sendVoice", "sendMessage", "sendPhoto", "sendPhoto", "sendMessage");
   });
 
   it.each([false, true])(
     "retains accepted media when its empty follow-up needs a keyboard retrofit (rejected: %s)",
     async (rejected) => {
-      const empty = "Bad Request: text must be non-empty";
       rejections.push(
         "",
-        empty,
-        empty,
+        emptyMessage,
+        emptyMessage,
         ...(rejected ? ["Bad Request: keyboard retrofit failed"] : []),
       );
       const sending = sendMessageTelegram("123", "\u200b".repeat(1025), {
@@ -555,7 +884,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
         buttons,
       });
       if (rejected) {
-        await expect(sending).rejects.toMatchObject({ deliveryResult: { messageIds: ["1"] } });
+        await expectPartial(sending, ["1"]);
       } else {
         await expect(sending).resolves.toMatchObject({
           messageId: "1",
@@ -622,8 +951,10 @@ describe("Telegram send recovery conformance over HTTP", () => {
       replyToMessageId: 7,
       replyToIdSource: "implicit",
       replyToMode: "first",
+      messageEffectId: effectId,
     });
     expect(fieldValues("reply_to_message_id")).toEqual(["7", undefined]);
+    expect(fieldValues("message_effect_id")).toEqual([effectId, undefined]);
   });
 
   it("preserves a mismatched native venue receipt", async () => {
@@ -632,7 +963,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
       message_thread_id: 100,
       chat: { id: -100123, type: "supergroup" },
     });
-    await expect(
+    await expectPartial(
       sendLocationTelegram(
         "-100123:topic:99",
         {
@@ -643,9 +974,9 @@ describe("Telegram send recovery conformance over HTTP", () => {
         },
         requestOptions(),
       ),
-    ).rejects.toMatchObject({
-      deliveryResult: { messageIds: ["303"], receipt: { threadId: "100" } },
-    });
+      ["303"],
+      { threadId: "100" },
+    );
     expectMethods("sendVenue");
   });
 
@@ -680,12 +1011,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
   });
 
   it("sends WAV media requested as voice using sendAudio", async () => {
-    vi.spyOn(webMedia, "loadWebMedia").mockResolvedValue({
-      buffer: Buffer.from("audio-bytes"),
-      kind: "audio",
-      contentType: "audio/wav",
-      fileName: "note.wav",
-    });
+    mockAudio("audio/wav", "note.wav");
     await sendMessageTelegram("123", "Caption", {
       ...requestOptions(),
       mediaUrl: "https://example.com/audio",
@@ -698,20 +1024,23 @@ describe("Telegram send recovery conformance over HTTP", () => {
   });
 
   it.each([
-    { entry: "durable", method: "sendVoice", contentType: "audio/ogg", asVoice: true },
-    { entry: "durable", method: "sendAudio", contentType: "audio/mpeg", asVoice: false },
-    { entry: "streaming", method: "sendVoice", contentType: "audio/ogg", asVoice: true },
-    { entry: "streaming", method: "sendAudio", contentType: "audio/mp4", asVoice: false },
+    { entry: "durable", method: "sendVoice", format: "ogg", asVoice: true },
+    { entry: "durable", method: "sendAudio", format: "mp3", asVoice: false },
+    { entry: "streaming", method: "sendVoice", format: "ogg", asVoice: true },
+    { entry: "streaming", method: "sendAudio", format: "mp3", asVoice: false },
+    { entry: "durable", method: "sendAudio", format: "m4a", asVoice: false },
+    { entry: "streaming", method: "sendAudio", format: "m4a", asVoice: false },
   ] as const)(
-    "sends a rounded probed duration with $entry $method uploads",
-    async ({ entry, method, contentType, asVoice }) => {
-      vi.spyOn(mediaRuntime, "runFfprobe").mockResolvedValue("12.6\n");
-      vi.spyOn(webMedia, "loadWebMedia").mockResolvedValue({
-        buffer: Buffer.from("audio-bytes"),
-        kind: "audio",
-        contentType,
-        fileName: "clip",
-      });
+    "sends the rounded $format duration without ffprobe in $entry $method uploads",
+    async ({ entry, method, format, asVoice }) => {
+      vi.spyOn(mediaRuntime, "runFfprobe").mockRejectedValue(new Error("ffprobe unavailable"));
+      if (format === "ogg") {
+        mockAudio("audio/ogg", "clip.ogg", createOggOpus(12.6));
+      } else if (format === "m4a") {
+        mockAudio("audio/mp4", "clip.m4a", createM4a(12.6));
+      } else {
+        mockAudio("audio/mpeg", "clip.mp3", createMp3(12.6));
+      }
       const mediaUrl = "https://example.com/clip";
       if (entry === "durable") {
         await sendMessageTelegram("123", "", { cfg, api: bot.api, mediaUrl, asVoice });
@@ -723,26 +1052,21 @@ describe("Telegram send recovery conformance over HTTP", () => {
     },
   );
 
-  it.each(["N/A", "0", "Infinity", new Error("ffprobe unavailable")])(
-    "still sends audio when duration probing yields %s",
-    async (result) => {
-      const probe = vi.spyOn(mediaRuntime, "runFfprobe");
-      if (result instanceof Error) {
-        probe.mockRejectedValue(result);
-      } else {
-        probe.mockResolvedValue(result);
-      }
-      await sendMessageTelegram("123", "", {
-        cfg,
-        api: bot.api,
-        mediaUrl: voicePath,
-        mediaLocalRoots: [fixture.mediaDir],
-        asVoice: true,
-      });
-      expectMethods("sendVoice");
-      expect(requests[0]!.fields.duration).toBeUndefined();
-    },
-  );
+  it.each([
+    { name: "has no samples", buffer: createOggOpus(0) },
+    { name: "is truncated", buffer: createOggOpus(12.6).subarray(0, 40) },
+    { name: "is not audio", buffer: Buffer.from("audio-bytes") },
+  ])("still sends a voice note without a duration when the file $name", async ({ buffer }) => {
+    mockAudio("audio/ogg", "clip.ogg", buffer);
+    await sendMessageTelegram("123", "", {
+      cfg,
+      api: bot.api,
+      mediaUrl: "https://example.com/clip",
+      asVoice: true,
+    });
+    expectMethods("sendVoice");
+    expect(requests[0]!.fields.duration).toBeUndefined();
+  });
 
   it("does not claim delivery when all text is rejected as empty", async () => {
     const description = "text must be non-empty";

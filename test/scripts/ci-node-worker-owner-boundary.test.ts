@@ -17,7 +17,7 @@ expect(sparseFiles[0]).toBe("scripts/ci-run-node-test-shard.mts");
 
 it.for([
   "frozen",
-  "foreign",
+  "frozen-list",
   "modern-missing",
   "modern-corrupt",
   "modern-unshared",
@@ -28,11 +28,7 @@ it.for([
     const directory = workerArtifacts.fixtureDirectory();
     const write = (file: string, source: string) =>
       writeFixture(directory, `scripts/${file}`, source);
-    const copiedRoot = mode.startsWith("frozen")
-      ? join(directory, ".ci-workflow")
-      : mode === "foreign"
-        ? join(directory, "foreign")
-        : directory;
+    const copiedRoot = mode.startsWith("frozen") ? join(directory, ".ci-workflow") : directory;
     for (const file of sparseFiles) {
       const target = join(copiedRoot, file);
       fs.mkdirSync(dirname(target), { recursive: true });
@@ -48,10 +44,12 @@ it.for([
     }
     if (mode === "modern-corrupt" || mode === "modern-unshared") {
       write("lib/vitest-worker-run.mts", "throw new Error('fixture damaged worker owner');\n");
-      // Damage only the worker owner; retain real lifecycle exports.
       for (const file of [
+        "lib/vitest-build-prerequisites.mts",
         "lib/vitest-process.mts",
         "lib/vitest-process-env.mts",
+        "lib/vitest-runtime-selection.mts",
+        "test-projects.test-support.mts",
         "vitest-process-group.mts",
       ]) {
         const source = JSON.stringify(pathToFileURL(join(root, "scripts", file)).href);
@@ -69,7 +67,6 @@ it.for([
       ["--import", "tsx", join(copiedRoot, sparseFiles[0]!)],
       directory,
       testRunnerFixtureEnv({
-        // Exercise historical Node transport without inheriting host dist preparation.
         OPENCLAW_CI_TEST_RUNTIME_POLICY: "node",
         OPENCLAW_E2E_USE_PREBUILT_DIST: "",
         OPENCLAW_NODE_TEST_ENV_JSON: "{}",
@@ -78,14 +75,18 @@ it.for([
         ]),
         OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64: "",
         OPENCLAW_NODE_TEST_TARGETS_JSON: "[]",
-        OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: "[]",
+        OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: mode === "frozen-list" ? '["list"]' : "[]",
         OPENCLAW_NODE_TEST_PLAN_CONCURRENCY: "1",
       }),
     );
     const unshared =
       mode === "modern-unshared" ||
       (mode === "modern-corrupt" && !shouldUseDetachedVitestProcessGroup());
-    if (mode === "frozen" || unshared) {
+    if (mode === "frozen-list") {
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stderr).toContain("Use pnpm test <config> -- list");
+      expect(result.stdout).not.toContain("legacy transport");
+    } else if (mode === "frozen" || unshared) {
       expect(result.code, result.stderr).toBe(0);
       expect(result.stdout).toContain('legacy transport ["old.config.ts"]');
       expect(result.stdout).toContain("[shard:frozen-proof] end (exit 0)");

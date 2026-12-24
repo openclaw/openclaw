@@ -26,10 +26,6 @@ type TwitchUser = {
   display_name: string;
 };
 
-type TwitchUsersResponse = {
-  data: TwitchUser[];
-};
-
 export async function resolveTwitchTargets(
   inputs: string[],
   account: TwitchAccountConfig,
@@ -54,8 +50,6 @@ export async function resolveTwitchTargets(
     query: { id: string } | { login: string },
   ): Promise<TwitchUser | null> {
     const controller = new AbortController();
-    // ApiClient retries AbortError past the deadline. This sequential startup
-    // resolver uses Twurple's public one-shot call so cancellation stays bounded.
     const fetchOptions = { signal: controller.signal } as TwitchApiCallFetchOptions;
     const request = (async () => {
       if (!tokenValidated) {
@@ -80,7 +74,7 @@ export async function resolveTwitchTargets(
         tokenValidated = true;
       }
 
-      const response = await callTwitchApi<TwitchUsersResponse>(
+      const response = await callTwitchApi<{ data: TwitchUser[] }>(
         { type: "helix", url: "users", query },
         clientId,
         normalizedToken,

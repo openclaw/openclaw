@@ -1,30 +1,23 @@
 ---
-summary: "Agent runtime, workspace contract, and session bootstrap"
+summary: "What an agent uses: workspace files, tools, skills, sessions, steering, and model refs"
 read_when:
   - Changing agent runtime, workspace bootstrap, or session behavior
 title: "Agent runtime"
 ---
 
-OpenClaw ships one **embedded agent runtime**: a built-in agent loop, tool
-wiring, and prompt assembly, distinct from delegating turns to an external
-harness process. Each configured agent (see [Multi-agent routing](/concepts/multi-agent)
-for running several) has its own workspace, bootstrap files, and session
-store. This page covers that runtime contract: what the workspace must
-contain, which files get injected, and how sessions bootstrap against it.
+OpenClaw has a built-in agent runtime. Each agent has its own workspace,
+bootstrap files, and sessions. This page covers what goes into them. To run turns
+through Codex, Claude CLI, or another harness, see
+[Agent runtimes](/concepts/agent-runtimes).
 
 ## Workspace (required)
 
-Each agent uses a single workspace directory (`agents.defaults.workspace`, or
-`agents.entries.*.workspace` per agent) as its **only** working directory (`cwd`)
-for tools and context.
+Each agent has one workspace directory, set by `agents.defaults.workspace` or
+`agents.entries.*.workspace`. Tools start there, and its files shape the agent.
 
-Recommended: use `openclaw setup` to create `~/.openclaw/openclaw.json` if missing and initialize the workspace files.
-
-Full workspace layout + backup guide: [Agent workspace](/concepts/agent-workspace)
-
-If `agents.defaults.sandbox` is enabled, non-main sessions can override this with
-per-session workspaces under `agents.defaults.sandbox.workspaceRoot` (see
-[Gateway configuration](/gateway/configuration)).
+Run `openclaw setup` to create `~/.openclaw/openclaw.json` and the workspace files
+if they are missing. See [Agent workspace](/concepts/agent-workspace) for the
+layout, backup, and sandbox behavior.
 
 ## Bootstrap files (injected)
 
@@ -39,24 +32,17 @@ Inside the workspace, OpenClaw expects these user-editable files:
 | `BOOTSTRAP.md` | One-time first-run ritual (deleted after completion) |
 | `MEMORY.md`    | Root long-term memory file, if present               |
 
-On the first turn of a new session, OpenClaw injects the contents of these files into the system prompt's Project Context. `MEMORY.md` is only injected when it exists at the workspace root.
+OpenClaw adds these files to the system prompt when a session starts. Blank files
+are skipped and [long files are cut](/concepts/agent-workspace#workspace-file-map).
+If a required file is missing, run `openclaw setup` to create it.
 
-Blank files are skipped. Large files are trimmed and truncated with a marker so prompts stay lean (read the file for full content). A missing file (other than `MEMORY.md`) injects a single "missing file" marker line instead. `openclaw setup` creates a safe default template for it.
+`BOOTSTRAP.md` is created only for a **brand new workspace**. After you finish the
+ritual and delete it, it does not come back.
 
-`BOOTSTRAP.md` is only created for a **brand new workspace** (no other bootstrap files present). While it is pending, OpenClaw keeps it in Project Context. OpenClaw adds system-prompt bootstrap guidance for the initial ritual, instead of copying the file into the user message. If you delete it after completing the ritual, it is not recreated on later restarts.
+If the workspace disappears or is wiped, OpenClaw does not start over with a new
+`BOOTSTRAP.md`. Restore the workspace, or run a full onboard reset.
 
-After a workspace has been observed, OpenClaw stores its setup state and
-attestation in the shared SQLite database at
-`~/.openclaw/state/openclaw.sqlite`. If a recently attested workspace
-disappears or is wiped, startup refuses to silently reseed `BOOTSTRAP.md`.
-Restore the workspace, or use a full onboard reset, so the workspace and its
-database state are cleared together.
-
-Older releases used workspace JSON and `.attested` sidecar files. Runtime does
-not read those files. Run `openclaw doctor --fix` to validate them, import their
-state into SQLite, and remove each source after the imported rows are verified.
-
-To disable bootstrap file creation entirely (for pre-seeded workspaces), set:
+If you supply your own workspace files, turn off bootstrap file creation:
 
 ```json5
 { agents: { defaults: { skipBootstrap: true } } }
@@ -64,9 +50,12 @@ To disable bootstrap file creation entirely (for pre-seeded workspaces), set:
 
 ## Built-in tools
 
-Core tools (read/exec/edit/write and related system tools) are always available,
-subject to tool policy. `apply_patch` is on by default for OpenAI models and gated by
-`tools.exec.applyPatch` (`enabled`, `workspaceOnly`, `allowModels`). The `## Tools` section of `AGENTS.md` does **not** control which tools exist. It is guidance for how _you_ want them used.
+Core tools (read, exec, edit, write, and related tools) are available unless tool
+policy blocks them. `apply_patch` is on by default for OpenAI models; configure it
+with `tools.exec.applyPatch` (`enabled`, `workspaceOnly`, `allowModels`).
+
+The `## Tools` section of `AGENTS.md` does **not** control which tools exist. It only
+tells the agent how _you_ want them used.
 
 ## Skills
 
@@ -79,77 +68,63 @@ OpenClaw loads skills from these locations (highest precedence first):
 - Bundled (shipped with the install)
 - Extra skill folders: `skills.load.extraDirs`
 
-Skill roots can contain grouped folders such as
-`<workspace>/skills/personal/foo/SKILL.md`. The skill is still exposed by its
-flat frontmatter name, for example `foo`.
+You can group skills in subfolders, such as
+`<workspace>/skills/personal/foo/SKILL.md`. The skill name still comes from its
+frontmatter. See [Skills](/tools/skills).
 
-Skills can be gated by config/env (see `skills` in [Gateway configuration](/gateway/configuration)).
-
-## Runtime boundaries
-
-The embedded agent runtime is OpenClaw-owned: model discovery, tool wiring,
-prompt assembly, session management, and channel delivery share one integrated
-runtime surface.
+<a id="runtime-boundaries" />
 
 ## Sessions
 
-Session rows are stored in the per-agent SQLite database:
-
-- `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`
-
-Transcript JSONL files can still live under
-`~/.openclaw/agents/<agentId>/sessions/` as legacy migration inputs, deleted or
-reset archives, imports, exports, and support artifacts. Active agent history is
-stored in SQLite with the session rows. The session ID is stable and chosen by
-OpenClaw. OpenClaw does not read session folders from other tools.
+Sessions and their history are stored in
+`~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`. The
+`~/.openclaw/agents/<agentId>/sessions/` folder holds archives, imports, exports,
+and older session files.
 
 ## Steering while streaming
 
-Inbound prompts that arrive mid-run are steered into the current run by default.
-The OpenClaw runtime starts the first executable tool call of an assistant message
-before steering can skip its unstarted sequential tail. Streamed batches share
-that message's started state. Parallel batches always run without steering skips,
-and running tools continue. After each batch settles, steering is checked before
-stop hooks and the next model call. Skipped calls receive synthetic paired results,
-and drained steering messages follow the tool results.
+A message that arrives during a run changes that run by default. Tools that are
+already running continue; tools that have not started may be skipped. Change this
+per session:
 
-`/queue steer` is the default active-run behavior. `/queue followup` and
-`/queue collect` make messages wait for a later turn instead of steering.
-`/queue interrupt` aborts the active run instead. See [Queue](/concepts/queue)
-and [Steering queue](/concepts/queue-steering) for queue and boundary behavior.
+| Command            | A message during a run            |
+| ------------------ | --------------------------------- |
+| `/queue steer`     | Changes the current run. Default. |
+| `/queue followup`  | Waits for a later turn.           |
+| `/queue collect`   | Waits for a later turn.           |
+| `/queue interrupt` | Stops the current run.            |
 
-Block streaming sends completed assistant blocks as soon as they finish. It is
-**off by default** (`agents.defaults.blockStreamingDefault: "off"`).
-Tune the boundary via `agents.defaults.blockStreamingBreak` (`text_end` or `message_end`, default `text_end`).
-Control soft block chunking with `agents.defaults.blockStreamingChunk` (defaults to
-800-1200 chars, and prefers paragraph breaks, then newlines, then sentences).
-Coalesce streamed chunks with `agents.defaults.blockStreamingCoalesce` to reduce
-single-line spam (idle-based merging before send). Non-Telegram channels require
-explicit `*.streaming.block.enabled: true` to enable block replies (QQ Bot
-instead streams block replies unless `channels.qqbot.streaming.mode` is `"off"`).
-Verbose tool summaries are emitted at tool start, with no debounce. Control UI
-streams tool output via agent events when available.
-More details: [Streaming + chunking](/concepts/streaming).
+See [Queue](/concepts/queue) and [Steering queue](/concepts/queue-steering).
+
+Block streaming sends each finished part of a reply right away:
+
+| Key                                      | Default      | Meaning                                                                      |
+| ---------------------------------------- | ------------ | ---------------------------------------------------------------------------- |
+| `agents.defaults.blockStreamingDefault`  | `"off"`      | Turns block streaming on or off                                              |
+| `agents.defaults.blockStreamingBreak`    | `"text_end"` | When to send: `text_end` or `message_end`                                    |
+| `agents.defaults.blockStreamingChunk`    | 800-1200     | Block size in characters; prefers paragraph, then line, then sentence breaks |
+| `agents.defaults.blockStreamingCoalesce` | -            | Merges small blocks before sending                                           |
+
+Channels other than Telegram also need `*.streaming.block.enabled: true`. QQ Bot
+streams blocks unless `channels.qqbot.streaming.mode` is `"off"`. See
+[Streaming and chunking](/concepts/streaming).
 
 ## Model refs
 
-Model refs in config (for example `agents.defaults.model` and `agents.defaults.models`) are parsed by splitting on the **first** `/`.
+Use `provider/model`, for example in `agents.defaults.model`. OpenClaw splits at the
+**first** `/`, so always include the provider when the model ID contains a slash:
+`openrouter/moonshotai/kimi-k2`.
 
-- Use `provider/model` when configuring models.
-- If the model ID itself contains `/` (OpenRouter-style), include the provider prefix (example: `openrouter/moonshotai/kimi-k2`).
-- If you omit the provider, OpenClaw tries an alias first, then a unique
-  configured-provider match for that exact model id, and only then falls back
-  to the configured default provider. If that provider no longer exposes the
-  configured default model, OpenClaw falls back to the first configured
-  provider/model instead of surfacing a stale removed-provider default.
+If you leave out the provider, OpenClaw tries an alias, then a configured provider
+with exactly one match, then the default provider.
 
 ## Configuration (minimal)
 
 At minimum, set:
 
 - `agents.defaults.workspace`
-- A sender allowlist for every channel you enable (strongly recommended) — see
-  [Access groups](/channels/access-groups)
+- A sender allowlist for every channel you enable (strongly recommended). See
+  [Access groups](/channels/access-groups).
 
 ## Related
 

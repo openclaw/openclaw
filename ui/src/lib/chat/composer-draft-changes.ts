@@ -1,21 +1,18 @@
 import { createChangeListeners, notifyListeners } from "../../../../src/shared/listeners.js";
 import type { ChatAttachment, ChatGoalDraftMode, HumanMention } from "./chat-types.ts";
 
-type ComposerDraftSnapshot = {
-  draft: string;
-  mentions: readonly HumanMention[];
-  attachments: ChatAttachment[];
-  pendingAttachmentReads: number;
-  attachmentReadRevision?: number;
-  goalDraftMode?: ChatGoalDraftMode | null;
-};
-
 export type ComposerDraftSource = {
-  read(): ComposerDraftSnapshot;
+  read(): {
+    draft: string;
+    mentions: readonly HumanMention[];
+    attachments: ChatAttachment[];
+    pendingAttachmentReads: number;
+    attachmentReadRevision?: number;
+    goalDraftMode?: ChatGoalDraftMode | null;
+  };
   subscribe(listener: () => void): () => void;
 };
 
-/** Publishes completed owner mutations without keeping a second draft. */
 export function createComposerDraftSource(read: ComposerDraftSource["read"]) {
   const listeners = createChangeListeners();
   return {

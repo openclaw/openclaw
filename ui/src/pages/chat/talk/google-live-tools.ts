@@ -1,4 +1,5 @@
 import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../../../src/talk/describe-view-tool.js";
+import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
 import { formatUiError } from "../../../lib/format-error.ts";
 import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
@@ -33,12 +34,17 @@ type GoogleLiveToolOwnerOptions = {
 export class GoogleLiveToolOwner {
   private readonly pendingCalls = new Map<string, GoogleLivePendingToolCall>();
   private readonly seenCallIds = new Set<string>();
+  private readonly detachController = new AbortController();
 
   constructor(private readonly options: GoogleLiveToolOwnerOptions) {}
 
-  release(): void {
-    for (const call of this.pendingCalls.values()) {
-      call.controller?.abort();
+  release(disposition: RealtimeVoiceCloseOptions["disposition"] = "detach"): void {
+    if (disposition === "abort") {
+      for (const call of this.pendingCalls.values()) {
+        call.controller?.abort();
+      }
+    } else {
+      this.detachController.abort();
     }
     this.pendingCalls.clear();
     this.seenCallIds.clear();
@@ -62,8 +68,6 @@ export class GoogleLiveToolOwner {
     if (!name || !callId || this.seenCallIds.has(callId)) {
       return;
     }
-    // Google exposes no replay window. Eviction could re-execute a very late
-    // duplicate, so the session fails closed when lifetime ownership is full.
     if (this.seenCallIds.size >= GOOGLE_LIVE_MAX_TOOL_CALL_IDS) {
       this.options.failConnection("Google Live tool-call session limit exceeded");
       return;
@@ -83,7 +87,11 @@ export class GoogleLiveToolOwner {
     }
 
     if (name === REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME) {
-      this.submitDescribeView(callId);
+      const active = this.options.isDescribeViewActive();
+      this.submitResult(
+        callId,
+        active ? { ok: true, cameraStreamActive: true } : { ok: false, error: "camera is off" },
+      );
       return;
     }
     await this.runAgentTool(pending, callId, call.args);
@@ -117,6 +125,7 @@ export class GoogleLiveToolOwner {
       const activeContext: RealtimeTalkTransportContext = {
         ...ctx,
         callbacks: {
+          ...ctx.callbacks,
           onStatus: (status, detail) => {
             if (!this.options.isClosed()) {
               ctx.callbacks.onStatus?.(status, detail);
@@ -136,7 +145,11 @@ export class GoogleLiveToolOwner {
       if (call.name === REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME) {
         await submitRealtimeTalkAgentControl(params);
       } else {
-        await submitRealtimeTalkConsult({ ...params, submitAbortResult: false });
+        await submitRealtimeTalkConsult({
+          ...params,
+          detachSignal: this.detachController.signal,
+          submitAbortResult: false,
+        });
       }
     } finally {
       if (call.cancelled) {
@@ -150,14 +163,6 @@ export class GoogleLiveToolOwner {
         }
       }
     }
-  }
-
-  private submitDescribeView(callId: string): void {
-    const active = this.options.isDescribeViewActive();
-    this.submitResult(
-      callId,
-      active ? { ok: true, cameraStreamActive: true } : { ok: false, error: "camera is off" },
-    );
   }
 
   private submitResult(callId: string, result: unknown): void {

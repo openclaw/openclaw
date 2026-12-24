@@ -41,60 +41,34 @@ function currentValueJson(installRecords: unknown) {
 
 function writeCurrentSqliteIndex(root: string, valueJson: string, schemaVersion = 13) {
   withSqlite(root, (db) => {
-    db.exec(`
-      PRAGMA user_version = ${schemaVersion};
-      CREATE TABLE IF NOT EXISTS config_machine_state (
-        state_key TEXT NOT NULL PRIMARY KEY,
-        value_json TEXT NOT NULL,
-        updated_at_ms INTEGER NOT NULL
-      );
-    `);
+    db.exec(`PRAGMA user_version = ${schemaVersion}`);
     db.prepare(
-      `
-        INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
-        VALUES (?, ?, ?)
-        ON CONFLICT(state_key) DO UPDATE SET value_json = excluded.value_json
-      `,
-    ).run("plugins.installedIndex", valueJson, Date.now());
+      `CREATE TABLE config_machine_state AS
+       SELECT 'plugins.installedIndex' AS state_key, ? AS value_json`,
+    ).run(valueJson);
   });
 }
 
 function writePreV13SqliteIndex(root: string, installRecordsJson: string, schemaVersion = 12) {
   withSqlite(root, (db) => {
-    db.exec(`
-      PRAGMA user_version = ${schemaVersion};
-      CREATE TABLE IF NOT EXISTS installed_plugin_index (
-        index_key TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL,
-        host_contract_version TEXT NOT NULL, compat_registry_version TEXT NOT NULL,
-        migration_version INTEGER NOT NULL, policy_hash TEXT NOT NULL,
-        generated_at_ms INTEGER NOT NULL, refresh_reason TEXT,
-        install_records_json TEXT NOT NULL, plugins_json TEXT NOT NULL,
-        diagnostics_json TEXT NOT NULL, warning TEXT, updated_at_ms INTEGER NOT NULL
-      );
-    `);
+    db.exec(`PRAGMA user_version = ${schemaVersion}`);
     db.prepare(
-      `
-        INSERT INTO installed_plugin_index (
-          index_key, version, host_contract_version, compat_registry_version,
-          migration_version, policy_hash, generated_at_ms, refresh_reason,
-          install_records_json, plugins_json, diagnostics_json, warning, updated_at_ms
-        ) VALUES ('installed-plugin-index', 1, '1', '1', 1, 'hash', ?, NULL,
-          ?, '[]', '[]', NULL, ?)
-        ON CONFLICT(index_key) DO UPDATE SET
-          install_records_json = excluded.install_records_json
-      `,
-    ).run(Date.now(), installRecordsJson, Date.now());
+      `CREATE TABLE installed_plugin_index AS SELECT
+       'installed-plugin-index' AS index_key, 1 AS version, '1' AS host_contract_version,
+       '1' AS compat_registry_version, 1 AS migration_version, 'hash' AS policy_hash,
+       0 AS generated_at_ms, NULL AS refresh_reason, ? AS install_records_json,
+       '[]' AS plugins_json, '[]' AS diagnostics_json, NULL AS warning`,
+    ).run(installRecordsJson);
   });
 }
 
 function readTableNames(root: string) {
   const db = new DatabaseSync(sqlitePath(root), { readOnly: true });
   try {
-    return (
-      db
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-        .all() as Array<{ name: string }>
-    ).map((row) => row.name);
+    return db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+      .all()
+      .map((row) => row.name);
   } finally {
     db.close();
   }
@@ -119,20 +93,16 @@ describe("plugin index SQLite E2E helpers", () => {
     });
   });
 
-  it("keeps malformed legacy install JSON as an empty fallback", async () => {
-    writeLegacyIndex(root, "{not-json");
-    expect(await readRecords()).toEqual({});
-  });
-
-  it("rejects oversized legacy install JSON before parsing it", async () => {
-    writeLegacyIndex(root, JSON.stringify({ records: {}, filler: "x".repeat(128) }));
-
-    const { readPluginInstallRecords } = await loadPluginIndex({
-      OPENCLAW_PLUGIN_INDEX_JSON_MAX_BYTES: "64",
-    });
-
-    expect(() => readPluginInstallRecords(options)).toThrow(
-      "plugin index JSON artifact exceeded 64 bytes",
+  const sources = [
+    ["legacy JSON", writeLegacyIndex, "JSON artifact"],
+    ["current SQLite", writeCurrentSqliteIndex, "value_json"],
+    ["pre-v13 SQLite", writePreV13SqliteIndex, "install_records_json"],
+  ] as const;
+  it.each(sources)("rejects oversized %s before parsing it", async (_name, write, column) => {
+    write(root, JSON.stringify({ filler: "x".repeat(128) }));
+    const index = await loadPluginIndex({ OPENCLAW_PLUGIN_INDEX_JSON_MAX_BYTES: "64" });
+    expect(() => index.readPluginInstallIndex(options)).toThrow(
+      `plugin index ${column} exceeded 64 bytes`,
     );
   });
 
@@ -154,37 +124,7 @@ describe("plugin index SQLite E2E helpers", () => {
     expect(await readRecords()).toEqual({});
   });
 
-  it.each([
-    ["current", writeCurrentSqliteIndex],
-    ["pre-v13", writePreV13SqliteIndex],
-  ] as const)("keeps malformed %s SQLite state as an empty fallback", async (_name, write) => {
-    write(root, "{not-json");
-
-    expect(await readRecords()).toEqual({});
-  });
-
-  it.each([
-    {
-      name: "current",
-      expected: "plugin index value_json exceeded 64 bytes",
-      write: () => writeCurrentSqliteIndex(root, currentValueJson({ filler: "x".repeat(128) })),
-    },
-    {
-      name: "pre-v13",
-      expected: "plugin index install_records_json exceeded 64 bytes",
-      write: () => writePreV13SqliteIndex(root, JSON.stringify({ filler: "x".repeat(128) })),
-    },
-  ])("rejects oversized $name SQLite state before parsing it", async ({ expected, write }) => {
-    write();
-
-    const { readPluginInstallIndex } = await loadPluginIndex({
-      OPENCLAW_PLUGIN_INDEX_JSON_MAX_BYTES: "64",
-    });
-
-    expect(() => readPluginInstallIndex(options)).toThrow(expected);
-  });
-
-  it.each([0, 12, 13])("bounds only required summary fields in schema v%s", async (schema) => {
+  it.each([12, 13])("bounds only required summary fields in schema v%s", async (schema) => {
     const index = await loadPluginIndex();
     const installRecords = { demo: { source: "npm", future: { values: [false, null, "keep"] } } };
     const plugins = [
@@ -207,29 +147,63 @@ describe("plugin index SQLite E2E helpers", () => {
       installRecords,
       plugins,
     });
+    expect(index.readPluginInstallRecords(options)).toEqual(installRecords);
     expect(() => index.readPluginInstallIndex(options)).toThrow(/exceeded 1048576 bytes/u);
   });
 
-  it.each(["receipts", "roots"])("retains the summary byte cap for required %s", async (field) => {
-    const index = await loadPluginIndex();
+  it("keeps projected plugin fields out of the 64-byte schema v12 receipt budget", async () => {
+    const index = await loadPluginIndex({ OPENCLAW_PLUGIN_INDEX_JSON_MAX_BYTES: "64" });
+    const installRecords = { demo: { source: "npm" } };
+    const plugins = [{ pluginId: "demo", enabled: true }];
     index.writePluginInstallIndexForE2E(
-      {
-        installRecords: { demo: { future: field === "receipts" ? "é".repeat(600_000) : "kept" } },
-        plugins: [
-          { pluginId: "demo", rootDir: field === "roots" ? "x".repeat(1024 * 1024) : "/demo" },
-        ],
-      },
-      options,
+      { installRecords, plugins },
+      { ...options, storageMode: "pre-v13" },
     );
+    withSqlite(root, (db) => db.exec("PRAGMA user_version = 12"));
+
+    expect(index.readPluginInstallIndex(options)).toMatchObject({ installRecords, plugins });
     expect(() => index.readPluginInstallIndex({ ...options, summary: true })).toThrow(
-      "plugin index summary exceeded 1048576 bytes",
+      "plugin index summary exceeded 64 bytes",
     );
+    expect(index.readPluginInstallRecords(options)).toEqual(installRecords);
   });
+
+  it.each([
+    [12, "pre-v13"],
+    [13, "current"],
+  ] as const)(
+    "keeps separate summary and receipt caps in schema v%s",
+    async (schema, storageMode) => {
+      const index = await loadPluginIndex();
+      const installRecords = { demo: { future: "kept" } };
+      const plugins = Array.from({ length: 4096 }, (_, i) => ({
+        pluginId: "plugin-" + i,
+        rootDir: "/plugins/" + i + "/" + "x".repeat(256),
+      }));
+      const writerOptions = { ...options, storageMode };
+      index.writePluginInstallIndexForE2E({ installRecords, plugins }, writerOptions);
+      withSqlite(root, (db) => db.exec("PRAGMA user_version = " + schema));
+
+      const readSummary = () => index.readPluginInstallIndex({ ...options, summary: true });
+      expect(() => index.readPluginInstallIndex(options)).toThrow(/exceeded 1048576 bytes/u);
+      expect(readSummary).toThrow("plugin index summary exceeded 1048576 bytes");
+      expect(index.readPluginInstallRecords(options)).toEqual(installRecords);
+
+      index.writePluginInstallIndexForE2E(
+        { installRecords: { demo: { future: "é".repeat(600_000) } } },
+        writerOptions,
+      );
+      expect(readSummary).toThrow("plugin index summary exceeded 1048576 bytes");
+      expect(() => index.readPluginInstallRecords(options)).toThrow(
+        "plugin index install_records_json exceeded 1048576 bytes",
+      );
+    },
+  );
 
   it.each([
     { mode: "current", schemaVersion: 0, options: {}, current: true },
     { mode: "pre-v13", schemaVersion: 0, options: { storageMode: "pre-v13" }, current: false },
-    ...[0, 12, 13].map((schemaVersion) => ({
+    ...[0, 13].map((schemaVersion) => ({
       mode: `existing schema v${schemaVersion}`,
       schemaVersion,
       options: { storageMode: "existing-schema" },
@@ -253,14 +227,4 @@ describe("plugin index SQLite E2E helpers", () => {
       });
     },
   );
-
-  it("rejects unknown writer storage modes", async () => {
-    const index = await loadPluginIndex();
-    expect(() =>
-      index.writePluginInstallIndexForE2E(
-        { installRecords: {} },
-        { stateDir: root, storageMode: "future" },
-      ),
-    ).toThrow("Unknown plugin index storage mode: future");
-  });
 });

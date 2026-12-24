@@ -9,9 +9,11 @@ import {
 } from "@openclaw/fs-safe/test-hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { captureEnv } from "../test-utils/env.js";
 import { createRebindableDirectoryAlias } from "../test-utils/symlink-rebind-race.js";
 import { createTrackedTempDirs } from "../test-utils/tracked-temp-dirs.js";
-import { removePathWithinRoot } from "./fs-safe-remove.js";
+import { isRemovalIoError, removePathWithinRoot } from "./fs-safe-remove.js";
+import { expectRejectCode } from "./fs-safe.test-support.js";
 
 const tempDirs = createTrackedTempDirs();
 
@@ -21,20 +23,31 @@ afterEach(async () => {
   await tempDirs.cleanup();
 });
 
-async function expectRejectCode(promise: Promise<unknown>, expected: string | RegExp) {
-  const err = await promise.catch((caught: unknown) => caught);
-  if (err === undefined) {
-    throw new Error("Expected promise to reject");
-  }
-  const code = (err as NodeJS.ErrnoException).code;
-  if (typeof expected === "string") {
-    expect(code).toBe(expected);
-  } else {
-    expect(code).toMatch(expected);
-  }
-}
-
 describe("removePathWithinRoot", () => {
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "preserves traversal permission errors as ordinary cleanup I/O failures",
+    async () => {
+      const rootDir = await tempDirs.make("openclaw-remove-permission-");
+      const blocked = path.join(rootDir, "blocked");
+      const leaf = path.join(blocked, "child", "leaf.txt");
+      await fs.mkdir(path.dirname(leaf), { recursive: true });
+      await fs.writeFile(leaf, "retained");
+      const root = await fsSafeRoot(rootDir);
+      await fs.chmod(blocked, 0);
+      try {
+        const denied = await root.resolve("blocked/child").catch((error: unknown) => error);
+        expect(denied).toHaveProperty("code", "permission-denied");
+        expect(isRemovalIoError(denied)).toBe(true);
+        await expect(
+          removePathWithinRoot({ rootDir, relativePath: "blocked/child/leaf.txt", force: false }),
+        ).rejects.toHaveProperty("code", "EACCES");
+      } finally {
+        await fs.chmod(blocked, 0o700);
+      }
+      expect(await fs.readFile(leaf, "utf8")).toBe("retained");
+    },
+  );
+
   it.each([
     { kind: "file", input: "relative" },
     { kind: "tree", input: "absolute" },
@@ -72,7 +85,7 @@ describe("removePathWithinRoot", () => {
         alias: path.join("selected", name),
         home: "~/" + name,
       };
-      const previousHome = process.env.HOME;
+      const env = captureEnv(["HOME"]);
       process.env.HOME = root;
       try {
         await removePathWithinRoot({
@@ -96,11 +109,7 @@ describe("removePathWithinRoot", () => {
           expect((await fs.lstat(alias)).isSymbolicLink()).toBe(true);
         }
       } finally {
-        if (previousHome === undefined) {
-          delete process.env.HOME;
-        } else {
-          process.env.HOME = previousHome;
-        }
+        env.restore();
       }
     },
   );
@@ -230,7 +239,6 @@ describe("removePathWithinRoot", () => {
       await unlink(...args);
       if (String(args[0]) === first) {
         injections += 1;
-        // All children were captured before the first real unlink completed.
         if (kind === "directory") {
           await rmdir(vanished);
         } else {
@@ -336,7 +344,6 @@ describe("removePathWithinRoot", () => {
         assertBeforeMutation() {
           if (injections === 1 && refusals === 0) {
             refusals += 1;
-            // Intentional non-Error refusal to prove exact pass-through semantics.
             // oxlint-disable-next-line typescript/only-throw-error
             throw refusal;
           }
@@ -362,12 +369,10 @@ describe("removePathWithinRoot", () => {
   );
 
   it.each([
-    // Deliberately thenable assertions must be refused before filesystem effects.
     // oxlint-disable-next-line unicorn/no-thenable
     { name: "object thenable", returned: () => ({ then: (resolve: () => void) => resolve() }) },
     {
       name: "function thenable",
-      // Function thenables must be refused just like object thenables.
       // oxlint-disable-next-line unicorn/no-thenable
       returned: () => Object.assign(() => undefined, { then: (resolve: () => void) => resolve() }),
     },
@@ -401,7 +406,6 @@ describe("removePathWithinRoot", () => {
     await fs.writeFile(target, "original");
     const assertion = createDeferred();
     let assertionCalls = 0;
-    // Keep this callback unmocked: spies consume returned Promise rejections.
     const assertBeforeMutation: () => unknown = () => {
       assertionCalls += 1;
       return assertion.promise;
@@ -417,7 +421,6 @@ describe("removePathWithinRoot", () => {
       expect(rmdir).not.toHaveBeenCalled();
       expect(await fs.readFile(target, "utf8")).toBe("original");
     } finally {
-      // No test-side catch: Vitest's unhandled-rejection capture must stay clean.
       assertion.reject(new Error("delayed owner refusal"));
       await setImmediate();
     }
@@ -563,7 +566,6 @@ describe("removePathWithinRoot", () => {
       assertBeforeMutation: () => {
         if (armed && refusals === 0) {
           refusals += 1;
-          // Intentional non-Error refusal to prove exact pass-through semantics.
           // oxlint-disable-next-line typescript/only-throw-error
           throw refusal;
         }
@@ -789,7 +791,6 @@ describe("removePathWithinRoot", () => {
         });
         expect(await fs.readFile(target, "utf8")).toBe("read-only contents");
 
-        // Current libuv may clear the attribute itself; exercise real cleanup without forcing EPERM.
         await removePathWithinRoot({
           rootDir: root,
           relativePath: "tree",
@@ -810,7 +811,6 @@ describe("removePathWithinRoot", () => {
           throw error;
         });
         if (remaining) {
-          // Restore only this unchanged fixture before the shared temp-directory cleanup.
           expect(remaining.isFile()).toBe(true);
           expect(remaining).toMatchObject({ dev: identity.dev, ino: identity.ino });
           expect(await fs.readFile(target, "utf8")).toBe("read-only contents");
@@ -857,7 +857,6 @@ describe("removePathWithinRoot", () => {
         force: true,
       }).catch((error: unknown) => error);
 
-      // The guarded remove may abort on the rebind or safely unlink only the raced junction.
       if (removalError === undefined) {
         await expectRejectCode(fs.stat(path.join(root, "tree")), "ENOENT");
       } else {

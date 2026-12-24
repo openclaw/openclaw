@@ -1,14 +1,17 @@
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentContextPruningConfig } from "../../config/types.agent-defaults.js";
+import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { serializeCacheTtlToolResultProjections as snapshot } from "./cache-ttl-checkpoint.js";
 import { appendAttemptCacheTtlIfNeeded } from "./run/attempt-thread-helpers.js";
 import {
   clearEmbeddedSessionPromptStates,
   createToolResultPromptProjectionState as newState,
   retainEmbeddedSessionPromptState as retainState,
+  type ToolResultPromptProjectionState,
 } from "./session-prompt-state.js";
 import {
+  projectToolResultMessages,
   pruneExpiredCacheTtlToolResults,
   reconcileToolResultPromptProjectionState as reconcile,
   resolveCacheTtlPruningSettings,
@@ -19,6 +22,10 @@ import {
 afterEach(() =>
   clearEmbeddedSessionPromptStates(["ordinary-turn-teardown", "cache-ttl-soft", "cache-ttl-hard"]),
 );
+const replayToolResultPromptProjections = (
+  messages: AgentMessage[],
+  state: ToolResultPromptProjectionState,
+) => projectToolResultMessages({ messages, projectionState: newState(state) }).messages;
 const NOW = 1_000_000;
 const checkpoint = (data: unknown) => [{ type: "custom", customType: "openclaw.cache-ttl", data }];
 
@@ -110,6 +117,125 @@ function toolText(messages: AgentMessage[], id: string): string {
 }
 
 describe("cache-TTL tool-result projection", () => {
+  it.each(["soft", "hard", "restored-hard", "restored-text"] as const)(
+    "freezes owned %s content without reinspecting its descriptors",
+    (mode) => {
+      const state = newState();
+      const key = "tool:old:42";
+      const messages = prunableHistory(
+        Array.from({ length: mode === "hard" ? 18 : 1 }, (_, index) =>
+          tool({ id: index === 0 ? "old" : `old-${index}`, text: "x".repeat(6_000) }),
+        ),
+      );
+      if (mode === "restored-hard") {
+        restore(
+          state,
+          checkpoint({
+            prunedToolResults: [{ key, mode: "hard", placeholder: "[restored]" }],
+          }),
+        );
+      }
+      using descriptors = vi.spyOn(Object, "getOwnPropertyDescriptor");
+      if (mode === "restored-text") {
+        restore(
+          state,
+          checkpoint({
+            prunedToolResults: [],
+            frozenToolResults: [{ key, sourceHash: "source", texts: ["first", "second"] }],
+          }),
+        );
+      } else {
+        project(messages, { projectionState: state });
+      }
+      const inspected = new Set(descriptors.mock.calls.map(([value]) => value));
+      descriptors.mockRestore();
+      const projection = state.replacements.get(key)!;
+      const payload = projection.cacheTtl ? projection.content : projection.texts;
+      expect(Object.isFrozen(payload)).toBe(true);
+      expect(inspected.has(payload)).toBe(false);
+      expect(Reflect.set(payload, "0", "rewritten")).toBe(false);
+      expect(toolText(messages, "old")).toBe("x".repeat(6_000));
+      const texts = projection.cacheTtl
+        ? projection.content.map((block) => {
+            expect(Object.isFrozen(block)).toBe(true);
+            expect(inspected.has(block)).toBe(false);
+            expect(Reflect.set(block, "text", "rewritten")).toBe(false);
+            return block.type === "text" ? block.text : "";
+          })
+        : projection.texts;
+      expect(texts).toEqual(
+        mode === "restored-text"
+          ? ["first", "second"]
+          : [
+              expect.stringContaining(
+                mode === "restored-hard"
+                  ? "[restored]"
+                  : mode === "hard"
+                    ? "content cleared"
+                    : "Tool result trimmed",
+              ),
+            ],
+      );
+    },
+  );
+
+  it.each(["mutable", "shallow", "deep"])(
+    "invalidates rewritten %s sources without losing another session's projection",
+    (mode) => {
+      const block = { type: "text" as const, text: "original".repeat(1_000) };
+      let source = { ...tool({ id: "same" }), content: [block] };
+      if (mode === "shallow") {
+        Object.freeze(source.content);
+        Object.freeze(source);
+      } else if (mode === "deep") {
+        freezeJsonSnapshot(source);
+      }
+      const state = newState();
+      const other = newState();
+      const otherMessages = [freezeJsonSnapshot(tool({ id: "same", text: "other".repeat(1_000) }))];
+      const sent = truncate([source], 128_000, 500, 1_000, state).messages;
+      const otherSent = truncate(otherMessages, 128_000, 500, 1_000, other).messages;
+      reconcile([source], state);
+      expect(replayToolResultPromptProjections([source], state)).toEqual(sent);
+      if (mode === "deep") {
+        source = freezeJsonSnapshot({ ...source, content: [{ type: "text", text: "rewritten" }] });
+      } else {
+        block.text = "rewritten";
+      }
+      reconcile([source], state);
+      reconcile(otherMessages, other);
+      expect(state.sourceHashByKey.size).toBe(0);
+      expect(state.replacements.size).toBe(0);
+      expect(replayToolResultPromptProjections([source], state)).toEqual([source]);
+      expect(replayToolResultPromptProjections(otherMessages, other)).toEqual(otherSent);
+    },
+  );
+
+  it.each(["cache-TTL", "aggregate"])(
+    "replays %s bytes for a fork without pruning new results or changing parent state",
+    (kind) => {
+      const state = newState();
+      const history = prunableHistory([
+        tool({ id: "old", text: "a".repeat(100_000) }),
+        tool({ id: "older", text: "c".repeat(100_000) }),
+      ]);
+      const sent =
+        kind === "cache-TTL"
+          ? project(history, { projectionState: state })
+          : truncate(history, 128_000, 100_000, 1_000, state).messages;
+      expect(toolText(sent, "old").length).toBeLessThan(100_000);
+      const freshResult = tool({ id: "fresh", text: "b".repeat(100_000) });
+      const before = structuredClone(state);
+
+      expect(replayToolResultPromptProjections([...history, freshResult], state)).toEqual([
+        ...sent,
+        freshResult,
+      ]);
+      expect(state).toEqual(before);
+      expect(toolText(history, "old")).toBe("a".repeat(100_000));
+    },
+  );
+
   it("preserves ordinary projected bytes across turn teardown and compaction", () => {
     const maxChars = 4_000;
     const sessionId = "ordinary-turn-teardown";
@@ -126,7 +252,7 @@ describe("cache-TTL tool-result projection", () => {
       sent = truncate(history, 128_000, maxChars, 8_000, state).messages;
     }
     expect(sent.filter((message) => message.role === "toolResult")).toHaveLength(3);
-    expect(toolText(sent, "batch-0")).toContain("truncated");
+    expect(toolText(sent, "batch-0")).toContain("chars omitted");
     expect(
       [0, 1, 2].reduce((sum, batch) => sum + toolText(sent, `batch-${batch}`).length, 0),
     ).toBeGreaterThan(8_000);
@@ -203,7 +329,6 @@ describe("cache-TTL tool-result projection", () => {
           expect.objectContaining({ key: expect.stringContaining("tool-0"), mode }),
         ]),
       });
-      // The marker carries keys only; pruned bytes never enter the transcript.
       expect(JSON.stringify(entries.at(-1)?.data)).not.toContain("x".repeat(20));
       clearEmbeddedSessionPromptStates([sessionId]);
       using restartedLease = retainState(sessionId);
@@ -250,10 +375,13 @@ describe("cache-TTL tool-result projection", () => {
     const state = newState();
     restore(state, checkpoint({ prunedToolResults: [{ key: "tool:old:42", mode: "soft" }] }));
     // SAFETY: older malformed plugin content is handled by the existing replay guard.
-    const original = { ...tool({ id: "old" }), content: null } as unknown as AgentMessage;
+    const original = freezeJsonSnapshot({
+      ...tool({ id: "old" }),
+      content: null,
+    }) as unknown as AgentMessage;
     truncate([original], 128_000, 5_000, 20_000, state);
     const result = truncate(
-      [{ ...original, content: [] } as AgentMessage],
+      [freezeJsonSnapshot({ ...original, content: [] }) as AgentMessage],
       128_000,
       5_000,
       20_000,
@@ -333,5 +461,81 @@ describe("cache-TTL tool-result projection", () => {
     expect(
       project(messages, { contextWindowTokens: 20_000, dropThinkingBlocksForEstimate: true }),
     ).toBe(messages);
+  });
+
+  it("preserves visible spill-file pointers on hard-clear and across checkpoint restore", () => {
+    const fullSpillPath = "/tmp/openclaw-exec-full.log";
+    const partialSpillPath = "/tmp/openclaw-exec-partial.log";
+    const hiddenSpillPath = "/tmp/openclaw-exec-hidden.log";
+    const makeSpillTool = (
+      id: string,
+      path: string,
+      opts?: { visible?: boolean; truncated?: boolean; chars?: number },
+    ): AgentMessage =>
+      ({
+        ...tool({
+          id,
+          text:
+            opts?.visible === false
+              ? "z".repeat(6_000)
+              : `${"h".repeat(2_500)}\nFull output: ${path}\n${"t".repeat(2_500)}`,
+        }),
+        details: {
+          spill: {
+            path,
+            ...(opts?.truncated ? { truncated: true } : {}),
+            ...(opts?.chars !== undefined ? { chars: opts.chars } : {}),
+          },
+        },
+      }) as AgentMessage;
+
+    const state = newState();
+    const messages = prunableHistory([
+      makeSpillTool("spill-full", fullSpillPath),
+      makeSpillTool("spill-partial", partialSpillPath, { truncated: true, chars: 12_345 }),
+      makeSpillTool("spill-hidden", hiddenSpillPath, { visible: false }),
+      ...Array.from({ length: 16 }, (_, index) =>
+        tool({ id: `filler-${index}`, text: "x".repeat(6_000) }),
+      ),
+    ]);
+
+    const pruned = project(messages, { projectionState: state });
+    const fullText = toolText(pruned, "spill-full");
+    expect(fullText).toContain("[Old tool result content cleared]");
+    expect(fullText).toContain(`full output preserved — Full output: ${fullSpillPath}`);
+
+    const partialText = toolText(pruned, "spill-partial");
+    expect(partialText).toContain("[Old tool result content cleared]");
+    expect(partialText).toContain(
+      `partial output preserved — Full output: ${partialSpillPath} (first 12345 chars)`,
+    );
+
+    const hiddenText = toolText(pruned, "spill-hidden");
+    expect(hiddenText).toBe("[Old tool result content cleared]");
+    expect(hiddenText).not.toContain(hiddenSpillPath);
+
+    // Checkpoint restore replays identical hard-cleared spill pointers across restarts.
+    const restored = newState();
+    restore(restored, checkpoint(snapshot(state)));
+    const replayed = project(messages, { projectionState: restored, pruneNewRounds: false });
+    expect(toolText(replayed, "spill-full")).toBe(fullText);
+    expect(toolText(replayed, "spill-partial")).toBe(partialText);
+    expect(toolText(replayed, "spill-hidden")).toBe(hiddenText);
+  });
+
+  it("preserves a middle-placed spill pointer when soft-pruning slices out the middle", () => {
+    const spillPath = "/tmp/openclaw-exec-middle.log";
+    const middleSpill: AgentMessage = {
+      ...tool({
+        id: "soft-middle",
+        text: `${"a".repeat(2_000)}\n… [lines 40-180 folded — Full output: ${spillPath}]\n${"b".repeat(2_000)}`,
+      }),
+      details: { spill: { path: spillPath } },
+    } as AgentMessage;
+
+    const pruned = project(prunableHistory([middleSpill]), { contextWindowTokens: 2_000 });
+    const text = toolText(pruned, "soft-middle");
+    expect(text).toContain("[Tool result trimmed:");
+    expect(text).toContain(`Full output: ${spillPath}`);
   });
 });

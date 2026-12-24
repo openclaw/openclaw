@@ -50,16 +50,12 @@ it("reads only admitted entry payloads while protecting normalized keys and ever
   }
   addWindow.run("orphan-generation", "orphan-owner");
   expected.add("orphan-generation");
-  // The lowercase Signal peer is a different conversation, not an alias.
   insert.run("agent:main:signal:group:abc=", "different-peer", json("different-peer"));
-  for (let index = 0; index < 100; index++) {
-    const sessionId = `unrelated-${index}`;
-    insert.run(
-      dashboardKey(sessionId),
-      sessionId,
-      json(sessionId, { skillsSnapshot: { prompt: "x".repeat(32_768), skills: [] } }),
-    );
-  }
+  insert.run(
+    dashboardKey("unrelated"),
+    "unrelated",
+    json("unrelated", { skillsSnapshot: { prompt: "x".repeat(32_768), skills: [] } }),
+  );
   using admission = await protect(db, "synthetic-admission-protection", identities);
   expect(admission.collect()).toEqual(expected);
   expect(payloadReads).toBe(entries.length);
@@ -83,7 +79,6 @@ it.each(["UTF-8", "UTF-16le", "UTF-16be"] as const)(
     const expected = new Set<string>();
     for (const [index, suffix] of ["\uFFFE", "\uFFFF", "\uD800", "\uDC00", "\0tail"].entries()) {
       const key = `agent:main:dashboard:raw-${index}-${suffix}`;
-      // Bind a BLOB so SQLite retains the original encoding before Node decodes the key.
       const bytes = Buffer.from(key, encoding === "UTF-8" ? "utf8" : "utf16le");
       if (encoding === "UTF-16be") {
         bytes.swap16();

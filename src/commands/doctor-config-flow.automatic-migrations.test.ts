@@ -8,10 +8,14 @@ import { writeOpenClawConfig } from "../config/test-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../plugins/installed-plugin-index-records.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
+import { stageBundledPluginSourceRoot } from "../plugins/test-helpers/vitest-plugin-host-graph.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { getFreePort } from "../test-utils/ports.js";
-import { prepareDoctorContext } from "./doctor-config-flow.test-support.js";
+import {
+  prepareDoctorContext,
+  withDoctorConfigMaintenance,
+} from "./doctor-config-flow.test-support.js";
 import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-support.js";
 
 afterEach(() => closeOpenClawStateDatabaseForTest());
@@ -41,6 +45,287 @@ async function writeFixture(home: string, config: unknown) {
   const configPath = await writeOpenClawConfig(home, config);
   return { configPath, original: await fs.readFile(configPath, "utf8") };
 }
+
+it.each([
+  { grant: true, repair: true },
+  { grant: false, repair: true },
+  { grant: true, repair: undefined },
+  { grant: false, repair: undefined },
+])("backs up the prompt grant $grant exactly once (repair=$repair)", ({ grant, repair }) =>
+  withMigrationHome(async (home) => {
+    const privateConfig = { allowPromptInjection: "plugin-owned; leave unchanged" };
+    const { configPath, original } = await writeFixture(home, {
+      gateway: { mode: "local" },
+      plugins: {
+        enabled: false,
+        entries: {
+          example: {
+            hooks: { allowPromptInjection: grant, allowConversationAccess: false },
+            config: privateConfig,
+          },
+          inherited: { hooks: { timeoutMs: 1234 } },
+        },
+      },
+    });
+    const before = await readConfigFileSnapshot();
+    expect(before.valid).toBe(false);
+    expect(before.legacyIssues).toContainEqual({
+      path: "plugins.entries",
+      message: expect.stringContaining("allowPromptModification"),
+    });
+    expect(await fs.readFile(configPath, "utf8")).toBe(original);
+    await withDoctorConfigMaintenance(() => runDoctor(configPath, repair));
+    const saved = await readConfigFileSnapshot();
+    expect(saved.valid).toBe(true);
+    expect(saved.sourceConfig.plugins?.entries).toEqual({
+      example: {
+        hooks: { allowPromptModification: grant, allowConversationAccess: false },
+        config: privateConfig,
+      },
+      inherited: { hooks: { timeoutMs: 1234 } },
+    });
+    expect(await fs.readFile(configPath + ".bak", "utf8")).toBe(original);
+    await withDoctorConfigMaintenance(() => runDoctor(configPath, repair));
+    expect((await readConfigFileSnapshot()).raw).toBe(saved.raw);
+    expect(await fs.readFile(configPath + ".bak", "utf8")).toBe(original);
+  }),
+);
+
+it.each([true, false])(
+  "does not write any prompt grant when old and new keys conflict (%s)",
+  (grant) =>
+    withMigrationHome(async (home) => {
+      const { configPath, original } = await writeFixture(home, {
+        gateway: { mode: "local" },
+        plugins: {
+          enabled: false,
+          entries: {
+            first: { hooks: { allowPromptInjection: false } },
+            conflict: { hooks: { allowPromptInjection: grant, allowPromptModification: !grant } },
+          },
+        },
+      });
+      await expect(runDoctor(configPath, true)).rejects.toThrow(
+        "Cannot migrate plugins.entries.conflict.hooks",
+      );
+      expect(await fs.readFile(configPath, "utf8")).toBe(original);
+    }),
+);
+
+it("preserves included prompt policy bytes when the two permission keys conflict", () =>
+  withMigrationHome(async (home) => {
+    const { configPath, original } = await writeFixture(home, {
+      gateway: { mode: "local" },
+      plugins: { $include: "plugin-policy.json" },
+    });
+    const includePath = path.join(path.dirname(configPath), "plugin-policy.json");
+    const included = JSON.stringify(
+      {
+        enabled: false,
+        entries: {
+          example: { hooks: { allowPromptInjection: false, allowPromptModification: true } },
+        },
+      },
+      null,
+      2,
+    );
+    await fs.writeFile(includePath, included);
+    await expect(runDoctor(configPath, true)).rejects.toThrow(
+      "Cannot migrate plugins.entries.example.hooks",
+    );
+    expect(await fs.readFile(configPath, "utf8")).toBe(original);
+    expect(await fs.readFile(includePath, "utf8")).toBe(included);
+  }));
+
+function writeVoiceCallReviewFixture(home: string, config: unknown, tts?: unknown) {
+  return writeFixture(home, {
+    gateway: { mode: "local" },
+    meta: {
+      migrations: {
+        skillWorkshopPlugin: true,
+        modelPolicyAllowlist: true,
+        skillLibraryToolSplit: true,
+      },
+    },
+    agents: { entries: { main: {} } },
+    tts,
+    plugins: {
+      allow: ["voice-call", "skill-workshop"],
+      entries: { "voice-call": { enabled: true, config } },
+    },
+  });
+}
+
+function voiceCallMigrationEnv() {
+  return {
+    OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+    OPENCLAW_BUNDLED_PLUGINS_DIR: stageBundledPluginSourceRoot("voice-call"),
+    OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+  };
+}
+
+it.each([true, undefined])(
+  "preserves Voice Call speakers with a blank destination template (repair=%s)",
+  (repair) =>
+    withMigrationHome(
+      async (home) => {
+        const primary = "${VOICE_CALL_TEST_PRIMARY:-}";
+        const fallback = "${VOICE_CALL_TEST_FALLBACK}";
+        const route = (name: string, settings: Record<string, string>) => ({
+          tts: { provider: name, providers: { [name]: settings } },
+        });
+        const numbers = (name: string, id: string) => ({
+          "+12": route("openai", { speakerVoice: name, voice: id }),
+          "+13": route("elevenlabs", { speakerVoiceId: name, voiceId: id }),
+        });
+        const speakers = (name: string, id: string) => ({
+          plugins: { entries: { "voice-call": { config: { numbers: numbers(name, id) } } } },
+        });
+        const { configPath, original } = await writeVoiceCallReviewFixture(home, {
+          provider: "mock",
+          numbers: { ...numbers(primary, fallback), "+14": route("openai", { voice: "marin" }) },
+        });
+        const before = await readConfigFileSnapshot();
+        expect(before.valid).toBe(true);
+        expect(before.sourceConfig).toMatchObject(speakers("", "coral"));
+        await runDoctor(configPath, repair);
+        const saved = await readConfigFileSnapshot();
+        expect(saved.valid).toBe(true);
+        expect(saved.parsed).toMatchObject(speakers(primary, fallback));
+        expect(saved.raw).not.toContain("coral");
+        expect(saved.sourceConfig).toMatchObject(speakers("", "coral"));
+        expect(saved.sourceConfig.plugins?.entries?.["voice-call"]?.config).toMatchObject({
+          numbers: { "+14": route("openai", { speakerVoice: "marin" }) },
+        });
+        await withEnvAsync(
+          { VOICE_CALL_TEST_PRIMARY: "alloy", VOICE_CALL_TEST_FALLBACK: " " },
+          async () => {
+            await runDoctor(configPath, repair);
+            const reread = await readConfigFileSnapshot();
+            expect(reread.sourceConfig).toMatchObject(speakers("alloy", " "));
+            expect(reread.raw).toBe(saved.raw);
+          },
+        );
+        expect(await fs.readFile(`${configPath}.bak`, "utf8")).toBe(original);
+      },
+      {
+        ...voiceCallMigrationEnv(),
+        VOICE_CALL_TEST_PRIMARY: undefined,
+        VOICE_CALL_TEST_FALLBACK: "coral",
+      },
+    ),
+);
+
+it("preserves Voice Call speakers across global, default and number aliases", () =>
+  withMigrationHome(async (home) => {
+    const tts = { providers: { openai: { voice: "coral" }, elevenlabs: { voiceId: "global" } } };
+    const config = {
+      provider: "mock",
+      tts: { provider: "openai", providers: { openai: { voice: "alloy" } } },
+      numbers: {
+        "+12": {
+          tts: { provider: "elevenlabs", providers: { elevenlabs: { voiceId: "number" } } },
+        },
+      },
+    };
+    const { configPath, original } = await writeVoiceCallReviewFixture(home, config, tts);
+    const before = await readConfigFileSnapshot();
+    expect(before.valid).toBe(true);
+    expect(findLegacyConfigIssues(before.sourceConfig, before.parsed)).toContainEqual({
+      path: "tts",
+      reviewOnly: true,
+      message: expect.stringContaining("streaming"),
+    });
+    await runDoctor(configPath);
+    await runDoctor(configPath, true);
+    expect(await fs.readFile(configPath, "utf8")).toBe(original);
+    await expect(fs.stat(`${configPath}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
+  }, voiceCallMigrationEnv()));
+
+it("preserves Voice Call speakers without a write for review-only settings", () =>
+  withMigrationHome(async (home) => {
+    const config = {
+      provider: "mock",
+      tts: {
+        provider: "elevenlabs",
+        providers: { elevenlabs: { voice: "native", voiceId: "stream" } },
+      },
+    };
+    const { configPath, original } = await writeVoiceCallReviewFixture(home, config);
+    await runDoctor(configPath, true);
+    expect(await fs.readFile(configPath, "utf8")).toBe(original);
+    await expect(fs.stat(`${configPath}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
+  }, voiceCallMigrationEnv()));
+
+it.each([
+  { repair: true, enabled: false },
+  { repair: undefined, enabled: true },
+])("preserves Voice Call speakers on upgrade (repair=$repair)", ({ repair, enabled }) =>
+  withMigrationHome(
+    async (home) => {
+      const voice = "${VOICE_CALL_TEST_VOICE}";
+      const apiKey = { source: "env", provider: "default", id: "VOICE_CALL_MIGRATION_TEST_KEY" };
+      const config = {
+        provider: "mock",
+        tts: {
+          provider: "openai",
+          providers: {
+            openai: { apiKey, voice },
+            elevenlabs: { voice: "first", voiceId: "second" },
+          },
+        },
+        numbers: {
+          "+12": {
+            tts: { provider: "microsoft", providers: { microsoft: { voice: "en-US-AvaNeural" } } },
+          },
+        },
+      };
+      const { configPath, original } = await writeFixture(home, {
+        gateway: { mode: "local" },
+        plugins: { allow: ["voice-call"], entries: { "voice-call": { enabled, config } } },
+      });
+      expect((await readConfigFileSnapshot()).valid).toBe(true);
+      await runDoctor(configPath, repair);
+      const saved = await readConfigFileSnapshot();
+      expect(saved.valid).toBe(true);
+      expect(saved.parsed).toMatchObject({
+        plugins: {
+          entries: {
+            "voice-call": { config: { tts: { providers: { openai: { speakerVoice: voice } } } } },
+          },
+        },
+      });
+      expect(saved.raw).toContain(voice);
+      expect(saved.raw).not.toContain("coral");
+      expect(saved.sourceConfig.plugins?.entries?.["voice-call"]).toEqual({
+        enabled,
+        config: {
+          provider: "mock",
+          tts: {
+            provider: "openai",
+            providers: {
+              openai: { apiKey, speakerVoice: " coral " },
+              elevenlabs: { voice: "first", voiceId: "second" },
+            },
+          },
+          numbers: {
+            "+12": {
+              tts: {
+                provider: "microsoft",
+                providers: { microsoft: { speakerVoice: "en-US-AvaNeural" } },
+              },
+            },
+          },
+        },
+      });
+      expect(await fs.readFile(`${configPath}.bak`, "utf8")).toBe(original);
+      await runDoctor(configPath, repair);
+      expect((await readConfigFileSnapshot()).raw).toBe(saved.raw);
+      expect(await fs.readFile(`${configPath}.bak`, "utf8")).toBe(original);
+    },
+    { ...voiceCallMigrationEnv(), VOICE_CALL_TEST_VOICE: " coral " },
+  ),
+);
 
 it("backs up and persists inherited Talk SecretRefs for an unmarked published updater", () =>
   withMigrationHome(async (home) => {

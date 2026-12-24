@@ -2,10 +2,18 @@
 
 import { createComponent, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
+import type {
+  GitHubPublicationOptions,
+  GitHubPublicationView,
+} from "../../../lib/sessions/github-publication-owner.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
-import { setup, settled } from "../chat-github-publication.test-support.ts";
+import {
+  options as publicationOptions,
+  setup,
+  settled,
+  shared as sharedPublisher,
+} from "../chat-github-publication.test-support.ts";
 import { ChatDetailsEnvironment } from "./chat-details-environment.tsx";
 import type { ChatPullRequestsProps } from "./chat-pull-request-shared.tsx";
 import {
@@ -18,6 +26,14 @@ import {
 let container: HTMLDivElement;
 const query = (selector: string) => container.querySelector(selector);
 const publish = () => container.querySelector<HTMLButtonElement>(".chat-pr__create");
+const waitForPublication = async () => {
+  await vi.dynamicImportSettled();
+  return waitForSolid(() => {
+    const button = publish();
+    expect(button).not.toBeNull();
+    return button!;
+  });
+};
 let environmentView:
   | {
       update: (work: ChatPullRequestsProps) => void;
@@ -70,17 +86,21 @@ const personalAccount = (login = "alice-tools") => ({
   pending: null,
 });
 
-function paint(
-  overrides: Partial<GitHubPublicationView>,
-  surface: "pull-requests" | "environment" = "pull-requests",
-) {
-  const work: ChatPullRequestsProps = {
+function publicationWork(view: ChatPullRequestsProps["publication"]): ChatPullRequestsProps {
+  return {
     pullRequests: [],
     status: "ready",
     onDismiss: () => {},
     branch: sessionBranch(),
-    publication: publication(overrides),
+    publication: view,
   };
+}
+
+function paint(
+  overrides: Partial<GitHubPublicationView>,
+  surface: "pull-requests" | "environment" = "pull-requests",
+) {
+  const work = publicationWork(publication(overrides));
   if (surface === "environment") {
     paintEnvironment(work);
   } else {
@@ -98,6 +118,91 @@ afterEach(() => {
   environmentView = undefined;
   clearChatPullRequests(container);
   container.remove();
+});
+
+const unknownAvailability =
+  "Couldn’t verify the publishing account. Reload and try again, or check gh auth status on the computer running OpenClaw. Accounts in Settings are optional; My GitHub is separate.";
+function availability(
+  reason: GitHubPublicationOptions["sharedUnavailableReason"],
+  message: string | undefined,
+  extra: { name?: string; native?: boolean; unidentified?: boolean } = {},
+) {
+  return { name: reason?.replaceAll("_", "-") ?? "unknown", reason, message, ...extra };
+}
+
+it.each([
+  availability(
+    "unavailable",
+    "No GitHub account is available on the computer running OpenClaw. Sign in with gh auth login on the computer running OpenClaw, or add an account in Settings → Profile → GitHub accounts. My GitHub is separate and optional.",
+  ),
+  availability(
+    "rate_limited",
+    "GitHub’s rate limit is blocking account verification. Wait, then select Refresh publication instead of reconnecting.",
+  ),
+  availability(
+    "unverified",
+    "Couldn’t verify the shared GitHub account. Select Refresh publication to check again, or ask an admin to check the account.",
+  ),
+  availability(
+    "unsupported_workspace",
+    "This session needs its own workspace with a supported GitHub repository to publish a pull request here. Reconnecting GitHub won’t help.",
+  ),
+  availability(undefined, unknownAvailability),
+  availability(undefined, unknownAvailability, {
+    name: "unknown-unidentified",
+    unidentified: true,
+  }),
+  availability(undefined, undefined, { name: "native-publisher", native: true }),
+  availability(undefined, undefined, {
+    name: "native-publisher-unidentified",
+    native: true,
+    unidentified: true,
+  }),
+])("explains $name publication availability without requiring a connection", async (scenario) => {
+  const shared = scenario.native
+    ? { ...sharedPublisher, source: "system-detected" as const }
+    : null;
+  const { controller, request } = setup({
+    ...publicationOptions,
+    shared,
+    personal: scenario.unidentified
+      ? null
+      : {
+          ...personalAccount(),
+          state: "disconnected",
+          account: null,
+          generation: null,
+        },
+    ...(scenario.reason ? { sharedUnavailableReason: scenario.reason } : {}),
+  });
+  paintEnvironment({
+    ...publicationWork(await settled(controller)),
+    onDismissBranch: () => {},
+  });
+  const action = await waitForPublication();
+  const row = container.querySelector<HTMLElement>(".chat-environment__branch")!;
+  expect(action.textContent).toBe("Create PR");
+  expect(action.disabled).toBe(!scenario.native);
+  row.querySelector<HTMLButtonElement>(".chat-pr__actions-trigger")!.click();
+  await waitForSolid(() =>
+    expect(query(".chat-pr-branch-menu")?.matches(":popover-open")).toBe(true),
+  );
+  const note = row.querySelector(".chat-pr__publication-note");
+  const refresh = row.querySelector<HTMLButtonElement>('[aria-label="Refresh publication"]');
+  if (scenario.native) {
+    expect(note).toBeNull();
+    expect(refresh).toBeNull();
+  } else {
+    expect(note?.textContent).toContain(scenario.message);
+    expect(row.querySelectorAll('[aria-label="Refresh publication"]')).toHaveLength(1);
+    expect(refresh?.disabled).toBe(false);
+  }
+  expect(row.textContent).not.toContain("Connect GitHub in Settings");
+  expect(row.querySelector('[aria-label="Publication account"]')).toBeNull();
+  expect(request).toHaveBeenCalledExactlyOnceWith("sessions.github.options", {
+    sessionKey: "agent:main:one",
+    agentId: "main",
+  });
 });
 
 it.each(["system-configured", "agent-override", null] as const)(
@@ -136,10 +241,14 @@ it.each(["system-configured", "agent-override", null] as const)(
   },
 );
 
-it.each([false, true])(
-  "offers radio account choices, disambiguating matching logins only: %s",
-  async (sameLogin) => {
-    const shared = { source: "agent-override" as const, accountId: 1, login: "agent-bot" };
+it.each([
+  [false, "agent-override", "Own account"],
+  [true, "agent-override", "Own account"],
+  [true, "system-configured", "Shared agent account"],
+] as const)(
+  "offers radio account choices, disambiguating matching logins only: %s (%s)",
+  async (sameLogin, sharedSource, sourceLabel) => {
+    const shared = { source: sharedSource, accountId: 1, login: "agent-bot" };
     const personal = personalAccount(sameLogin ? shared.login : "alice-tools");
     const onSelect = vi.fn();
     const options = { shared, personal, pendingPersonal: null, latestShared: null };
@@ -163,7 +272,8 @@ it.each([false, true])(
     ]);
     expect(choices[0]?.textContent).toContain("@agent-bot");
     expect(choices[1]?.textContent).toContain(sameLogin ? "@agent-bot" : "@alice-tools");
-    expect(menu?.textContent?.includes("Agent override")).toBe(sameLogin);
+    expect(menu?.textContent?.includes(sourceLabel)).toBe(sameLogin);
+    expect(menu?.textContent).not.toMatch(/System GitHub|Agent override/);
     expect(menu?.textContent?.includes("My GitHub")).toBe(sameLogin);
     expect(menu?.textContent).not.toContain("applies only to this explicit Publish PR action");
     expect(choices[0]?.querySelector(".oc-menu-item__details svg")).not.toBeNull();
@@ -192,21 +302,23 @@ it("warns about the workspace only for a selected or sole personal account", () 
     paint({ options, onSelect, personalReady: false, ...overrides });
   paintPublication({});
   expect(publish()?.disabled).toBe(false);
-  expect(container.textContent).not.toContain("reclaim the workspace");
+  expect(container.textContent).not.toContain("bring it back to the computer running OpenClaw");
   paintPublication({
     selection: { source: "personal", generation: personal.generation, account: personal.account },
   });
   expect(publish()?.disabled).toBe(true);
-  expect(container.textContent).toContain("reclaim the workspace");
-  expect(query('[role="menu"]')?.textContent).not.toContain("reclaim the workspace");
+  expect(container.textContent).toContain("bring it back to the computer running OpenClaw");
+  expect(query('[role="menu"]')?.textContent).not.toContain(
+    "bring it back to the computer running OpenClaw",
+  );
   expect(query(".chat-pr__publication-outcome")?.textContent?.replace(/\s+/g, " ").trim()).toBe(
-    "Wait for work to finish and reclaim the workspace to publish with My GitHub.",
+    "Wait for work to finish and bring it back to the computer running OpenClaw to publish with My GitHub.",
   );
   paintPublication({ options: { ...options, shared: null }, selection: null });
   expect(publish()?.disabled).toBe(true);
   expect(publish()?.textContent?.trim()).toBe("Publish as @alice-tools");
   expect(query('[aria-label="Publication account"]')).toBeNull();
-  expect(container.textContent).toContain("reclaim the workspace");
+  expect(container.textContent).toContain("bring it back to the computer running OpenClaw");
   expect(onSelect).not.toHaveBeenCalled();
 });
 
@@ -218,19 +330,10 @@ it("selects an eligible profile directly from Details and publishes its exact id
     status: "requested",
     publisher: { source: "personal", accountId: 2, login: "alice-tools" },
   });
-  const draw = () =>
-    paintEnvironment({
-      pullRequests: [],
-      status: "ready",
-      onDismiss: () => {},
-      branch: sessionBranch(),
-      publication: controller.view(),
-    });
+  const draw = () => paintEnvironment(publicationWork(controller.view()));
   changed.mockImplementation(draw);
   draw();
-  const create = container.querySelector<HTMLButtonElement>(
-    ".chat-environment__branch button.chat-pr__create",
-  );
+  const create = await waitForPublication();
   expect(create?.textContent).toBe("Create PR");
   expect(
     request.mock.calls.filter(([method]) => method === "sessions.github.publish"),
@@ -270,12 +373,8 @@ it.each(["personal", "confirmation"] as const)(
   async (state) => {
     const personal = personalAccount();
     const nativeAction = vi.fn();
-    paintEnvironment({
-      pullRequests: [],
-      status: "ready",
-      onDismiss: () => {},
-      branch: sessionBranch(),
-      publication: publication({
+    paint(
+      {
         options: { shared: null, personal, pendingPersonal: null, latestShared: null },
         selection: null,
         result:
@@ -289,11 +388,10 @@ it.each(["personal", "confirmation"] as const)(
             : null,
         onPublish: nativeAction,
         onConfirm: nativeAction,
-      }),
-    });
-    const entry = container.querySelector<HTMLButtonElement>(
-      ".chat-environment__branch button.chat-pr__create",
-    )!;
+      },
+      "environment",
+    );
+    const entry = await waitForPublication();
     expect(entry.textContent).toBe(state === "personal" ? "Create PR" : "Review");
     entry.click();
     await waitForSolid(() =>
@@ -303,25 +401,18 @@ it.each(["personal", "confirmation"] as const)(
     const action = container.querySelector<HTMLButtonElement>(
       ".chat-pr-branch-menu .chat-pr__create",
     )!;
-    expect(action.textContent).toBe(
-      state === "personal" ? "Publish as @alice-tools" : "Confirm original publication",
-    );
+    expect(action.textContent).toBe("Publish as @alice-tools");
     action.click();
     expect(nativeAction).toHaveBeenCalledOnce();
   },
 );
 
-it.each([false, true])("labels publication reads as Loading (recovery=%s)", (recovery) => {
+it.each([false, true])("labels publication reads as Loading (recovery=%s)", async (recovery) => {
   const onPublish = vi.fn();
   const draw = (activity: GitHubPublicationView["activity"]) =>
-    paintEnvironment({
-      pullRequests: [],
-      status: "ready",
-      onDismiss: () => {},
-      branch: sessionBranch(),
-      publication: publication({ activity, locked: recovery, onPublish }),
-    });
+    paint({ activity, locked: recovery, onPublish }, "environment");
   draw("read");
+  await waitForPublication();
   expect(publish()?.textContent?.trim()).toBe("Loading…");
   draw("publish");
   expect(publish()?.textContent?.trim()).toBe("Creating…");
@@ -336,7 +427,7 @@ it.each(["pull-requests", "environment"] as const)(
     const readiness = { read: null, retired: retired.promise };
     const onPublish = vi.fn(() => completion.promise);
     paint({ readiness, onPublish }, surface);
-    const button = publish()!;
+    const button = await waitForPublication();
     button.click();
     await waitForSolid(() => expect(button.disabled).toBe(true));
     expect(onPublish).toHaveBeenCalledOnce();
@@ -359,7 +450,7 @@ it.each(["pull-requests", "environment"] as const)(
         expect(button.disabled).toBe(false);
         expect(button.textContent).toContain("Check");
       } else {
-        expect(publish()?.textContent).toContain("Retry");
+        expect(publish()?.textContent).toContain("Creating");
         expect(publish()?.disabled).toBe(false);
       }
     });
@@ -372,7 +463,7 @@ it.each(["pull-requests", "environment"] as const)(
   async (surface) => {
     const completion = Promise.withResolvers<void>();
     paint({ onPublish: () => completion.promise }, surface);
-    publish()!.click();
+    (await waitForPublication()).click();
     completion.reject(new Error("Publication action unavailable"));
     await waitForSolid(() =>
       expect(container.textContent).toContain("Publication action unavailable"),
@@ -391,7 +482,7 @@ it.each(["pull-requests", "environment"] as const)(
   async (surface) => {
     const completion = Promise.withResolvers<void>();
     paint({ onPublish: () => completion.promise }, surface);
-    publish()!.click();
+    (await waitForPublication()).click();
     await waitForSolid(() => expect(publish()?.disabled).toBe(true));
     if (surface === "environment") {
       environmentView?.unmount();
@@ -417,7 +508,7 @@ it.each(["pull-requests", "environment"] as const)(
       },
       surface,
     );
-    publish()!.click();
+    (await waitForPublication()).click();
     await waitForSolid(() =>
       expect(container.querySelector('button[aria-label="Refresh publication"]')).not.toBeNull(),
     );
@@ -425,5 +516,33 @@ it.each(["pull-requests", "environment"] as const)(
     await waitForSolid(() =>
       expect(container.querySelector('button[aria-label="Refresh publication"]')).not.toBeNull(),
     );
+  },
+);
+
+it.each([
+  ["publishing", null, "Creating", false],
+  ["needs_confirmation", null, "Review", false],
+  ["failed", null, "Retry", true],
+  [undefined, null, "Check publication", true],
+  ["publishing", "Could not read publication status.", "Retry", true],
+] as const)(
+  "distinguishes %s with status error %s in Environment",
+  async (status, error, label, warning) => {
+    const result =
+      status === "failed"
+        ? {
+            status,
+            requestId: "request-one",
+            code: "unavailable" as const,
+            message: "Publication failed.",
+            nextAction: "Review and retry.",
+          }
+        : status
+          ? { status, requestId: "request-one", message: "Publication status." }
+          : null;
+    paint({ locked: status !== "failed", result, error }, "environment");
+    await waitForPublication();
+    expect(publish()?.textContent).toContain(label);
+    expect(publish()?.querySelector(".chat-pr__publication-warning") !== null).toBe(warning);
   },
 );

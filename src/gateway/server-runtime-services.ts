@@ -1,7 +1,6 @@
-// Starts delayed maintenance, cron, recovery, and pricing refresh work.
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
 import { outboundDeliveryNotifications } from "../infra/delivery-queue-cache.js";
 import {
   captureDeliveryQueueStateContext,
@@ -10,6 +9,7 @@ import {
 } from "../infra/delivery-queue-sqlite.js";
 import { computeBackoffMs } from "../infra/delivery-recovery.shared.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import type { DeliverOutboundPayloadsParams } from "../infra/outbound/deliver.js";
 import {
   schedulePendingSessionDeliveries,
@@ -23,6 +23,10 @@ import {
   runWithGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { CommandLane } from "../process/lanes.js";
+import {
+  startAgentExecCgroupCleanup,
+  sweepAgentExecCgroups,
+} from "../process/linux-exec-cgroup.js";
 import { startSessionUpstreamMonitor } from "../sessions/session-upstream-monitor.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -31,8 +35,8 @@ import {
   createScheduledGatewayRunner,
   fenceScheduledGatewayContextResolver,
 } from "./scheduled-run-gateway-context.js";
+import type { GatewayCronState } from "./server-cron-contract.js";
 import type { GatewayCronReconciliation } from "./server-cron-reconciled.js";
-import type { GatewayCronState } from "./server-cron.js";
 import { scheduleGatewayIdleTask } from "./server-idle-task.js";
 import {
   clearGatewayMaintenanceHandles,
@@ -40,12 +44,11 @@ import {
 } from "./server-maintenance-lifecycle.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import type { GatewayRuntimeServiceLogger } from "./server-runtime-service-shared.js";
+import type { GatewaySessionFactsBackfillScheduler } from "./server-startup-session-migration.js";
 import { measureStartup } from "./server-startup-trace.js";
+import { reportSessionAutomationSourceLoadFailed } from "./session-automation-index.js";
 export { scheduleGatewayIdleTask, type GatewayIdleTaskHandle } from "./server-idle-task.js";
-export {
-  startGatewayChannelHealthMonitor,
-  type GatewayChannelManager,
-} from "./server-runtime-startup-services.js";
+export { startGatewayChannelHealthMonitor } from "./server-runtime-startup-services.js";
 
 type StartupMaintenanceParams = Parameters<
   typeof import("./server-startup-plugins.js").runGatewayPostReadyStartupMaintenance
@@ -58,7 +61,6 @@ type GatewayStartupMaintenance = {
 };
 type GatewayPostReadyLogger = StartupMaintenanceParams["log"];
 
-/** Starts cron without making the surrounding startup or reload transaction wait. */
 export function startGatewayCronWithLogging(params: {
   cronState: GatewayCronState;
   cronReconciliation: GatewayCronReconciliation;
@@ -79,8 +81,10 @@ export function startGatewayCronWithLogging(params: {
         await reconciliation.complete();
       } catch (err) {
         params.logCron.error(`failed to start: ${String(err)}`);
-        // Recovery callbacks must run before this independent root releases its
-        // admission fence; restart and suspension cannot race past this point.
+        reportSessionAutomationSourceLoadFailed(err);
+        if (err instanceof CronStoreSelectionRequiredError) {
+          return;
+        }
         params.onStartError?.(err);
       }
     }, "runtime:cron-start").catch((err: unknown) => {
@@ -91,13 +95,13 @@ export function startGatewayCronWithLogging(params: {
   );
 }
 
-/** Schedules post-ready maintenance and cleans up if shutdown wins the race. */
 export function scheduleGatewayPostReadyMaintenance(params: {
   scheduler: GatewayScheduler;
   signal: AbortSignal;
   delayMs: number;
   isClosing: () => boolean;
   waitForPostReadyWork: () => Promise<void>;
+  scheduleSessionFactsBackfill?: GatewaySessionFactsBackfillScheduler;
   startupMaintenance: GatewayStartupMaintenance;
   startMaintenance: () => Promise<GatewayMaintenanceHandles | null>;
   applyMaintenance: (maintenance: GatewayMaintenanceHandles) => Promise<void> | void;
@@ -119,17 +123,26 @@ export function scheduleGatewayPostReadyMaintenance(params: {
     delayMs: params.delayMs,
     retryDelayMs: Math.max(1_000, params.delayMs),
     isClosing: () => params.signal.aborted || params.isClosing(),
-    isBusy: isRecovering,
+    isBusy: () => isRecovering() || isMemoryPressureHigh(),
     waitForReady: params.waitForPostReadyWork,
     log: params.log,
   };
   if (process.platform === "linux") {
+    startAgentExecCgroupCleanup(
+      AbortSignal.any([params.signal, params.scheduler.signal]),
+      params.log,
+    );
     scheduleGatewayIdleTask({
       ...idle,
       id: "database:page-cache",
+      isBusy: isRecovering,
       repeatDelayMs: 15 * 60 * 1000,
       errorMessage: "database page-cache probe failed",
       run: async (signal) => {
+        void sweepAgentExecCgroups();
+        if (isMemoryPressureHigh()) {
+          return;
+        }
         try {
           const { warmGatewayDatabasePageCache } = await import("./server-database-page-cache.js");
           signal.throwIfAborted();
@@ -175,21 +188,26 @@ export function scheduleGatewayPostReadyMaintenance(params: {
   params.scheduler.schedule({
     id: "startup:maintenance",
     delayMs: params.delayMs,
-    run: () => {
+    run: async () => {
       if (params.isClosing()) {
+        return undefined;
+      }
+      await params.waitForPostReadyWork();
+      if (params.isClosing() || params.signal.aborted) {
         return undefined;
       }
       return runWithGatewayIndependentRootWorkAdmission(
         async () => {
-          await params.waitForPostReadyWork();
-          if (params.isClosing()) {
+          if (params.isClosing() || params.signal.aborted) {
             return;
           }
           try {
+            params.scheduleSessionFactsBackfill?.(
+              params.startupMaintenance.startupSessionDatabases,
+            );
             if (!params.isClosing()) {
               const maintenance = await params.startMaintenance();
               if (params.isClosing()) {
-                // Startup may publish maintenance after shutdown has already fenced new work.
                 await clearGatewayMaintenanceHandles(maintenance);
               } else if (maintenance) {
                 await params.applyMaintenance(maintenance);
@@ -364,7 +382,6 @@ function startPendingOutboundDeliveryRecovery(params: {
   };
 
   const schedule = () => {
-    // Keep enqueues arriving during a scan for its successor, even if that scan was empty.
     pending = true;
     if (!inFlight) {
       scheduler.schedule({
@@ -397,8 +414,6 @@ function startPendingOutboundDeliveryRecovery(params: {
       );
     }, RECOVERY_SHUTDOWN_STILL_PENDING_WARN_MS);
     stillPendingTimer.unref?.();
-    // Provider dispatch is not generically cancellable. Keep its runtime alive
-    // until the admitted recovery settles; the process watchdog owns forced exit.
     stopPromise = Promise.all([scheduled, recovery])
       .then(() => {})
       .finally(() => {
@@ -413,7 +428,6 @@ function startPendingSessionDeliveryRuntime(params: {
   deps: import("../cli/deps.types.js").CliDeps;
   log: GatewayRuntimeServiceLogger;
   maxEnqueuedAt: number;
-  sessionRecoveryReady?: Promise<void>;
   resolveGatewayContext?: GatewayContextResolver;
 }): () => Promise<void> {
   const queueContext = captureOpenClawStateWorkerContext();
@@ -424,22 +438,15 @@ function startPendingSessionDeliveryRuntime(params: {
   );
   let stopPromise: Promise<void> | undefined;
   let stopRuntime: (() => Promise<void>) | undefined;
-  // Delay session continuation recovery so the gateway has time to publish ready state and
-  // request routing before replaying restart-sentinel deliveries.
   scheduler.schedule({
     id: "delivery:session-recovery",
     delayMs: 1_250,
     run: () =>
       runWithGatewayIndependentRootWorkAdmission(
         async () => {
-          // Early session events can invoke main recovery themselves. Join the same
-          // restored sources as the main scan before they can reject an interrupted turn.
-          if (params.sessionRecoveryReady) {
-            await racePromiseWithAbortSignal(params.sessionRecoveryReady, signal);
-          }
           const {
             deliverQueuedSessionDelivery,
-            recoverPendingRestartContinuationDeliveries,
+            recoverPendingProducedSessionDeliveries,
             settleQueuedSessionDelivery,
           } = await import("./server-restart-sentinel.js");
           if (signal.aborted) {
@@ -463,7 +470,7 @@ function startPendingSessionDeliveryRuntime(params: {
           });
           try {
             await runDelivery(() =>
-              recoverPendingRestartContinuationDeliveries({
+              recoverPendingProducedSessionDeliveries({
                 deps: params.deps,
                 queueContext,
                 log: logRecovery,
@@ -472,8 +479,6 @@ function startPendingSessionDeliveryRuntime(params: {
               }),
             );
           } finally {
-            // Recovery and scheduling are independent safeguards. A transient
-            // recovery failure must not leave persisted rows without timers.
             if (!signal.aborted) {
               await schedulePendingSessionDeliveries();
             }
@@ -491,26 +496,21 @@ function startPendingSessionDeliveryRuntime(params: {
       }),
   });
   return () => {
-    // Cancel queued admission, but join imports and work already admitted before their runtime closes.
     stopPromise ??= Promise.all([scheduler.stop(), stopRuntime?.()]).then(() => {});
     return stopPromise;
   };
 }
 
-/** Activates background gateway services after core runtime startup is ready. */
 export function activateGatewayScheduledServices(params: {
   scheduler: GatewayScheduler;
   minimalTestGateway: boolean;
   cfgAtStart: OpenClawConfig;
   deps: import("../cli/deps.types.js").CliDeps;
   sessionDeliveryRecoveryMaxEnqueuedAt: number;
-  sessionRecoveryReady?: Promise<void>;
   log: GatewayRuntimeServiceLogger;
   resolveGatewayContext?: GatewayContextResolver;
 }): { stopScheduledServices: () => Promise<void>; stopDeliveryRecovery: () => Promise<void> } {
   if (params.minimalTestGateway) {
-    // Minimal gateways keep handles callable but inert so tests can share shutdown paths with
-    // production starts without launching background loops.
     return {
       stopScheduledServices: async () => {},
       stopDeliveryRecovery: async () => {},
@@ -523,7 +523,6 @@ export function activateGatewayScheduledServices(params: {
     deps: params.deps,
     log: params.log,
     maxEnqueuedAt: params.sessionDeliveryRecoveryMaxEnqueuedAt,
-    sessionRecoveryReady: params.sessionRecoveryReady,
     ...(params.resolveGatewayContext
       ? { resolveGatewayContext: params.resolveGatewayContext }
       : {}),
@@ -535,7 +534,6 @@ export function activateGatewayScheduledServices(params: {
   });
   let deliveryRecoveryStopPromise: Promise<void> | undefined;
   const stopDeliveryRecovery = () => {
-    // Both owners fence synchronously before the close prelude awaits either.
     deliveryRecoveryStopPromise ??= Promise.all([
       stopOutboundDeliveryRecovery(),
       stopSessionDeliveryRuntime(),

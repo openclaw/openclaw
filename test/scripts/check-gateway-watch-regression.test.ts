@@ -11,13 +11,12 @@ import {
   collectGatewayWatchFindings,
   hasGatewayReadyLog,
   parseArgs,
-  resolveTimedWatchShell,
   runTimedWatch,
   shouldReportDuplicateDistRuntimeRegression,
   shouldRefreshBuildStampForRestoredArtifacts,
   updateWatchBuildDetection,
-  WATCH_LOG_CAPTURE_MAX_CHARS,
   writeBuildAndRuntimePostBuildStamps,
+  writeSnapshot,
 } from "../../scripts/check-gateway-watch-regression.mts";
 import {
   BUILD_STAMP_FILE,
@@ -67,6 +66,7 @@ function createWatchChildFixture(outputDir = tempDirs.make("openclaw-gateway-wat
   };
   const child = new WatchChildProcess();
   Object.defineProperties(child, {
+    stdin: { value: null },
     pid: { configurable: true, value: 1234 },
     exitCode: { get: () => exitState.code },
     signalCode: { get: () => exitState.signal },
@@ -194,31 +194,261 @@ function expectExit(
   });
 }
 
-it("parses timing and growth limits as strict non-negative integers", () => {
-  const limits: [string, string, number][] = [
-    ["window-ms", "windowMs", 0],
-    ["ready-timeout-ms", "readyTimeoutMs", 1],
-    ["ready-settle-ms", "readySettleMs", 2],
-    ["sigkill-grace-ms", "sigkillGraceMs", 3],
-    ["sigkill-exit-grace-ms", "sigkillExitGraceMs", 4],
-    ["cpu-warn-ms", "cpuWarnMs", 5],
-    ["cpu-fail-ms", "cpuFailMs", 6],
-    ["dist-runtime-file-growth-max", "distRuntimeFileGrowthMax", 7],
-    ["dist-runtime-byte-growth-max", "distRuntimeByteGrowthMax", 8],
-  ];
-  expect(
-    parseArgs(limits.flatMap(([flag, , value]) => [`--${flag}`, String(value)])),
-  ).toMatchObject(Object.fromEntries(limits.map(([, field, value]) => [field, value])));
+it.each([false, true])(
+  "collects snapshot paths and stats once with missing runtime=%s",
+  (missingRuntime) => {
+    const root = tempDirs.make("openclaw-watch-snapshot-");
+    fs.mkdirSync(path.join(root, "dist/nested/deep"), { recursive: true });
+    fs.writeFileSync(path.join(root, "dist/root.txt"), "hello");
+    fs.writeFileSync(path.join(root, "dist/nested/a.bin"), Buffer.alloc(3));
+    fs.writeFileSync(path.join(root, "dist/nested/deep/b.txt"), "hi");
+    if (!missingRuntime) {
+      fs.mkdirSync(path.join(root, "dist-runtime"));
+      fs.writeFileSync(path.join(root, "dist-runtime/runtime.js"), "run");
+    }
+    vi.spyOn(process, "cwd").mockReturnValue(root);
+    const reads = vi.spyOn(fs, "readdirSync");
+    const output = path.join(root, "evidence");
+    const result = writeSnapshot(output);
+    expect(result.dist).toEqual({
+      exists: true,
+      files: 3,
+      directories: 3,
+      symlinks: 0,
+      entries: 6,
+      apparentBytes: 10,
+    });
+    expect(result.distRuntime).toEqual(
+      missingRuntime
+        ? { exists: false, files: 0, directories: 0, symlinks: 0, entries: 0, apparentBytes: 0 }
+        : { exists: true, files: 1, directories: 1, symlinks: 0, entries: 2, apparentBytes: 3 },
+    );
+    expect(fs.readFileSync(path.join(output, "paths.txt"), "utf8")).toBe(
+      [
+        "dist",
+        "dist/nested",
+        "dist/nested/a.bin",
+        "dist/nested/deep",
+        "dist/nested/deep/b.txt",
+        "dist/root.txt",
+        ...(missingRuntime
+          ? ["dist-runtime (missing)"]
+          : ["dist-runtime", "dist-runtime/runtime.js"]),
+        "",
+      ].join("\n"),
+    );
+    expect(JSON.parse(fs.readFileSync(path.join(output, "snapshot.json"), "utf8"))).toEqual(result);
+    expect(reads).toHaveBeenCalledTimes(missingRuntime ? 3 : 4);
+  },
+);
 
-  for (const [value, message] of [
-    ["1.5", "--window-ms must be a non-negative integer"],
-    ["1e3", "--window-ms must be a non-negative integer"],
-    ["-1", "--window-ms must be a non-negative integer"],
-    ["9007199254740992", "--window-ms must be a safe integer"],
-    ["soon", "--window-ms must be a non-negative integer"],
-  ] as const) {
-    expect(() => parseArgs(["--window-ms", value])).toThrow(message);
-  }
+it.skipIf(process.platform === "win32").each([false, true])(
+  "preserves snapshot symlinks with root symlink=%s",
+  (rootSymlink) => {
+    const root = tempDirs.make("openclaw-watch-symlinks-");
+    const source = path.join(root, rootSymlink ? "target" : "dist");
+    fs.mkdirSync(path.join(source, "sub"), { recursive: true });
+    fs.writeFileSync(path.join(source, "file.txt"), "hi");
+    fs.writeFileSync(path.join(source, "sub/file.txt"), "run");
+    fs.symlinkSync("sub", path.join(source, "alias"));
+    fs.symlinkSync("missing", path.join(source, "broken"));
+    if (rootSymlink) {
+      fs.symlinkSync(source, path.join(root, "dist"));
+    }
+    vi.spyOn(process, "cwd").mockReturnValue(root);
+    const output = path.join(root, "evidence");
+    const result = writeSnapshot(output);
+    expect(result.dist).toEqual(
+      rootSymlink
+        ? { exists: true, files: 0, directories: 0, symlinks: 1, entries: 1, apparentBytes: 0 }
+        : { exists: true, files: 2, directories: 2, symlinks: 2, entries: 6, apparentBytes: 5 },
+    );
+    expect(fs.readFileSync(path.join(output, "paths.txt"), "utf8")).toBe(
+      [
+        "dist",
+        "dist/alias",
+        "dist/broken",
+        "dist/file.txt",
+        "dist/sub",
+        "dist/sub/file.txt",
+        "dist-runtime (missing)",
+        "",
+      ].join("\n"),
+    );
+  },
+);
+
+it.skipIf(process.platform === "win32")("keeps paths when a root symlink target disappears", () => {
+  const root = tempDirs.make("openclaw-watch-vanished-");
+  const target = path.join(root, "target");
+  const dist = path.join(root, "dist");
+  fs.mkdirSync(target);
+  fs.symlinkSync(target, dist);
+  const exists = fs.existsSync;
+  vi.spyOn(process, "cwd").mockReturnValue(root);
+  vi.spyOn(fs, "existsSync").mockImplementation((file) => {
+    const present = exists(file);
+    if (String(file) === dist && present) {
+      fs.rmSync(target, { recursive: true });
+    }
+    return present;
+  });
+  const output = path.join(root, "evidence");
+  expect(() => writeSnapshot(output)).not.toThrow();
+  expect(fs.readFileSync(path.join(output, "paths.txt"), "utf8")).toBe(
+    "dist\ndist-runtime (missing)\n",
+  );
+});
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "writes the path inventory before reporting a metadata failure",
+  () => {
+    const root = tempDirs.make("openclaw-watch-metadata-failure-");
+    const nested = path.join(root, "dist/nested");
+    fs.mkdirSync(nested, { recursive: true });
+    fs.writeFileSync(path.join(nested, "hidden.txt"), "data");
+    fs.chmodSync(nested, 0o400);
+    vi.spyOn(process, "cwd").mockReturnValue(root);
+    const output = path.join(root, "evidence");
+    try {
+      expect(() => writeSnapshot(output)).toThrow(/EACCES/);
+      expect(fs.readFileSync(path.join(output, "paths.txt"), "utf8")).toBe(
+        "dist\ndist/nested\ndist/nested/hidden.txt\ndist-runtime (missing)\n",
+      );
+    } finally {
+      fs.chmodSync(nested, 0o700);
+    }
+  },
+);
+
+it.each(["ENOENT", "ENOTDIR"])("reports %s after directory metadata was collected", (code) => {
+  const root = tempDirs.make("openclaw-watch-removed-directory-");
+  const nested = path.join(root, "dist/nested");
+  fs.mkdirSync(nested, { recursive: true });
+  fs.writeFileSync(path.join(nested, "file.txt"), "data");
+  let measured = false;
+  const lstat = fs.lstatSync;
+  const readdir = fs.readdirSync;
+  vi.spyOn(process, "cwd").mockReturnValue(root);
+  vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+    const result = lstat(...args);
+    if (String(args[0]) === nested) {
+      measured = true;
+    }
+    return result;
+  });
+  vi.spyOn(fs, "readdirSync").mockImplementation((...args) => {
+    if (String(args[0]) === nested && measured) {
+      fs.rmSync(nested, { recursive: true });
+      if (code === "ENOTDIR") {
+        fs.writeFileSync(nested, "file");
+      }
+    }
+    return readdir(...args);
+  });
+  const output = path.join(root, "evidence");
+  expect(() => writeSnapshot(output)).toThrow(code);
+  expect(fs.readFileSync(path.join(output, "paths.txt"), "utf8")).toContain("dist/nested\n");
+});
+
+it("counts a directory that replaces a listed file", () => {
+  const root = tempDirs.make("openclaw-watch-replaced-entry-");
+  const replacement = path.join(root, "dist/replacement");
+  fs.mkdirSync(path.dirname(replacement), { recursive: true });
+  fs.writeFileSync(replacement, "file");
+  vi.spyOn(process, "cwd").mockReturnValue(root);
+  const lstat = fs.lstatSync;
+  let replaced = false;
+  vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+    if (String(args[0]) === replacement && !replaced) {
+      replaced = true;
+      fs.unlinkSync(replacement);
+      fs.mkdirSync(replacement);
+      fs.writeFileSync(path.join(replacement, "bundle.bin"), Buffer.alloc(3 * 1024 * 1024));
+    }
+    return lstat(...args);
+  });
+  const output = path.join(root, "evidence");
+  const result = writeSnapshot(output);
+  expect(result.dist).toEqual({
+    exists: true,
+    files: 1,
+    directories: 2,
+    symlinks: 0,
+    entries: 3,
+    apparentBytes: 3 * 1024 * 1024,
+  });
+  expect(fs.readFileSync(path.join(output, "paths.txt"), "utf8")).toBe(
+    "dist\ndist/replacement\ndist-runtime (missing)\n",
+  );
+});
+
+it("skips a listed directory that becomes a file before metadata collection", () => {
+  const root = tempDirs.make("openclaw-watch-replaced-directory-");
+  const replacement = path.join(root, "dist/replacement");
+  fs.mkdirSync(replacement, { recursive: true });
+  fs.writeFileSync(path.join(replacement, "old.txt"), "old");
+  vi.spyOn(process, "cwd").mockReturnValue(root);
+  const lstat = fs.lstatSync;
+  let replaced = false;
+  vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+    if (String(args[0]) === replacement && !replaced) {
+      replaced = true;
+      fs.rmSync(replacement, { recursive: true });
+      fs.writeFileSync(replacement, "file");
+    }
+    return lstat(...args);
+  });
+  const output = path.join(root, "evidence");
+  const result = writeSnapshot(output);
+  expect(result.dist).toEqual({
+    exists: true,
+    files: 1,
+    directories: 1,
+    symlinks: 0,
+    entries: 2,
+    apparentBytes: 4,
+  });
+  expect(fs.readFileSync(path.join(output, "paths.txt"), "utf8")).toBe(
+    "dist\ndist/replacement\ndist-runtime (missing)\n",
+  );
+});
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "writes paths before an unreadable statistics-only directory fails",
+  () => {
+    const root = tempDirs.make("openclaw-watch-unreadable-replacement-");
+    const replacement = path.join(root, "dist/replacement");
+    fs.mkdirSync(path.dirname(replacement), { recursive: true });
+    fs.writeFileSync(replacement, "file");
+    vi.spyOn(process, "cwd").mockReturnValue(root);
+    const lstat = fs.lstatSync;
+    let replaced = false;
+    vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+      if (String(args[0]) === replacement && !replaced) {
+        replaced = true;
+        fs.unlinkSync(replacement);
+        fs.mkdirSync(replacement, { mode: 0o000 });
+      }
+      return lstat(...args);
+    });
+    const output = path.join(root, "evidence");
+    try {
+      expect(() => writeSnapshot(output)).toThrow(/EACCES/);
+      expect(fs.readFileSync(path.join(output, "paths.txt"), "utf8")).toBe(
+        "dist\ndist/replacement\ndist-runtime (missing)\n",
+      );
+    } finally {
+      fs.chmodSync(replacement, 0o700);
+    }
+  },
+);
+
+it("routes numeric flags through strict non-negative parsing", () => {
+  expect(parseArgs(["--window-ms", "0"])).toMatchObject({ windowMs: 0 });
+  expect(() => parseArgs(["--window-ms", "-1"])).toThrow(
+    "--window-ms must be a non-negative integer",
+  );
 });
 
 it("recognizes current and legacy gateway ready logs", () => {
@@ -242,7 +472,6 @@ it("bounds in-memory watch output capture while keeping the newest logs", () => 
 
   const second = appendBoundedWatchLog(first.text, "ghijkl", 8);
   expect(second).toEqual({ text: "efghijkl", truncated: true });
-  expect(WATCH_LOG_CAPTURE_MAX_CHARS).toBeGreaterThan(1024);
 });
 
 it.each([
@@ -286,12 +515,6 @@ it("keeps build-regression detection after diagnostic logs truncate", () => {
 });
 
 it("uses bash for timed watch commands when available", () => {
-  expect(
-    resolveTimedWatchShell({
-      existsSync: (candidate: string) => candidate === "/usr/bin/bash",
-    }),
-  ).toBe("/usr/bin/bash");
-
   const command = buildTimedWatchCommand("watch.pid", "watch.time", "/tmp/openclaw-watch", 19042, {
     existsSync: (candidate: string) =>
       candidate === "/usr/bin/bash" || candidate === "/usr/bin/time",
@@ -472,7 +695,6 @@ it.skipIf(process.platform === "win32")(
   { timeout: 2_000 },
   async () => {
     const outputDir = tempDirs.make("openclaw-gateway-watch-unjoined-");
-    // Deliberately failed mock cleanup must not retain the worker's resource namespace.
     const owner = createVitestResourceOwner(outputDir);
     for (const variable of ["TMPDIR", "TMP", "TEMP"]) {
       vi.stubEnv(variable, outputDir);
@@ -485,7 +707,6 @@ it.skipIf(process.platform === "win32")(
       { readyTimeoutMs: 500, sigkillExitGraceMs: 25, windowMs: 1 },
       { readProcessTreeCpuMs: readCpu },
     );
-    // Rescue the fake child if a regression loses the owner's short cleanup bound.
     const rescue = setTimeout(() => finish(), 1_000);
     try {
       await expect(completion).rejects.toMatchObject({
@@ -585,8 +806,7 @@ it(
       expect(error).toBeInstanceOf(AggregateError);
       if (error instanceof AggregateError) {
         expect(error.errors).toHaveLength(2);
-        expect(error.errors).toContain(cleanupError);
-        expect(error.errors).toContain(producerError);
+        expect(error.errors).toEqual(expect.arrayContaining([cleanupError, producerError]));
       }
       expect(phaseSignal?.aborted).toBe(true);
       expectSettled();

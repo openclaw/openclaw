@@ -1,21 +1,13 @@
 # Refactor checklist: idiomatic Solid 2, less code
 
-Use this when refactoring or reviewing existing Solid code. Rendering controllers
-and host-update contracts have been removed from production Control UI code;
-the guard prevents their return. Audit remaining imperative integrations against
-their actual external resource and lifecycle. Each row below describes a smell,
-its replacement, and the exception that justifies keeping it. Measure the touched production files before
-and after, and report the counts in the PR. Prefer fewer production lines;
-explain growth needed for the idiom or correctness.
-
-The installed `solid-js/CHEATSHEET.md` (rc.16) is the API contract. Its
-"What changed from 1.x" list is required reading before the first edit: Solid 2
-is neither React nor Solid 1, and both priors produce plausible-looking bugs.
+Before editing, read the installed Solid 2 `solid-js/CHEATSHEET.md`, especially “What changed from 1.x”. Production Control UI no longer has rendering controllers or host updates. Audit each remaining imperative integration against its external resource and lifecycle.
 
 ## Measure
 
 `pnpm check:control-ui-controllers` is the enforced native-AST census for
-production `ui/src`. Unlike the quick grep below, it counts generic calls,
+production `ui/src` and the bundled Workboard, Memory Core, Nostr, WhatsApp,
+ClawRouter, and X view directories. Tests and test helpers are excluded.
+Unlike the quick grep below, it counts generic calls,
 optional calls, computed literal method names, and named import aliases. It
 enforces zero feature-code render effects, zero direct TSX listeners, and zero
 DOM queries outside the explicit foreign-DOM owners in the guard, and option-free
@@ -24,8 +16,11 @@ queries, flush, and both owner APIs; Solid owner/flush calls resolve actual impo
 including aliases and namespaces, excluding shadowed locals and domain methods.
 These baselines prevent counts from rising or moving into unrelated files. After
 removing calls, run `pnpm check:control-ui-controllers --prune` and commit the
-shrunk baselines with the source change. Staged lint checks the index; CI and
-`--base <ref>` compare allowances against the merge base. Do not raise allowances.
+shrunk baselines with the source change. Moving an allowance requires a verified
+Git rename. Staged lint checks the index; CI and `--base <ref>` compare allowances
+against the merge base. Do not raise allowances.
+An existing allowance records the current count, not a permanent exception:
+verify its actual ownership and lifecycle against the categories below.
 
 The same guard bans hand-written Solid `createComponent` outside the named
 context adapter and bans JSX `classList` (native DOM `element.classList` is valid).
@@ -59,7 +54,7 @@ prod 'runWithOwner\(|getOwner\(' | wc -l
 | Smell                                                                                                        | Replace with                                                                                                                                                          | Keep only when                                                                                                                                                                                                                       |
 | ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Rendering controller (`hostConnected`, `requestUpdate`, `class …Controller` owned by a view)                 | `createThing(deps)` per the [controller recipe](idioms.md#replace-rendering-controllers): signals, memos, `createStore`, setup and returned teardown with `onSettled` | It is a plain TypeScript domain owner with synchronous non-UI state and no host/update semantics. Name it as an owner, not a controller.                                                                                             |
-| An effect that writes a signal or store from another reactive value                                          | `createMemo`, or a writable derivation `createSignal(() => source())` with a stated reset policy                                                                      | Never. An owned-scope write throws in dev; `untrack` does not exempt it, and `ownedWrite: true` hides the design problem.                                                                                                            |
+| An effect that only copies another reactive value into a signal or store                                     | `createMemo`, or a writable derivation `createSignal(() => source())` with a stated reset policy                                                                      | Never for a copy. `untrack` and `ownedWrite: true` do not give the copied value separate ownership.                                                                                                                                  |
 | A conversion that raises the `createEffect` count                                                            | Setup/teardown in the owning function, derived values in memos, event updates in handlers                                                                             | The effect synchronizes with a real external system (DOM measurement, imperative widget, transport). Comment why.                                                                                                                    |
 | `createRenderEffect` in feature code                                                                         | `createEffect(compute, apply)`                                                                                                                                        | Never outside `ui/src/lib/reactive/`.                                                                                                                                                                                                |
 | `untrack` silencing a warning or freezing props                                                              | Model the dependency: read in JSX, a memo, or the effect compute phase                                                                                                | An intentional initial reactive-prop snapshot named `initialX`, or internal use in `ui/src/lib/reactive/` primitives, including repeated projection reads. Effect apply, handlers, and `onSettled` already run untracked.            |
@@ -76,17 +71,30 @@ prod 'runWithOwner\(|getOwner\(' | wc -l
 | Loading flags in local signals around an async read                                                          | An async `createMemo`/`createProjection` under `<Loading>`; `isPending(() => x())` for in-flight changes                                                              | The flag is an owner's mutation state (saving/admitted/uncertain), which stays at the owner.                                                                                                                                         |
 | Hand-rolled keyed merge of server lists into local state                                                     | `createProjection(async () => owner.list(), [], { key: "id" })`, or `reconcile(rows, "id")` inside a store draft                                                      | The list is an owner snapshot; consume it through a projection instead.                                                                                                                                                              |
 
-On rc.16, a return-form object derivation can omit its seed; a provided seed
-must be a complete value, and array derivations still need `[]`. Refresh a
-derived store at its root, then read the nested value after settlement. A
-`Loading` reset uses a value (`on={id()}`), not an accessor. Teardown writes are
-now supported by Solid, but disposal still should not republish an owner's
-state merely to reset a view that is gone. See the [rc.16 notes](lessons.md#rc16-upgrade).
+Check seed completeness, derived-store refresh targets, value-based `Loading` resets, and teardown writes against the [rc.16 notes](lessons.md#rc16-upgrade).
+
+External acknowledgments are not reactive copies. `BoardMcpAppContent` in `components/board/board-mcp-app-content.tsx` keeps the MCP app until `teardown()` settles, clearing it only for the current retirement generation. A memo of `props.appView` would remove it too soon.
+
+Current examples to inspect with their callers:
+
+- `lib/reactive/shadow-styles.ts` applies reactive styles to an external shadow
+  root and returns the binding's disposal from the effect.
+- `lib/reactive/projection.ts` samples the synchronous owner with `untrack` and
+  owns the shared subscription; `getOwner` ties its disposal to its creator.
+- `components/solid/menu.tsx` registers embedded controls from an owned ref
+  factory; the returned unowned ref only captures the node.
+- `components/solid/tooltip.tsx` forwards native completion events with `listen`
+  and releases them from its explicit runtime `dispose()`.
+- `pages/cron/cron-page-presentation.ts` observes admitted request receipts and
+  presents mutations without transferring admission to Solid.
+
+These explain the named integration, not an allowance to copy the pattern into
+an unrelated view. Use the shared primitive when it already owns the work.
 
 ## Order of work
 
 For the Solid 2 pass, use the [async and action recipes](async-and-actions.md)
-and report these counts in the touched production files before and after.
+and report before/after counts for touched production files in the PR.
 Count the old pattern and its replacement separately; name justified survivors.
 
 | Item             | Audit                                                                                                                        |
@@ -102,16 +110,7 @@ Count the old pattern and its replacement separately; name justified survivors.
 | Sibling loading  | Independent asynchronous siblings versus an intentional `Reveal` group.                                                      |
 | Owner APIs       | `createRoot`/`runWithOwner`/`getOwner` outside foreign-DOM mounts and reactive primitives.                                   |
 
-An API appearing in the after column is not evidence by itself. Verify that
-async reads do not duplicate owner requests, errors are visible, optimistic
-proxies cannot become write authority, and `refresh` targets the actual
-derivation. A rejected action promise needs an explicit error consumer;
-`Errored` does not catch an ignored event-handler promise.
-Trace a saving flag to the action that writes it and the control that reads it;
-the AST guard cannot infer that contract from names or from a nearby optimistic
-signal. Existing owner mutation facts remain authoritative. `isPending` is for
-pending reads, not proof that a mutation is busy; a readable optimistic value
-can still have an in-flight write.
+Verify one owner request, visible errors, non-authoritative optimistic proxies, and `refresh` on the actual derivation. Consume rejected action promises explicitly: `Errored` misses ignored handler promises. Trace saving from co-written `createOptimistic(false)` to the control. Neither nearby AST matches nor `isPending` prove mutation state: readable optimistic values can have pending writes. Preserve authoritative owner facts.
 
 1. Read the module, its owner, its callers, and its tests. Name the contract each
    piece serves before deleting anything.
@@ -119,7 +118,7 @@ can still have an in-flight write.
    then lifecycle, then events and refs, then markup cleanups like class arrays.
 3. Delete the old class, adapter wiring, and test-only exports in the same PR.
    Tests assert public behavior and cleanup, not internals.
-4. Measure again. Explain necessary LOC growth. Effects only survive for genuine
+4. Measure again. Effects only survive for genuine
    external synchronization that no shared primitive covers; a comment alone is
    not an exception. Use the shared measurement, observer, timer, media, storage,
    title, and focus/scroll primitives instead of adding effects at call sites.

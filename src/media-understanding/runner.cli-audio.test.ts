@@ -90,7 +90,7 @@ type FileCase = [
   name: string,
   command: string,
   args: string[],
-  path: (args: string[]) => string,
+  path: ((args: string[]) => string) | null,
   text: string | null,
   requested?: string,
   observed?: string,
@@ -117,11 +117,7 @@ const transcriptFileCases: FileCase[] = [
     "missing OpenAI Whisper explicit txt",
     "whisper",
     ["{{MediaPath}}", "--output_format=txt", "--output_dir={{OutputDir}}"],
-    (args) =>
-      path.join(
-        args[2]?.slice("--output_dir=".length) ?? "",
-        `${path.parse(args[0] ?? "").name}.txt`,
-      ),
+    null,
     null,
   ],
   [
@@ -177,6 +173,11 @@ it.each([
     );
     if (fallback) {
       expect(result.outputs[0]?.text).toBe("cli transcript");
+      expect(logWarn).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(
+          /audio used working-transcribe after earlier entries failed: .*\(failed\)/,
+        ),
+      );
       expectExec("working-transcribe", [expect.any(String)], expect.any(Object));
     } else {
       expect(result.outputs).toEqual([]);
@@ -226,6 +227,30 @@ it("uses capability language and entry prompt precedence without logging prompts
   }
 });
 
+it("keeps CLI prompt and transcript text out of the fallback warning", async () => {
+  const marker = "PRIVATE-PROMPT-AND-TRANSCRIPT";
+  runExecMock.mockRejectedValueOnce(
+    Object.assign(new Error(`Command failed: failing-transcribe --prompt ${marker}\n${marker}`), {
+      code: 1,
+    }),
+  );
+  await withAudioFixture("openclaw-cli-fallback-content", async (fixture) => {
+    const base: MediaUnderstandingModelConfig = { type: "cli", capabilities: ["audio"] };
+    const failing = {
+      ...base,
+      command: "failing-transcribe",
+      args: ["--prompt", marker, "{{AttachmentPath}}"],
+    };
+    const working = { ...base, command: "working-transcribe", args: ["{{AttachmentPath}}"] };
+    const result = await runModels(fixture, [failing, working]);
+    expect(result.outputs[0]?.text).toBe("cli transcript");
+    expect(logWarn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("used working-transcribe after earlier entries failed"),
+    );
+    expect(vi.mocked(logWarn).mock.lastCall?.[0]).not.toContain(marker);
+  });
+});
+
 it("substitutes an unset language as an empty argument instead of dropping it", async () => {
   await runAudioEntry({
     command: "mock-transcriber",
@@ -238,7 +263,7 @@ it.each(transcriptFileCases)(
   "honors %s transcript file authority",
   async (_name, command, args, resolvePath, text, requestedBackend, observedBackend) => {
     runExecMock.mockImplementationOnce(async (_command, argv: string[]) => {
-      if (text !== null) {
+      if (resolvePath && text !== null) {
         await fs.writeFile(resolvePath(argv), text);
       }
       return {
@@ -294,10 +319,9 @@ it.each([
   { expected: undefined },
   { language: "fr", request: { language: "" }, expected: undefined },
   { language: "pt-BR", expected: "pt" },
-  { command: "whisper-cli", language: "fr", expected: "fr" },
   { command: "whisper-cli", language: "fr", request: { language: "pt-BR" }, expected: "pt" },
-  { command: "whisper-cli", expected: undefined },
   { command: "whisper-cli", converted: true, expected: undefined },
+  { command: "whisper-cli", language: "auto", expected: "auto" },
   { command: "sherpa-onnx-offline", expected: undefined },
 ])("runs auto-discovered audio tools with language: %j", async (options) => {
   await withTestDir({ prefix: "openclaw-auto-language-" }, async (dir) => {

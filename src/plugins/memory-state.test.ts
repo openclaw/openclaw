@@ -58,8 +58,11 @@ const promptParams = () => ({
 
 afterEach(clearMemoryPluginState);
 const { agentIds: _agentIds, ...legacyArtifact } = memoryArtifact();
-// mem0 <= 1.0.14 supplied records without the file-backed sort fields.
 const malformed = { id: "mem0:memory:1", type: "memory" } as unknown as Artifact;
+const laterArtifact = memoryArtifact({
+  workspaceDir: "/tmp/z",
+  absolutePath: "/tmp/z/MEMORY.md",
+});
 
 it("keeps a cleared registry absent while reading memory capability state", async () => {
   await clearActivePluginRegistry();
@@ -88,24 +91,13 @@ it("attributes direct builder registrations to the synchronous plugin owner", ()
   expect(building.memoryPromptPreparations[0]?.pluginId).toBe("actual-plugin");
 });
 
-it("lists active public memory artifacts in deterministic order", async () => {
-  const daily = memoryArtifact({
-    kind: "daily-note",
-    workspaceDir: "/tmp/workspace-b",
-    relativePath: "memory/2026-04-06.md",
-    absolutePath: "/tmp/workspace-b/memory/2026-04-06.md",
-  });
-  const root = memoryArtifact({
-    workspaceDir: "/tmp/workspace-a",
-    absolutePath: "/tmp/workspace-a/MEMORY.md",
-  });
-  registerArtifacts("memory-core", [daily, root]);
-  await expect(listArtifacts({ cfg: {} })).resolves.toEqual([root, daily]);
-});
-
 it.each([
   ["missing agent ids", [legacyArtifact as Artifact], [memoryArtifact({ agentIds: [] })]],
-  ["malformed records", [malformed, memoryArtifact()], [memoryArtifact()]],
+  [
+    "malformed records and unsorted workspaces",
+    [malformed, laterArtifact, memoryArtifact()],
+    [memoryArtifact(), laterArtifact],
+  ],
   ["non-array listings", { artifacts: [] } as unknown as Artifact[], []],
 ] satisfies Array<[string, Artifact[], Artifact[]]>)(
   "normalizes public memory artifacts with %s",
@@ -153,7 +145,6 @@ it.each([
           ? { flushPlanResolver: () => ownerFilePlan }
           : {},
   };
-  // The sidecar offers both resolvers; neither may be combined with the owner's.
   const sidecar = {
     pluginId: "memory-sidecar",
     capability: {
@@ -161,14 +152,10 @@ it.each([
       providerFlushPlanResolver: () => sidecarToolsPlan,
     },
   };
-  registry.memoryCapabilities.push(
-    ...(testCase.ownerFirst ? [owner, sidecar] : [sidecar, owner]),
-    // A later merge must not relabel an inherited resolver as slot-owned.
-    {
-      pluginId: "artifacts-sidecar",
-      capability: { publicArtifacts: { listArtifacts: async () => [] } },
-    },
-  );
+  registry.memoryCapabilities.push(...(testCase.ownerFirst ? [owner, sidecar] : [sidecar, owner]), {
+    pluginId: "artifacts-sidecar",
+    capability: { publicArtifacts: { listArtifacts: async () => [] } },
+  });
   setActivePluginRegistry(registry);
 
   expect(flushPlan({})).toEqual(
@@ -182,20 +169,13 @@ it.each([
   );
 });
 
-it("appends prompt supplements in plugin-id order", () => {
-  registerBuilder(() => ["primary"]);
-  registerSupplement("memory-wiki", () => ["wiki"]);
+it("appends valid prompt supplements in plugin-id order", () => {
+  registerBuilder(() => ["primary", 1, undefined] as never);
+  registerSupplement("memory-wiki", () => ["wiki", false] as never);
   registerSupplement("alpha-helper", () => ["alpha"]);
+  registerSupplement("async-helper", () => Promise.resolve(["async"]) as never);
 
   expect(buildPrompt({ availableTools: new Set() })).toEqual(["primary", "alpha", "wiki"]);
-});
-
-it("ignores malformed prompt builder output", () => {
-  registerBuilder(() => ["primary", 1, undefined] as never);
-  registerSupplement("async-helper", () => Promise.resolve(["async"]) as never);
-  registerSupplement("valid-helper", () => ["valid", false] as never);
-
-  expect(buildPrompt({ availableTools: new Set() })).toEqual(["primary", "valid"]);
 });
 
 it("prepares immutable prompt lines once per run before synchronous assembly", async () => {
@@ -214,6 +194,8 @@ it("prepares immutable prompt lines once per run before synchronous assembly", a
   expect(Object.isFrozen(preparedBefore)).toBe(true);
   expect(Object.isFrozen(preparedBefore.context)).toBe(true);
   expect(Object.isFrozen(preparedBefore.context.availableTools)).toBe(true);
+  expect(preparedBefore.context.availableTools).toEqual(["memory_search", "wiki_search"]);
+  expect([...params.availableTools]).toEqual(["wiki_search", "memory_search"]);
   expect(Object.isFrozen(preparedBefore.lines)).toBe(true);
   expect(buildPrompt(params, preparedBefore)).toEqual(["compiled before"]);
   params.availableTools.delete("wiki_search");
@@ -254,6 +236,26 @@ it("removes prompt preparations from future runs without mutating an in-flight s
   expect(buildPrompt(params, prepared)).toEqual(["prepared wiki"]);
   expect(buildPrompt(params, afterRemoval)).toEqual([]);
   expect(listMemoryPromptPreparations()).toEqual([]);
+});
+
+it("keeps current preparation order when a callback replaces the registrations", async () => {
+  registerSupplement("zeta", () => ["zeta guidance"]);
+  registerSupplement("beta", () => ["beta guidance"]);
+  registerPreparation("gamma", async () => {
+    clearMemoryPluginState();
+    registerPreparation("replacement", async () => ["replacement recall"]);
+    return ["gamma recall"];
+  });
+  registerPreparation("alpha", async () => ["alpha recall"]);
+  const params = promptParams();
+
+  expect(buildPrompt(params, await preparePrompt(params))).toEqual([
+    "alpha recall",
+    "beta guidance",
+    "gamma recall",
+    "zeta guidance",
+  ]);
+  expect(buildPrompt(params, await preparePrompt(params))).toEqual(["replacement recall"]);
 });
 
 it("does not adopt memory sidecars across conflicting plugin owners", () => {

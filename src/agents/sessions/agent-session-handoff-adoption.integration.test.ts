@@ -1,11 +1,7 @@
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { runActiveReplySteer } from "../../auto-reply/reply/agent-runner-steer-adoption.js";
 import { createSteerParams } from "../../auto-reply/reply/agent-runner-steer-adoption.test-support.js";
 import {
@@ -29,6 +25,7 @@ import {
   testing as embeddedRunsTesting,
   steerTestSessionTurn,
 } from "../embedded-agent-runner/runs.test-support.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -50,10 +47,10 @@ it("cancels a pending-acceptance steer before one follow-up reuses the session",
   const finalText = "HANDOFF-FOLLOWUP-DELIVERED";
   const settled = vi.fn();
   const acceptanceEvents: boolean[] = [];
-  const deferred = vi.fn();
-  const adopted = vi.fn();
-  const abandoned = vi.fn();
-  const lifecycleSettled = vi.fn();
+  const adoptionEvents: string[] = [];
+  const recordAdoption = (event: string) => {
+    adoptionEvents.push(event);
+  };
   const finalDelivery = vi.fn(async (_text: string) => {});
   const followupRuns: string[] = [];
   const followupOperations: string[] = [];
@@ -83,7 +80,7 @@ it("cancels a pending-acceptance steer before one follow-up reuses the session",
     },
   };
   const requests: Context[] = [];
-  const firstRequest = createDeferred();
+  const firstRequest = createTestCheckpoint();
   streamMocks.streamSimple.mockImplementation((activeModel: Model, context: Context) => {
     requests.push(context);
     firstRequest.resolve();
@@ -146,10 +143,10 @@ it("cancels a pending-acceptance steer before one follow-up reuses the session",
     originatingTo: "chat:handoff-proof",
     turnAdoptionLifecycle: {
       admission: "exclusive",
-      onDeferred: () => deferred(),
-      onAdopted: async () => adopted(),
-      onAbandoned: abandoned,
-      onSettled: lifecycleSettled,
+      onDeferred: () => recordAdoption("deferred"),
+      onAdopted: async () => recordAdoption("adopted"),
+      onAbandoned: () => recordAdoption("abandoned"),
+      onSettled: () => recordAdoption("settled"),
     },
     run: {
       sessionId,
@@ -227,12 +224,9 @@ it("cancels a pending-acceptance steer before one follow-up reuses the session",
     setActiveEmbeddedRun(sessionId, queueHandle, queueKey);
 
     const initialPrompt = session.prompt("yield now");
-    await withinTest(
-      awaitGateBeforeSettlement(
-        firstRequest.promise,
-        initialPrompt,
-        "Initial prompt settled before its first provider request",
-      ),
+    await firstRequest.waitBefore(
+      initialPrompt,
+      "Initial prompt settled before its first provider request",
       signal,
     );
     expect(requests).toHaveLength(1);
@@ -242,10 +236,7 @@ it("cancels a pending-acceptance steer before one follow-up reuses the session",
     await Promise.resolve();
 
     expect(acceptanceEvents).toEqual([false]);
-    expect(deferred).toHaveBeenCalledOnce();
-    expect(adopted).not.toHaveBeenCalled();
-    expect(abandoned).not.toHaveBeenCalled();
-    expect(lifecycleSettled).not.toHaveBeenCalled();
+    expect(adoptionEvents).toEqual(["deferred"]);
     expect(followupRuns).toEqual([]);
     expect(session.pendingMessageCount).toBe(0);
     expect(session.getSteeringMessages()).toEqual([]);
@@ -269,9 +260,7 @@ it("cancels a pending-acceptance steer before one follow-up reuses the session",
     ownerReleased.resolve();
     await vi.waitFor(() => expect(finalDelivery).toHaveBeenCalledExactlyOnceWith(finalText));
 
-    expect(adopted).toHaveBeenCalledOnce();
-    expect(abandoned).not.toHaveBeenCalled();
-    expect(lifecycleSettled).toHaveBeenCalledOnce();
+    expect(adoptionEvents).toEqual(["deferred", "adopted", "settled"]);
     expect(followupRuns).toEqual([steerText]);
     expect(followupOperations).toEqual(["queued_followup"]);
     expect(requests).toHaveLength(2);
@@ -305,7 +294,7 @@ it("cancels a pending-acceptance steer before one follow-up reuses the session",
     ownerReleased.resolve();
     activeOperation.complete();
     clearActiveEmbeddedRun(sessionId, queueHandle, queueKey);
-    clearFollowupQueue(queueKey);
+    clearFollowupQueue(queueKey, "reset");
     embeddedRunsTesting.resetActiveEmbeddedRuns();
     replyRunTesting.resetSessionControllerForTest();
     resetRecentQueuedMessageIdDedupe();

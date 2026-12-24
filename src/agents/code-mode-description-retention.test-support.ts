@@ -20,19 +20,17 @@ function collected(...references: WeakRef<object>[]) {
 }
 
 function createScenario(resourceLoader: Awaited<ReturnType<typeof createResourceLoader>>) {
-  const catalogRef = createToolSearchCatalogRef();
   const context = {
     config: { tools: { codeMode: true, toolSearch: false } },
-    catalogRef,
+    catalogRef: createToolSearchCatalogRef(),
     sessionId: "description-retention-session",
     sessionKey: "agent:main:description-retention",
     runId: "description-retention-run",
   };
-  const compacted = applyCodeModeCatalog({
+  const exec = applyCodeModeCatalog({
     ...context,
     tools: [...createCodeModeTools(context), createStubTool("retention_target")],
-  });
-  const exec = compacted.tools.find((tool) => tool.name === "exec");
+  }).tools.find((tool) => tool.name === "exec");
   assert.ok(exec);
   const extensionRunnerRef: { current?: ExtensionRunner } = {};
   const agent = new Agent({
@@ -86,7 +84,6 @@ function createScenario(resourceLoader: Awaited<ReturnType<typeof createResource
 }
 
 let scenario: ReturnType<typeof createScenario> | undefined;
-// Do not retain the observed session as the result of an awaited setup promise.
 await createResourceLoader().then((resourceLoader) => {
   scenario = createScenario(resourceLoader);
 });

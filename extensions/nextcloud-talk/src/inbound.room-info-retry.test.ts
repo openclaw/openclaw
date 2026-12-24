@@ -1,16 +1,16 @@
 import {
-  closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests,
   observeChannelIngressQueueWrite,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
-import { withServer, withTempDir } from "openclaw/plugin-sdk/test-env";
+import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useIngressFixtureCleanup } from "../../test-support/ingress-fixture-cleanup.test-support.js";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 import { createAccount as fixtureAccount } from "./inbound-media.test-fixtures.js";
 import { handleNextcloudTalkInbound } from "./inbound.js";
+import { throwFixtureErrors, withIngressFixture } from "./ingress.test-support.js";
 import { setNextcloudTalkRuntime } from "./runtime.js";
-import type { CoreConfig } from "./types.js";
 import { createNextcloudTalkWebhookSpool } from "./webhook-spool.js";
 
 type Queue = NonNullable<Parameters<typeof createNextcloudTalkWebhookSpool>[0]["queue"]>;
@@ -18,6 +18,7 @@ type Payload = Parameters<Queue["enqueue"]>[1];
 
 type Spool = ReturnType<typeof createNextcloudTalkWebhookSpool>;
 type Fixture = ReturnType<typeof createRuntime> & {
+  stateDir: string;
   queue: Queue;
   spool: Spool;
   requests: string[];
@@ -74,11 +75,7 @@ function createRawWebhookEvent(roomToken: string): string {
 }
 
 async function withSpool(
-  params: {
-    invalidUrl?: boolean;
-    allowPrivateNetwork?: boolean;
-    config?: CoreConfig;
-  },
+  mode: "retry" | "blocked" | "invalid",
   run: (fixture: Fixture) => Promise<void>,
 ) {
   const fixture = createRuntime();
@@ -95,7 +92,7 @@ async function withSpool(
       }
     },
     async (baseUrl) =>
-      withTempDir("openclaw-nextcloud-talk-room-info-", async (stateDir) => {
+      withIngressFixture("openclaw-nextcloud-talk-room-info-", async ({ stateDir, spools }) => {
         const queue = createChannelIngressQueueForTests<Payload>({
           channelId: "nextcloud-talk",
           accountId: "proof",
@@ -110,10 +107,17 @@ async function withSpool(
             handleNextcloudTalkInbound({
               message,
               account: createAccount(
-                params.invalidUrl ? "not-a-url" : baseUrl,
-                params.allowPrivateNetwork ?? true,
+                mode === "invalid" ? "not-a-url" : baseUrl,
+                mode !== "blocked",
               ),
-              config: params.config ?? { channels: { "nextcloud-talk": {} } },
+              config: {
+                channels: {
+                  "nextcloud-talk":
+                    mode === "invalid"
+                      ? { rooms: { "room-invalid": { requireMention: false } } }
+                      : {},
+                },
+              },
               runtime: fixture.runtime,
               turnAdoptionLifecycle: lifecycle,
             }),
@@ -121,29 +125,33 @@ async function withSpool(
           adoptionStallTimeoutMs: 5_000,
           legacyReplayStore: null,
         });
-        try {
-          await run({ ...fixture, queue, spool, requests });
-        } finally {
-          await spool.stop();
-        }
+        spools.push(spool);
+        await run({ ...fixture, stateDir, queue, spool, requests });
       }),
   );
-  return fixture;
 }
 
 afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
+  const errors: unknown[] = [];
+  try {
+    vi.useRealTimers();
+  } catch (error) {
+    errors.push(error);
+  }
+  try {
+    vi.restoreAllMocks();
+  } catch (error) {
+    errors.push(error);
+  }
+  throwFixtureErrors(errors);
 });
 
 describe("nextcloud-talk inbound room-kind lookup retry", () => {
   it("retries a failed room lookup in the same running spool and dispatches once", async () => {
     let clock = Date.now();
     vi.spyOn(Date, "now").mockImplementation(() => clock);
-    // Advance the spool poll independently of the durable retry clock; HTTP stays real.
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const { runtime } = await withSpool({}, async ({ queue, spool, dispatches, requests }) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+    await withSpool("retry", async ({ queue, spool, dispatches, requests }) => {
       const completed = observeChannelIngressQueueWrite(queue, "complete", "msg-proof");
       await spool.receive(createRawWebhookEvent("room-durable-direct"));
       await spool.waitForIdle();
@@ -174,40 +182,55 @@ describe("nextcloud-talk inbound room-kind lookup retry", () => {
       expect(requests).toHaveLength(2);
       expect(await queue.listClaims()).toEqual([]);
     });
-
-    expect(runtime.log).toHaveBeenCalledWith(
-      "nextcloud-talk spooled update msg-proof failed; keeping for retry: Nextcloud Talk room lookup failed (503)",
-    );
   });
 
   it.each([
-    ["room-policy-blocked", false, 0],
-    ["room-invalid-url", true, 1],
+    ["blocked", 0],
+    ["invalid", 1],
   ] as const)(
     "keeps %s on the fallback path instead of durable retry",
-    async (roomToken, invalidUrl, expectedDispatches) => {
-      await withSpool(
-        {
-          invalidUrl,
-          allowPrivateNetwork: invalidUrl,
-          config: invalidUrl
-            ? {
-                channels: {
-                  "nextcloud-talk": { rooms: { [roomToken]: { requireMention: false } } },
-                },
-              }
-            : undefined,
-        },
-        async ({ queue, spool, dispatches, requests }) => {
-          await spool.receive(createRawWebhookEvent(roomToken));
-          await spool.waitForIdle();
+    async (mode, expectedDispatches) => {
+      await withSpool(mode, async ({ queue, spool, dispatches, requests }) => {
+        await spool.receive(createRawWebhookEvent(`room-${mode}`));
+        await spool.waitForIdle();
 
-          expect(dispatches).toHaveBeenCalledTimes(expectedDispatches);
-          expect(requests).toEqual([]);
-          expect(await queue.listPending({ limit: "all" })).toEqual([]);
-          expect(await queue.listClaims()).toEqual([]);
-        },
-      );
+        expect(dispatches).toHaveBeenCalledTimes(expectedDispatches);
+        expect(requests).toEqual([]);
+        expect(await queue.listPending({ limit: "all" })).toEqual([]);
+        expect(await queue.listClaims()).toEqual([]);
+      });
     },
   );
+});
+
+describe("Nextcloud room lookup fixture cleanup", () => {
+  const observeFixture = useIngressFixtureCleanup();
+
+  async function exerciseFixture(fail: boolean) {
+    const failure = new Error("expected fixture body failure");
+    const task = withSpool("retry", async ({ stateDir, spool }) => {
+      const entry = observeFixture(stateDir);
+      const stop = spool.stop;
+      spool.stop = async () => {
+        await stop();
+        entry.stopped();
+      };
+      await spool.receive(createRawWebhookEvent("room-durable-direct"));
+      await spool.waitForIdle();
+      await entry.finish(fail ? failure : undefined);
+    });
+    if (fail) {
+      await expect(task).rejects.toBe(failure);
+    } else {
+      await task;
+    }
+  }
+
+  it("closes its database before removing a successful fixture", async () => {
+    await exerciseFixture(false);
+  });
+
+  it("closes its database before removing a failed fixture", async () => {
+    await exerciseFixture(true);
+  });
 });

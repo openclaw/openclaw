@@ -2,7 +2,7 @@
 
 Persistent wiki compiler and Obsidian-friendly knowledge vault for **OpenClaw**.
 
-This plugin is separate from the active memory plugin. The active memory plugin still handles recall, promotion, and dreaming. `memory-wiki` compiles durable knowledge into a navigable markdown vault with repeatable indexes, provenance, structured claim/evidence metadata, and optional Obsidian CLI workflows.
+The active memory plugin handles recall. `memory-wiki` compiles durable knowledge into a navigable markdown vault with repeatable indexes, provenance, structured claim/evidence metadata, and optional Obsidian CLI workflows.
 
 When the active memory plugin exposes shared recall, agents can use `memory_search` with `corpus=all` to search durable memory and the compiled wiki in one pass, then fall back to `wiki_search` / `wiki_get` when wiki-specific ranking or provenance matters.
 
@@ -36,13 +36,11 @@ Put config under `plugins.entries.memory-wiki.config`:
     enabled: true,
     useOfficialCli: true,
     vaultName: "OpenClaw Wiki",
-    openAfterWrites: false,
   },
 
   bridge: {
     enabled: false,
     readMemoryArtifacts: true,
-    indexDreamReports: true,
     indexDailyNotes: true,
     indexMemoryRoot: true,
     followMemoryEvents: true,
@@ -55,8 +53,6 @@ Put config under `plugins.entries.memory-wiki.config`:
 
   ingest: {
     autoCompile: true,
-    maxConcurrentJobs: 1,
-    allowUrlIngest: true,
   },
 
   search: {
@@ -69,7 +65,6 @@ Put config under `plugins.entries.memory-wiki.config`:
   },
 
   render: {
-    preserveHumanBlocks: true,
     createBacklinks: true, // writes managed ## Related blocks with sources, backlinks, and related pages
     createDashboards: true,
   },
@@ -153,6 +148,12 @@ Key beliefs can live in structured `claims` frontmatter with per-claim evidence,
 
 When `render.createBacklinks` is enabled, compile adds repeatable `## Related` blocks to pages. Those blocks list source pages, pages that reference the current page, and nearby pages that share the same source ids.
 
+Local Markdown link paths are percent-decoded for lint and generated backlinks:
+`[Target](%74arget.md)` resolves to `target.md`. Malformed percent escapes remain
+literal, and Obsidian wikilinks keep their existing syntax.
+In native render mode, generated links to paths with spaces or parentheses use
+angle-bracket destinations, such as `[Meeting notes](<sources/meeting notes.md>)`.
+
 When `render.createDashboards` is enabled, compile also maintains report dashboards under `reports/` for open questions, contradictions, low-confidence pages, and stale pages.
 
 Unmanaged raw Markdown can live under `sources/` without OpenClaw page frontmatter. Add `<!-- openclaw:wiki:raw-source -->` near the top of the page body to opt it out of wiki page metadata and freshness lint; generated or source-sync tracked imports still require their structured metadata.
@@ -168,6 +169,7 @@ openclaw wiki compile
 openclaw wiki lint
 openclaw wiki search "alpha"
 openclaw wiki get entity.alpha --from 1 --lines 80
+openclaw wiki chatgpt import --export ./chatgpt-export
 
 openclaw wiki apply synthesis "Alpha Summary" \
   --body "Short synthesis body" \
@@ -191,6 +193,13 @@ openclaw wiki obsidian daily
 openclaw wiki status --agent support
 openclaw wiki search "refund policy" --agent support
 ```
+
+Wiki search ignores sentence-final periods in query terms, so `gateway port.` can
+find a page containing those words without the final period. Internal dots in
+identifiers such as `config.yaml` remain part of the term.
+
+ChatGPT imports preserve active-branch message text, including pasted JSON.
+Serialized image parts are omitted; serialized text parts are decoded as text.
 
 ## Agent tools
 

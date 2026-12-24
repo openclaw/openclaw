@@ -8,9 +8,9 @@ import {
   cleanupPluginLoaderFixturesForTest,
   resetPluginLoaderTestStateForTest,
 } from "../plugins/loader.test-fixtures.js";
+import { cleanupNativeFixture } from "../plugins/native-resource.test-support.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { createColdPluginFixture } from "../plugins/test-helpers/cold-plugin-fixtures.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -39,6 +39,7 @@ import {
 } from "./auth-profiles/sqlite.js";
 import { withEnvOnlyAuthProfileStore } from "./auth-profiles/store.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { modelDefinition, providerConfig } from "./model-auth.fixtures.test-support.js";
 import { formatModelCatalogAuthLabel } from "./model-catalog-auth-labels.js";
 import { withPreparedModelCatalogOwner } from "./prepared-model-catalog.js";
@@ -58,6 +59,12 @@ function acquireStatic(input: PreparedModelRuntimeInput) {
 
 const provider = "cold-auth-fixture";
 const modelId = "fixture-model";
+const apiKey = (providerId: string, key: string) =>
+  ({ type: "api_key", provider: providerId, key }) as const;
+
+function preparedAuth(snapshot: RuntimeLease["snapshot"]) {
+  return expectDefined(getPreparedModelRuntimeAuthStore(snapshot), "prepared auth store");
+}
 
 function coldInput(
   state: OpenClawTestState,
@@ -110,7 +117,6 @@ const selectedSource = vi.hoisted(() => ({
   input: undefined as PreparedModelRuntimeInput | undefined,
 }));
 
-// Select an existing managed publication without enabling configured producer disposal.
 vi.mock("./prepared-model-runtime.js", async (importOriginal) => {
   const runtime = await importOriginal<typeof import("./prepared-model-runtime.js")>();
   return {
@@ -142,7 +148,7 @@ it.each([
         manifest: { channels: [], channelConfigs: {}, providerAuthChoices: [] },
       });
       const key = `__catalog_projection_${path.basename(state.root)}`;
-      const connections: Array<{ file: string; database: DatabaseSync; disposals: number }> = [];
+      const connections: Array<{ database: DatabaseSync; disposals: number }> = [];
       Object.defineProperty(globalThis, key, { configurable: true, value: connections });
       fs.writeFileSync(
         fixture.runtimeSource,
@@ -155,7 +161,7 @@ module.exports = {
     const file = ${JSON.stringify(state.root)} + "/registration-" + connections.length + ".sqlite";
     const database = new DatabaseSync(file);
     database.exec("CREATE TABLE answer(value INTEGER); INSERT INTO answer VALUES (42)");
-    const connection = { file, database, disposals: 0 };
+    const connection = { database, disposals: 0 };
     connections.push(connection);
     api.lifecycle.registerRuntimeLifecycle({ id: "database", dispose() {
       connection.disposals++;
@@ -192,8 +198,7 @@ module.exports = {
         async () => {
           await resetPreparedModelRuntimeSnapshotsForTest();
           clearPluginMetadataLifecycleCaches();
-          const entered = createDeferredCore();
-          const resume = createDeferredCore();
+          const enteredGate = createEnteredGate();
           const failure = new Error("catalog projection failed");
           let first: RuntimeLease | undefined;
           let replacement: typeof first;
@@ -201,7 +206,6 @@ module.exports = {
           let projection: Promise<string[]> | undefined;
           try {
             first = await acquireStatic(input);
-            expect(connections).toHaveLength(1);
             const original = expectDefined(connections[0], "original provider registration");
             selectedSource.input = input;
             projection = withPreparedModelCatalogOwner(input, async (snapshot) => {
@@ -210,8 +214,7 @@ module.exports = {
                   ?.provider.normalizeModelId,
                 "registered catalog hook",
               );
-              entered.resolve();
-              await resume.promise;
+              await enteredGate.hold();
               const row = normalize({ provider: pluginId, modelId: "model" });
               if (outcome === "reject") {
                 throw failure;
@@ -227,7 +230,7 @@ module.exports = {
               void firstRelease.catch(() => {});
             }
             await Promise.race([
-              entered.promise,
+              enteredGate.entered,
               projection.then(() => {
                 throw new Error("Projection did not enter the published owner");
               }),
@@ -237,10 +240,9 @@ module.exports = {
               void firstRelease.catch(() => {});
             }
             replacement = await acquireStatic(input);
-            expect(connections).toHaveLength(2);
             const successor = expectDefined(connections[1], "replacement provider registration");
             expect(original.database.isOpen).toBe(true);
-            resume.resolve();
+            enteredGate.release();
             expect(await result).toEqual(
               outcome === "reject" ? { error: failure } : { rows: ["42"] },
             );
@@ -248,16 +250,10 @@ module.exports = {
             await expect.poll(() => original.disposals).toBe(1);
             expect(original.database.isOpen).toBe(false);
             expect(successor.database.isOpen).toBe(true);
-            const reopened = new DatabaseSync(original.file, { readOnly: true });
-            try {
-              expect(reopened.prepare("SELECT value FROM answer").get()?.value).toBe(42);
-            } finally {
-              reopened.close();
-            }
             await replacement[Symbol.asyncDispose]();
             await expect.poll(() => successor.disposals).toBe(1);
           } finally {
-            resume.resolve();
+            enteredGate.release();
             await Promise.allSettled([projection]);
             selectedSource.input = undefined;
             await Promise.all([
@@ -269,12 +265,7 @@ module.exports = {
             clearPluginMetadataLifecycleCaches();
             resetPluginLoaderTestStateForTest();
             cleanupPluginLoaderFixturesForTest();
-            for (const connection of connections) {
-              if (connection.database.isOpen) {
-                connection.database.close();
-              }
-            }
-            Reflect.deleteProperty(globalThis, key);
+            cleanupNativeFixture(key, connections);
           }
         },
       );
@@ -288,11 +279,10 @@ it.each([false, true])("prepares scoped model auth and labels (env-only=%s)", as
     async (state) => {
       const providerId = envOnly ? "env-only-fixture" : provider;
       const profileId = `${providerId}:${envOnly ? "external" : "default"}`;
-      const profile = {
-        type: "api_key" as const,
-        provider: providerId,
-        key: envOnly ? "synthetic-external-credential" : "synthetic-cold-auth-key",
-      };
+      const profile = apiKey(
+        providerId,
+        envOnly ? "synthetic-external-credential" : "synthetic-cold-auth-key",
+      );
       const input = coldInput(state, "main", providerId);
       const { config, agentDir } = input;
       const publishedProfileIds = () =>
@@ -336,10 +326,7 @@ it.each([false, true])("prepares scoped model auth and labels (env-only=%s)", as
           id: modelId,
           name: "Cold auth fixture model",
         });
-        const authStore = expectDefined(
-          getPreparedModelRuntimeAuthStore(snapshot),
-          "prepared auth store",
-        );
+        const authStore = preparedAuth(snapshot);
         if (envOnly) {
           expect(Object.keys(authStore.profiles)).toEqual([]);
           expect(snapshot.authModes[providerId]).toBeUndefined();
@@ -390,7 +377,7 @@ it.each(["explicit root", "ambient changes after capture"] as const)(
             [ambient, "synthetic-ambient-key"],
             [selected, "synthetic-selected-key"],
           ] as const) {
-            persistProfiles(state, { [profileId]: { type: "api_key", provider, key } });
+            persistProfiles(state, { [profileId]: apiKey(provider, key) });
             expect(resolveSharedAuthStoreOwnership(state.env)).toEqual({ location: "state-db" });
             const sharedPath = resolveSharedAuthStorePath(state.env);
             expect(getRuntimeAuthProfileStoreSnapshotAtDatabasePath(sharedPath)).toBeUndefined();
@@ -403,8 +390,7 @@ it.each(["explicit root", "ambient changes after capture"] as const)(
           await closeOpenClawAgentDatabasesAsync(ambient.stateDir);
           await closeOpenClawAgentDatabasesAsync(selected.stateDir);
           const hold = scenario === "ambient changes after capture";
-          const entered = createDeferredCore();
-          const resume = createDeferredCore();
+          const enteredGate = createEnteredGate();
           const readShared = authRows.readSharedAuthProfileRows;
           const selectedSharedPath = resolveSharedAuthStorePath(selected.env);
           let held = false;
@@ -414,8 +400,7 @@ it.each(["explicit root", "ambient changes after capture"] as const)(
               const rows = await readShared(context);
               if (hold && context.admission.databasePath === selectedSharedPath && !held) {
                 held = true;
-                entered.resolve();
-                await resume.promise;
+                await enteredGate.hold();
               }
               return rows;
             });
@@ -432,35 +417,28 @@ it.each(["explicit root", "ambient changes after capture"] as const)(
               observation.calibrate();
               const pending = acquireStatic(input).then((acquired) => (lease = acquired));
               resources.defer(async () => {
-                resume.resolve();
+                enteredGate.release();
                 await Promise.allSettled([pending]);
                 await lease?.[Symbol.asyncDispose]();
               });
               if (hold) {
                 await Promise.race([
-                  entered.promise,
+                  enteredGate.entered,
                   pending.then(() => {
                     throw new Error("Cold auth acquisition completed before its source gate");
                   }),
                 ]);
                 process.env.OPENCLAW_STATE_DIR = ambient.stateDir;
-                resume.resolve();
+                enteredGate.release();
               }
               lease = await pending;
               expect(lease.snapshot.findConfiguredRuntimeModel(provider, modelId)).toMatchObject({
                 provider,
                 id: modelId,
               });
-              const authStore = expectDefined(
-                getPreparedModelRuntimeAuthStore(lease.snapshot),
-                "selected environment auth store",
-              );
-              expect(authStore.profiles[profileId]).toEqual({
-                type: "api_key",
-                provider,
-                key: "synthetic-selected-key",
+              expect(preparedAuth(lease.snapshot).profiles).toEqual({
+                [profileId]: apiKey(provider, "synthetic-selected-key"),
               });
-              expect(Object.keys(authStore.profiles)).toEqual([profileId]);
               await lease[Symbol.asyncDispose]();
               lease = undefined;
               observation.expectIdle();

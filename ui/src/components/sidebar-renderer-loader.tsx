@@ -1,11 +1,9 @@
 import { Errored, Loading, onCleanup, type ParentProps } from "solid-js";
 import { createIdleImport } from "../lib/idle-import.ts";
 
-/** Keep mounted lazy reads retryable through the sidebar's idle/online loader. */
-export function createSidebarRendererLoader<T>(importModule: () => Promise<T>) {
+export function createSidebarRendererLoader(preload: () => Promise<unknown>) {
   const resets = new Set<() => void>();
-  const importer = createIdleImport(importModule, () => {
-    // Reset replaces fallback registrations while this set is being traversed.
+  const importer = createIdleImport(preload, () => {
     const mountedResets = [...resets];
     for (const reset of mountedResets) {
       reset();
@@ -17,7 +15,6 @@ export function createSidebarRendererLoader<T>(importModule: () => Promise<T>) {
       <Errored
         fallback={(_error, reset) => {
           resets.add(reset);
-          // This registration belongs to the error fallback's reactive run.
           onCleanup(() => resets.delete(reset));
           return null;
         }}

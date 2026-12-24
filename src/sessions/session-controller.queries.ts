@@ -2,13 +2,12 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { ReplyRunAlreadyActiveError, type ReplyOperation } from "./session-controller.contracts.js";
 import {
   activeSessionOperations,
-  hasOperationBackendRunId,
+  getOperationBackendRunIds,
   findSessionControllerEntries,
-  isReplyRunEvidenceStale,
   getSessionControllerOperation,
-  isReplyOperationPreBackendPhase,
   resolveReplyRunForCurrentSessionId,
   getSessionControllerEntryForOperation,
+  hasReplyOperationExecutionStarted,
 } from "./session-controller.state.js";
 import { rpcSourcesByRunId } from "./session-controller.storage.js";
 import type { SessionTarget } from "./session-controller.target.js";
@@ -17,16 +16,6 @@ export function isSessionRunActive(sessionId: string): boolean {
   return resolveReplyRunForCurrentSessionId(sessionId).kind !== "none";
 }
 
-export function isSessionRunCompactionBlocked(sessionId: string): boolean {
-  const resolution = resolveReplyRunForCurrentSessionId(sessionId);
-  const operations =
-    resolution.kind === "none"
-      ? []
-      : resolution.kind === "one"
-        ? [resolution.operation]
-        : resolution.operations;
-  return operations.some((operation) => !isReplyOperationPreBackendPhase(operation.phase));
-}
 export function getActiveSessionRunCount(): number {
   return [...activeSessionOperations()].length;
 }
@@ -36,15 +25,18 @@ export function listActiveSessionRunKeys(): string[] {
 export function listActiveSessionRunIds(): string[] {
   return [...activeSessionOperations()].map((operation) => operation.sessionId).toSorted();
 }
-/** Resolves the active run for one logical key, narrowed to a physical owner when provided. */
 export function resolveActiveSessionRunId(
   sessionKey: string,
   target?: SessionTarget,
+  options?: { executionStartedOnly?: boolean },
 ): string | undefined {
-  return getSessionControllerOperation(sessionKey.trim(), target)?.sessionId;
+  const operation = getSessionControllerOperation(sessionKey.trim(), target);
+  return operation &&
+    (!options?.executionStartedOnly || hasReplyOperationExecutionStarted(operation))
+    ? operation.sessionId
+    : undefined;
 }
 
-/** A logical key is busy even when it selects multiple physical owners. */
 export function isSessionRunActiveForKey(sessionKey: string): boolean {
   const normalizedSessionKey = normalizeOptionalString(sessionKey);
   return Boolean(
@@ -53,27 +45,6 @@ export function isSessionRunActiveForKey(sessionKey: string): boolean {
   );
 }
 
-/** Reads the active operation's delivery thread without selecting an ambiguous owner. */
-export function resolveActiveSessionRunThreadId(sessionKey: string): string | number | undefined {
-  return getSessionControllerOperation(sessionKey)?.routeThreadId;
-}
-
-export function isReplyRunEvidenceStaleBySessionId(sessionId: string): boolean {
-  const resolution = resolveReplyRunForCurrentSessionId(sessionId);
-  const operations =
-    resolution.kind === "none"
-      ? []
-      : resolution.kind === "one"
-        ? [resolution.operation]
-        : resolution.operations;
-  return operations.some(isReplyRunEvidenceStale);
-}
-
-export function listActiveReplyRunSessionKeys(): string[] {
-  return [...activeSessionOperations()].map((operation) => operation.key);
-}
-
-/** Resolves a single active physical owner, rejecting ambiguous current identities. */
 export function resolveActiveReplyOperationForSessionId(
   sessionId: string,
 ): ReplyOperation | undefined {
@@ -84,17 +55,13 @@ export function resolveActiveReplyOperationForSessionId(
   return resolution.kind === "one" ? resolution.operation : undefined;
 }
 
-/**
- * Resolves the one unfinished operation that owns a backend run ID (kept after detach until the
- * operation settles) or a claimed input's protocol run ID; ambiguity fails closed.
- */
 export function findSessionControllerOperationByRunId(runId: string): ReplyOperation | undefined {
   const matches = new Set<ReplyOperation>();
   for (const operation of activeSessionOperations()) {
     const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
     if (
       !operation.result &&
-      (hasOperationBackendRunId(operation, runId) ||
+      (getOperationBackendRunIds(operation)?.has(runId) ||
         (claim?.operation === operation &&
           claim.inputs.some((input) => input.protocolRunId === runId)))
     ) {

@@ -9,7 +9,6 @@ import { MarkdownMessageComponent } from "./markdown-message.js";
 import { TuiImageRenderer, type TuiImageRendererOptions } from "./message-images.js";
 import { ToolExecutionComponent } from "./tool-execution.js";
 
-/** Event consumers use chat operations without depending on returned UI components. */
 export type ChatLogOperations = {
   [
     Method in
@@ -45,7 +44,6 @@ type TrackedAssistantRun = {
   latestText?: string;
 };
 
-/** Scrollback container that tracks pending users, streaming assistant runs, tools, and notices. */
 export class ChatLog extends Container {
   private readonly maxComponents: number;
   private readonly imageRenderer?: TuiImageRenderer;
@@ -84,44 +82,8 @@ export class ChatLog extends Container {
     this.imageRenderer?.dispose();
   }
 
-  // Pruning must clear side maps so future stream/tool updates do not target detached components.
-  private dropComponentReferences(component: Component) {
-    for (const entries of [this.tools, this.pendingUsers]) {
-      for (const [id, entry] of entries) {
-        if (entry.component === component) {
-          entries.delete(id);
-        }
-      }
-    }
-    if (component instanceof MarkdownMessageComponent && component.role === "assistant") {
-      for (const [runId, run] of this.assistantRuns.entries()) {
-        if (run.streaming === component) {
-          run.streaming = undefined;
-        }
-        run.frozen.delete(component);
-        run.finalized.delete(component);
-        this.releaseAssistantRunIfEmpty(runId, run);
-      }
-    }
-    for (const entries of [this.userComponents, this.pendingSystemNotices]) {
-      for (const [id, entry] of entries) {
-        if (entry === component) {
-          entries.delete(id);
-        }
-      }
-    }
-    if (this.btwMessage === component) {
-      this.btwMessage = null;
-    }
-    if (this.repeatableSystemMessage?.component === component) {
-      this.repeatableSystemMessage = null;
-    }
-  }
-
   private pruneOverflow(protectedComponents?: ReadonlySet<Component>) {
     while (this.children.length > this.maxComponents) {
-      // Protect only the inserted prompt, its reply, and tools owned by that run.
-      // If owned tools fill the log, evict the oldest tool, never the prompt or reply.
       const oldest = protectedComponents
         ? (this.children.find((component) => !protectedComponents.has(component)) ??
           this.children.find((component) => component instanceof ToolExecutionComponent))
@@ -130,53 +92,36 @@ export class ChatLog extends Container {
         return;
       }
       this.removeChild(oldest);
-      this.dropComponentReferences(oldest);
-    }
-  }
-
-  private reserveLiveUserSlot(
-    protectedComponents: Set<Component>,
-    firstRunComponent: Component | undefined,
-    runId?: string,
-  ) {
-    if (protectedComponents.size <= this.maxComponents) {
-      return;
-    }
-
-    // Keep live output and the sole reply; completed run history is the
-    // first choice when a delayed prompt needs a bounded scrollback slot.
-    const streaming = runId ? this.assistantRuns.get(runId)?.streaming : undefined;
-    const completedTools = new Set<ToolExecutionComponent>();
-    for (const tool of this.tools.values()) {
-      if (!tool.component.isActive) {
-        completedTools.add(tool.component);
+      for (const entries of [this.tools, this.pendingUsers]) {
+        for (const [id, entry] of entries) {
+          if (entry.component === oldest) {
+            entries.delete(id);
+          }
+        }
       }
-    }
-    const laterComponents = this.children.filter(
-      (entry) => entry !== firstRunComponent && protectedComponents.has(entry),
-    );
-    const evictable =
-      laterComponents.find(
-        (entry) =>
-          entry !== streaming &&
-          entry instanceof MarkdownMessageComponent &&
-          entry.role === "assistant",
-      ) ??
-      laterComponents.find(
-        (entry) => entry instanceof ToolExecutionComponent && completedTools.has(entry),
-      ) ??
-      (streaming &&
-      firstRunComponent instanceof MarkdownMessageComponent &&
-      firstRunComponent.role === "assistant" &&
-      firstRunComponent !== streaming
-        ? firstRunComponent
-        : undefined) ??
-      (firstRunComponent instanceof ToolExecutionComponent && completedTools.has(firstRunComponent)
-        ? firstRunComponent
-        : undefined) ??
-      laterComponents.find((entry) => entry instanceof ToolExecutionComponent);
-    if (evictable) {
-      protectedComponents.delete(evictable);
+      if (oldest instanceof MarkdownMessageComponent && oldest.role === "assistant") {
+        for (const [runId, run] of this.assistantRuns.entries()) {
+          if (run.streaming === oldest) {
+            run.streaming = undefined;
+          }
+          run.frozen.delete(oldest);
+          run.finalized.delete(oldest);
+          this.releaseAssistantRunIfEmpty(runId, run);
+        }
+      }
+      for (const entries of [this.userComponents, this.pendingSystemNotices]) {
+        for (const [id, entry] of entries) {
+          if (entry === oldest) {
+            entries.delete(id);
+          }
+        }
+      }
+      if (this.btwMessage === oldest) {
+        this.btwMessage = null;
+      }
+      if (this.repeatableSystemMessage?.component === oldest) {
+        this.repeatableSystemMessage = null;
+      }
     }
   }
 
@@ -294,8 +239,6 @@ export class ChatLog extends Container {
       return this.addUser(text, options);
     }
 
-    // Persisted execution ownership can differ from the originating send;
-    // only the send identity may adopt its optimistic prompt.
     const pending = options.sendId ? this.pendingUsers.get(options.sendId) : undefined;
     if (pending && options.sendId && pending.text === text) {
       pending.component.setText(text);
@@ -328,11 +271,45 @@ export class ChatLog extends Container {
     );
     if (firstRunComponentIndex >= 0) {
       const firstRunComponent = this.children[firstRunComponentIndex];
-      // Scrollback may evict early reply segments before a peer prompt arrives;
-      // anchor before the earliest surviving reply or tool from the same run.
       this.repeatableSystemMessage = null;
       this.children.splice(firstRunComponentIndex, 0, component);
-      this.reserveLiveUserSlot(protectedComponents, firstRunComponent, options.runId);
+      const runId = options.runId;
+      if (!(protectedComponents.size <= this.maxComponents)) {
+        const streaming = runId ? this.assistantRuns.get(runId)?.streaming : undefined;
+        const completedTools = new Set<ToolExecutionComponent>();
+        for (const tool of this.tools.values()) {
+          if (!tool.component.isActive) {
+            completedTools.add(tool.component);
+          }
+        }
+        const laterComponents = this.children.filter(
+          (entry) => entry !== firstRunComponent && protectedComponents.has(entry),
+        );
+        const evictable =
+          laterComponents.find(
+            (entry) =>
+              entry !== streaming &&
+              entry instanceof MarkdownMessageComponent &&
+              entry.role === "assistant",
+          ) ??
+          laterComponents.find(
+            (entry) => entry instanceof ToolExecutionComponent && completedTools.has(entry),
+          ) ??
+          (streaming &&
+          firstRunComponent instanceof MarkdownMessageComponent &&
+          firstRunComponent.role === "assistant" &&
+          firstRunComponent !== streaming
+            ? firstRunComponent
+            : undefined) ??
+          (firstRunComponent instanceof ToolExecutionComponent &&
+          completedTools.has(firstRunComponent)
+            ? firstRunComponent
+            : undefined) ??
+          laterComponents.find((entry) => entry instanceof ToolExecutionComponent);
+        if (evictable) {
+          protectedComponents.delete(evictable);
+        }
+      }
       this.pruneOverflow(protectedComponents);
       return component;
     }
@@ -340,14 +317,20 @@ export class ChatLog extends Container {
     return component;
   }
 
-  addPendingUser(runId: string, text: string) {
+  addPendingUser(runId: string, text: string, options?: { images?: readonly TuiImageSource[] }) {
     const existing = this.pendingUsers.get(runId);
     if (existing) {
       existing.text = text;
       existing.component.setText(text);
+      if (options?.images) {
+        existing.component.setImages(options.images);
+      }
       return existing.component;
     }
     const component = new MarkdownMessageComponent("user", text, this.imageRenderer);
+    if (options?.images?.length) {
+      component.setImages(options.images);
+    }
     this.pendingUsers.set(runId, { component, text });
     this.appendNonSystem(component);
     return component;
@@ -362,9 +345,6 @@ export class ChatLog extends Container {
     this.pendingUsers.delete(runId);
   }
 
-  // Re-key in place: the gateway can assign its own runId after the optimistic
-  // row is rendered. Swap the map key without re-mounting the component so the
-  // row keeps its transcript position even if a reply already rendered below it.
   rekeyPendingUser(fromRunId: string, toRunId: string) {
     if (fromRunId === toRunId) {
       return;
@@ -429,8 +409,6 @@ export class ChatLog extends Container {
       return text.slice(committed.length).replace(/^(?:\r?\n)+/u, "");
     }
 
-    // A revised provider snapshot cannot be split at an obsolete tool boundary.
-    // Drop obsolete segments so the authoritative replacement lands after the tools.
     if (!run.frozen.size) {
       return text;
     }
@@ -444,18 +422,6 @@ export class ChatLog extends Container {
     }
     run.committedText = undefined;
     return text;
-  }
-
-  // Tool rows freeze earlier cumulative text so later deltas render below the tool.
-  private freezeStreamingAssistants() {
-    for (const run of this.assistantRuns.values()) {
-      if (!run.streaming) {
-        continue;
-      }
-      run.frozen.add(run.streaming);
-      run.committedText = run.latestText ?? "";
-      run.streaming = undefined;
-    }
   }
 
   reserveAssistantSlot(runId = "default") {
@@ -490,7 +456,7 @@ export class ChatLog extends Container {
     const run = this.getAssistantRun(effectiveRunId);
     const segmentText = this.resolveAssistantSegment(effectiveRunId, text);
     const existing = run.streaming;
-    const finalized = new Set(run.frozen);
+    const finalized = new Set([...run.finalized, ...run.frozen]);
     let lastAssistant: MarkdownMessageComponent | undefined;
     run.frozen.clear();
     run.committedText = undefined;
@@ -518,8 +484,6 @@ export class ChatLog extends Container {
       }
     }
     if (finalized.size > 0) {
-      // Persisted peer prompts can trail finalization; retain every surviving
-      // reply segment so full scrollback cannot evict the tool-split tail.
       run.finalized = finalized;
       this.assistantRuns.set(effectiveRunId, run);
     }
@@ -541,6 +505,23 @@ export class ChatLog extends Container {
     this.assistantRuns.delete(effectiveRunId);
   }
 
+  retireAssistantDisplay(runId: string, text: string) {
+    const run = this.assistantRuns.get(runId);
+    if (!run) {
+      return;
+    }
+    const segments = [
+      ...new Set([...run.finalized, ...run.frozen, ...(run.streaming ? [run.streaming] : [])]),
+    ];
+    const last = segments.at(-1);
+    for (const segment of segments) {
+      segment.setText(segment === last ? text : "");
+      segment.setImages([]);
+    }
+    run.committedText = undefined;
+    run.latestText = undefined;
+  }
+
   showBtw(params: { question: string; text: string; isError?: boolean }) {
     if (this.btwMessage) {
       this.btwMessage.setResult(params);
@@ -554,6 +535,17 @@ export class ChatLog extends Container {
     this.btwMessage = component;
     this.appendNonSystem(component);
     return component;
+  }
+
+  captureBtw() {
+    const component = this.btwMessage;
+    if (!component) {
+      return undefined;
+    }
+    return () => {
+      this.btwMessage = component;
+      this.appendNonSystem(component);
+    };
   }
 
   dismissBtw() {
@@ -586,7 +578,14 @@ export class ChatLog extends Container {
       return existing.component;
     }
     const owningRunId = runId ?? this.resolveSingleStreamingRunId();
-    this.freezeStreamingAssistants();
+    for (const run of this.assistantRuns.values()) {
+      if (!run.streaming) {
+        continue;
+      }
+      run.frozen.add(run.streaming);
+      run.committedText = run.latestText ?? "";
+      run.streaming = undefined;
+    }
     const component = new ToolExecutionComponent(toolName, args, this.imageRenderer);
     if (activity !== undefined) {
       component.setActivity(activity);

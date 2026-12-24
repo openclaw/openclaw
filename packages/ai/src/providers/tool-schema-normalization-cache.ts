@@ -9,16 +9,14 @@ export type PreparedToolSchemaNormalization = {
   readonly inputJson: string;
 };
 
-type SchemaCacheEntry<T> = {
-  key: string;
-  value: T;
-};
-
 let preparedSchemas: ReadonlyMap<object, PreparedToolSchemaNormalization> | undefined;
+
+export function isPreparedToolSchemaNormalization(schema: unknown): boolean {
+  return schema !== null && typeof schema === "object" && preparedSchemas?.has(schema) === true;
+}
 
 const MAX_CACHE_ENTRIES_PER_SCHEMA = 8;
 
-/** Only synchronous conversion owns these fresh projections; no facts survive its return. */
 export function withPreparedToolSchemaNormalization<T>(
   schemas: ReadonlyMap<object, PreparedToolSchemaNormalization>,
   convert: () => T,
@@ -33,7 +31,7 @@ export function withPreparedToolSchemaNormalization<T>(
 }
 
 function createBoundedSchemaCache<T>() {
-  const schemas = new WeakMap<object, Array<SchemaCacheEntry<T>>>();
+  const schemas = new WeakMap<object, Array<{ key: string; value: T }>>();
   return {
     get(source: object, key: string): T | undefined {
       return schemas.get(source)?.find((entry) => entry.key === key)?.value;
@@ -52,7 +50,6 @@ function createBoundedSchemaCache<T>() {
   };
 }
 
-/** Prepared variants cannot evict direct callers' identity-preserving cache entries. */
 export function createToolSchemaNormalizationCache<T>() {
   const directCache = createBoundedSchemaCache<T>();
   const preparedCache = createBoundedSchemaCache<{

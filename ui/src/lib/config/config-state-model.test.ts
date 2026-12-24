@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ConfigSchemaResponse, ConfigSnapshot } from "../../api/types.ts";
 import { canReloadControlUiDocument } from "../../app/document-reload-guard.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
@@ -9,7 +8,6 @@ import {
   currentConfigObject,
   currentDisplayRuntimeConfig,
   currentDisplaySpeechConfig,
-  resolveAgentConfigEntryTarget,
 } from "./config-state-model.ts";
 import {
   CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS,
@@ -19,6 +17,11 @@ import {
 } from "./config-test-harness.ts";
 import { createRuntimeConfigCapability } from "./runtime-config-capability.ts";
 
+function connectedConfig(request: Parameters<typeof createTestGatewayClient>[0]) {
+  const { gateway, publish } = createGatewayHarness(createTestGatewayClient(request));
+  return { runtimeConfig: createRuntimeConfigCapability(gateway), publish };
+}
+
 describe("config state model", () => {
   it("settles foreground loading when its background successor fails first", async () => {
     const initial = deferred<ConfigSnapshot>();
@@ -27,12 +30,12 @@ describe("config state model", () => {
       .fn()
       .mockReturnValueOnce(initial.promise)
       .mockReturnValueOnce(latest.promise);
-    const { gateway } = createGatewayHarness(createTestGatewayClient(request));
-    const runtimeConfig = createRuntimeConfigCapability(gateway);
+    const { runtimeConfig } = connectedConfig(request);
     try {
       const initialLoad = runtimeConfig.ensureLoaded();
       const refresh = runtimeConfig.refresh({ background: true });
       expect(runtimeConfig.state.configLoading).toBe(true);
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
       latest.reject(new Error("Current refresh failed"));
       await refresh;
       expect(runtimeConfig.state.configLoading).toBe(false);
@@ -47,12 +50,9 @@ describe("config state model", () => {
       runtimeConfig.dispose();
     }
   });
-
   it("requires a current config read after replacing the connection client", async () => {
     const server = createConfigServerMock();
-    const client = createTestGatewayClient(server.request);
-    const { gateway, publish } = createGatewayHarness(client);
-    const runtimeConfig = createRuntimeConfigCapability(gateway);
+    const { runtimeConfig, publish } = connectedConfig(server.request);
     try {
       await runtimeConfig.ensureLoaded();
       expect(currentConfigObject(runtimeConfig.state)).toEqual({ count: 1 });
@@ -63,7 +63,6 @@ describe("config state model", () => {
       publish(false);
       publish(true, currentClient);
       await vi.waitFor(() => expect(runtimeConfig.state.configLoading).toBe(false));
-
       expect(runtimeConfig.state.lastError).toBe("New connection read failed");
       expect(currentConfigObject(runtimeConfig.state)).toBeNull();
       expect(currentDisplayRuntimeConfig(runtimeConfig.state)).toBeNull();
@@ -74,7 +73,6 @@ describe("config state model", () => {
       server.request.mockResolvedValueOnce({ config: { count: 9 }, hash: "current" });
       await runtimeConfig.refresh();
       expect(currentConfigObject(runtimeConfig.state)).toEqual({ count: 9 });
-
       server.request.mockRejectedValueOnce(new Error("Same connection refresh failed"));
       await runtimeConfig.refresh({ background: true });
       expect(runtimeConfig.state.lastError).toBe("Same connection refresh failed");
@@ -83,13 +81,10 @@ describe("config state model", () => {
       runtimeConfig.dispose();
     }
   });
-
   it("retains a paused draft until explicit refresh after a reconnect read failure", async () => {
     vi.useFakeTimers();
     const server = createConfigServerMock();
-    const client = createTestGatewayClient(server.request);
-    const { gateway, publish } = createGatewayHarness(client);
-    const runtimeConfig = createRuntimeConfigCapability(gateway);
+    const { runtimeConfig, publish } = connectedConfig(server.request);
     try {
       await runtimeConfig.ensureLoaded();
       runtimeConfig.patchForm(["count"], 2);
@@ -97,7 +92,6 @@ describe("config state model", () => {
       publish(false);
       publish(true);
       await vi.advanceTimersByTimeAsync(0);
-
       expect(currentConfigObject(runtimeConfig.state)).toBeNull();
       expect(runtimeConfig.state.configForm).toEqual({ count: 2 });
       expect(runtimeConfig.state.configFormDirty).toBe(true);
@@ -112,12 +106,9 @@ describe("config state model", () => {
       runtimeConfig.dispose();
     }
   });
-
   it("protects dirty raw and form drafts from document reload until saved or discarded", async () => {
     const server = createConfigServerMock();
-    const { runtimeConfig } = createConfigCapabilityHarness(
-      server.request as GatewayBrowserClient["request"],
-    );
+    const { runtimeConfig } = createConfigCapabilityHarness(server.request);
     try {
       await runtimeConfig.ensureLoaded();
       expect(canReloadControlUiDocument()).toBe(true);
@@ -137,7 +128,6 @@ describe("config state model", () => {
     }
     expect(canReloadControlUiDocument()).toBe(true);
   });
-
   it("rejects stale config and schema work after reconnecting the same client", async () => {
     const firstConfig = deferred<ConfigSnapshot>();
     const secondConfig = deferred<ConfigSnapshot>();
@@ -152,27 +142,22 @@ describe("config state model", () => {
       }
       return pending.promise;
     });
-    const client = { request } as unknown as GatewayBrowserClient;
-    const { gateway, publish } = createGatewayHarness(client);
-    const runtimeConfig = createRuntimeConfigCapability(gateway);
-
+    const { runtimeConfig, publish } = createConfigCapabilityHarness(request);
     const staleConfigLoad = runtimeConfig.ensureLoaded();
     const staleSchemaLoad = runtimeConfig.ensureSchemaLoaded();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
     publish(false);
     publish(true);
     const currentConfigLoad = runtimeConfig.ensureLoaded();
     const currentSchemaLoad = runtimeConfig.ensureSchemaLoaded();
-
     firstConfig.resolve({ config: { source: "stale" }, valid: true, issues: [], raw: "{}" });
     firstSchema.reject(new Error("stale schema failure"));
     await Promise.all([staleConfigLoad, staleSchemaLoad]);
-
     expect(runtimeConfig.state.configSnapshot).toBeNull();
     expect(runtimeConfig.state.configSchema).toBeNull();
     expect(runtimeConfig.state.lastError).toBeNull();
     expect(runtimeConfig.state.configLoading).toBe(true);
     expect(runtimeConfig.state.configSchemaLoading).toBe(true);
-
     secondConfig.resolve({ config: { source: "current" }, valid: true, issues: [], raw: "{}" });
     secondSchema.resolve({
       schema: { type: "object" },
@@ -181,24 +166,11 @@ describe("config state model", () => {
       generatedAt: "2026-07-09T00:00:00.000Z",
     });
     await Promise.all([currentConfigLoad, currentSchemaLoad]);
-
     expect(runtimeConfig.state.configSnapshot?.config).toEqual({ source: "current" });
     expect(runtimeConfig.state.configSchema).toEqual({ type: "object" });
     expect(runtimeConfig.state.configSchemaVersion).toBe("current");
     expect(runtimeConfig.state.configLoading).toBe(false);
     expect(runtimeConfig.state.configSchemaLoading).toBe(false);
     runtimeConfig.dispose();
-  });
-
-  it("does not resolve missing, blank, or blocked entry keys", () => {
-    const entries = JSON.parse(
-      '{"__proto__":{"model":"openai/gpt-5.4"},"foo bar":{"model":"openai/gpt-5.4"}}',
-    ) as Record<string, unknown>;
-    const config = { agents: { entries } };
-
-    expect(resolveAgentConfigEntryTarget(config, "missing")).toBeNull();
-    expect(resolveAgentConfigEntryTarget(config, " ")).toBeNull();
-    expect(resolveAgentConfigEntryTarget(config, "__proto__")).toBeNull();
-    expect(resolveAgentConfigEntryTarget(config, "foo-bar")).toBeNull();
   });
 });

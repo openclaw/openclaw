@@ -1,5 +1,5 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import { normalizeOpenRouterModelFamilyId } from "openclaw/plugin-sdk/model-ref-parse";
+import { rejectsClaudeAssistantPrefill } from "openclaw/plugin-sdk/claude-model-runtime";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
@@ -10,7 +10,8 @@ import {
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { isOpenRouterDeepSeekV4ModelId } from "./models.js";
+import { OPENROUTER_DEEPSEEK_V4_DEFAULT_THINKING_LEVEL } from "./model-profiles/deepseek-v4.generated.js";
+import { isOpenRouterDeepSeekV4ModelId, resolveOpenRouterModelFamilyId } from "./models.js";
 import {
   isOpenRouterProxyReasoningUnsupportedModel,
   normalizeOpenRouterBaseUrl,
@@ -33,7 +34,6 @@ function shouldPatchOpenRouterPayload(
   model: Parameters<StreamFn>[0],
   sourceApi?: ProviderWrapStreamFnContext["sourceApi"],
 ): boolean {
-  // Standalone dispatch aliases retain the original API as their wire-policy owner.
   return (
     (sourceApi ?? model.api).trim() === "openai-completions" && isVerifiedOpenRouterRoute(model)
   );
@@ -44,13 +44,12 @@ function mergeOpenRouterAuthHeaders(options: Parameters<StreamFn>[2]): Parameter
   if (!apiKey) {
     return options;
   }
-  const headers = new Headers(options?.headers);
-  if (!headers.has("authorization")) {
-    headers.set("Authorization", `Bearer ${apiKey}`);
+  if (Object.keys(options?.headers ?? {}).some((name) => name.toLowerCase() === "authorization")) {
+    return options;
   }
   return {
     ...options,
-    headers: Object.fromEntries(headers.entries()),
+    headers: { ...options?.headers, Authorization: `Bearer ${apiKey}` },
   };
 }
 
@@ -142,7 +141,7 @@ export function wrapOpenRouterProviderStream(
       ((streamFn) =>
         wrapStreamFn({
           ...ctx,
-          modelId: normalizeOpenRouterModelFamilyId(ctx.modelId) ?? ctx.modelId,
+          modelId: resolveOpenRouterModelFamilyId(ctx.modelId) ?? ctx.modelId,
           streamFn,
           thinkingLevel: isOpenRouterProxyReasoningUnsupportedModel(ctx.modelId)
             ? undefined
@@ -157,9 +156,8 @@ export function wrapOpenRouterProviderStream(
           delete payload.reasoning_effort;
           const compat = asNonArrayRecord(model.compat);
           if (compat.supportsReasoningEffort !== false && !compat.supportedReasoningEfforts) {
-            const requestedLevel = options?.reasoning ?? thinkingLevel;
-            // Configured rows without discovery metadata retain the documented V4 aliases.
-            // Declared model efforts are already normalized by the transport owner.
+            const requestedLevel =
+              options?.reasoning ?? thinkingLevel ?? OPENROUTER_DEEPSEEK_V4_DEFAULT_THINKING_LEVEL;
             payload.reasoning = {
               ...asNonArrayRecord(payload.reasoning),
               effort:
@@ -171,7 +169,6 @@ export function wrapOpenRouterProviderStream(
             };
           }
           normalizeOpenAICompatibleReasoningReplay(payload, {
-            // DeepSeek defaults on; omitted effort is not a request to discard its required replay.
             thinkingEnabled:
               payload.reasoning === undefined || isOpenRouterReasoningPayloadEnabled(payload),
             shouldBackfillAssistantMessage: (message) =>
@@ -190,21 +187,24 @@ export function wrapOpenRouterProviderStream(
       const sourceApi = ctx.sourceApi;
       return createPayloadPatchStreamWrapper(
         streamFn,
-        ({ payload }) => {
-          if (!isOpenRouterReasoningPayloadEnabled(payload)) {
+        ({ payload, model }) => {
+          if (
+            !isOpenRouterReasoningPayloadEnabled(payload) &&
+            !rejectsClaudeAssistantPrefill(model)
+          ) {
             return;
           }
           const stripped = stripTrailingAssistantPrefillMessages(payload);
           if (stripped > 0) {
             log.warn(
-              `removed ${stripped} trailing assistant prefill message${stripped === 1 ? "" : "s"} because OpenRouter-routed Anthropic reasoning requires conversations to end with a user turn`,
+              `removed ${stripped} trailing assistant prefill message${stripped === 1 ? "" : "s"} because this OpenRouter-routed Anthropic model requires conversations to end with a user turn`,
             );
           }
         },
         {
           shouldPatch: ({ model }) =>
             shouldPatchOpenRouterPayload(model, sourceApi) &&
-            normalizeOpenRouterModelFamilyId(model.id)?.startsWith("anthropic/") === true,
+            resolveOpenRouterModelFamilyId(model.id)?.startsWith("anthropic/") === true,
         },
       );
     },

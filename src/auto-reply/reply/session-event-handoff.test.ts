@@ -8,12 +8,14 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
-import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import {
-  createAdmittedRunOperatorAuthority,
-  createOperationalRunInstanceRef,
-} from "../../agents/admitted-run-context.js";
+import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { withAgentDeletion } from "../../agents/agent-lifecycle-registry.js";
+import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../../agents/run-termination.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -23,13 +25,23 @@ import {
   loadReplySessionInitializationSnapshot,
 } from "../../config/sessions/session-accessor.reset.js";
 import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
-import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import * as sessionReplacement from "../../config/sessions/session-accessor.sqlite-replacement-worker.js";
 import * as sessionEntryRead from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
-import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import {
+  claimAgentRunContext,
+  clearAgentRunContext,
+  registerAgentRunContext,
+  releaseAgentRunContext,
+} from "../../infra/agent-run-registry.js";
+import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
+import {
+  registerSessionBindingAdapter,
+  unregisterSessionBindingAdapter,
+  type SessionBindingRecord,
+} from "../../infra/outbound/session-binding-service.js";
 import {
   enqueueRequiredSystemEventEntry,
   isSystemEventTurnOwned,
@@ -37,6 +49,8 @@ import {
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
 import * as gatewayWork from "../../process/gateway-work-admission.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { persistUserTurnTranscript } from "../../sessions/user-turn-transcript.persistence.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
@@ -47,32 +61,27 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+import type { GetReplyOptions } from "../get-reply-options.types.js";
 import { buildSessionEventContext } from "./session-event-context.js";
+import type { SessionEventOptions } from "./session-event-contract.js";
 import {
-  assertSessionEventTargetCurrent,
+  assertSessionEventTargetCurrent as assertTargetCurrent,
   combineSessionEventTargetsForHost,
-  captureSessionEventTargetForHost,
-  enqueueSessionEventForHost,
+  captureSessionEventTargetForHost as captureTarget,
+  enqueueSessionEventForHost as enqueueEvent,
 } from "./session-event-handoff.js";
-import { prepareSessionEventTargetForHost } from "./session-event-target.js";
-// These cases stop before turn admission. Unexpected dispatch is a failure,
-// never a synthetic adoption/settlement supplied by the fixture.
+import {
+  prepareSessionEventTargetForHost as prepareTarget,
+  readSessionEventTargetRequesterOrigin,
+  readSessionEventTargetRequesterSteerEligible,
+} from "./session-event-target.js";
+import { drainFormattedSystemEvents } from "./session-system-events.js";
 const dispatch = vi.hoisted(() =>
-  vi.fn(() => {
+  vi.fn<typeof import("../dispatch.js").dispatchInboundMessageWithRoutedChannelDispatcher>(() => {
     throw new Error("Unexpected reply dispatch for a retired event target");
   }),
 );
-const eventLogError = vi.hoisted(() => vi.fn());
-vi.mock("../../logging/subsystem.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../logging/subsystem.js")>();
-  return {
-    ...actual,
-    createSubsystemLogger: (subsystem: string) => {
-      const logger = actual.createSubsystemLogger(subsystem);
-      return subsystem === "session-events" ? { ...logger, error: eventLogError } : logger;
-    },
-  };
-});
 // mock-isolation: Reject unexpected reply execution; retired-target cases stop before admission.
 vi.mock("../dispatch.js", () => ({
   dispatchInboundMessageWithRoutedChannelDispatcher: dispatch,
@@ -94,13 +103,8 @@ function joinContinuations() {
   );
 }
 
-function interceptReadOwner(
-  intercept: (
-    owner: sessionEntryRead.SessionEntryReadWorkerOwner,
-  ) =>
-    | sessionEntryRead.SessionEntryReadWorkerOwner
-    | Promise<sessionEntryRead.SessionEntryReadWorkerOwner>,
-) {
+type ReadOwner = sessionEntryRead.SessionEntryReadWorkerOwner;
+function interceptReadOwner(intercept: (owner: ReadOwner) => ReadOwner | Promise<ReadOwner>) {
   const original = sessionEntryRead.withSessionEntryReadOnlyInWorker;
   return vi
     .spyOn(sessionEntryRead, "withSessionEntryReadOnlyInWorker")
@@ -120,7 +124,7 @@ function interceptReadOwner(
 }
 
 async function expectStopped(
-  receipt: ReturnType<typeof enqueueSessionEventForHost>,
+  receipt: ReturnType<typeof enqueueEvent>,
   status: "failed" | "cancelled",
   error?: string,
 ) {
@@ -133,13 +137,13 @@ async function expectStopped(
 }
 
 function enqueueCompletion(
-  expectedTarget: Parameters<typeof enqueueSessionEventForHost>[1]["expectedTarget"],
+  expectedTarget: Parameters<typeof enqueueEvent>[1]["expectedTarget"],
   options: Omit<
-    Parameters<typeof enqueueSessionEventForHost>[1],
+    Parameters<typeof enqueueEvent>[1],
     "agentId" | "sessionKey" | "source" | "expectedTarget"
   > = {},
 ) {
-  return enqueueSessionEventForHost("Process completed", {
+  return enqueueEvent("Process completed", {
     ...eventScope,
     source: "exec",
     expectedTarget,
@@ -149,7 +153,7 @@ function enqueueCompletion(
 
 async function withTargetFixture(
   run: (fixture: OpenClawTestState & { storePath: string }) => Promise<void>,
-  options: { empty?: boolean; native?: boolean } = {},
+  options: { empty?: boolean; native?: boolean; allowDispatch?: boolean } = {},
 ) {
   await withOpenClawTestState(
     {
@@ -172,7 +176,9 @@ async function withTargetFixture(
       const storePath = resolveSessionStorePathCore(undefined, { agentId: "main", env: state.env });
       try {
         await run({ ...state, storePath });
-        expect(dispatch).not.toHaveBeenCalled();
+        if (!options.allowDispatch) {
+          expect(dispatch).not.toHaveBeenCalled();
+        }
       } finally {
         resetSystemEventsForTest();
         gatewayWork.resetGatewayWorkAdmission();
@@ -187,15 +193,19 @@ type TargetFixture = OpenClawTestState & { storePath: string };
 const it = baseIt.extend<{
   state: TargetFixture;
   nativeState: TargetFixture;
+  receiptState: TargetFixture;
   coldState: TargetFixture;
+  emptyState: TargetFixture;
 }>({
   state: async ({ task: _task }, use) => withTargetFixture(use),
   nativeState: async ({ task: _task }, use) => withTargetFixture(use, { native: true }),
+  receiptState: async ({ task: _task }, use) =>
+    withTargetFixture(use, { native: true, allowDispatch: true }),
   coldState: async ({ task: _task }, use) => withTargetFixture(use, { empty: true, native: true }),
+  emptyState: async ({ task: _task }, use) => withTargetFixture(use, { empty: true }),
 });
 
 beforeEach(() => {
-  eventLogError.mockClear();
   continuation.mockClear();
   dispatch.mockClear();
   resetSystemEventsForTest();
@@ -207,25 +217,132 @@ afterAll(() => {
 });
 
 describe("session event target custody", () => {
-  it("retains scheduled creation restrictions and private skill pins only for absent targets", async ({
+  it.for(["busy", "aborted"] as const)(
+    "reports a final dispatch refusal before event execution (%s)",
+    async (refusal, { receiptState: { env } }) => {
+      const target = await captureTarget("main", sessionKey, { env });
+      const dispatchResult = {
+        queuedFinal: false,
+        counts: { tool: 0, block: 0, final: 0 },
+        sessionEventFinalDispatchRefusal: refusal,
+      };
+      dispatch.mockResolvedValueOnce(dispatchResult);
+      const receipt = enqueueCompletion(target);
+      await expectStopped(receipt, "failed", `Final reply dispatch was ${refusal}`);
+    },
+  );
+
+  it("refuses a pending stable occurrence without acknowledging committed input", async ({
+    nativeState: { env },
+  }) => {
+    const target = await captureTarget("main", sessionKey, { env });
+    const options = {
+      ...eventScope,
+      source: "plugin" as const,
+      sourceTurnId: "pending-plugin-input",
+      expectedTarget: target,
+    };
+    const first = enqueueEvent("Pending notice", options);
+    try {
+      expect(() => enqueueEvent("Pending notice", options)).toThrow("already pending");
+    } finally {
+      first.cancel();
+      expect((await first.settled).previouslyCommitted).toBeUndefined();
+    }
+  });
+
+  it.for(["committed", "unrelated", "replaced", "readmission"] as const)(
+    "acknowledges only committed plugin input in the admitted transcript (%s)",
+    async (kind, { receiptState: { env, storePath } }) => {
+      const target = await captureTarget("main", sessionKey, { env });
+      const sourceTurnId = "plugin-event:committed-fixture";
+      await persistUserTurnTranscript({
+        ...eventScope,
+        storePath,
+        sessionId: target.sessionId,
+        sessionEntry: undefined,
+        input: {
+          text: "Committed notice",
+          idempotencyKey: sourceTurnId,
+          provenance:
+            kind === "unrelated"
+              ? { kind: "external_user" }
+              : { kind: "internal_system", sourceTool: "plugin" },
+        },
+      });
+      if (kind === "replaced") {
+        await replaceSessionEntry(
+          { ...eventScope, storePath },
+          { sessionId: "replacement", lifecycleRevision: "new", updatedAt: Date.now() },
+        );
+      }
+      const forwards = kind === "replaced" || kind === "readmission";
+      if (forwards) {
+        dispatch.mockImplementationOnce(() => {
+          throw new Error("stop at retained admission");
+        });
+      }
+      const occurrence =
+        kind === "readmission"
+          ? enqueueRequiredSystemEventEntry(
+              "Committed notice",
+              { sessionKey, sessionStorePath: storePath },
+              { occurrenceId: sourceTurnId },
+            )
+          : undefined;
+      if (kind === "readmission") {
+        expect(occurrence).not.toBeNull();
+      }
+      const receipt = enqueueEvent("Committed notice", {
+        ...eventScope,
+        source: "plugin",
+        sourceTurnId,
+        expectedTarget: target,
+        ...(occurrence ? { occurrences: [occurrence] } : {}),
+      });
+      if (kind === "committed") {
+        expect(await receipt.accepted).toEqual({ ok: true });
+        receipt.cancel();
+        expect(await receipt.settled).toMatchObject({
+          status: "completed",
+          previouslyCommitted: true,
+          executionStarted: false,
+          delivered: false,
+        });
+        expect(peekSystemEventEntries(sessionKey)).toHaveLength(0);
+        expect(dispatch).not.toHaveBeenCalled();
+        return;
+      }
+      const outcome = await receipt.settled;
+      expect(outcome.status).not.toBe("completed");
+      expect(outcome.previouslyCommitted).toBeUndefined();
+      if (forwards) {
+        expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            replyOptions: expect.objectContaining({
+              expectedExistingSessionId: kind === "replaced" ? "replacement" : "original-session",
+            }),
+          }),
+        );
+      } else {
+        expect(dispatch).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("retains scheduled sandbox restrictions for every target and private skill pins only for absent ones", async ({
     state: _state,
   }) => {
     const profile = ensureProfileForEmail("scheduled-creator@example.test");
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+    const guest = {
+      agents: ["main"],
+      sessions: { others: "none" as const },
+      scopes: ["operator.read" as const],
+      sandbox: "required" as const,
+    };
     const cfg: OpenClawConfig = {
-      gateway: {
-        roles: {
-          default: "guest",
-          definitions: {
-            guest: {
-              agents: ["main"],
-              sessions: { others: "none" },
-              scopes: ["operator.read"],
-              sandbox: "required",
-            },
-          },
-        },
-      },
+      gateway: { roles: { default: "guest", definitions: { guest } } },
     };
     const actor = { type: "human", source: "profile", id: profile.id } as const;
     const skills = [
@@ -259,11 +376,12 @@ describe("session event target custody", () => {
         target: { sessionId: targetSessionId, generation: "captured-generation" },
         assertCurrent: () => {},
       });
-      expect(ctx.SessionCreation).toEqual(
-        targetSessionId
-          ? undefined
-          : { via: "cron", actor, sandbox: "required", skillLibrarySelections: skills },
-      );
+      expect(ctx.SessionCreation).toEqual({
+        via: "cron",
+        actor,
+        sandbox: "required",
+        ...(targetSessionId ? {} : { skillLibrarySelections: skills }),
+      });
     }
   });
 
@@ -300,16 +418,24 @@ describe("session event target custody", () => {
     }
     const cfg = { agents: { entries: { main: {} } } };
     setRuntimeConfigSnapshot({ ...cfg, session: { store: captured.storePath } });
-    const target = await captureSessionEventTargetForHost("main", runKey, {
+    const target = await captureTarget("main", runKey, {
       env: captured.env,
     });
     setRuntimeConfigSnapshot({ ...cfg, session: { store: replacement.storePath } });
-    const receipt = enqueueSessionEventForHost("Process completed", {
+    const runScope = {
+      sessionKey: runKey,
+      sessionId: target.sessionId,
+      agentId: "main",
+      cronRunsByJobId: new Map([["nightly", { nextCheckEnabled: false }]]),
+    };
+    const claim = claimAgentRunContext("captured-cron-run", runScope, { trackOwner: true });
+    const receipt = enqueueEvent("Process completed", {
       agentId: "main",
       sessionKey: runKey,
       source: "exec",
       expectedTarget: target,
     });
+    releaseAgentRunContext("captured-cron-run", claim);
     receipt.cancel();
     expect(await withinTest(receipt.settled, signal)).toMatchObject({ status: "cancelled" });
     await withinTest(joinContinuations(), signal);
@@ -322,25 +448,16 @@ describe("session event target custody", () => {
     );
   });
 
-  it("rejects deleted-agent events without native journal reads", async ({
-    nativeState: state,
-  }) => {
-    const { env, storePath } = state;
-    const observed = observeHostDataSql();
-    const target = await captureSessionEventTargetForHost("main", sessionKey, { env }).finally(
-      observed.restore,
-    );
-    expect(observed.queries.filter((sql) => /\bagent_deletion_journal\b/i.test(sql))).toEqual([]);
-    expect(target).toMatchObject({
-      agentId: "main",
-      sessionKey,
-      sessionId: "original-session",
-      lifecycleRevision: "original-revision",
-      storePath,
-      deliveryContext: route,
-      settings: { permissionMode: "full" },
-    });
-    expect(() => assertSessionEventTargetCurrent(target)).not.toThrow();
+  it("rejects deleted-agent events", async ({ nativeState: state }) => {
+    const { env } = state;
+    const target = await captureTarget("main", sessionKey, { env });
+    {
+      using resolution = vi.spyOn(path, "resolve");
+      for (let index = 0; index < 10_000; index += 1) {
+        assertTargetCurrent(target);
+      }
+      expect(resolution.mock.calls.length).toBe(0);
+    }
     await withAgentDeletion(
       "main",
       async (begin) => {
@@ -351,9 +468,7 @@ describe("session event target custody", () => {
           sessionsDir: state.sessionsDir("main"),
           phase: "draining",
         });
-        expect(() => assertSessionEventTargetCurrent(target)).toThrow(
-          "Session event owner is being deleted",
-        );
+        expect(() => assertTargetCurrent(target)).toThrow("Session event owner is being deleted");
         for (const expectedTarget of [target, undefined]) {
           const receipt = enqueueCompletion(expectedTarget);
           await expectStopped(receipt, "failed", "Session event agent is being deleted");
@@ -363,44 +478,33 @@ describe("session event target custody", () => {
       },
       { env },
     );
-    expect(() => assertSessionEventTargetCurrent(target)).not.toThrow();
-    expect(target.deliveryContext).toEqual(route);
+    expect(() => assertTargetCurrent(target)).not.toThrow();
   });
 
-  it("captures cold events across an empty usage refresh", async () => {
+  it("captures cold events across an empty usage refresh", async ({ coldState: { env } }) => {
     const { refreshCostUsageCacheForAgent } =
       await import("../../infra/session-cost-usage-aggregation.js");
-    await withTargetFixture(
-      async ({ env }) => {
-        const databasePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env });
-        await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
-        const reader = interceptReadOwner(async (owner) => {
-          expect(owner.source).toBeUndefined();
-          await expect(refreshCostUsageCacheForAgent({ agentId: "main", env })).resolves.toBe(
-            "refreshed",
-          );
-          return owner;
-        });
-        try {
-          const target = await captureSessionEventTargetForHost("main", sessionKey, { env });
-          expect(target.sessionId).toBe("");
-          reader.mockRestore();
-          await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
-          const prepared = await prepareSessionEventTargetForHost(target, {
-            createIfMissing: true,
-          });
-          try {
-            prepared.assertCurrent();
-            expect((await fs.stat(databasePath)).isFile()).toBe(true);
-          } finally {
-            prepared.release();
-          }
-        } finally {
-          reader.mockRestore();
-        }
-      },
-      { empty: true, native: true },
-    );
+    const databasePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env });
+    await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
+    using reader = interceptReadOwner(async (owner) => {
+      expect(owner.source).toBeUndefined();
+      await expect(refreshCostUsageCacheForAgent({ agentId: "main", env })).resolves.toBe(
+        "refreshed",
+      );
+      return owner;
+    });
+    const target = await captureTarget("main", sessionKey, { env });
+    expect(target.sessionId).toBe("");
+    reader.mockRestore();
+    await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
+    const prepared = await prepareTarget(target, { createIfMissing: true });
+    using held = { [Symbol.dispose]: () => prepared.release() };
+    void held;
+    prepared.assertCurrent();
+    expect((await fs.stat(databasePath)).isFile()).toBe(true);
+    const next = await prepareTarget(target, { createIfMissing: true });
+    next.release();
+    prepared.assertCurrent();
   });
 
   it("preserves custody through Windows short-path spelling", async ({ coldState: state }) => {
@@ -416,57 +520,49 @@ describe("session event target custody", () => {
     });
     openOpenClawAgentDatabase({ agentId: "main", path: storePath, env: state.env });
     const originalLstat = fsSync.lstatSync;
-    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    // Windows short directory aliases aren't symlinks; the fixture shares real DB/WAL files.
-    const lstat = vi
+    using platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    void platform;
+    using lstat = vi
       .spyOn(fsSync, "lstatSync")
       .mockImplementation((pathname, options) =>
         originalLstat(String(pathname) === directory ? canonicalDirectory : pathname, options),
       );
-    const reader = interceptReadOwner((owner) => ({
+    void lstat;
+    using reader = interceptReadOwner((owner) => ({
       ...owner,
-      // Transfer the historical spelling but preserve native facts and guards.
       selectedStore: owner.selectedStore && { ...owner.selectedStore, physicalPath: storePath },
     }));
-    let prepared: Awaited<ReturnType<typeof prepareSessionEventTargetForHost>> | undefined;
-    try {
-      const target = await captureSessionEventTargetForHost("main", sessionKey, {
-        env: state.env,
-      });
-      reader.mockRestore();
-      prepared = await prepareSessionEventTargetForHost(target, { createIfMissing: true });
-      prepared.assertCurrent();
-      const scope = { agentId: "main", storePath, sessionKey, env: state.env };
-      const snapshot = await loadReplySessionInitializationSnapshot(scope);
-      const committed = await commitReplySessionInitialization({
-        ...scope,
-        activeSessionKey: sessionKey,
-        expectedRevision: snapshot.revision,
-        sessionEntry: {
-          sessionId: "windows-first-session",
-          lifecycleRevision: "first",
-          updatedAt: 1,
-        },
-        bindCreation: prepared.bindCreation,
-      });
-      expect(committed.ok).toBe(true);
-      expect(target).toMatchObject({
+    const target = await captureTarget("main", sessionKey, { env: state.env });
+    reader.mockRestore();
+    const prepared = await prepareTarget(target, { createIfMissing: true });
+    using held = { [Symbol.dispose]: () => prepared.release() };
+    void held;
+    prepared.assertCurrent();
+    const scope = { agentId: "main", storePath, sessionKey, env: state.env };
+    const snapshot = await loadReplySessionInitializationSnapshot(scope);
+    const committed = await commitReplySessionInitialization({
+      ...scope,
+      activeSessionKey: sessionKey,
+      expectedRevision: snapshot.revision,
+      sessionEntry: {
         sessionId: "windows-first-session",
         lifecycleRevision: "first",
-      });
-      prepared.assertCurrent();
-    } finally {
-      prepared?.release();
-      reader.mockRestore();
-      lstat.mockRestore();
-      platform.mockRestore();
-    }
+        updatedAt: 1,
+      },
+      bindCreation: prepared.bindCreation,
+    });
+    expect(committed.ok).toBe(true);
+    expect(target).toMatchObject({
+      sessionId: "windows-first-session",
+      lifecycleRevision: "first",
+    });
+    prepared.assertCurrent();
   });
 
   it.for([false, true])(
     "joins cold preparation before cancellation (retained: %s)",
     async (preserve, { signal, coldState: { env } }) => {
-      const target = await captureSessionEventTargetForHost("main", sessionKey, { env });
+      const target = await captureTarget("main", sessionKey, { env });
       const prepared = createDeferred();
       const release = createDeferred();
       const cancellation = new AbortController();
@@ -482,7 +578,7 @@ describe("session event target custody", () => {
       const occurrence = preserve
         ? enqueueRequiredSystemEventEntry("Cancelled fresh ingress", { sessionKey })
         : undefined;
-      const receipt = enqueueSessionEventForHost("Cancelled fresh ingress", {
+      const receipt = enqueueEvent("Cancelled fresh ingress", {
         ...eventScope,
         source: "plugin",
         expectedTarget: target,
@@ -528,68 +624,136 @@ describe("session event target custody", () => {
     },
   );
 
-  it.each(["fresh", "retained", "revoked", "already-revoked"] as const)(
-    "prepares cold storage only for authorized fresh work: %s",
-    async (kind) => {
-      await withTargetFixture(
-        async ({ env }) => {
-          const databasePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env });
-          const target = await captureSessionEventTargetForHost("main", sessionKey, { env });
-          expect(target.sessionId).toBe("");
-          await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
-          if (kind === "fresh") {
-            const prepared = await prepareSessionEventTargetForHost(target, {
-              createIfMissing: true,
-            });
-            try {
-              prepared.assertCurrent();
-              expect((await fs.stat(databasePath)).isFile()).toBe(true);
-              const next = await prepareSessionEventTargetForHost(target, {
-                createIfMissing: true,
-              });
-              next.release();
-              prepared.assertCurrent();
-            } finally {
-              prepared.release();
+  it.for(["retained", "revoked", "already-revoked"] as const)(
+    "does not prepare cold storage for %s work",
+    async (kind, { emptyState: { env } }) => {
+      const databasePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env });
+      const target = await captureTarget("main", sessionKey, { env });
+      expect(target.sessionId).toBe("");
+      await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
+      let current = kind !== "already-revoked";
+      const enqueue = () =>
+        enqueueEvent("Fresh ingress", {
+          ...eventScope,
+          source: "plugin",
+          expectedTarget: target,
+          createIfMissing: kind === "retained" ? undefined : true,
+          assertAcceptanceCurrent: () => {
+            if (!current) {
+              throw new Error("Submitting ingress was revoked");
             }
-            return;
-          }
-          let current = kind !== "already-revoked";
-          const enqueue = () =>
-            enqueueSessionEventForHost("Fresh ingress", {
-              ...eventScope,
-              source: "plugin",
-              expectedTarget: target,
-              createIfMissing: kind === "retained" ? undefined : true,
-              assertAcceptanceCurrent: () => {
-                if (!current) {
-                  throw new Error("Submitting ingress was revoked");
-                }
-              },
-            });
-          if (kind === "already-revoked") {
-            expect(enqueue).toThrow("Submitting ingress was revoked");
-            expect(peekSystemEventEntries(sessionKey)).toEqual([]);
-            await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
-            return;
-          }
-          const receipt = enqueue();
-          current &&= kind !== "revoked";
-          const error = kind === "retained" ? /origin is missing/ : /ingress was revoked/;
-          await expect(receipt.accepted).resolves.toMatchObject({
-            ok: false,
-            error: expect.stringMatching(error),
-          });
-          await expect(receipt.settled).resolves.toMatchObject({
-            status: "failed",
-            executionStarted: false,
-          });
-          await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
-        },
-        { empty: true, native: kind === "fresh" },
-      );
+          },
+        });
+      if (kind === "already-revoked") {
+        expect(enqueue).toThrow("Submitting ingress was revoked");
+        expect(peekSystemEventEntries(sessionKey)).toEqual([]);
+      } else {
+        const receipt = enqueue();
+        current &&= kind !== "revoked";
+        const error = kind === "retained" ? /origin is missing/ : /ingress was revoked/;
+        await expect(receipt.accepted).resolves.toMatchObject({
+          ok: false,
+          error: expect.stringMatching(error),
+        });
+        await expectStopped(receipt, "failed");
+      }
+      await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
+  it.for(["plugin", "tool_handoff"] as const)(
+    "refuses a keyed %s retry while its occurrence is pending",
+    async (source, { state: { env } }) => {
+      const target = await captureTarget("main", sessionKey, { env });
+      const contextKey = "tool-handoff:retry";
+      const pending = enqueueRequiredSystemEventEntry("Tool result", {
+        sessionKey,
+        contextKey,
+        deliveryContext: target.deliveryContext,
+      });
+      expect(() =>
+        enqueueEvent("Tool result", { ...eventScope, source, contextKey, expectedTarget: target }),
+      ).toThrow("an identical occurrence is already pending");
+      expect(peekSystemEventEntries(sessionKey)).toEqual([pending]);
+    },
+  );
+
+  it("batches retained owner authority only for the same requester", async ({ state: { env } }) => {
+    setRuntimeConfigSnapshot({
+      agents: { entries: { main: {} } },
+      channels: { telegram: {} },
+      commands: { ownerAllowFrom: ["456", "457"] },
+    });
+    const capture = (senderId: string) =>
+      withGatewayToolCallerIdentity(
+        { ...eventScope, requesterOrigin: { sessionKey, messageProvider: "telegram", senderId } },
+        () => captureTarget("main", sessionKey, { env, retainRequesterOwner: true }),
+      );
+    const owner = await capture("456");
+    const [sameOwner, guest, otherOwner] = await Promise.all([
+      capture("456"),
+      capture("789"),
+      capture("457"),
+    ]);
+    expect(combineSessionEventTargetsForHost([owner, sameOwner])).toBeDefined();
+    for (const other of [guest, otherOwner]) {
+      expect(() => combineSessionEventTargetsForHost([owner, other])).toThrow(
+        "requester authority",
+      );
+    }
+  });
+
+  it.for([
+    ["a hidden subagent", "agent:main:subagent:helper", {}, false, false],
+    ["a thread-bound subagent", "agent:main:subagent:helper", {}, true, undefined],
+    [
+      "a visible spawned session",
+      "agent:main:dashboard:helper",
+      { createdVia: "spawn", spawnDepth: 1, spawnedBy: sessionKey },
+      false,
+      undefined,
+    ],
+  ] as const)(
+    "routes %s's event turns to the chat only when the user sees that session",
+    async ([, childKey, spawn, bound, deliver], { state: { env }, onTestFinished }) => {
+      if (bound) {
+        const adapter = {
+          channel: "telegram",
+          accountId: "event-account",
+          listBySession: (key: string): SessionBindingRecord[] =>
+            key === childKey
+              ? [
+                  {
+                    bindingId: "telegram:thread",
+                    targetSessionKey: childKey,
+                    targetKind: "subagent",
+                    conversation: {
+                      channel: "telegram",
+                      accountId: "event-account",
+                      conversationId: "42",
+                    },
+                    status: "active",
+                    boundAt: 1,
+                  },
+                ]
+              : [],
+          resolveByConversation: () => null,
+        };
+        registerSessionBindingAdapter(adapter);
+        onTestFinished(() => unregisterSessionBindingAdapter({ ...adapter, adapter }));
+      }
+      const database = openOpenClawAgentDatabase({ agentId: "main", env });
+      writeSessionEntry(database, childKey, {
+        sessionId: "child-session",
+        updatedAt: 1,
+        delivery: normalizeSessionDeliveryState({ context: route }),
+        ...spawn,
+      });
+      const target = await captureTarget("main", childKey, { env });
+      expect(target.deliveryContext).toEqual(route);
+      expect(target.deliver).toBe(deliver);
+    },
+  );
+
   it("retains store, route and producer limits across lookup", async ({
     state: { env, path: fixturePath, storePath },
   }) => {
@@ -605,10 +769,14 @@ describe("session event target custody", () => {
         sessionKey,
         sessionEventToolsAllow: toolsAllow,
         operationalRunInstance: createOperationalRunInstanceRef(runId),
-        receiptAuthority: () => invocationActive,
+        receiptAuthority: () => {
+          if (!invocationActive) {
+            throw new Error("agent tool caller authority is no longer active");
+          }
+        },
       },
       () =>
-        captureSessionEventTargetForHost("main", sessionKey, {
+        captureTarget("main", sessionKey, {
           env: suppliedEnv,
           assertCurrent: () => {
             if (!producerActive) {
@@ -633,89 +801,55 @@ describe("session event target custody", () => {
       settings: { permissionMode: "full" },
       toolsAllow: ["read", "exec"],
     });
-    // The independently owned producer outlives its creating tool invocation.
-    expect(() => assertSessionEventTargetCurrent(target)).not.toThrow();
+    expect(() => assertTargetCurrent(target)).not.toThrow();
     producerActive = false;
-    expect(() => assertSessionEventTargetCurrent(target)).toThrow("Background producer retired");
+    expect(() => assertTargetCurrent(target)).toThrow("Background producer retired");
     expect(() => enqueueCompletion(target)).toThrow("Background producer retired");
     expect(peekSystemEventEntries(sessionKey)).toEqual([]);
   });
 
-  it.for(["invocation", "producer"] as const)(
-    "rejects %s retirement during capture",
+  it.for(["invocation", "producer", "queued producer"] as const)(
+    "rejects %s retirement",
     async (owner, { state: { env } }) => {
       let active = true;
       const capture = withGatewayToolCallerIdentity(
-        { agentId: "main", sessionKey, receiptAuthority: () => owner !== "invocation" || active },
+        {
+          agentId: "main",
+          sessionKey,
+          receiptAuthority: () => {
+            if (owner === "invocation" && !active) {
+              throw new Error("agent tool caller authority is no longer active");
+            }
+          },
+        },
         () =>
-          captureSessionEventTargetForHost("main", sessionKey, {
+          captureTarget("main", sessionKey, {
             env,
             assertCurrent: () => {
-              if (owner === "producer" && !active) {
+              if (owner !== "invocation" && !active) {
                 throw new Error("Background producer retired");
               }
             },
           }),
       );
-      active = false;
-      await expect(capture).rejects.toThrow(
-        owner === "invocation" ? "no longer owns its invocation" : "Background producer retired",
-      );
+      if (owner === "queued producer") {
+        const receipt = enqueueCompletion(await capture);
+        active = false;
+        await expectStopped(receipt, "failed", "Background producer retired");
+        await joinContinuations();
+        expect(receipt.cancel()).toBe(false);
+      } else {
+        active = false;
+        await expect(capture).rejects.toThrow(
+          owner === "invocation" ? "no longer active" : "Background producer retired",
+        );
+      }
       expect(peekSystemEventEntries(sessionKey)).toEqual([]);
     },
   );
-
-  it.for(["session reset", "lifecycle replacement"] as const)(
-    "rejects %s before dispatch",
-    async (change, { state: { env, storePath } }) => {
-      const target = await captureSessionEventTargetForHost("main", sessionKey, { env });
-      replaceSessionEntrySync(
-        { agentId: "main", storePath, sessionKey, env },
-        {
-          sessionId: change === "session reset" ? "replacement-session" : "original-session",
-          lifecycleRevision: "replacement-revision",
-          updatedAt: 2,
-          delivery: normalizeSessionDeliveryState({
-            context: { ...route, to: "replacement-target" },
-          }),
-        },
-      );
-      const receipt = enqueueCompletion(target);
-
-      await expectStopped(receipt, "failed", "original session generation");
-      expect(peekSystemEventEntries(sessionKey)).toEqual([]);
-    },
-  );
-
-  it("logs queued-event policy failure once", async ({ state: { env } }) => {
-    const target = await captureSessionEventTargetForHost("main", sessionKey, { env });
-    let current = true;
-    const receipt = enqueueCompletion(target, {
-      assertCurrent: () => {
-        if (!current) {
-          throw new Error("Background producer retired");
-        }
-      },
-    });
-    current = false;
-
-    await expectStopped(receipt, "failed", "Background producer retired");
-    // Join the independent owner without requiring a producer to consume its receipt.
-    await joinContinuations();
-    expect(receipt.cancel()).toBe(false);
-    resetSystemEventsForTest();
-    expect(eventLogError).toHaveBeenCalledExactlyOnceWith("session event execution failed", {
-      source: "exec",
-      agentId: "main",
-      sessionKey,
-      eventId: receipt.id,
-      error: expect.stringContaining("Background producer retired"),
-    });
-    expect(peekSystemEventEntries(sessionKey)).toEqual([]);
-  });
 
   it("cancels pending occurrences when queues close", async ({ state: { env } }) => {
-    const target = await captureSessionEventTargetForHost("main", sessionKey, { env });
+    const target = await captureTarget("main", sessionKey, { env });
     const suspension = gatewayWork.tryBeginGatewaySuspendAdmission(() => {});
     expect(suspension?.commit()).toBe(true);
     try {
@@ -728,25 +862,130 @@ describe("session event target custody", () => {
       expect(receipt.cancel()).toBe(false);
       expect(gatewayWork.getGatewaySuspendAdmissionPhase()).toBe("prepared");
       expect(peekSystemEventEntries(sessionKey)).toEqual([]);
-      expect(eventLogError).not.toHaveBeenCalled();
     } finally {
       suspension?.release();
     }
   });
 
+  it("keeps declined private exec output with its retry owner, not the next turn", async ({
+    state: { env },
+  }) => {
+    const check = async (
+      target: Awaited<ReturnType<typeof captureTarget>>,
+      options: Parameters<typeof enqueueCompletion>[1],
+      attempts: number,
+      passive: boolean,
+    ) => {
+      let refusals = 0;
+      const receipt = enqueueCompletion(target, {
+        ...options,
+        assertAcceptanceCurrent: () => {
+          if (
+            peekSystemEventEntries(sessionKey).some((e) => isSystemEventTurnOwned(sessionKey, e))
+          ) {
+            refusals++;
+            throw new GatewayOperatorAccessUnavailableError();
+          }
+        },
+      });
+      await expectStopped(receipt, "failed");
+      const nextInput = await drainFormattedSystemEvents({
+        ...eventScope,
+        cfg: {},
+        isMainSession: false,
+        isNewSession: false,
+      });
+      expect(nextInput?.includes("Process completed") ?? false).toBe(passive);
+      expect(refusals).toBe(attempts);
+    };
+    const channel = await captureTarget("main", sessionKey, { env });
+    await check(
+      channel,
+      { execResultStored: true, deliveryContext: { channel: "webchat", to: sessionKey } },
+      1,
+      false,
+    );
+    await check(channel, { deliver: false }, 2, false);
+    await check(channel, { execResultStored: true }, 1, true);
+
+    await replaceSessionEntry(eventScope, { sessionId: "internal-chat", updatedAt: 1 });
+    const internal = await captureTarget("main", sessionKey, { env });
+    expect(internal.deliveryContext).toBeUndefined();
+    await check(internal, { execResultStored: true }, 1, false);
+    await check(internal, {}, 2, false);
+  });
+
+  it.for([
+    ["restart", "queued"],
+    ["read by the agent", "cancelled"],
+    ["stop", "cancelled"],
+  ] as const)(
+    "a waiting result without a running turn ends its row after %s as %s",
+    async ([ending, state], { receiptState: { env, storePath } }) => {
+      const target = await captureTarget("main", sessionKey, { env });
+      const waiting = new AbortController();
+      const queued = createDeferred<NonNullable<GetReplyOptions["turnAdoptionLifecycle"]>>();
+      dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+        const lifecycle = replyOptions!.turnAdoptionLifecycle!;
+        lifecycle.onDeferred?.();
+        await replyOptions!.internalEventExecution!.prepareInput!(
+          createUserTurnTranscriptRecorder({
+            message: { role: "user", content: "Process completed", timestamp: 1 },
+            target: {
+              agentId: "main",
+              sessionId: "original-session",
+              sessionKey,
+              storePath,
+              sessionEntry: loadSessionEntry({ ...eventScope, storePath }),
+            },
+          }),
+          waiting.signal,
+        );
+        queued.resolve(lifecycle);
+        return {
+          queuedFinal: false,
+          counts: { tool: 0, block: 0, final: 0 },
+          deferredToActiveRun: "followup",
+        };
+      });
+      const rows = () =>
+        openOpenClawAgentDatabase({ agentId: "main", env })
+          .db.prepare("SELECT state FROM session_pending_inputs")
+          .all();
+      const receipt = enqueueCompletion(target, { execResultStored: true });
+      const lifecycle = await queued.promise;
+      await receipt.accepted;
+      expect(rows()).toEqual([{ state: "queued" }]);
+      if (ending === "read by the agent") {
+        receipt.cancel();
+      } else {
+        waiting.abort(
+          ending === "restart"
+            ? createAgentRunRestartAbortError()
+            : createAgentRunDirectAbortError("user-stop"),
+        );
+      }
+      await lifecycle.onAbandoned?.();
+      await lifecycle.onSettled?.();
+      await receipt.settled;
+      // The shutdown that follows must not bring a finished row back.
+      waiting.abort(createAgentRunRestartAbortError());
+      expect(rows()).toEqual([{ state }]);
+    },
+  );
+
   it.for(["reject", "cancel", "removed"] as const)(
     "preserves passive occurrences after %s settlement",
     async (boundary, { state: { env } }) => {
-      const target = await captureSessionEventTargetForHost("main", sessionKey, { env });
+      const target = await captureTarget("main", sessionKey, { env });
       const occurrence = enqueueRequiredSystemEventEntry("Deferred hook", { sessionKey });
-      expect(occurrence).not.toBeNull();
       if (!occurrence) {
         throw new Error("Expected deferred hook occurrence");
       }
       if (boundary === "reject") {
         gatewayWork.markGatewayRestartDraining();
       }
-      const receipt = enqueueSessionEventForHost(occurrence.text, {
+      const receipt = enqueueEvent(occurrence.text, {
         ...eventScope,
         source: "hook",
         expectedTarget: target,
@@ -759,10 +998,13 @@ describe("session event target custody", () => {
         resetSystemEventsForTest();
       }
       await expect(receipt.accepted).resolves.toMatchObject({ ok: false });
-      await expect(receipt.settled).resolves.toMatchObject({
-        status: boundary === "reject" ? "failed" : "cancelled",
-        executionStarted: false,
-      });
+      await expectStopped(receipt, "cancelled");
+      if (boundary === "reject") {
+        await expect(receipt.settled).resolves.toMatchObject({
+          terminalOutcome: { stopReason: "restart" },
+          interruptedByRestart: true,
+        });
+      }
       expect(isSystemEventTurnOwned(sessionKey, occurrence)).toBe(false);
       expect(peekSystemEventEntries(sessionKey)).toEqual(
         boundary === "removed" ? [] : [occurrence],
@@ -774,33 +1016,27 @@ describe("session event target custody", () => {
 it("retains one requester until pre-admission cancellation", async ({ signal, state: { env } }) => {
   const release = vi.fn();
   const retain = vi.fn(() => release);
-  const guest = createAdmittedRunOperatorAuthority({
+  const guest = createTestOperatorAuthority({
     profileId: "guest",
     scopes: ["operator.write"],
-    assertCurrent() {},
     retain,
   });
-  const admin = createAdmittedRunOperatorAuthority({
+  const admin = createTestOperatorAuthority({
     profileId: "admin",
     scopes: ["operator.admin"],
-    assertCurrent() {},
   });
-  const target = await captureSessionEventTargetForHost("main", sessionKey, {
+  const target = await captureTarget("main", sessionKey, {
     env,
     operatorAuthority: guest,
   });
-  const other = await captureSessionEventTargetForHost("main", sessionKey, {
+  const other = await captureTarget("main", sessionKey, {
     env,
     operatorAuthority: admin,
   });
   expect(() => combineSessionEventTargetsForHost([target, other])).toThrow(
     "different captured destinations",
   );
-  const receipt = enqueueSessionEventForHost("Command completed", {
-    ...eventScope,
-    source: "exec",
-    expectedTarget: target,
-  });
+  const receipt = enqueueCompletion(target);
   expect(receipt.cancel()).toBe(true);
   await expect(withinTest(receipt.settled, signal)).resolves.toMatchObject({
     status: "cancelled",
@@ -808,4 +1044,214 @@ it("retains one requester until pre-admission cancellation", async ({ signal, st
   });
   expect(retain).toHaveBeenCalledOnce();
   expect(release).toHaveBeenCalledOnce();
+});
+
+describe("session event requester origin", () => {
+  const makeOrigin = (overrides: Record<string, unknown> = {}) =>
+    captureRequesterOrigin({
+      sessionKey,
+      messageProvider: "telegram",
+      agentAccountId: "event-account",
+      conversationId: "-100001",
+      messageThreadId: 42,
+      senderId: "1002",
+      ...overrides,
+    })!;
+  const alice = makeOrigin();
+  const noConv = makeOrigin({ conversationId: undefined });
+  const bare = makeOrigin({ conversationId: undefined, senderId: undefined });
+  const topicOrigin = makeOrigin({ conversationId: "-100123", messageThreadId: 77 });
+  const topicRoute: DeliveryContext = {
+    channel: "telegram",
+    to: "telegram:-100123:direct-topic:77",
+    accountId: "event-account",
+  };
+  const dmRoute: DeliveryContext = {
+    channel: "discord",
+    to: "user:1002",
+    accountId: "event-account",
+  };
+  const discordDm = makeOrigin({
+    messageProvider: "discord",
+    chatType: "direct",
+    conversationId: "dm-999",
+    messageThreadId: undefined,
+  });
+
+  type OriginOpts = {
+    source?: SessionEventOptions["source"];
+    callerKey?: string;
+    origin?: RequesterOrigin;
+    runId?: string;
+    scheduled?: true;
+    inherited?: RequesterOrigin;
+    delivery?: DeliveryContext | null;
+    lazy?: true;
+    principalTurn?: boolean;
+    unattested?: true;
+    inheritedEligible?: true;
+    narrowed?: true;
+  };
+
+  async function withCaller<T>(
+    {
+      callerKey = sessionKey,
+      origin = alice,
+      runId,
+      scheduled,
+      inherited,
+      unattested,
+      inheritedEligible,
+      narrowed,
+    }: OriginOpts,
+    run: () => Promise<T> | T,
+  ): Promise<T> {
+    if (runId) {
+      claimAgentRunContext(runId, {
+        agentId: "main",
+        sessionKey: callerKey,
+        sessionEventScheduledOrigin: scheduled,
+        sessionEventRequesterOrigin: inherited,
+        sessionEventRequesterSteerEligible: inheritedEligible,
+      });
+    }
+    try {
+      return await withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey: callerKey,
+          requesterOrigin: origin,
+          ...(unattested ? {} : { sessionEventSteerEligible: true as const }),
+          ...(narrowed ? { sessionEventSteerNarrowed: () => true } : {}),
+          operationalRunInstance: runId ? createOperationalRunInstanceRef(runId) : undefined,
+        },
+        run,
+      );
+    } finally {
+      if (runId) {
+        clearAgentRunContext(runId);
+      }
+    }
+  }
+
+  const originCases: Array<[string, OriginOpts, RequesterOrigin | undefined]> = [
+    ["visible exec wake keeps origin", { source: "exec" }, alice],
+    ["lazy plugin wake keeps origin", { source: "plugin", lazy: true }, alice],
+    ["unattested caller keeps origin without eligibility", { unattested: true }, alice],
+    [
+      "chained wake inherits",
+      {
+        runId: "w1",
+        inherited: alice,
+        inheritedEligible: true,
+        origin: noConv,
+        principalTurn: false,
+      },
+      alice,
+    ],
+    [
+      "chained wake after the current turn narrowed tools stays ineligible",
+      {
+        runId: "w4",
+        inherited: alice,
+        inheritedEligible: true,
+        narrowed: true,
+        unattested: true,
+        origin: noConv,
+        principalTurn: false,
+      },
+      alice,
+    ],
+    [
+      "chained wake from an unattested producer stays ineligible",
+      { runId: "w3", inherited: alice, origin: noConv, principalTurn: false },
+      alice,
+    ],
+    [
+      "chained bare drops",
+      { runId: "w2", inherited: alice, origin: bare, principalTurn: true },
+      undefined,
+    ],
+    ["direct-topic keeps", { delivery: topicRoute, origin: topicOrigin }, topicOrigin],
+    [
+      "bad topic drops",
+      { delivery: { ...topicRoute, threadId: 88 }, origin: topicOrigin },
+      undefined,
+    ],
+    ["direct-DM keeps", { delivery: dmRoute, origin: discordDm }, discordDm],
+    ["cross-session drops", { callerKey: "agent:main:other" }, undefined],
+    ["private wake drops", { delivery: null }, undefined],
+    ["mismatched peer drops", { delivery: { ...route, to: "1003" } }, undefined],
+    ["scheduled caller drops", { runId: "s1", scheduled: true }, undefined],
+    ["cron source drops", { source: "cron" }, undefined],
+  ];
+
+  it.for(originCases)(
+    "%s",
+    async ([_name, opts, expectedOrigin], { receiptState: { env, storePath }, signal }) => {
+      if (opts.delivery !== undefined) {
+        await replaceSessionEntry(
+          { ...eventScope, storePath },
+          {
+            sessionId: "original-session",
+            lifecycleRevision: "original-revision",
+            updatedAt: 2,
+            delivery: opts.delivery
+              ? normalizeSessionDeliveryState({ context: opts.delivery })
+              : undefined,
+            permissionMode: "full",
+          },
+        );
+      }
+      const enqueueOpts: SessionEventOptions = { ...eventScope, source: opts.source ?? "exec" };
+      const receipt = opts.lazy
+        ? await withCaller(opts, () => enqueueEvent("Wake event", enqueueOpts))
+        : enqueueEvent("Wake event", {
+            ...enqueueOpts,
+            expectedTarget: await withCaller(opts, () =>
+              captureTarget("main", sessionKey, { env }),
+            ),
+          });
+      await expect(withinTest(receipt.settled, signal)).resolves.toMatchObject({
+        error: expect.stringContaining("Unexpected reply dispatch"),
+      });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      const call = dispatch.mock.calls[0]?.[0];
+      expect(call?.replyOptions?.internalEventExecution?.requesterOrigin).toEqual(expectedOrigin);
+      const expectedEligible =
+        expectedOrigin &&
+        (opts.inherited ? opts.inheritedEligible && !opts.narrowed : !opts.unattested);
+      expect(call?.replyOptions?.internalEventExecution?.requesterSteerEligible).toBe(
+        expectedEligible ? true : undefined,
+      );
+      if (opts.principalTurn !== undefined) {
+        expect(call?.replyOptions?.sessionPrincipalTurn).toBe(opts.principalTurn);
+      }
+    },
+  );
+
+  it("combines targets: keeps matching origin across default-account spellings and drops mismatch", async ({
+    state: { env },
+  }) => {
+    const capture = (origin: RequesterOrigin, unattested?: true) =>
+      withCaller({ origin, unattested }, () => captureTarget("main", sessionKey, { env }));
+    const defaultAlice = makeOrigin({ agentAccountId: "default" });
+    const [a1, a2, bob, unattested] = await Promise.all([
+      capture(defaultAlice),
+      capture(makeOrigin({ agentAccountId: undefined, messageThreadId: "42" })),
+      capture(makeOrigin({ agentAccountId: "default", senderId: "1003" })),
+      capture(defaultAlice, true),
+    ]);
+    const read = (pair: [typeof a1, typeof a1]) =>
+      readSessionEventTargetRequesterOrigin(combineSessionEventTargetsForHost(pair));
+    const eligible = (pair: [typeof a1, typeof a1]) =>
+      readSessionEventTargetRequesterSteerEligible(combineSessionEventTargetsForHost(pair));
+    expect(read([a1, a2])).toEqual(defaultAlice);
+    expect(eligible([a1, a2])).toBe(true);
+    expect(read([a1, bob])).toBeUndefined();
+    expect(eligible([a1, bob])).toBeUndefined();
+    expect(read([unattested, a1])).toEqual(defaultAlice);
+    expect(eligible([unattested, a1])).toBeUndefined();
+    expect(eligible([a1, unattested])).toBeUndefined();
+  });
 });

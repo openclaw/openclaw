@@ -1,21 +1,15 @@
 /* @vitest-environment jsdom */
 
-import { createComponent, createRoot } from "solid-js";
+import { createRoot } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.ts";
-import { CommandPaletteLoading } from "../app/app-shell-command-palette-loading-view.tsx";
 import { ShellCommandPaletteOwner } from "../app/app-shell-command-palette-loading.ts";
 import type { ApplicationContext } from "../app/context.ts";
-import {
-  COMMAND_PALETTE_ELEMENT,
-  createLazyCustomElementRequests,
-} from "../app/lazy-custom-element.ts";
 import * as toast from "../lib/toast.ts";
 import * as payloads from "../pages/chat/attachment-payload-store.ts";
 import { createDraftFixture } from "../pages/new-session/draft-submission-flow.test-support.ts";
 import { installDialogPolyfill } from "../test-helpers/modal-dialog.ts";
-import { mountSolid } from "../test-helpers/mount-solid.ts";
-import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
+import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import {
   openPalette,
   prepareDraftContext,
@@ -55,10 +49,7 @@ function createLoading(context?: ApplicationContext) {
       {
         elements: {},
         context,
-        commandPaletteElement: COMMAND_PALETTE_ELEMENT,
-        lazyCustomElements: createLazyCustomElementRequests(),
-        chatNavigationOptions: () => undefined,
-        navigate: () => {},
+        shellNavigation: { chatNavigationOptions: () => undefined, navigate: () => {} },
       },
       { request: () => {}, clear: () => {}, cancel: () => {}, pending: () => false },
     ).loading;
@@ -79,6 +70,14 @@ function paste(input: HTMLTextAreaElement, files: File[] = [], text = "") {
 
 function image(name = "pasted.png") {
   return new File(["image"], name, { type: "image/png" });
+}
+
+function expectErrorToast(message: string) {
+  expect(toast.showToast).toHaveBeenCalledExactlyOnceWith({
+    message,
+    placement: "top-center",
+    severity: "error",
+  });
 }
 
 function finishRead(index: number, dataUrl = "data:image/png;base64,aW1hZ2U=") {
@@ -121,7 +120,7 @@ async function mount(options: Parameters<typeof createDraftFixture>[0] = {}) {
 }
 
 describe("command palette attachments", () => {
-  it("owns dropped files immediately, retains intent through failures/removal, and clears an empty draft", async () => {
+  it("owns dropped files immediately, retains intent through failures/removal, and returns an emptied draft to Search", async () => {
     const { palette, input, query, start, create, context } = await mount();
     const surface = query<HTMLElement>(".cmd-palette")!;
     const dispatch = (type: string, files: File[] = []) => {
@@ -144,7 +143,6 @@ describe("command palette attachments", () => {
       expect(query(".cmd-palette__search")?.hasAttribute("inert")).toBe(true),
     );
     expect(input.getAttribute("aria-controls")).toBeNull();
-    expect(input.placeholder).toBe("What would you like to do with these files?");
     expect(start().disabled).toBe(true);
     readers[0]!.dispatchEvent(new ProgressEvent("error"));
     finishRead(1, "data:application/pdf;base64,YnJpZWY=");
@@ -153,15 +151,10 @@ describe("command palette attachments", () => {
     await waitForSolid(() => expect(start().disabled).toBe(false));
     expect(create).not.toHaveBeenCalled();
     expect(query(".chat-attachment-thumb--error")).toBeNull();
-    expect(query(".chat-attachment-failures")).toBeNull();
     await waitForSolid(() =>
       expect(query(".chat-attachment-file__name")?.textContent).toBe("brief.pdf"),
     );
-    expect(toast.showToast).toHaveBeenCalledExactlyOnceWith({
-      message: "Could not attach file. Try again.",
-      placement: "top-center",
-      severity: "error",
-    });
+    expectErrorToast("Couldn’t attach this file. Try adding it again.");
     query<HTMLButtonElement>(".chat-attachment-remove")!.click();
     await palette.updateComplete;
     expect(query(".cmd-palette__search")?.hasAttribute("inert")).toBe(true);
@@ -171,6 +164,57 @@ describe("command palette attachments", () => {
     await palette.updateComplete;
     expect(query(".cmd-palette__search")?.hasAttribute("inert")).toBe(false);
   });
+
+  it("reveals each newly admitted file after choosing Search over retained attachments", async () => {
+    const { palette, input, query } = await mount();
+    paste(input, [image("first.png")]);
+    finishRead(0);
+    await palette.updateComplete;
+    key(input, { key: "Tab" });
+    await palette.updateComplete;
+    expect(query(".cmd-palette__search")?.hasAttribute("inert")).toBe(false);
+    paste(input, [image("second.png")]);
+    await palette.updateComplete;
+    expect(query(".cmd-palette__search")?.hasAttribute("inert")).toBe(true);
+    finishRead(1);
+    await waitForSolid(() =>
+      expect(query(".chat-attachments-preview")?.querySelectorAll("img")).toHaveLength(2),
+    );
+  });
+
+  it.each(["automatic", "search", "compose"] as const)(
+    "preserves %s mode intent when the loading palette hands off a file",
+    async (choice) => {
+      const { palette, context, query } = await mount();
+      palette.togglePalette();
+      await palette.updateComplete;
+      const loading = createLoading(context);
+      loading.begin();
+      const coldInput = document.createElement("textarea");
+      coldInput.addEventListener("paste", (event) => loading.handlePaste(event));
+      loading.inputRef(coldInput);
+      paste(coldInput, [image()]);
+      if (choice !== "automatic") {
+        loading.setMode(choice);
+      }
+      palette.openPalette(loading.captureHandoff());
+      await palette.updateComplete;
+      paletteInput(palette).focus();
+      await palette.updateComplete;
+      finishRead(0);
+      await palette.updateComplete;
+      expect(query(".cmd-palette__search")?.hasAttribute("inert")).toBe(choice !== "search");
+      if (choice === "search") {
+        key(paletteInput(palette), { key: "Tab" });
+        await palette.updateComplete;
+        expect(query(".chat-attachment-thumb")).not.toBeNull();
+        return;
+      }
+      query<HTMLButtonElement>(".chat-attachment-remove")!.click();
+      await palette.updateComplete;
+      expect(query(".cmd-palette__search")?.hasAttribute("inert")).toBe(choice === "compose");
+    },
+  );
 
   it("keeps ready and pending attachments when dismissed, but releases them on disconnect", async () => {
     const registered = vi.spyOn(payloads, "registerChatAttachmentPayload");
@@ -187,36 +231,32 @@ describe("command palette attachments", () => {
     await waitForSolid(() =>
       expect(query(".chat-attachments-preview")?.querySelectorAll("img")).toHaveLength(2),
     );
+    paste(paletteInput(palette), [image("late.png")]);
     palette.remove();
+    finishRead(2);
     expect(payloads.getChatAttachmentDataUrl(attachment)).toBeNull();
+    expect(registered).toHaveBeenCalledTimes(2);
   });
 
-  it.each([true, false])(
-    "keeps non-image paste native with uploads enabled=%s",
-    async (uploadsEnabled) => {
-      const { query, context, input, create } = await mount();
-      context.config.current.uploadsEnabled = uploadsEnabled;
-      for (const text of ["ordinary search", "long search ".repeat(200)]) {
-        expect(paste(input, [], text).defaultPrevented).toBe(false);
-      }
-      expect(
-        paste(input, [new File(["pdf"], "document.pdf", { type: "application/pdf" })])
-          .defaultPrevented,
-      ).toBe(false);
-      if (!uploadsEnabled) {
-        expect(paste(input, [image()]).defaultPrevented).toBe(true);
-        const loading = createLoading(context);
-        loading.begin();
-        const loadingInput = document.createElement("textarea");
-        loadingInput.addEventListener("paste", (event) => loading.handlePaste(event));
-        expect(paste(loadingInput, [image()]).defaultPrevented).toBe(true);
-        expect(loading.captureHandoff()()?.attachmentFiles).toBeUndefined();
-      }
-      expect(readers).toHaveLength(0);
-      expect(query(".chat-attachments-preview")).toBeNull();
-      expect(create).not.toHaveBeenCalled();
-    },
-  );
+  it("keeps non-image paste native and rejects disabled image uploads", async () => {
+    const { query, context, input, create } = await mount();
+    expect(paste(input, [], "ordinary search").defaultPrevented).toBe(false);
+    expect(
+      paste(input, [new File(["pdf"], "document.pdf", { type: "application/pdf" })])
+        .defaultPrevented,
+    ).toBe(false);
+    context.config.current.uploadsEnabled = false;
+    expect(paste(input, [image()]).defaultPrevented).toBe(true);
+    const loading = createLoading(context);
+    loading.begin();
+    const loadingInput = document.createElement("textarea");
+    loadingInput.addEventListener("paste", (event) => loading.handlePaste(event));
+    expect(paste(loadingInput, [image()]).defaultPrevented).toBe(true);
+    expect(loading.captureHandoff()()?.attachmentFiles).toBeUndefined();
+    expect(readers).toHaveLength(0);
+    expect(query(".chat-attachments-preview")).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+  });
 
   it("preserves the input and submits text with images in the background", async () => {
     const message = "Describe these images";
@@ -237,8 +277,6 @@ describe("command palette attachments", () => {
     await vi.waitFor(() => expect(start().disabled).toBe(false));
     expect(query("textarea")).toBe(input);
     expect([input.selectionStart, input.selectionEnd]).toEqual(selection);
-    const rail = query(".cmd-palette__attachments")!;
-    expect(rail.querySelectorAll(".chat-attachment-thumb img")).toHaveLength(1);
     key(input, { key: "Enter", metaKey: true });
     await vi.waitFor(() => expect(palette.isOpen).toBe(false));
     expectSubmit({
@@ -249,35 +287,26 @@ describe("command palette attachments", () => {
     expect(context.gateway.setSessionKey).not.toHaveBeenCalled();
   });
 
-  it.each(["disconnect", "owner"])(
-    "retires ready payloads and ignores late reads after %s",
-    async (reason) => {
-      const registered = vi.spyOn(payloads, "registerChatAttachmentPayload");
-      const { palette, input, context, publish, query, create } = await mount();
-      paste(input, [image("ready.png"), image("pending.png")]);
-      finishRead(0);
-      await palette.updateComplete;
-      const attachment = registered.mock.calls[0]![0].attachment;
-      expect(payloads.getChatAttachmentDataUrl(attachment)).not.toBeNull();
-      if (reason === "disconnect") {
-        palette.remove();
-      } else {
-        Object.assign(context.gateway, { connectionRevision: 2 });
-        publish();
-        await palette.updateComplete;
-      }
-      finishRead(1);
-      expect(payloads.getChatAttachmentDataUrl(attachment)).toBeNull();
-      expect(registered).toHaveBeenCalledOnce();
-      if (reason !== "disconnect") {
-        await openPalette(palette);
-        expect(query(".chat-attachments-preview")).toBeNull();
-      }
-      expect(create).not.toHaveBeenCalled();
-    },
-  );
+  it("retires ready payloads and ignores late reads after owner replacement", async () => {
+    const registered = vi.spyOn(payloads, "registerChatAttachmentPayload");
+    const { palette, input, context, publish, query, create } = await mount();
+    paste(input, [image("ready.png"), image("pending.png")]);
+    finishRead(0);
+    await palette.updateComplete;
+    const attachment = registered.mock.calls[0]![0].attachment;
+    expect(payloads.getChatAttachmentDataUrl(attachment)).not.toBeNull();
+    Object.assign(context.gateway, { connectionRevision: 2 });
+    publish();
+    await palette.updateComplete;
+    finishRead(1);
+    expect(payloads.getChatAttachmentDataUrl(attachment)).toBeNull();
+    expect(registered).toHaveBeenCalledOnce();
+    await openPalette(palette);
+    expect(query(".chat-attachments-preview")).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+  });
 
-  it("clears a rejected pasted-data-URL prompt when its image is removed", async () => {
+  it("hands pasted images to the started session and reopens an empty launcher", async () => {
     const { palette, input, create, start, query } = await mount();
     create.mockResolvedValueOnce({
       key: "agent:main:dashboard:rejected-images",
@@ -286,14 +315,12 @@ describe("command palette attachments", () => {
     paste(input, [], "data:image/png;base64,aW1hZ2U=");
     await vi.waitFor(() => expect(start().disabled).toBe(false));
     start().click();
-    await vi.waitFor(() =>
-      expect(query('[role="alert"]')?.textContent).toContain("Image turn rejected"),
-    );
-    expect(start().disabled).toBe(true);
-    await waitForSolid(() => expect(query(".chat-attachment-thumb img")).not.toBeNull());
-    query<HTMLButtonElement>(".chat-attachment-remove")!.click();
-    await palette.updateComplete;
+    await vi.waitFor(() => expect(palette.isOpen).toBe(false));
+    expect(create).toHaveBeenCalledOnce();
+    await openPalette(palette);
     expect(query('[role="alert"]')).toBeNull();
+    expect(query(".chat-attachment-thumb")).toBeNull();
+    expect(query(".cmd-palette__search")?.hasAttribute("inert")).toBe(false);
   });
 
   it.each([
@@ -309,7 +336,7 @@ describe("command palette attachments", () => {
     const delayedPolicy = outcome === "policy-delayed" || textOnly;
     const limited = outcome === "oversized" || outcome === "partial";
     const policy = createDeferred<{ sessionPlacement: Record<string, never> }>();
-    const { palette, context, publish, start, query, queryAll, create, expectSubmit } = await mount(
+    const { palette, context, publish, start, queryAll, create, expectSubmit } = await mount(
       delayedPolicy ? { placementPolicy: () => policy.promise } : {},
     );
     palette.togglePalette();
@@ -322,24 +349,6 @@ describe("command palette attachments", () => {
         },
       });
     }
-    const state = createLoading();
-    const loader = document.body.appendChild(document.createElement("div"));
-    state.begin();
-    const loadingView = mountSolid(
-      () =>
-        createComponent(CommandPaletteLoading, {
-          state,
-          onClose: () => state.clear(),
-        }),
-      { container: loader },
-    );
-    flush();
-    const coldInput = loader.querySelector("textarea")!;
-    if (outcome !== "ready" && outcome !== "policy-delayed") {
-      setInputValue(coldInput, "Keep every image");
-    }
-    // PNGs enter asynchronous resize preparation; use a non-resizable image
-    // to exercise synchronous admission rejection and partial-batch custody.
     const candidate = limited
       ? new File(["image"], "oversized.gif", { type: "image/gif" })
       : image();
@@ -347,17 +356,20 @@ describe("command palette attachments", () => {
       outcome === "partial"
         ? [new File(["ok"], "small.png", { type: "image/png" }), candidate]
         : [candidate];
-    if (outcome !== "text-policy-delayed") {
-      paste(coldInput, files);
-    }
-    key(coldInput, { key: "Enter", metaKey: true });
-    const take = state.captureHandoff();
+    const take = vi.fn(() => ({
+      value: outcome === "ready" || outcome === "policy-delayed" ? "" : "Keep every image",
+      selectionStart: 0,
+      selectionEnd: 0,
+      selectionDirection: "none" as const,
+      submitRequested: true as const,
+      attachmentFiles: textOnly ? [] : files,
+    }));
     palette.openPalette(take);
     await palette.updateComplete;
     const replacement = paletteInput(palette);
     replacement.focus();
     await palette.updateComplete;
-    expect(take()).toBeUndefined();
+    expect(take).toHaveBeenCalledOnce();
     expect(create).not.toHaveBeenCalled();
     if (outcome === "dismissed") {
       key(replacement, { key: "Escape" });
@@ -376,40 +388,32 @@ describe("command palette attachments", () => {
       publish();
     }
     if (limited) {
-      // A valid text/remaining-image prompt could be sent explicitly, but the
-      // cold submit must not silently drop a rejected clipboard image.
       await vi.waitFor(() => expect(start().disabled).toBe(false));
       await waitForSolid(() =>
         expect(queryAll(".chat-attachment-thumb")).toHaveLength(outcome === "partial" ? 1 : 0),
       );
-      expect(query(".chat-attachment-failures")).toBeNull();
       expect(replacement.value).toBe("Keep every image");
-      expect(toast.showToast).toHaveBeenCalledExactlyOnceWith({
-        message: "File too large. Try a smaller file.",
-        placement: "top-center",
-        severity: "error",
-      });
+      expectErrorToast("Over the size limit. Try a smaller file.");
     }
     if (outcome === "ready" || delayedPolicy) {
-      const submitted = { message: textOnly ? "Keep every image" : "" };
-      if (!textOnly) {
-        Object.assign(submitted, { attachments: [expect.objectContaining(imageFields)] });
-      }
-      await vi.waitFor(() => expectSubmit(submitted));
+      await vi.waitFor(() =>
+        expectSubmit({
+          message: textOnly ? "Keep every image" : "",
+          ...(!textOnly && { attachments: [expect.objectContaining(imageFields)] }),
+        }),
+      );
     } else {
       expect(create).not.toHaveBeenCalled();
     }
-    loadingView.unmount();
   });
 });
 
 it("keeps mobile attachment Return native and starts only from its button", async () => {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Android");
-  const { palette, input, query, start, context, expectSubmit } = await mount();
+  const { palette, input, start, context, expectSubmit } = await mount();
   paste(input, [image()]);
   finishRead(0);
-  input.value = "A mobile prompt";
-  input.dispatchEvent(new Event("input", { bubbles: true }));
+  setInputValue(input, "A mobile prompt");
   await vi.waitFor(() => expect(start().disabled).toBe(false));
   for (const modifiers of [{}, { ctrlKey: true }, { metaKey: true }]) {
     const event = key(input, { key: "Enter", ...modifiers });
@@ -417,11 +421,10 @@ it("keeps mobile attachment Return native and starts only from its button", asyn
     expect(context.sessions.createResult).not.toHaveBeenCalled();
     expect(palette.isOpen).toBe(true);
   }
-  expect(start().querySelector("kbd")).toBeNull();
-  const footer = query<HTMLElement>(".cmd-palette > .cmd-palette__footer")!;
-  expect(footer.querySelectorAll("kbd")).toHaveLength(1);
-  expect(footer.querySelector("kbd")?.textContent).toMatch(/^(Enter|⏎)$/);
-  expect(footer.textContent).not.toContain("Start session");
+  expect(Array.from(palette.querySelectorAll("kbd"), (hint) => hint.textContent)).toEqual([
+    "CtrlK",
+    "Tab",
+  ]);
   start().click();
   await vi.waitFor(() =>
     expectSubmit({

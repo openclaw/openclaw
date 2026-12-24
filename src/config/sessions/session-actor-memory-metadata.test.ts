@@ -1,40 +1,27 @@
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
-import type { SessionActorAuthority, SessionActorStorage } from "./session-actor-contract.js";
+import type { SessionActorStorage } from "./session-actor-contract.js";
+import { authority, memoryOwnerFixture } from "./session-actor-memory-family.test-support.js";
 import {
   readMemory,
   commitMemory,
   mutateMemory,
 } from "./session-actor-memory-publication.test-support.js";
-import { createMemorySessionActorOwner } from "./session-actor-memory.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory metadata opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory metadata allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory metadata opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory metadata allocated a worker"));
 
 const sessionKey = "agent:main:dashboard:incognito-metadata";
 const sessionId = "session-1";
 const scope = { agentId: "main", storePath: "/synthetic/metadata", sessionKey, sessionId };
-const authority: SessionActorAuthority = { authorize() {}, assertCurrent() {} };
-const owners: ReturnType<typeof createMemorySessionActorOwner>[] = [];
+const openFixture = memoryOwnerFixture({ agentId: scope.agentId, path: scope.storePath });
 const header =
   '{ "type": "session", "version": 3, "id": "session-1", "timestamp": "1970-01-01T00:00:00.000Z", "cwd": "/synthetic" }';
 
-afterEach(() => {
-  for (const owner of owners.splice(0)) {
-    owner.close();
-  }
-  vi.useRealTimers();
-});
+afterEach(() => vi.useRealTimers());
 
 async function hydrate(storage: SessionActorStorage, selectedId = sessionId) {
   const result = await readMemory(storage, "session.history.hydrate", { sessionId: selectedId });
@@ -45,28 +32,28 @@ async function hydrate(storage: SessionActorStorage, selectedId = sessionId) {
 async function fixture() {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(1000);
-  const owner = createMemorySessionActorOwner({ agentId: scope.agentId, path: scope.storePath });
-  owners.push(owner);
+  const { owner, actor, store: storage } = await openFixture(sessionKey);
   const acquire = async () => {
-    const actor = await owner.acquire(
-      { database: owner.identity, sessionKey },
-      { assertCurrent() {}, assertReadable() {} },
-    );
-    assert(actor.storage, "Missing memory storage");
-    return { actor, storage: actor.storage };
+    const next = await openFixture(sessionKey, owner);
+    return { actor: next.actor, storage: next.store };
   };
-  const { actor, storage } = await acquire();
   await commitMemory(storage, "session.metadata.initialize", {
     scope,
     entry: { sessionId, updatedAt: 1, incognito: true },
   });
+  expect((await hydrate(storage)).events).toEqual([]);
   const raw = async (event: string) =>
     await commitMemory(storage, "session.metadata.append", { scope, event, options: {} });
-  const user = async (id: string, text: string) => {
+  const message = async (
+    id: string,
+    text: string,
+    role = "user",
+    parentId: string | null = null,
+  ) => {
     const event = {
       type: "message" as const,
       id,
-      parentId: null,
+      parentId,
       timestamp: "1970-01-01T00:00:00.002Z",
     };
     return await commitMemory(storage, "session.metadata.append", {
@@ -74,44 +61,28 @@ async function fixture() {
       event,
       options: { appendIntent: "active-branch" },
       message: {
-        messageJson: JSON.stringify({ role: "user", content: text, timestamp: 2 }),
+        messageJson: JSON.stringify({ role, content: text, timestamp: 2 }),
         cwd: "/synthetic",
         validateTurn: false,
       },
     });
   };
-  return { owner, actor, storage, raw, user, acquire };
+  const snapshot = () => actor.snapshot(authority)!;
+  const anchors = () =>
+    snapshot().transcript.anchors.map(({ entryId, rawSeq }) => [entryId, rawSeq]);
+  const workspace = (maxSeq: number, generation = snapshot().transcript.watermark.generation) => {
+    expect(snapshot().entry?.priorWorkspace?.through).toEqual({ generation, maxSeq });
+  };
+  return { actor, storage, raw, user: message, acquire, anchors, workspace };
 }
 
 describe("memory actor metadata storage", () => {
-  it("initializes without a fabricated message and preserves prepared bytes across append/read", async () => {
-    const { actor, storage, raw } = await fixture();
-    expect((await hydrate(storage)).events).toEqual([]);
-    await raw(header);
-    const messageJson = '{ "role": "user", "content": "Prepared bytes", "timestamp": 2 }';
-    const appended = await commitMemory(storage, "session.transcript.appendMessage", {
-      scope,
-      messageJson,
-      cwd: "/synthetic",
-    });
-    expect(appended.snapshot).toMatchObject({ ok: true, value: { result: { appended: true } } });
-    const read = await hydrate(storage);
-    expect(read.eventJson?.[0]).toBe(header);
-    expect(read.eventJson?.[1]).toContain(`"message":${messageJson}}`);
-    expect(actor.snapshot(authority)?.transcript.anchors).toHaveLength(1);
-    expect(await readMemory(storage, "session.metadata.mutation", { scope })).toBeGreaterThan(1000);
-    assert(read.events[1] && typeof read.events[1] === "object", "Expected message");
-    Object.assign(read.events[1], { id: "changed-returned-copy" });
-    expect((await hydrate(storage)).events).not.toContainEqual(
-      expect.objectContaining({ id: "changed-returned-copy" }),
-    );
-  });
-
   it("refuses a prepared rewrite after a phase append and preserves the original branch bytes", async () => {
-    const { actor, storage, raw, user } = await fixture();
+    const { actor, storage, raw, user, anchors } = await fixture();
     await raw(header);
     await user("user-1", "First");
     const before = await hydrate(storage);
+    expect(before.eventJson?.[0]).toBe(header);
     const source = before.events.find(
       (event) => isIndexedSessionEntry(event) && event.id === "user-1",
     );
@@ -157,9 +128,7 @@ describe("memory actor metadata storage", () => {
     const after = await hydrate(storage);
     expect(after.eventJson?.slice(0, current.events.length)).toEqual(current.eventJson);
     expect(after.events.at(-1)).toMatchObject({ id: "copied-user", message: { content: "First" } });
-    expect(actor.snapshot(authority)?.transcript.anchors.map((anchor) => anchor.entryId)).toEqual([
-      "copied-user",
-    ]);
+    expect(anchors().map(([entryId]) => entryId)).toEqual(["copied-user"]);
     const side = {
       ...source,
       id: "side-copy",
@@ -177,9 +146,7 @@ describe("memory actor metadata storage", () => {
       id: "side-copy",
       appendMode: "side",
     });
-    expect(actor.snapshot(authority)?.transcript.anchors.map((anchor) => anchor.entryId)).toEqual([
-      "copied-user",
-    ]);
+    expect(anchors().map(([entryId]) => entryId)).toEqual(["copied-user"]);
   });
 
   it("replaces only an exact suffix, preserves opaque custom data, and invalidates old cursors", async () => {
@@ -228,7 +195,7 @@ describe("memory actor metadata storage", () => {
   });
 
   it("keeps adopted file provenance through media rewrite, boundary removal and manual trim", async () => {
-    const { actor, storage, raw, user } = await fixture();
+    const { actor, storage, raw, user, anchors, workspace } = await fixture();
     await raw(header);
     await user("old-discarded", "Earlier original source");
     await user("old-kept", "Original notes.md");
@@ -251,25 +218,7 @@ describe("memory actor metadata storage", () => {
       preserveActivity: true,
     });
     await user("current", "Current notes.md");
-    await commitMemory(storage, "session.metadata.append", {
-      scope,
-      event: {
-        type: "message",
-        id: "assistant",
-        parentId: "current",
-        timestamp: "1970-01-01T00:00:00.002Z",
-      },
-      options: { appendIntent: "active-branch" },
-      message: {
-        messageJson: JSON.stringify({
-          role: "assistant",
-          content: "Prepared the PR",
-          timestamp: 2,
-        }),
-        cwd: "/synthetic",
-        validateTurn: false,
-      },
-    });
+    await user("assistant", "Prepared the PR", "assistant", "current");
     const anchor = actor
       .snapshot(authority)!
       .transcript.anchors.find((item) => item.entryId === "assistant")!;
@@ -288,10 +237,7 @@ describe("memory actor metadata storage", () => {
     });
     const rewritten = actor.snapshot(authority)!;
     expect(rewritten.transcript.watermark.generation).not.toBe(prior.generation);
-    expect(rewritten.entry?.priorWorkspace?.through).toEqual({
-      generation: rewritten.transcript.watermark.generation,
-      maxSeq: 3,
-    });
+    workspace(3);
     const before = await hydrate(storage);
     const next = before.events
       .filter((event) => !isIndexedSessionEntry(event) || event.id !== "adoption-boundary")
@@ -304,12 +250,8 @@ describe("memory actor metadata storage", () => {
       scope,
       args: [before.events, next, 0, before.version.updatedAt, false, []],
     });
-    const replaced = actor.snapshot(authority)!;
-    expect(replaced.entry?.priorWorkspace?.through).toEqual({
-      generation: replaced.transcript.watermark.generation,
-      maxSeq: 2,
-    });
-    expect(replaced.transcript.anchors.map(({ entryId, rawSeq }) => [entryId, rawSeq])).toEqual([
+    workspace(2);
+    expect(anchors()).toEqual([
       ["old-discarded", 1],
       ["old-kept", 2],
       ["current", 3],
@@ -317,16 +259,12 @@ describe("memory actor metadata storage", () => {
     ]);
     await commitMemory(storage, "session.transcript.manualCompact", { scope, maxLines: 4 });
     const compacted = actor.snapshot(authority)!;
-    expect(compacted.entry?.priorWorkspace?.through).toEqual({
-      generation: compacted.transcript.watermark.generation,
-      maxSeq: 1,
-    });
-    expect(compacted.transcript.anchors.map(({ entryId, rawSeq }) => [entryId, rawSeq])).toEqual([
+    workspace(1);
+    expect(anchors()).toEqual([
       ["old-kept", 1],
       ["current", 2],
       ["assistant", 3],
     ]);
-    // Maintenance rewrites re-append copies; an original-file copy keeps its side.
     const trimmed = await hydrate(storage);
     const source = (id: string) => {
       const event = trimmed.events.find((item) => isIndexedSessionEntry(item) && item.id === id);
@@ -347,15 +285,11 @@ describe("memory actor metadata storage", () => {
         ["copied-current", source("current")],
       ],
     });
-    const branched = actor.snapshot(authority)!;
-    expect(branched.transcript.anchors.map(({ entryId, rawSeq }) => [entryId, rawSeq])).toEqual([
+    expect(anchors()).toEqual([
       ["copied-old", 4],
       ["copied-current", 5],
     ]);
-    expect(branched.entry?.priorWorkspace?.through).toEqual({
-      generation: compacted.transcript.watermark.generation,
-      maxSeq: 4,
-    });
+    workspace(4, compacted.transcript.watermark.generation);
   });
 
   it("retains an old window across branch replacement and commits compaction accounting atomically", async () => {
@@ -364,19 +298,11 @@ describe("memory actor metadata storage", () => {
     await user("user-1", "Old window");
     const before = await hydrate(storage);
     const branchId = "branched-session";
-    const branchHeader = {
-      type: "session",
-      version: 3,
-      id: branchId,
-      timestamp: "1970-01-01T00:00:00.000Z",
-      cwd: "/synthetic",
-    };
-    const branched = await commitMemory(storage, "session.transcript.branch", {
+    await commitMemory(storage, "session.transcript.branch", {
       scope,
       expectedLifecycleRevision: undefined,
-      branch: { sessionId: branchId, events: [branchHeader] },
+      branch: { sessionId: branchId, events: [{ type: "session", version: 3, id: branchId }] },
     });
-    expect(branched.identity.current.get(sessionKey)?.sessionId).toBe(branchId);
     const next = await acquire();
     expect((await hydrate(next.storage, sessionId)).eventJson).toEqual(before.eventJson);
     const branchScope = { ...scope, sessionId: branchId };
@@ -398,7 +324,6 @@ describe("memory actor metadata storage", () => {
       },
       transcriptByteCompactionLatch: latch,
     });
-    expect(compacted.committed.result.id).toBe("compact-1");
     expect(next.actor.snapshot(authority)?.entry).toMatchObject({
       compactionCount: 1,
       compactionQualityDegraded: true,

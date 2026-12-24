@@ -3,15 +3,17 @@ import type { ImageLightboxItem } from "../../../components/image-lightbox.types
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Menu } from "../../../components/solid/menu.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
+import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
+import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { readBlobAsDataUrl } from "../../../lib/blob-data-url.ts";
 import { copyToClipboard } from "../../../lib/clipboard.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { copyImageToClipboard, convertImageBlobToPng } from "../../../lib/image-clipboard.ts";
+import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { createTimeout } from "../../../lib/reactive/timers.ts";
 import { isAbsolutePath } from "../../new-session/path.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
 import type { FileViewControls } from "./chat-file-reader-controls.ts";
 import { FileSessionMenu } from "./chat-file-session-menu.tsx";
-import { copyImageToClipboard, convertImageBlobToPng } from "./chat-image-actions.tsx";
 import type {
   AttachmentSidebarRuntime,
   FilePreviewSource,
@@ -20,7 +22,10 @@ import type {
 } from "./chat-sidebar-content-types.ts";
 import { DesktopFileNavigation, SidebarFile, FileAction } from "./chat-sidebar-file-view.tsx";
 
-/** The workspace owns identity and original downloads; this view operates on displayed pixels. */
+registerEnglishCatalog(registerChatComposerEnglish);
+
+registerEnglishCatalog(registerChatMediaEnglish);
+
 export function SidebarImage(props: {
   content: Extract<SidebarContent, { kind: "image" }>;
   controls: FileViewControls;
@@ -36,8 +41,6 @@ export function SidebarImage(props: {
   onSettled(() => () => {
     disposed = true;
   });
-  // Pinning a preview can re-derive its presentation object without changing
-  // the file or pixels. Async feedback follows that identity, not the wrapper.
   const isCurrentImage = (content: typeof props.content) =>
     !disposed &&
     props.content.src === content.src &&
@@ -87,8 +90,6 @@ export function SidebarImage(props: {
     props.controls.onSelectContent?.();
     setImageError(false);
     try {
-      // SVG URLs remain blocked by the native lightbox. Rasterize the displayed
-      // image instead of weakening that policy or opening active SVG documents.
       const src =
         content.mimeType === "image/svg+xml"
           ? await readBlobAsDataUrl(
@@ -300,10 +301,8 @@ export function SidebarFileFallback(props: {
   );
 }
 
-/** Desktop presentation adapter; the file owner retains editing and mobile source behavior. */
 export function SidebarSvgFile(props: {
   content: FileSidebarContent;
-  /** The editor owner publishes this buffer even when it retains the file object. */
   source: string;
   controls: FileViewControls;
   onOpenImage?: (item: ImageLightboxItem) => void;

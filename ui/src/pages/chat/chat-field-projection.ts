@@ -1,10 +1,5 @@
-import { createSignal, getObserver } from "@solidjs/signals";
+import { createSignal, getObserver, type Signal } from "@solidjs/signals";
 
-/**
- * Track pane-owned fields without changing their synchronous read/write contract.
- * The signal publishes each field's value; the owner remains authoritative between flushes.
- * Accessors retain their own ownership and publication rules.
- */
 export function projectChatFields<T extends object>(owner: T, keys?: readonly (keyof T)[]): T;
 export function projectChatFields(
   owner: object,
@@ -16,14 +11,14 @@ export function projectChatFields(
       continue;
     }
     let value: unknown = descriptor.value;
-    // Wrapping the value keeps callback fields from becoming signal derivations.
-    const [published, publish] = createSignal({ value }, { ownedWrite: true });
+    let publication: Signal<{ value: unknown }> | undefined;
     Object.defineProperty(owner, key, {
       configurable: true,
       enumerable: descriptor.enumerable,
       get() {
         if (getObserver()) {
-          published();
+          publication ??= createSignal({ value }, { ownedWrite: true });
+          publication[0]();
         }
         return value;
       },
@@ -32,7 +27,7 @@ export function projectChatFields(
           return;
         }
         value = next;
-        publish({ value });
+        publication?.[1]({ value });
       },
     });
   }

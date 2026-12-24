@@ -1,4 +1,3 @@
-// Local declaration ownership is disjoint from packaged tsdown declarations.
 import fs from "node:fs";
 import os from "node:os";
 import { resolve } from "node:path";
@@ -39,7 +38,6 @@ import { parsePositiveInt } from "./lib/numeric-options.mjs";
 import { readProcessMemoryCapacity } from "./lib/process-memory.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import { resolveTsgoTimeoutMs } from "./run-tsgo.mts";
-// Native compiler output uses long Windows paths even when Node entered through an 8.3 alias.
 const repoRoot = fs.realpathSync.native(resolveRepoRoot(import.meta.url));
 const DEFAULT_NODE_STEP_ABORT_KILL_GRACE_MS = 1_000;
 type NodeStepParams = {
@@ -71,9 +69,6 @@ export function resolveBoundaryRootShimsTimeoutMs(env: NodeJS.ProcessEnv = proce
     ? parsePositiveInt(raw, "OPENCLAW_PLUGIN_SDK_BOUNDARY_ROOT_SHIMS_TIMEOUT_MS")
     : 300_000;
 }
-/**
- * Prefixes streamed child output line-by-line without breaking partial chunks.
- */
 export function createPrefixedOutputWriter(
   label: string,
   target: { write(chunk: string): void },
@@ -107,7 +102,6 @@ export function createPrefixedOutputWriter(
   };
 }
 
-/** Runs a declaration step through the shared managed lifecycle with prefixed output. */
 export async function runNodeStep(
   label: string,
   args: string[],
@@ -129,7 +123,6 @@ export async function runNodeStep(
     shell: params.shell ?? false,
     windowsVerbatimArguments: params.windowsVerbatimArguments,
     stdio: ["ignore", "pipe", "pipe"],
-    // Artifact writers must finish before stamps, dependent readers, or lock release.
     requireProcessTreeExit: process.platform !== "win32",
     timeoutMs: resolvedTimeoutMs,
     signal:
@@ -144,7 +137,6 @@ export async function runNodeStep(
       nodeStepParentSignal ??= signal;
     },
     onReady(child) {
-      // This invocation explicitly requests both output pipes above.
       child.stdout!.setEncoding("utf8");
       child.stderr!.setEncoding("utf8");
       child.stdout!.on("data", (chunk: string) => stdoutWriter.write(chunk));
@@ -177,14 +169,9 @@ export async function runNodeStep(
   } finally {
     stdoutWriter.flush();
     stderrWriter.flush();
-    // Let the caller join sibling steps and release artifact ownership before exiting.
-    // A leaf process.exit() bypasses both that release and the inherited child claim.
   }
 }
 
-/**
- * Runs independent artifact steps together and aborts siblings on first failure.
- */
 export async function runNodeStepsInParallel(steps: NodeStep[]) {
   const abortController = new AbortController();
   const results = await Promise.allSettled(
@@ -240,7 +227,6 @@ function canPairCiDeclarations(env: NodeJS.ProcessEnv, host = readDeclarationHos
   return process.platform === "linux" && ownsCiHost(env) && !isConstrainedCiCheckHost(host);
 }
 
-/** Sizes the native compiler's Go runtime for how many declaration owners share the host. */
 export function resolveDeclarationCompilerEnv(
   env: NodeJS.ProcessEnv,
   host: DeclarationHost = readDeclarationHost(),
@@ -249,8 +235,6 @@ export function resolveDeclarationCompilerEnv(
   const memoryCapacityBytes = resolveCheckMemoryCapacityBytes(host);
   let policyEnv = paired ? { ...env, OPENCLAW_LOCAL_CHECK: "0" } : env;
   if (ownsCiHost(env) && isConstrainedCiCheckHost(host) && memoryCapacityBytes > 0) {
-    // Owners run one at a time here. Laptop GC limits held the 13k-file SDK to
-    // 220s instead of 135s on 4 CPUs/15 GiB (peak RSS 5.5 vs 8.2 GB).
     policyEnv = {
       ...env,
       GOMAXPROCS: env.GOMAXPROCS?.trim() || String(host.logicalCpuCount),
@@ -264,7 +248,6 @@ export function resolveDeclarationCompilerEnv(
     totalMemoryBytes: host.totalMemoryBytes,
   });
   if (paired) {
-    // Two children share at least eight CPUs and 24 GiB; avoid laptop GC limits.
     compilerEnv.GOMAXPROCS = String(
       Math.min(4, parsePositiveInt(env.GOMAXPROCS?.trim() || "4", "GOMAXPROCS")),
     );
@@ -273,9 +256,6 @@ export function resolveDeclarationCompilerEnv(
   return compilerEnv;
 }
 
-/**
- * Keeps local checks serial and admits bounded declaration pairs on roomy Linux CI.
- */
 export async function runNodeSteps(steps: NodeStep[], env: NodeJS.ProcessEnv = process.env) {
   if (!isLocalCheckEnabled(env)) {
     await runNodeStepsInParallel(steps);
@@ -294,6 +274,7 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[], signal: 
   await ensureKyselyTypes(repoRoot);
   signal.throwIfAborted();
   const selectedArgument = argv.find((arg) => arg.startsWith("--extensions="));
+  const sharedSdk = process.env.OPENCLAW_CI_SHARED_SDK === "1";
   let selected: string[] | undefined;
   let discoverPreparation: typeof resolveExtensionBoundaryPreparation | undefined;
   let preparation: Awaited<ReturnType<typeof resolveExtensionBoundaryPreparation>> | undefined;
@@ -311,15 +292,16 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[], signal: 
     ({ resolveExtensionBoundaryPreparation: discoverPreparation } =
       await import("./lib/extension-boundary-projects.mts"));
     signal.throwIfAborted();
-    preparation = await discoverPreparation(repoRoot, selected);
-    signal.throwIfAborted();
-    process.stdout.write(
-      `selected preparation: ${preparation.sdkRoots.length} SDK roots; plugin producers: ${preparation.pluginIds.join(", ") || "none"}\n`,
-    );
+    if (!sharedSdk) {
+      preparation = await discoverPreparation(repoRoot, selected);
+      signal.throwIfAborted();
+      process.stdout.write(
+        `selected preparation: ${preparation.sdkRoots.length} SDK roots; plugin producers: ${preparation.pluginIds.join(", ") || "none"}\n`,
+      );
+    }
   }
   const compilerEnv = resolveDeclarationCompilerEnv(resolveLocalCheckEnv(process.env));
   const compilerTimeoutMs = resolveTsgoTimeoutMs(compilerEnv);
-  const sharedSdk = process.env.OPENCLAW_CI_SHARED_SDK === "1";
   const sdk = sdkBoundaryUnit(sharedSdk ? undefined : preparation?.sdkRoots);
   const plugins = BOUNDARY_PLUGIN_UNITS.map(([id, entry]) => ({
     id,
@@ -331,14 +313,20 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[], signal: 
   }));
   const batches = [[sdk], mode === "all" ? plugins : []].map((batch) =>
     batch.map((unit) => {
-      fs.mkdirSync(resolve(repoRoot, unit.outDir), { recursive: true });
+      const outputDir = resolve(repoRoot, unit.outDir);
+      fs.mkdirSync(outputDir, { recursive: true });
       if (unit.id !== "plugin-sdk") {
-        // Relocated declarations still resolve third-party types through their package owner.
-        ensureRepoNodeModulesLink(resolve(repoRoot, unit.rootDir, "node_modules"), {
-          cwd: resolve(repoRoot, unit.outDir),
-        });
+        const modulesDir = resolve(repoRoot, unit.rootDir, "node_modules");
+        const dependencyLink = resolve(outputDir, "node_modules");
+        if (
+          fs.lstatSync(dependencyLink, { throwIfNoEntry: false })?.isSymbolicLink() &&
+          resolve(outputDir, fs.readlinkSync(dependencyLink)) !== modulesDir
+        ) {
+          fs.unlinkSync(dependencyLink);
+        }
+        ensureRepoNodeModulesLink(modulesDir, { cwd: outputDir });
       }
-      return { ...unit, outputRoot: fs.realpathSync.native(resolve(repoRoot, unit.outDir)) };
+      return { ...unit, outputRoot: fs.realpathSync.native(outputDir) };
     }),
   );
   const prepareBatch = async (batch: (typeof batches)[number]) => {
@@ -346,7 +334,6 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[], signal: 
     if (!batch.length) {
       return;
     }
-    // Upstream pruning changes consumer topology; snapshot after the preceding batch's cleanup.
     const before = new BoundaryInputSnapshot(repoRoot);
     const pending = batch
       .map((unit) => {
@@ -354,10 +341,7 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[], signal: 
         const inputReceipt = `${unit.outDir}/.inputs.json`;
         const args = boundaryPreparationArgs(repoRoot, unit);
         const previous = readArtifactRecord(recordPath);
-        // Prime config/toolchain/topology before starting even an uncached owner.
-        before.signature(unit.config, args, [], unit.outputRoot);
         if (
-          // A valid full receipt can cover a narrower request; the reverse never applies.
           [
             args,
             ...(unit.roots
@@ -378,8 +362,6 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[], signal: 
           return null;
         }
         fs.rmSync(recordPath, { force: true });
-        // Every stale owner emits its complete requested graph, never surviving cache files.
-        // Output directories stay intact until a successful complete inventory exists.
         fs.rmSync(resolve(repoRoot, inputReceipt), { force: true });
         const outputs = new Set<string>();
         return Object.assign(unit, { recordPath, inputReceipt, args, outputs });
@@ -406,13 +388,11 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[], signal: 
         };
       }),
     );
-    // Cancellation in an async gap must not admit compilers or publish receipts.
     signal.throwIfAborted();
     if (!pending.length) {
       return;
     }
     const after = new BoundaryInputSnapshot(repoRoot);
-    // Join and validate every owner before publishing any success in this batch.
     const completed = pending.map((unit) => {
       const outputs = [...unit.outputs].toSorted();
       if (
@@ -431,7 +411,6 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[], signal: 
       return Object.assign(unit, { record });
     });
     for (const unit of completed) {
-      // Surviving files are cleanup candidates, never evidence of successful emit.
       for (const file of listCacheFiles(
         repoRoot,
         [{ path: unit.outDir, extensions: [".d.ts", ".d.mts", ".d.cts"] }],
@@ -446,7 +425,7 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[], signal: 
       process.stdout.write(`[${unit.id} boundary dts] emitted ${unit.outputs.size} files\n`);
     }
   };
-  if (!preparation) {
+  if (!selected) {
     for (const batch of batches) {
       await prepareBatch(batch);
     }
@@ -455,8 +434,6 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[], signal: 
   const sdkUnit = batches[0]![0]!;
   while (true) {
     await prepareBatch([sdkUnit]);
-    // Only admitted SDK output may reveal declaration-only producer edges. Expand
-    // their SDK inputs before compiling any producer or selected package.
     const discovered = await discoverPreparation!(repoRoot, selected!, {
       preparedSdk: true,
     });
@@ -488,7 +465,6 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[], signal: 
 }
 
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
-  // The private entry must observe cleanup metadata before releasing its claim.
   process.exitCode = await runCancelableCommand(async (signal) => {
     await withDistArtifactOwnership(
       repoRoot,

@@ -13,9 +13,9 @@ import {
   createCronCreatorAuthorityCapability,
   runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
+import { findReplaySafeRunAbort } from "../../agents/embedded-agent-runner/transcript-conflict.js";
 import { isTimeoutError } from "../../agents/failover-error.js";
-import type { MainSessionRecoveryPendingTarget } from "../../agents/main-session-recovery/main-session-recovery-store.js";
-import { runWithCanonicalSkillWorkspace } from "../../agents/skill-workshop-workspace-context.js";
+import { isHostMissingReplyNoticeText } from "../../agents/reply-completion.js";
 import type {
   FollowupCompletionOwner,
   FollowupReply,
@@ -34,13 +34,17 @@ import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
+  getRpcSourceStartedAt,
   hasRpcSource,
   isRpcSourceRegistered,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { readSessionWatchdogExecStopMessage } from "../../sessions/session-controller.watchdog-error.js";
 import { readWithdrawnUserTurnInputId } from "../../sessions/user-turn-transcript-admission.js";
 import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { errorShapeFromError } from "../error-shape.js";
+import { armAbortedPartialFallback } from "../server-methods/chat-aborted-partial.js";
 import type { createAssistantCommentaryMediaCustody } from "../server-methods/chat-send-commentary-media.js";
 import type { GatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
 import type { DedupeEntry } from "../server-shared.js";
@@ -56,7 +60,6 @@ import {
   resolveGatewayAgentAbortStopReason,
   resolveResolvedAgentTimeoutStopReason,
 } from "./agent-run-dispatch-outcome.js";
-import { bindGatewayAgentTerminalProducer } from "./agent-run-terminal-producer.js";
 import type { AgentTurnContext, AgentTurnIo } from "./types.js";
 
 type AgentRunMediaCustody = Pick<
@@ -78,19 +81,11 @@ export function dispatchAgentRunFromGateway(params: {
   runId: string;
   cronCreatorAuthority?: GatewayCronCreatorAuthorityAdmission;
   dedupeKeys: readonly string[];
-  /**
-   * Controller whose signal is wired into `ingressOpts.abortSignal`. Used on
-   * completion to retire the matching controller source without
-   * touching a same-runId entry owned by a concurrent chat.send.
-   */
   abortController: Pick<AbortController, "signal" | "abort">;
-  cleanupAbortController: () => void | Promise<void>;
+  cleanupAbortController: (failure?: unknown) => void | Promise<void>;
   io: AgentTurnIo;
   context: AgentTurnContext;
-  canonicalSkillWorkspaceDir?: string;
-  restoreAdmittedRecovery?: () => Promise<MainSessionRecoveryPendingTarget | undefined>;
   commandRuntimeContext?: PreparedAgentCommandRuntimeContext;
-  /** Privacy classification carried from the resolved session entry. */
   isIncognito?: boolean;
   onSettled?: (outcome: {
     terminalOutcome: AgentRunTerminalOutcome;
@@ -104,6 +99,11 @@ export function dispatchAgentRunFromGateway(params: {
   );
   const assertSettlementCurrent = params.assertSettlementCurrent;
   const registeredRunEntry = params.admittedRunEntry;
+  const readWatchdogExecStop = () => {
+    return readSessionWatchdogExecStopMessage(
+      registeredRunEntry?.input.claim?.operation?.abortSignal.reason,
+    );
+  };
   const captureJobSession = () =>
     captureAgentJobSession(
       registeredRunEntry
@@ -156,7 +156,6 @@ export function dispatchAgentRunFromGateway(params: {
     );
   };
   const assertCurrent = () => {
-    // Preserve the run's recorded cancellation before a retired source rejects its authority.
     params.abortController.signal.throwIfAborted();
     params.assertCurrent?.();
     params.abortController.signal.throwIfAborted();
@@ -170,7 +169,6 @@ export function dispatchAgentRunFromGateway(params: {
       await followupCompletion.settle(params.runId, reply, () => {
         assertSettlementCurrent?.();
         const current = currentRunRegistration();
-        // Another session may reuse the run ID without adopting this retained result.
         if (
           !ownsRunRegistration() &&
           (current === registeredRunEntry ||
@@ -198,27 +196,28 @@ export function dispatchAgentRunFromGateway(params: {
   };
   let runOwnerCleanedUp = false;
   let runOwnerCleanup: Promise<void> | undefined;
+  let runFailure: unknown;
   const cleanupRunOwner = () => {
     if (runOwnerCleanedUp) {
       return runOwnerCleanup;
     }
     runOwnerCleanedUp = true;
-    // Contexts are indexed by run ID, even when a replacement belongs to another session.
     const ownsGlobalRegistration =
       !hasRpcSource(params.runId) ||
       (registeredRunEntry !== undefined && getRpcSource(params.runId) === registeredRunEntry);
     if (ownsGlobalRegistration && ownsRunRegistration()) {
       clearAgentRunContext(params.runId, params.ingressOpts.lifecycleGeneration);
     }
-    return (runOwnerCleanup = Promise.resolve(params.cleanupAbortController()).then(() => {
-      runOwnerSettled = true;
-      // Recovery can replace the replay while finish is pending; publish through this same owner.
-      if (pendingReplay) {
-        const entry = pendingReplay;
-        pendingReplay = undefined;
-        publishReplay(entry);
-      }
-    }));
+    return (runOwnerCleanup = Promise.resolve(params.cleanupAbortController(runFailure)).then(
+      () => {
+        runOwnerSettled = true;
+        if (pendingReplay) {
+          const entry = pendingReplay;
+          pendingReplay = undefined;
+          publishReplay(entry);
+        }
+      },
+    ));
   };
   const cronCreatorAuthorityCapability = params.cronCreatorAuthority
     ? (params.cronCreatorAuthority.boundRunScope ??
@@ -228,20 +227,66 @@ export function dispatchAgentRunFromGateway(params: {
         params.cronCreatorAuthority.managementEntitlement,
         params.cronCreatorAuthority.isCurrent,
         undefined,
-        params.cronCreatorAuthority.requesterOwner,
         params.cronCreatorAuthority.callerScopedCreation,
+        params.cronCreatorAuthority,
       ))
     : undefined;
   if (cronCreatorAuthorityCapability && !params.cronCreatorAuthority?.boundRunScope) {
     params.cronCreatorAuthority?.bindRunScope?.(cronCreatorAuthorityCapability);
   }
-  const terminalProducer = bindGatewayAgentTerminalProducer({
-    runId: params.runId,
-    entry: registeredRunEntry,
-    controller: params.abortController,
-    ingressOpts: params.ingressOpts,
-    isOwnerReleased: () => runOwnerCleanedUp,
-  });
+  const entry = registeredRunEntry;
+  const controller = params.abortController;
+  const ingressOpts = params.ingressOpts;
+  const producerCompletion = createDeferredCore<unknown>();
+  let terminalSettlement: Promise<void> | undefined;
+  let stoppedReplyArmed = false;
+  const armStoppedReplyFallback = () => {
+    const operation = entry?.input.claim?.operation;
+    if (
+      stoppedReplyArmed ||
+      !entry ||
+      !operation ||
+      ingressOpts.abortSignal !== controller.signal ||
+      getRpcSourceStartedAt(entry) === undefined
+    ) {
+      return;
+    }
+    stoppedReplyArmed = true;
+    armAbortedPartialFallback({
+      context: params.context,
+      runId: params.runId,
+      entry,
+      producer: {
+        abortSignal: operation.abortSignal,
+        completed: producerCompletion.promise,
+        onSave: (save) => {
+          terminalSettlement = Promise.all([terminalSettlement, save]).then(() => undefined);
+        },
+      },
+    });
+  };
+  const complete = async (producerError?: unknown) => {
+    producerCompletion.resolve(producerError);
+    let joined: Promise<void> | undefined;
+    do {
+      joined = terminalSettlement;
+      await joined;
+    } while (joined !== terminalSettlement);
+  };
+  const terminalProducer = {
+    complete,
+    async settle<T>(execution: Promise<T>): Promise<T> {
+      let producerError: unknown;
+      try {
+        return await execution;
+      } catch (error) {
+        producerError = error;
+        throw error;
+      } finally {
+        await complete(producerError);
+      }
+    },
+  };
   const activateAgent = (media?: AgentRunMediaCustody) => {
     assertCurrent();
     const ingressOptsWithSpawnFacts = withAgentCommandExecutionIdentitySpawnFacts(
@@ -250,6 +295,11 @@ export function dispatchAgentRunFromGateway(params: {
         ...(media
           ? { prepareAssistantTranscriptMessage: media.prepareAssistantTranscriptMessage }
           : {}),
+        onExecutionStarted: () => {
+          const started = params.ingressOpts.onExecutionStarted?.();
+          armStoppedReplyFallback();
+          return started;
+        },
         beforeTerminalDelivery: async (reply, producerError) => {
           try {
             await media?.finalize(reply);
@@ -263,16 +313,13 @@ export function dispatchAgentRunFromGateway(params: {
       readAgentRunDispatchExecutionIdentity(params),
     );
     const invoke = () =>
-      runWithCanonicalSkillWorkspace(params.canonicalSkillWorkspaceDir, () =>
-        agentCommandFromGatewayIngress(
-          cronCreatorAuthorityCapability
-            ? { ...ingressOptsWithSpawnFacts, cronCreatorAuthorityCapability }
-            : ingressOptsWithSpawnFacts,
-          diagnostics.runtime,
-          params.context.deps,
-          { restoreAdmittedRecovery: params.restoreAdmittedRecovery },
-          params.commandRuntimeContext,
-        ),
+      agentCommandFromGatewayIngress(
+        cronCreatorAuthorityCapability
+          ? { ...ingressOptsWithSpawnFacts, cronCreatorAuthorityCapability }
+          : ingressOptsWithSpawnFacts,
+        diagnostics.runtime,
+        params.context.deps,
+        params.commandRuntimeContext,
       );
     if (followupCompletion) {
       if (
@@ -307,8 +354,10 @@ export function dispatchAgentRunFromGateway(params: {
           sessionKey: registeredRunEntry && getRpcSourceIdentity(registeredRunEntry).sessionKey,
           sessionId: registeredRunEntry && getRpcSourceIdentity(registeredRunEntry).sessionId,
           agentId: registeredRunEntry && getRpcSourceIdentity(registeredRunEntry).agentId,
+          storePath: registeredRunEntry && getRpcSourceIdentity(registeredRunEntry).storePath,
           ownerConnId: registeredRunEntry?.adapter.requester?.connectionId,
           ownerDeviceId: registeredRunEntry?.adapter.requester?.deviceId,
+          initiatingPersonalOperator: registeredRunEntry?.adapter.initiatingPersonalOperator,
           controlUiVisible: registeredRunEntry?.adapter.controlUiVisible,
           turnKind: registeredRunEntry?.adapter.turnKind,
         },
@@ -323,7 +372,6 @@ export function dispatchAgentRunFromGateway(params: {
         params.abortController.signal,
       )
     : runOwnedAgent();
-  // Startup failures may never enter command finalization; delivery already joined this boundary.
   const agentRun = (async () => {
     let producerError: unknown;
     try {
@@ -350,7 +398,9 @@ export function dispatchAgentRunFromGateway(params: {
           ? (result?.meta?.stopReason ?? "rpc")
           : undefined;
       const timeoutPhase = normalizeAgentRunTimeoutPhase(result?.meta?.timeoutPhase);
-      const terminalError = readAgentRunTerminalError(result) ?? result?.meta?.error?.message;
+      const watchdogExecStop = readWatchdogExecStop();
+      const terminalError =
+        watchdogExecStop ?? readAgentRunTerminalError(result) ?? result?.meta?.error?.message;
       let terminalOutcome = buildAgentRunTerminalOutcome({
         status:
           aborted || result?.meta?.stopReason === "timeout" || timeoutPhase
@@ -388,7 +438,9 @@ export function dispatchAgentRunFromGateway(params: {
         endedAt: terminalOutcome.endedAt ?? Date.now(),
         yielded: result?.meta?.yielded === true,
         terminalReply,
-        ...(terminalReply?.disposition === "visible" ? { replyText: terminalReply.text } : {}),
+        ...(terminalReply?.disposition === "visible"
+          ? { replyText: result?.meta?.finalAssistantVisibleText ?? terminalReply.text }
+          : {}),
         ...(receipt?.runId === params.runId && receipt.sourceReplyDelivered
           ? { sourceReplyDelivered: true as const }
           : {}),
@@ -404,6 +456,11 @@ export function dispatchAgentRunFromGateway(params: {
             : responseStatus === "error"
               ? "failed"
               : "completed",
+        ...(responseStatus !== "ok" &&
+        (watchdogExecStop ||
+          (responseStatus === "error" && isHostMissingReplyNoticeText(terminalOutcome.error)))
+          ? { error: terminalOutcome.error }
+          : {}),
         ...(responseStatus !== "ok" && terminalOutcome.stopReason
           ? { stopReason: terminalOutcome.stopReason }
           : {}),
@@ -442,26 +499,26 @@ export function dispatchAgentRunFromGateway(params: {
         return { terminalOutcome, settled };
       }
       persistTerminalDedupe();
-      // A final response resumes durable delivery cleanup. Release the terminal
-      // run owner first so exact-session deletion cannot race this admission.
       await cleanupRunOwner();
-      // Send a second res frame (same id) so TS clients with expectFinal can wait.
-      // Swift clients will typically treat the first res as the result and ignore this.
       params.io.emitFinal([true, projectInputOutcome(payload), undefined], { runId: params.runId });
       return { terminalOutcome, settled };
     })
     .catch(async (cause: unknown) => {
+      runFailure = cause;
+      const replaySafeAbort = findReplaySafeRunAbort(cause);
+      const abortCause = replaySafeAbort?.cause ?? cause;
       const operation = params.admittedRunEntry?.input.claim?.operation;
       const controllerAbortCommitted =
         operation?.result?.kind === "aborted" &&
         isGatewayAgentAbortRejection(operation.abortSignal.reason, operation.abortSignal);
       const aborted =
         controllerAbortCommitted ||
-        isGatewayAgentAbortRejection(cause, params.abortController.signal);
+        isGatewayAgentAbortRejection(abortCause, params.abortController.signal);
       const error = errorShapeFromError(ErrorCodes.UNAVAILABLE, cause);
-      const renderedErr = error.message;
+      const watchdogExecStop = readWatchdogExecStop() ?? readSessionWatchdogExecStopMessage(cause);
+      const renderedErr = watchdogExecStop ?? error.message;
       const stopReason = aborted
-        ? resolveGatewayAgentAbortStopReason(params.abortController.signal, cause)
+        ? resolveGatewayAgentAbortStopReason(params.abortController.signal, abortCause)
         : isAbortError(cause)
           ? "aborted"
           : undefined;
@@ -471,8 +528,6 @@ export function dispatchAgentRunFromGateway(params: {
         stopReason,
         timeoutPhase: stopReason === "restart" ? "gateway_draining" : undefined,
       });
-      // A failed required write cannot be its own retry loop. Publish failure
-      // and release the accepted owner even while the receipt store is unavailable.
       if (!inputCompletionWriteFailed) {
         try {
           terminalOutcome =
@@ -495,9 +550,11 @@ export function dispatchAgentRunFromGateway(params: {
         runId: params.runId,
         status: responseStatus,
         summary: aborted ? "aborted" : renderedErr,
+        ...(watchdogExecStop ? { error: watchdogExecStop } : {}),
         ...(aborted
           ? {
               stopReason,
+              ...(replaySafeAbort ? { replaySafe: true } : {}),
               ...(terminalOutcome.timeoutPhase
                 ? { timeoutPhase: terminalOutcome.timeoutPhase }
                 : {}),
@@ -525,7 +582,6 @@ export function dispatchAgentRunFromGateway(params: {
       });
       return { terminalOutcome, settled };
     });
-  // Gateway shutdown must join this execution, not just its admission.
   return (async () => {
     try {
       return await dispatchCompletion;

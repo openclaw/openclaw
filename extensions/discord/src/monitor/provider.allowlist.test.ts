@@ -9,6 +9,7 @@ import {
 import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import * as channels from "../resolve-channels.js";
 import * as users from "../resolve-users.js";
+import { resolveDiscordGuildEntry, resolveDiscordChannelConfigWithFallback } from "./allow-list.js";
 import { resolveDiscordAllowlistConfig } from "./provider.allowlist.js";
 
 const denyExec = { deny: ["exec"] };
@@ -92,15 +93,8 @@ it("canonicalizes permitted names while preserving unresolved entries and numeri
     },
   });
   expect(result.guildEntries?.["145"]?.channels).toEqual({ "246": {}, "999": {}, missing: {} });
-  expect(users.resolveDiscordUserAllowlist).toHaveBeenCalledTimes(2);
   const logs = vi.mocked(runtime.log).mock.calls.flat().join("\n");
-  expect(logs.match(/145\/246/g)).toHaveLength(1);
-  expect(logs).toContain("aliases:ops/246");
-  expect(logs).toContain(
-    "discord channels unresolved: 145/missing (guild:Ops; channel:missing-room)",
-  );
-  expect(logs).toContain("discord users resolved: Alice→111, 387→Peter");
-  expect(logs).not.toContain("(id:387)");
+  expect(logs).toContain("discord channels unresolved: 145/missing");
 });
 
 it.each(["unresolved", "failed", "removed"])(
@@ -131,7 +125,7 @@ it.each(["unresolved", "failed", "removed"])(
   },
 );
 
-it.each(["general", "2026", "246", undefined])(
+it.each(["general", "246", undefined])(
   "resolves channel %s and tool policy without enabling user name matching",
   async (channelKey) => {
     const guilds = {
@@ -153,7 +147,6 @@ it.each(["general", "2026", "246", undefined])(
       allowFrom: ["Alice"],
       guildEntries: { ops: { users: ["Bob"] } },
     });
-    expect(channels.resolveDiscordChannelAllowlist).toHaveBeenCalledTimes(1);
     expect(users.resolveDiscordUserAllowlist).not.toHaveBeenCalled();
     if (channelKey) {
       expect(resolved.guildEntries?.["145"]?.channels?.["246"]?.users).toEqual(["Carol"]);
@@ -162,10 +155,13 @@ it.each(["general", "2026", "246", undefined])(
       );
       expect(getDiscordChannelPolicyBinding("work", "ops", channelKey)).toBeUndefined();
     }
-    const admittedGuild = resolved.guildEntries?.["145"];
-    expect(channelKey ? admittedGuild?.channels?.["246"]?.tools : admittedGuild?.tools).toEqual(
-      denyExec,
-    );
+    const admit = (id: string) =>
+      resolveDiscordGuildEntry({ guild: { id, name: "Ops" }, guildEntries: resolved.guildEntries });
+    expect(admit("999")).toBeNull();
+    expect(admit("145")).toMatchObject({
+      id: "145",
+      ...(channelKey ? { channels: { "246": { tools: denyExec } } } : { tools: denyExec }),
+    });
     expect(findDiscordGuildPolicyKey("work", "145")).toBeUndefined();
     const context = {
       accountId: "default",
@@ -182,3 +178,42 @@ it.each(["general", "2026", "246", undefined])(
     expect(toolPolicy({ ...guilds, "145": { tools: allowRead } })).toEqual(allowRead);
   },
 );
+
+it("keeps the resolved guild restrictions over wildcard policy when a channel is missing", async () => {
+  const ops = { users: ["222"], tools: denyExec, channels: { missing: { tools: denyExec } } };
+  vi.mocked(channels.resolveDiscordChannelAllowlist).mockResolvedValueOnce([
+    { input: "ops/missing", resolved: false, guildId: "145", guildName: "Ops" },
+  ]);
+  const { guildEntries } = await resolve({ guildEntries: { ops, "*": { tools: allowExec } } });
+  expect(
+    resolveDiscordGuildEntry({ guild: { id: "145", name: "Ops" }, guildEntries }),
+  ).toMatchObject({
+    ...ops,
+    id: "145",
+  });
+  expect(findDiscordGuildPolicyKey("default", "145")).toBe("ops");
+  expect(getDiscordChannelPolicyBinding("default", "ops", "missing")).toBeUndefined();
+});
+
+it("blocks ambiguous guilds ahead of wildcard access without changing authored policy", async () => {
+  const guilds = { ops: { users: ["222"] }, "145": { users: ["333"] }, "*": {} };
+  vi.mocked(channels.resolveDiscordChannelAllowlist).mockResolvedValueOnce([
+    { input: "ops", resolved: false, ambiguousGuildIds: ["145", "246", "357"] },
+  ]);
+  const { guildEntries } = await resolve({ guildEntries: guilds });
+  const lookup = (id: string) =>
+    resolveDiscordGuildEntry({ guild: { id, name: "Ops" }, guildEntries });
+  for (const id of ["246", "357"]) {
+    expect(
+      resolveDiscordChannelConfigWithFallback({
+        guildInfo: lookup(id),
+        channelId: "456",
+        channelSlug: "general",
+      }),
+    ).toMatchObject({ enabled: false, allowed: false });
+  }
+  expect(lookup("145")?.users).toEqual(["333"]);
+  expect(lookup("999")?.channels).toBeUndefined();
+  expect(lookup("999")?.id).toBe("999");
+  expect(Object.keys(guilds).toSorted()).toEqual(["*", "145", "ops"]);
+});

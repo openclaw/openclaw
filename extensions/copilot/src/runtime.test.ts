@@ -1,9 +1,9 @@
-import { resolve } from "node:path";
-import type { CopilotClient, CopilotClientOptions } from "@github/copilot-sdk";
+import type { CopilotClient, CopilotClientOptions } from "@microsoft/copilot-sdk";
 import { toErrorObject as toLintErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClientCreateOptions, PoolKey } from "./runtime.js";
+import type { ClientCreateOptions } from "./client-options.js";
+import type { PoolKey } from "./runtime.js";
 import { createCopilotClientPool } from "./runtime.js";
 
 const artifactMock = vi.hoisted(() => ({ capture: vi.fn(), validate: vi.fn() }));
@@ -44,11 +44,9 @@ function setup(idleTtlMs?: number, stop?: (client: FakeClient) => Promise<Error[
   const stops: number[] = [];
   const ctorCalls: CopilotClientOptions[] = [];
   const instances: FakeClient[] = [];
-  let nextId = 0;
-
   const fake = async (clientOptions: CopilotClientOptions) => {
     ctorCalls.push(clientOptions);
-    const id = ++nextId;
+    const id = ctorCalls.length;
     const client: FakeClient = makeClient(
       id,
       vi.fn(async () => {
@@ -76,7 +74,7 @@ describe("createCopilotClientPool", () => {
   it("binds verified clients separately and rejects a changed implementation before creating a client", async () => {
     const { sdk, pool } = setup();
     const binding = { id: "copilot-runtime-fixture", fingerprint: "implementation-a" };
-    const connection = { kind: "stdio", path: "/fixture/copilot-runtime" };
+    const connection = { kind: "spawned-stdio", path: "/fixture/copilot-runtime" };
     artifactMock.capture.mockResolvedValue({ binding, connection });
     artifactMock.validate.mockResolvedValue(true);
     try {
@@ -86,7 +84,10 @@ describe("createCopilotClientPool", () => {
       expect(verified.client).not.toBe(normal.client);
       expect(resumed.client).toBe(verified.client);
       expect(verified.runtimeArtifact).toEqual(binding);
-      expect(sdk.ctorCalls[1]?.connection).toEqual(connection);
+      expect(sdk.ctorCalls[1]?.runtime).toEqual({
+        ...connection,
+        baseDirectory: verified.key.copilotHome,
+      });
       expect(sdk.instances[1]?.start).toHaveBeenCalledOnce();
       artifactMock.capture.mockResolvedValue({
         binding: { ...binding, fingerprint: "implementation-b" },
@@ -96,7 +97,6 @@ describe("createCopilotClientPool", () => {
         "verified runtime changed",
       );
       expect(sdk.instances).toHaveLength(2);
-      // Both verified handles share the same release identity and settle together.
       await pool.release(verified);
       await pool.release(resumed);
       await pool.release(normal);
@@ -118,7 +118,7 @@ describe("createCopilotClientPool", () => {
       sdkFactory: async () => client as unknown as CopilotClient,
     });
     const binding = { id: "copilot-runtime-fixture", fingerprint: "implementation-a" };
-    artifactMock.capture.mockResolvedValue({ binding, connection: { kind: "stdio" } });
+    artifactMock.capture.mockResolvedValue({ binding, connection: { kind: "spawned-stdio" } });
     artifactMock.validate.mockResolvedValue(true);
     const acquire = pool.acquire(makeKey(), makeOptions(), {});
     const rejected = expect(acquire).rejects.toThrow("runtime changed while starting");
@@ -131,7 +131,7 @@ describe("createCopilotClientPool", () => {
     await pool.dispose();
   });
 
-  it("preserves an absolute Windows drive root as the SDK base directory", async () => {
+  it("normalizes Windows drive roots, case and trailing separators for the SDK and pool key", async () => {
     vi.resetModules();
     vi.doMock("node:path", async (importOriginal) => {
       const path = await importOriginal<typeof import("node:path")>();
@@ -145,7 +145,23 @@ describe("createCopilotClientPool", () => {
       const pool = createWindowsPool({ sdkFactory: sdk.fake });
       const handle = await pool.acquire(makeKey(), makeOptions({ copilotHome: "C:\\" }));
       expect(handle.key.copilotHome).toBe("c:\\");
-      expect(sdk.ctorCalls[0]?.baseDirectory).toBe("c:\\");
+      expect(sdk.ctorCalls[0]?.runtime).toMatchObject({ baseDirectory: "c:\\" });
+      const first = await pool.acquire(
+        makeKey(),
+        makeOptions({ copilotHome: "C:/Users/Tester/CopilotHome/" }),
+      );
+      const second = await pool.acquire(
+        makeKey(),
+        makeOptions({ copilotHome: "c:/users/tester/copilothome" }),
+      );
+      expect(first.client).toBe(second.client);
+      expect([first.key.copilotHome, second.key.copilotHome]).toEqual([
+        "c:\\users\\tester\\copilothome",
+        "c:\\users\\tester\\copilothome",
+      ]);
+      expect(sdk.ctorCalls[1]?.runtime).toMatchObject({
+        baseDirectory: "c:\\users\\tester\\copilothome",
+      });
       await pool.dispose();
     } finally {
       Object.defineProperty(process, "platform", { configurable: true, value: originalPlatform });
@@ -162,7 +178,7 @@ describe("createCopilotClientPool", () => {
     expect(normal.client).not.toBe(isolated.client);
     expect(normal.key.clientMode).toBeUndefined();
     expect(isolated.key.clientMode).toBe("empty");
-    expect(sdk.ctorCalls.map((options) => options.mode)).toEqual([undefined, "empty"]);
+    expect(sdk.ctorCalls.map((options) => options.mode)).toEqual(["coding-agent", "empty"]);
   });
 
   it.each(["agentId", "authProfileVersion"] as const)(
@@ -261,7 +277,7 @@ describe("createCopilotClientPool", () => {
     const createClient = (clientOptions: CopilotClientOptions) => {
       attempt += 1;
       if (attempt === 1) {
-        throw new Error(`constructor failed for ${String(clientOptions.baseDirectory)}`);
+        throw new Error(`constructor failed for ${String(clientOptions.runtime?.kind)}`);
       }
       return makeClient(attempt) as unknown as CopilotClient;
     };
@@ -366,29 +382,5 @@ describe("createCopilotClientPool", () => {
     const errors = await pool.dispose();
 
     expect(errors.map((error) => error.message)).toEqual(["stop-string"]);
-  });
-
-  it("treats Windows copilotHome paths as case-insensitive when keying the pool", async () => {
-    const originalPlatform = process.platform;
-    Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
-
-    try {
-      const { sdk, acquire } = setup();
-      const firstHome = "C:/Users/Tester/CopilotHome/";
-      const secondHome = "c:/users/tester/copilothome";
-
-      const first = await acquire({ copilotHome: firstHome }, { copilotHome: firstHome });
-      const second = await acquire({ copilotHome: secondHome }, { copilotHome: secondHome });
-
-      const normalizedHome = resolve(firstHome).toLowerCase();
-      expect(first.client).toBe(second.client);
-      expect([first.key.copilotHome, second.key.copilotHome]).toEqual([
-        normalizedHome,
-        normalizedHome,
-      ]);
-      expect(String(sdk.ctorCalls[0]?.baseDirectory)).toBe(normalizedHome);
-    } finally {
-      Object.defineProperty(process, "platform", { configurable: true, value: originalPlatform });
-    }
   });
 });

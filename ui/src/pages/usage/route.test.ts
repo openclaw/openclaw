@@ -1,25 +1,23 @@
 // @vitest-environment node
 import { createRouter } from "@openclaw/uirouter";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createEmptyCostUsageTotals } from "../../../../src/infra/session-cost-usage-totals.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
 import {
   createGatewayStoreTestStore,
-  GATEWAY_STORE_TEST_HELLO,
+  GATEWAY_STORE_TEST_HELLO as STORE_HELLO,
   stubGatewayStoreTestGlobals,
 } from "../../app/gateway-store.test-support.ts";
 import { setAvatarGatewayOrigin } from "../../lib/identity-avatar-context.ts";
 import { page } from "./route.tsx";
 import type { UsageRouteData } from "./types.ts";
+import { usageTotals } from "./view.test-support.ts";
 
-const totals = {
-  ...createEmptyCostUsageTotals(),
-  input: 100,
-  totalTokens: 100,
-  totalCost: 1,
-  inputCost: 1,
+const GATEWAY_STORE_TEST_HELLO = {
+  ...STORE_HELLO,
+  auth: { role: "operator", scopes: ["operator.read"] },
 };
+const totals = usageTotals(100, 1);
 const payload = {
   updatedAt: 1,
   startDate: "2026-07-09",
@@ -82,13 +80,25 @@ describe("usage route", () => {
     vi.restoreAllMocks();
   });
 
+  it("explains unavailable usage without reading it for a session-only operator", async () => {
+    const { router, context, current, usageCalls } = createUsageRouter();
+    current().testOptions.onHello?.({
+      ...GATEWAY_STORE_TEST_HELLO,
+      auth: { role: "operator", scopes: ["operator.sessions.read"] },
+    });
+    await router.navigate("usage", context);
+    expect(usageCalls()).toEqual([]);
+    expect(router.getState().matches[0]?.data?.error).toContain(
+      "This connection doesn’t have read access to usage.",
+    );
+  });
+
   it.each(["navigation", "disconnect", "reconnect", "client", "set", "setScope"] as const)(
     "retires the lazy load after %s and loads the current route",
     async (change) => {
       const { router, context, gateway, current, selection, usageCalls } = createUsageRouter();
       const admitted = gateway.snapshot;
       const loading = router.navigate("usage", context);
-      // These real producers run while the loader is suspended at import(), even when cached.
       if (change === "navigation") {
         await router.navigate("other", context);
       } else if (change === "disconnect" || change === "reconnect") {
@@ -157,7 +167,6 @@ describe("usage route", () => {
       response.resolve(payload);
       await loading;
 
-      // Provider plans load on the page, never in the route loader.
       expect(calls.map(([method]) => method)).toEqual(["sessions.usage"]);
       for (const call of calls) {
         expect(call[2]?.signal).toBe(match.abortController.signal);
@@ -175,13 +184,7 @@ describe("usage route", () => {
       expect(
         (Date.parse(data!.query.endDate) - Date.parse(data!.query.startDate)) / 86_400_000,
       ).toBe(29);
-      expect(data?.costSummary).toEqual({
-        updatedAt: 1,
-        days: 30,
-        totals,
-        daily: payload.aggregates.costDaily,
-        cacheStatus: payload.cacheStatus,
-      });
+      expect(data?.result).toEqual(payload);
       expect(calls.find(([method]) => method === "sessions.usage")?.[1]).toMatchObject({
         startDate: data?.query.startDate,
         endDate: data?.query.endDate,
