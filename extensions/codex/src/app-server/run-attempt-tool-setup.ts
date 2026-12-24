@@ -666,7 +666,9 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
           });
           const matched = await usesCodexDirectToolEndpoint({
             endpoints,
-            requireBundledCatalogFor: deferMcp ? connection.appServer.start : undefined,
+            requireBundledCatalogFor: deferMcp
+              ? { start: connection.appServer.start, client }
+              : undefined,
             modelProvider,
             preparedAuthKind: codexPreparedInferenceAuthKind(connection.startupPreparedAuth),
             cwd,

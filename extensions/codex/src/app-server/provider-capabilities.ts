@@ -201,7 +201,10 @@ export async function resolveCodexProviderWebSearchSupport(params: {
 
 export async function usesCodexDirectToolEndpoint(params: {
   endpoints: readonly string[] | undefined;
-  requireBundledCatalogFor?: CodexAppServerRuntimeOptions["start"];
+  requireBundledCatalogFor?: {
+    start: CodexAppServerRuntimeOptions["start"];
+    client: CodexAppServerClient;
+  };
   modelProvider: string | undefined;
   preparedAuthKind?: CodexPreparedInferenceAuthKind;
   cwd: string;
@@ -218,17 +221,18 @@ export async function usesCodexDirectToolEndpoint(params: {
       method: "config/read",
       requestParams: { cwd: params.cwd, includeLayers: false },
     });
-    const start = params.requireBundledCatalogFor;
+    const catalog = params.requireBundledCatalogFor;
     const features = isJsonObject(config.features) ? config.features : undefined;
     if (
-      start &&
-      (config.model_catalog_json != null ||
+      catalog &&
+      (catalog.client.hasObservedCustomModelCatalog ||
+        config.model_catalog_json != null ||
         config.code_mode != null ||
         config.openai_base_url === "" ||
         (config.openai_base_url == null &&
           features?.api_key_model_discovery !== false &&
           (features?.respect_system_proxy === true ||
-            !supportsInferenceEnvironment(resolveCodexAppServerSpawnEnv(start)))) ||
+            !supportsInferenceEnvironment(resolveCodexAppServerSpawnEnv(catalog.start)))) ||
         (config.model_provider != null && config.model_provider !== "openai") ||
         (isJsonObject(config.model_providers) && config.model_providers.openai != null))
     ) {

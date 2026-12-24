@@ -326,12 +326,35 @@ describe("usesCodexDirectToolEndpoint", () => {
     await expect(
       usesCodexDirectToolEndpoint({
         endpoints: undefined,
-        requireBundledCatalogFor: { ...appServer.start, env },
+        requireBundledCatalogFor: { start: { ...appServer.start, env }, client },
         modelProvider: "openai",
         cwd: "/fixture",
         request: rpc,
       }),
     ).resolves.toBe(true);
+  });
+  it("keeps a warm client direct after removing its custom catalog", async () => {
+    const harness = createClientHarness();
+    try {
+      const snapshots = [{ model_catalog_json: "/managed/models.json" }, {}];
+      for (const [index, snapshot] of snapshots.entries()) {
+        const pending = harness.client.request("config/read", {});
+        const { id } = JSON.parse(await harness.waitForWrite(index));
+        harness.send({ id, result: { config: snapshot, origins: {} } });
+        await pending;
+      }
+      await expect(
+        usesCodexDirectToolEndpoint({
+          endpoints: undefined,
+          requireBundledCatalogFor: { start: appServer.start, client: harness.client },
+          modelProvider: "openai",
+          cwd: "/fixture",
+          request: vi.fn().mockResolvedValue({ config: {}, origins: {} }),
+        }),
+      ).resolves.toBe(true);
+    } finally {
+      await harness.client.closeAndWait();
+    }
   });
   it("distinguishes no direct endpoint from an unavailable endpoint snapshot", async () => {
     const rpc = vi.fn().mockRejectedValue(new Error("offline"));
