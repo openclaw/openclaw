@@ -111,14 +111,17 @@ async function grantStarts(): Promise<void> {
     const now = performance.now();
     const blockedConnections = new Map<string, "preparation" | "mutation">();
     let earliestDeadline = Infinity;
-    let waitingForRunTarget = false;
+    let waitingForWorkChange = false;
+    const waitForExecution = () => {
+      waitingForWorkChange = true;
+    };
     const index = pending.findIndex((work) => {
       earliestDeadline = Math.min(earliestDeadline, work.expiresAt);
       if (work.signal?.aborted || now >= work.expiresAt) {
         return true;
       }
-      if (work.browserStart?.waiting?.()) {
-        waitingForRunTarget ||= work.browserStart.dependsOnExact === true;
+      if (work.browserStart?.waiting?.(waitForExecution)) {
+        waitingForWorkChange ||= work.browserStart.dependsOnExact === true;
         return false;
       }
       const blockedBy = blockedConnections.get(work.connection.id);
@@ -145,7 +148,7 @@ async function grantStarts(): Promise<void> {
     if (index === -1) {
       const changed = createDeferredCore();
       notifyQueueChanged = changed.resolve;
-      const unlisten = waitingForRunTarget
+      const unlisten = waitingForWorkChange
         ? onGatewayWorkMetricsChanged(() => changed.resolve())
         : undefined;
       const timeout = setTimeout(
@@ -266,7 +269,7 @@ type BrowserRequestStart = {
   scoped?: boolean;
   effect?: BrowserReceipt["effect"];
   onQueued?: () => void;
-  waiting?: () => boolean;
+  waiting?: (onExecutionWait?: () => void) => boolean;
   dependsOnExact?: boolean;
   release?: () => void;
   onStart?: () => void;
@@ -672,7 +675,7 @@ export function createBrowserStopOrder() {
           }
         : undefined,
       waiting: dependencies.length
-        ? () => {
+        ? (onExecutionWait) => {
             receipt.refreshExact?.();
             const target = receipt.targets?.length === 1 ? receipt.targets[0] : undefined;
             if (
@@ -681,13 +684,19 @@ export function createBrowserStopOrder() {
               !policy.interrupt ||
               removesQueuedInput ||
               !target ||
-              (receipt.refreshExact
-                ? !receipt.executingExact
-                : params?.runId !== undefined ||
-                  !receipt.config ||
-                  !hasExecutingSessionTurn(receipt.config, target, resolveGatewayContext))
+              !receipt.config ||
+              (!receipt.refreshExact && params?.runId !== undefined)
             ) {
               return waiting();
+            }
+            const executing = receipt.refreshExact
+              ? receipt.executingExact
+              : hasExecutingSessionTurn(receipt.config, target, resolveGatewayContext);
+            if (!executing) {
+              const blocked = waiting();
+              if (!blocked || dependsOnExact) {
+                return blocked;
+              }
             }
             const parked = new Set<BrowserReceipt>();
             for (const earlier of pendingStarts) {
@@ -705,7 +714,13 @@ export function createBrowserStopOrder() {
                 parked.add(earlier);
               }
             }
-            return waiting(parked);
+            if (waiting(parked)) {
+              return true;
+            }
+            if (!executing) {
+              onExecutionWait?.();
+            }
+            return !executing;
           }
         : undefined,
       onStart: () => {

@@ -1,12 +1,16 @@
+import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createEnteredGate } from "../../../agents/entered-gate.test-support.js";
 import { resolveDefaultSessionStorePath } from "../../../config/sessions/paths.js";
+import * as workMetrics from "../../../infra/gateway-work-metrics-events.js";
 import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-context-binding.js";
 import {
+  getRpcSource,
   registerRpcSource,
   retireRpcSource,
 } from "../../../sessions/session-controller.rpc-sources.js";
+import { markReplyOperationExecutionStarted } from "../../../sessions/session-controller.state.js";
 import * as expectedProfile from "../../expected-profile.js";
 import type { GatewayRequestOptions } from "../../server-methods/types.js";
 import { GatewayRequestEntryLifetime } from "../../server-request-entry.js";
@@ -1134,6 +1138,7 @@ async function registerObservedRun(
     | "idle"
     | "other-store"
     | "other-gateway" = "running",
+  gateway?: () => undefined,
 ) {
   const storeScope = resolveDefaultSessionStorePath(state === "other-store" ? "research" : "main");
   if (state === "idle") {
@@ -1156,8 +1161,8 @@ async function registerObservedRun(
       ...(state === "queued" ? { phase: "waiting" } : {}),
     },
   );
-  if (state === "other-gateway") {
-    bindGatewayContextResolver(source.input, () => undefined);
+  if (gateway || state === "other-gateway") {
+    bindGatewayContextResolver(source.input, gateway ?? (() => undefined));
   }
   registerRpcSource("running", source);
   if (state !== "queued") {
@@ -1258,6 +1263,105 @@ it.each([
       replay.release();
       await Promise.all(requests);
     }
+  },
+);
+
+it.each([
+  ["execute", 1, ["stop"], ["stop", "observe", "send"]],
+  ["foreign", 1, [], ["observe", "send", "stop"]],
+  ["clear", 0, [], ["observe", "send", "stop"]],
+  ["mutation", 0, [], ["observe", "send", "barrier", "stop"]],
+  ["close", 1, [], []],
+  ["timeout", 1, [], []],
+] as const)(
+  "wakes an observer-parked keyed Stop only for its executing turn (%s)",
+  async (outcome, expectedListeners, beforeRelease, afterRelease) => {
+    await registerObservedRun("preparing", outcome === "foreign" ? () => undefined : undefined);
+    const operation = getRpcSource("running")!.input.claim!.operation!;
+    const lifetime = new GatewayRequestEntryLifetime();
+    const dispatch = browser("viewer", {
+      buildRequestContext: () => ({
+        getRuntimeConfig: () => twoAgentConfig,
+        requestEntryLifetime: lifetime,
+      }),
+    });
+    const held = createEnteredGate();
+    const starts: string[] = [];
+    handle.mockImplementation(async ({ req, respond }) => {
+      if (req.id.startsWith("hold-")) {
+        respond(true);
+        await held.hold();
+      } else {
+        starts.push(req.id);
+      }
+    });
+    const requests: Promise<void>[] = [];
+    let listeners = 0;
+    try {
+      await saturatePreparations(requests);
+      const subscribe = workMetrics.onGatewayWorkMetricsChanged;
+      vi.spyOn(workMetrics, "onGatewayWorkMetricsChanged").mockImplementation((listener) => {
+        const remove = subscribe(listener);
+        listeners++;
+        return () => {
+          remove();
+          listeners--;
+        };
+      });
+      if (outcome === "timeout") {
+        vi.useFakeTimers({ now: 0, toFake: ["Date", "setTimeout", "clearTimeout"] });
+        vi.spyOn(performance, "now").mockImplementation(Date.now);
+      }
+      requests.push(
+        dispatch("observe", "sessions.messages.subscribe", { key, includeApprovals: true }),
+        dispatch("send", "chat.send", send),
+      );
+      if (outcome === "mutation") {
+        requests.push(dispatch("barrier", "question.list"));
+      }
+      const stop = dispatch("stop", "sessions.abort", outcome === "clear" ? clear : { key });
+      requests.push(stop);
+      await nextTurn();
+      expect([...starts]).toEqual([]);
+      const initialListeners = listeners;
+      if (outcome === "close") {
+        workMetrics.notifyGatewayWorkMetricsChanged([beta]);
+        await nextTurn();
+        expect([...starts]).toEqual([]);
+        expect(listeners).toBe(1);
+        lifetime.beginClose();
+        await lifetime.waitForPendingEntries();
+      } else if (outcome === "timeout") {
+        await vi.advanceTimersByTimeAsync(30_000);
+        await stop;
+      } else {
+        if (outcome === "execute") {
+          const queued = createRpcSourceForTest(
+            {},
+            { runId: "later", sessionKey: key, storeScope: resolveDefaultSessionStorePath("main") },
+          );
+          registerRpcSource("later", queued);
+          expect(enqueueRpcSourceForTest(queued.input)).toBe(true);
+          await nextTurn();
+          expect([...starts]).toEqual([]);
+          expect(listeners).toBe(1);
+        }
+        markReplyOperationExecutionStarted(operation);
+        await nextTurn();
+        await nextTurn();
+      }
+      expect([...starts]).toEqual(beforeRelease);
+      expect(initialListeners).toBe(expectedListeners);
+      expect(listeners).toBe(outcome === "foreign" ? 1 : 0);
+    } finally {
+      held.release();
+      await Promise.all(requests);
+      if (outcome === "timeout") {
+        vi.useRealTimers();
+      }
+    }
+    expect(starts).toEqual(afterRelease);
+    expect(listeners).toBe(0);
   },
 );
 
