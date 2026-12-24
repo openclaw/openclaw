@@ -804,7 +804,11 @@ it("binds a correction reference to the selected active record and its search sc
 
 it("keeps a promise linked through rescheduling and delivery", async () => {
   const s = await seeded();
-  const fields = { entities: [s.project.id], valid_until: "2099-01-01T00:00:00Z" };
+  const fields = {
+    entities: [s.project.id, s.person.id],
+    dependencies: [s.meeting.id],
+    valid_until: "2099-01-01T00:00:00Z",
+  };
   const owner = s.person.id;
   await s.saveClaim({
     ...fields,
@@ -835,7 +839,10 @@ it("keeps a promise linked through rescheduling and delivery", async () => {
     due_at: "2027-05-22",
   });
   expect(moved).toMatchObject({ ...fields, owner, due_at: "2027-05-22" });
-  const sent = await update(2000, "Delivery completed.", { kind: "event" });
+  const sent = await update(2000, "Delivery completed.", {
+    kind: "event",
+    subject: "Garden Pilot",
+  });
   expect(sent).toMatchObject(fields);
   expect(sent.owner).toBeUndefined();
   expect(sent.due_at).toBeUndefined();

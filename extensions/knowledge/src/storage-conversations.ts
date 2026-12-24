@@ -423,6 +423,7 @@ export class StorageConversations extends StorageIngestion {
           if (priorClaims.length) {
             for (const key of [
               "entities",
+              "dependencies",
               "subject_hint",
               "valid_from",
               "valid_until",
@@ -552,18 +553,19 @@ export class StorageConversations extends StorageIngestion {
       if (!upload.evidence) {
         throw new Error("The conversation excerpt was not retained; no checkpoint was published.");
       }
+      const payload = claimPayload(
+        lesson,
+        item,
+        { ...upload.evidence, start_line: 1, end_line: lesson.excerpt.split(/\r?\n/).length },
+        attribution,
+      );
+      if (item.subjectId && inherited.entities?.includes(item.subjectId)) {
+        payload.entities = inherited.entities;
+      }
       items.push({
         key: "lesson" + n,
         kind: "claim",
-        input: {
-          ...inherited,
-          ...claimPayload(
-            lesson,
-            item,
-            { ...upload.evidence, start_line: 1, end_line: lesson.excerpt.split(/\r?\n/).length },
-            attribution,
-          ),
-        },
+        input: { ...inherited, ...payload },
       });
     }
     const batch = {
