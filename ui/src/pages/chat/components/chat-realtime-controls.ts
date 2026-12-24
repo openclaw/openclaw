@@ -20,35 +20,42 @@ export function projectRealtimeTalkConversation(
   },
 ) {
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
+  const presented = () => presentation().read();
   const indexes = () =>
     persistedMessageIndexes(
       props.messages,
       [],
       () => new Map(props.messages.map(persistedMessageEntryId).map((id, index) => [id, index])),
     );
-  const entries = createParkedProjection(
-    () => {
-      // A live caption sits after the later of its own anchor and any earlier caption's
-      // saved message, so a saved turn never lands under captions spoken after it.
-      let saved: { id: string; index: number } | undefined;
-      return (props.readRealtimeTalkConversation?.() ?? []).flatMap((entry) => {
-        const index = entry.transcriptId ? indexes().get(entry.transcriptId) : undefined;
-        if (index !== undefined) {
-          if (!saved || index > saved.index) {
-            saved = { id: entry.transcriptId!, index };
-          }
-          return [];
+  const entries = createParkedProjection(() => {
+    // A live caption sits after the later of its own anchor and any earlier caption's
+    // saved message, so a saved turn never lands under captions spoken after it.
+    let saved: { id: string; index: number } | undefined;
+    return (props.readRealtimeTalkConversation?.() ?? []).flatMap((entry) => {
+      const index = entry.transcriptId ? indexes().get(entry.transcriptId) : undefined;
+      if (index !== undefined) {
+        if (!saved || index > saved.index) {
+          saved = { id: entry.transcriptId!, index };
         }
-        if (entry.afterMessageId === undefined) {
-          return [entry];
-        }
-        const anchor = entry.afterMessageId === null ? -1 : indexes().get(entry.afterMessageId);
-        return saved && saved.index > (anchor ?? -1)
-          ? [{ ...entry, afterMessageId: saved.id }]
-          : [entry];
-      });
-    },
-    () => presentation().read(),
+        return [];
+      }
+      if (entry.afterMessageId === undefined) {
+        return [entry];
+      }
+      const anchor = entry.afterMessageId === null ? -1 : indexes().get(entry.afterMessageId);
+      return saved && saved.index > (anchor ?? -1)
+        ? [{ ...entry, afterMessageId: saved.id }]
+        : [entry];
+    });
+  }, presented);
+  const replacedCaptionIds = createParkedProjection(
+    () =>
+      new Set(
+        (props.readRealtimeTalkConversation?.() ?? []).flatMap((entry) =>
+          entry.transcriptId && indexes().has(entry.transcriptId) ? [entry.transcriptId] : [],
+        ),
+      ),
+    presented,
   );
   const anchors = createMemo(() => [...new Set(entries().map((entry) => entry.afterMessageId))], {
     equals: transcriptArraysEqual,
@@ -57,19 +64,11 @@ export function projectRealtimeTalkConversation(
     hasEntries: createMemo(() => entries().length > 0),
     // Includes captions already replaced by their saved messages.
     hasConversation: createMemo(
-      () => presentation().read() && (props.readRealtimeTalkConversation?.() ?? []).length > 0,
+      () => presented() && (props.readRealtimeTalkConversation?.() ?? []).length > 0,
     ),
-    replacedCaptionIds: createMemo(
-      () =>
-        new Set(
-          (props.readRealtimeTalkConversation?.() ?? []).flatMap((entry) =>
-            entry.transcriptId && indexes().has(entry.transcriptId) ? [entry.transcriptId] : [],
-          ),
-        ),
-      {
-        equals: (left, right) => left.size === right.size && [...left].every((id) => right.has(id)),
-      },
-    ),
+    replacedCaptionIds: createMemo(replacedCaptionIds, {
+      equals: (left, right) => left.size === right.size && [...left].every((id) => right.has(id)),
+    }),
     blocks: createMemo(() =>
       anchors().map((afterMessageId) => ({
         afterMessageId,

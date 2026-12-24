@@ -284,6 +284,9 @@ export function createChatViewFrame(
   const retiredFailures = createMemo(() => projectChatFailureRetirements(props, queue));
   const threadProps: ChatThreadProps = merge(presentation ?? props, {
     asyncQuestions,
+    get realtimeTalkActive() {
+      return props.realtimeTalkActive;
+    },
     loading: props.loading && !placementStartup,
     streamStartedAt: placementStartup?.startedAt ?? props.streamStartedAt,
     queue,

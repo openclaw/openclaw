@@ -362,30 +362,49 @@ describe("transcript projection", () => {
   it("does not publish caption presence to a hidden transcript", () => {
     const [visible, setVisible] = createSignal(true);
     const [captions, setCaptions] = createSignal<RealtimeTalkConversationEntry[]>([]);
-    let hasConversation!: () => boolean;
+    let projection!: ReturnType<typeof projectRealtimeTalkConversation>;
     const view = mountSolid(() => {
-      hasConversation = projectRealtimeTalkConversation({
+      projection = projectRealtimeTalkConversation({
         assistantName: "Assistant",
         userName: null,
-        messages: [],
+        messages: [untimedMessage("user", "Saved question.", { id: "voice:question" })],
         readRealtimeTalkConversation: captions,
         get transcriptVisible() {
           return visible();
         },
-      }).hasConversation;
+      });
       return null;
     });
     onTestFinished(view.unmount);
-    expect(hasConversation()).toBe(false);
+    expect(projection.hasConversation()).toBe(false);
     setVisible(false);
     flush();
-    setCaptions([{ id: "rt-1", role: "user", text: "New question.", isStreaming: true }]);
+    setCaptions([
+      {
+        id: "rt-1",
+        role: "user",
+        text: "Saved question.",
+        isStreaming: false,
+        transcriptId: "voice:question",
+      },
+    ]);
     flush();
-    expect(hasConversation()).toBe(false);
+    expect(projection.hasConversation()).toBe(false);
+    expect(projection.replacedCaptionIds().size).toBe(0);
 
     setVisible(true);
     flush();
-    expect(hasConversation()).toBe(true);
+    expect(projection.hasConversation()).toBe(true);
+    const shownIds = projection.replacedCaptionIds();
+    expect([...shownIds]).toEqual(["voice:question"]);
+    setVisible(false);
+    flush();
+    setCaptions([]);
+    flush();
+    expect(projection.replacedCaptionIds()).toBe(shownIds);
+    setVisible(true);
+    flush();
+    expect(projection.replacedCaptionIds().size).toBe(0);
   });
 
   it.each(["answer", "reasoning"] as const)(
