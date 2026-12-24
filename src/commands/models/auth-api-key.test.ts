@@ -44,6 +44,7 @@ import {
 } from "../../state/user-model-account-authority.js";
 import { saveModelProviderApiKey } from "./auth-api-key.js";
 import { removeModelAuthCredentials } from "./auth-logout.js";
+import { normalizePastedApiKey } from "./auth-manual-input.js";
 import * as configWriter from "./shared.js";
 
 const tempDirs = createTempDirTracker();
@@ -794,21 +795,26 @@ it.each([
   ["export SAMPLE_API_KEY=synthetic\\$key # note", "synthetic\\$key"],
   ["export SAMPLE_API_KEY=synthetic\\ #1 # note", "synthetic\\ #1"],
   ['export SAMPLE_API_KEY="synthetic\\" # inside"', 'synthetic\\" # inside'],
+  ...Array.from("&|<>()", (end) => [
+    `export SAMPLE_API_KEY="synthetic${end}1"${end} note`,
+    `synthetic${end}1`,
+  ]),
+  ["export SAMPLE_API_KEY=", ""],
+  ["export SAMPLE_API_KEY= OTHER=synthetic-key", ""],
   ["tenant=synthetic # export A=1;", "tenant=synthetic # export A=1;"],
   ["export synthetic-literal;", "export synthetic-literal;"],
-])("saves pasted %j as %j", async (pasted, key) => {
-  await save(pasted);
-  expect(savedProfile()).toEqual(keyCredential(key));
+  ["\u00e9export SAMPLE_API_KEY=synthetic", "\u00e9export SAMPLE_API_KEY=synthetic"],
+])("reads pasted %j as %j", (pasted, key) => {
+  expect(normalizePastedApiKey(pasted)).toBe(key);
 });
 
-it.each(["export SAMPLE_API_KEY=", "export SAMPLE_API_KEY= OTHER=synthetic-key"])(
-  "keeps the saved key when pasted %j has none",
-  async (pasted) => {
-    await save("synthetic-saved");
-    await expect(save(pasted)).rejects.toThrow("API key is required");
-    expect(savedProfile()).toEqual(keyCredential("synthetic-saved"));
-  },
-);
+it("keeps the saved key when a pasted export line has none", async () => {
+  await save("synthetic-saved");
+  await expect(save("export SAMPLE_API_KEY= OTHER=synthetic-key")).rejects.toThrow(
+    "API key is required",
+  );
+  expect(savedProfile()).toEqual(keyCredential("synthetic-saved"));
+});
 
 it("reports saved key material separately from failed config application and redacts it", async () => {
   vi.spyOn(configWriter, "updateConfig").mockRejectedValueOnce(new Error("config write failed"));

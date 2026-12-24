@@ -9,7 +9,7 @@ import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 
 const MODELS_AUTH_STDIN_MAX_BYTES = 1024 * 1024;
 const EXPORT_LINE =
-  /^[^!-~]*export\s+[A-Za-z_]\w*=((?:(["`])(?:\\.|(?!\2)[^\\])*\2|'[^']*'|\\.|[^\s;"'`\\])*)(?:[\s;]|$)/;
+  /^[^!-~\u00a1-\u00ff]*export\s+[A-Za-z_]\w*=((?:(["`])(?:\\.|(?!\2)[^\\])*\2|'[^']*'|\\.|[^\s;&|<>()"'`\\])*)(?:[\s;&|<>()]|$)/;
 
 export async function readPipedStdin(
   stream: AsyncIterable<unknown> = process.stdin,
