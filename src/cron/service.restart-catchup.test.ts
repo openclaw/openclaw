@@ -436,6 +436,36 @@ describe("CronService restart catch-up", () => {
     },
   );
 
+  it.each([
+    { day: 24, reason: "auth" as const, repair: true },
+    { day: 24, reason: "overloaded" as const, repair: false },
+    { day: 1, reason: "auth" as const, repair: false },
+  ])(
+    "checks the calendar before a backoff-delayed $reason deadline on Dec $day",
+    async ({ day, reason, repair }) => {
+      const lastRunAtMs = Date.UTC(2026, 11, day);
+      const deadline = lastRunAtMs + 75_000;
+      vi.setSystemTime(repair ? deadline : deadline - 1_000);
+      await using h = await restartFixture({
+        schedule: { kind: "cron", expr: "0,1 9 1 * ?", tz: "Asia/Tokyo" },
+        sessionTarget: "isolated",
+        payload: { kind: "agentTurn", message: "monthly" },
+        state: {
+          lastRunAtMs,
+          lastDurationMs: 45_000,
+          lastRunStatus: "error",
+          lastErrorReason: reason,
+          consecutiveErrors: 1,
+          nextRunAtMs: deadline,
+        },
+      });
+      expect(h.deps.runIsolatedAgentJob).not.toHaveBeenCalled();
+      expect(h.cron.getJob("restart-job")?.state.nextRunAtMs).toBe(
+        repair ? time("2027-01-01T00:00Z") : deadline,
+      );
+    },
+  );
+
   it("does not defer an isolated cron job whose persisted due slot finished as skipped", async () => {
     vi.setSystemTime(time("2025-12-13T11:00:00Z"));
     await using h = await restartFixture({

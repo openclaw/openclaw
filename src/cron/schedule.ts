@@ -41,17 +41,24 @@ function resolveCronFromSchedule(schedule: { tz?: string; expr?: unknown }) {
 export function matchesOnlyLegacyCronExpression(
   schedule: Extract<CronSchedule, { kind: "cron" }>,
   slotMs: number,
+  backoffStartMs?: number,
 ): boolean {
-  if (slotMs % 1_000 !== 0) {
+  if (backoffStartMs === undefined && slotMs % 1_000 !== 0) {
     return false;
   }
-  const instant = new Date(slotMs);
   const resolved = resolveCronFromSchedule(schedule);
-  return (
-    resolved !== undefined &&
-    !matchesCronOccurrence(resolved.cron, instant) &&
-    matchesCronOccurrence(resolveCachedCron(schedule.expr.trim(), resolved.timezone), instant)
-  );
+  if (!resolved) {
+    return false;
+  }
+  const { cron, timezone } = resolved;
+  const matches = (calendar: Cron) => {
+    if (backoffStartMs === undefined) {
+      return matchesCronOccurrence(calendar, new Date(slotMs));
+    }
+    const next = computeNextCronRunAtMs(calendar, timezone, backoffStartMs);
+    return next !== undefined && next <= slotMs;
+  };
+  return !matches(cron) && matches(resolveCachedCron(schedule.expr.trim(), timezone));
 }
 
 function hasNearbyCronTimezoneTransition(
@@ -250,7 +257,10 @@ export function computeNextRunAtMs(schedule: CronSchedule, nowMs: number): numbe
   if (!resolvedCron) {
     return undefined;
   }
-  const { cron, timezone } = resolvedCron;
+  return computeNextCronRunAtMs(resolvedCron.cron, resolvedCron.timezone, nowMs);
+}
+
+function computeNextCronRunAtMs(cron: Cron, timezone: string, nowMs: number): number | undefined {
   const nextMs = cron.nextRun(new Date(nowMs))?.getTime();
   if (nextMs === undefined) {
     return undefined;

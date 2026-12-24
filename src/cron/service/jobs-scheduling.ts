@@ -300,11 +300,9 @@ function isStaggeredCronRunAtMs(job: CronJob, runAtMs: number): boolean {
   return previous === runAtMs;
 }
 
-function mayBePendingCronRetry(job: CronJob, slot: number): boolean {
+function mayBePendingCronRetry(job: CronJob, slot: number, backoffUntilMs: number): boolean {
   const { state } = job;
-  const backoffUntilMs = resolveJobErrorBackoffUntilMs(job);
   if (
-    backoffUntilMs === undefined ||
     slot < backoffUntilMs ||
     normalizeConsecutiveErrors(state.consecutiveErrors) > DEFAULT_MAX_TRANSIENT_RETRIES
   ) {
@@ -334,14 +332,22 @@ export function isLegacyCronSlot(job: CronJob): boolean {
     state.startupCatchupAtMs === slot ||
     state.pacedNextRunAtMs === slot ||
     state.forcePreservedNextRunAtMs === slot ||
-    hasPendingCronTriggerInterval(job, slot - 1) ||
-    mayBePendingCronRetry(job, slot)
+    hasPendingCronTriggerInterval(job, slot - 1)
   ) {
     return false;
   }
+  const backoff = resolveJobErrorBackoffUntilMs(job);
+  if (backoff !== undefined && mayBePendingCronRetry(job, slot, backoff)) {
+    return false;
+  }
   const offset = resolveStableCronOffsetMs(job.id, resolveCronStaggerMs(schedule));
+  const endedAt = slot === backoff ? resolveJobLastRunEndedAtMs(job) : undefined;
   try {
-    return matchesOnlyLegacyCronExpression(schedule, slot - offset);
+    return matchesOnlyLegacyCronExpression(
+      schedule,
+      slot - offset,
+      endedAt === undefined ? undefined : endedAt - offset,
+    );
   } catch {
     return false;
   }
