@@ -12,7 +12,7 @@ function connectionVerifiedEmail(client: GatewayRequestHandlerOptions["client"])
   return classified.kind === "email" ? normalizeProfileEmail(classified.email) : undefined;
 }
 
-function matchesConnectionEmail(
+export function matchesConnectionEmail(
   client: GatewayRequestHandlerOptions["client"],
   account: OpenClawIdAccount,
 ) {
@@ -25,20 +25,26 @@ function matchesConnectionEmail(
   );
 }
 
+/** The link either side already has. Anything but "linked" means this account isn't this person's. */
+export async function existingProfileLink(profileId: string, accountId: string) {
+  const { readOpenClawIdLinkedProfile, readOpenClawIdLinksOfProfile } =
+    await import("../../state/user-profile-openclaw-id.js");
+  const binding = await readOpenClawIdLinkedProfile(accountId);
+  if (binding) {
+    return binding.profileId === profileId ? "linked" : "linked_elsewhere";
+  }
+  return (await readOpenClawIdLinksOfProfile(profileId)).length > 0 ? "profile_linked" : undefined;
+}
+
 export async function resolveVerifiedProfileLink(
   opts: GatewayRequestHandlerOptions,
   profileId: string,
   account: OpenClawIdAccount,
   assertCurrent: () => void,
 ) {
-  const { readOpenClawIdLinkedProfile, readOpenClawIdLinksOfProfile } =
-    await import("../../state/user-profile-openclaw-id.js");
-  const binding = await readOpenClawIdLinkedProfile(account.sub);
-  if (binding) {
-    return binding.profileId === profileId ? "linked" : "linked_elsewhere";
-  }
-  if ((await readOpenClawIdLinksOfProfile(profileId)).length > 0) {
-    return "profile_linked";
+  const existing = await existingProfileLink(profileId, account.sub);
+  if (existing) {
+    return existing;
   }
   if (!matchesConnectionEmail(opts.client, account)) {
     return "link_approval_required";

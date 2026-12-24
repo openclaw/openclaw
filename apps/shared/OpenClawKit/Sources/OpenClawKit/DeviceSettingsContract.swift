@@ -451,15 +451,18 @@ public struct DeviceSettingsSnapshot: Encodable, Sendable {
             public let id: DeviceSettingsPermission
             public let status: DeviceSettingsPermissionStatus
             public let state: OpenClawPermissionState?
+            public let limitedToApps: Bool?
 
             public init(
                 id: DeviceSettingsPermission,
                 status: DeviceSettingsPermissionStatus,
-                state: OpenClawPermissionState? = nil)
+                state: OpenClawPermissionState? = nil,
+                limitedToApps: Bool? = nil)
             {
                 self.id = id
                 self.status = status
                 self.state = state
+                self.limitedToApps = limitedToApps
             }
         }
 

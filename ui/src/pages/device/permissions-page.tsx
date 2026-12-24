@@ -78,7 +78,13 @@ export function DevicePermissionsPage() {
                         <Show
                           when={permission().status === "notDetermined"}
                           fallback={
-                            <Show when={permission().status === "denied"}>
+                            <Show
+                              when={
+                                permission().status === "denied" ||
+                                (permission().id === "eventPosting" &&
+                                  permission().status === "limited")
+                              }
+                            >
                               <button
                                 type="button"
                                 class="btn"

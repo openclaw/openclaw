@@ -81,7 +81,9 @@ If you already granted it to `node`, remove that entry in **System Settings → 
 
 ## Separate Computer Control grants
 
-Computer Control needs Accessibility, Event Posting, and Screen Recording. macOS grants each one separately, so screenshots can work while clicks and typing fail.
+Full Computer Control needs Accessibility, Event Posting, and Screen Recording. macOS grants each one separately.
+
+On macOS 27 or later, **Limited** under **Event Posting** means Peekaboo can use Accessibility for background clicks. Check which apps you approved in **System Settings → Privacy & Security → System & App Protection Override**. Choose **Ask First** to approve access when prompted. Keyboard input, double-clicks, and screen-coordinate clicks still require full Event Posting access.
 
 If OpenClaw reports **Accessibility grant may be stale**, select OpenClaw under **System Settings -> Privacy & Security -> Accessibility**, remove it with **-**, and re-add `/Applications/OpenClaw.app`. Then quit and reopen OpenClaw.
 
