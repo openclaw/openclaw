@@ -3,19 +3,10 @@ import { createParkedProjection } from "../../../lib/reactive/parked-projection.
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
-import { transcriptRunId } from "../chat-thread-run-identity.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import { createTranscriptMemo, transcriptArraysEqual } from "./chat-transcript-memo.ts";
 
 const persistedMessageIndexes = createTranscriptMemo<Map<string | null, number>>();
-
-function isAgentRunOutput(message: unknown): boolean {
-  return (
-    message !== undefined &&
-    (message as { role?: unknown }).role !== "user" &&
-    transcriptRunId(message) !== undefined
-  );
-}
 
 export function projectRealtimeTalkConversation(
   props: Pick<
@@ -52,23 +43,10 @@ export function projectRealtimeTalkConversation(
         if (entry.afterMessageId === undefined) {
           return [entry];
         }
-        let anchor = entry.afterMessageId === null ? -1 : indexes().get(entry.afterMessageId);
-        let afterMessageId = entry.afterMessageId;
-        if (saved && saved.index > (anchor ?? -1)) {
-          anchor = saved.index;
-          afterMessageId = saved.id;
-        }
-        // Agent run output saved after the anchor is appended before this caption's own
-        // save, so the caption sits below it rather than jumping there once saved.
-        while (anchor !== undefined && isAgentRunOutput(props.messages[anchor + 1])) {
-          const id = persistedMessageEntryId(props.messages[anchor + 1]);
-          if (!id) {
-            break;
-          }
-          anchor += 1;
-          afterMessageId = id;
-        }
-        return afterMessageId === entry.afterMessageId ? [entry] : [{ ...entry, afterMessageId }];
+        const anchor = entry.afterMessageId === null ? -1 : indexes().get(entry.afterMessageId);
+        return saved && saved.index > (anchor ?? -1)
+          ? [{ ...entry, afterMessageId: saved.id }]
+          : [entry];
       });
     },
     () => presentation().read(),
@@ -80,12 +58,17 @@ export function projectRealtimeTalkConversation(
     hasEntries: createMemo(() => entries().length > 0),
     // Includes captions already replaced by their saved messages.
     hasConversation: createMemo(() => (props.readRealtimeTalkConversation?.() ?? []).length > 0),
-    captionIds: () =>
-      new Set(
-        (props.readRealtimeTalkConversation?.() ?? []).flatMap((entry) =>
-          entry.transcriptId ? [entry.transcriptId] : [],
+    captionIds: createMemo(
+      () =>
+        new Set(
+          (props.readRealtimeTalkConversation?.() ?? []).flatMap((entry) =>
+            entry.transcriptId ? [entry.transcriptId] : [],
+          ),
         ),
-      ),
+      {
+        equals: (left, right) => left.size === right.size && [...left].every((id) => right.has(id)),
+      },
+    ),
     blocks: createMemo(() =>
       anchors().map((afterMessageId) => ({
         afterMessageId,
