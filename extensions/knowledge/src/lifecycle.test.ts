@@ -310,7 +310,10 @@ it("corrects only the selected claim with the current user's verified statement 
     valid_until: "2099-01-01T00:00:00Z",
     expires_at: "2098-01-01T00:00:00Z",
   };
-  const original = await f.service.create_claim(f.claim({ dependencies: [], ...dates }), f.owner);
+  const original = await f.service.create_claim(
+    f.claim({ dependencies: [], occurred_at: "2026-09-23", ...dates }),
+    f.owner,
+  );
   const sibling = await f.service.create_claim(f.claim({ body: "Keep the other hold." }), f.owner);
   const userExcerpt = "the hold for project A is lifted.";
   const input = correction(f, original, { replacement: { kind: "claim", userExcerpt } });
@@ -357,6 +360,7 @@ it("corrects only the selected claim with the current user's verified statement 
       supersedes: original.id,
     },
   });
+  expect(fresh.metadata.occurred_at).toBeUndefined();
   const [source] = fresh.metadata.evidence;
   expect(await readFile(path.join(f.root, "private", source.path), "utf8")).toBe(userExcerpt);
   expect((await read(f, original.id)).metadata).toMatchObject({ superseded_by: receipt.id });

@@ -21,12 +21,10 @@ export function checkClaimReplacement(
       missing.add(key);
     }
   }
-  if (recordOccurrence(before) && !recordOccurrence(after)) {
-    missing.add("occurred_at");
-  }
-  if ("userExcerpt" in change && before.source_page) {
+  if ("userExcerpt" in change) {
     missing.delete("source_page");
-    missing.delete("occurred_at");
+  } else if (recordOccurrence(before) && !recordOccurrence(after)) {
+    missing.add("occurred_at");
   }
   const clear = "clear" in change ? (change.clear ?? []) : [];
   const invalid = clear.filter((key) => !missing.delete(key));

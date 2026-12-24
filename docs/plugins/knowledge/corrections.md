@@ -52,9 +52,9 @@ is lost, supply a fresh lowercase UUID up front and reuse it with the same input
 - To replace a claim with the current user's words, send
   `{kind: "claim", userExcerpt: "..."}` with one verbatim passage of up to
   500 characters. It must appear in the current user message. The new claim
-  keeps the original kind, subject links, validity dates and expiry. If the
-  original cited a page, the page and its occurrence date stay with the
-  original. The verified quote supplies the new evidence. Use a full
+  keeps the original kind, subject links, validity dates and expiry. The
+  original statement keeps its occurrence date and any source page.
+  The verified quote supplies the new evidence. Use a full
   replacement to change those dates, correct a belief or supply other fields
   such as a deadline, owner or dependencies.
 - For any other change, supply the complete claim or relationship replacement
