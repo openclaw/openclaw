@@ -8,6 +8,7 @@ import type {
   CliBackendLiveSessionHandle,
 } from "../../plugins/cli-backend.types.js";
 import { OwnedStdioCleanupError } from "../../process/owned-stdio.js";
+import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../../process/supervisor/cancellation-policy.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import {
   CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
@@ -56,6 +57,7 @@ const liveSessions = new Map<string, CliLiveSessionRecord>();
 const retiringSessions = new Map<string, CliLiveSessionRecord>();
 const unconfirmedExits = new Set<CliLiveSessionRecord>();
 let exitRecheck: NodeJS.Timeout | undefined;
+let exitRecheckUntil = 0;
 const retiringSessionHandles = new WeakSet<CliBackendLiveSessionHandle>();
 
 const starting = new Set<AbortSignal>();
@@ -65,6 +67,7 @@ const waiters: Array<{
   foreground: boolean;
   key: string;
   recheckedExit?: boolean;
+  checkedDetached?: boolean;
   ready: Deferred;
 }> = [];
 
@@ -113,18 +116,23 @@ function makeRoomForWaiters(eligible: typeof waiters): void {
   if (pending.length >= waiters.length) {
     return;
   }
+  if (unconfirmedExits.size > 0) {
+    scheduleExitRecheck();
+    const demand = eligible.find((entry) => !entry.checkedDetached);
+    if (demand) {
+      demand.checkedDetached = true;
+      void recheckUnconfirmedExits().catch(logCleanupFailure).finally(admitWaitingStarts);
+      return;
+    }
+  }
   const idle = Array.from(liveSessions.values()).find(({ handle }) => handle.isIdle());
   if (idle) {
     idle.handle.close("idle");
     return;
   }
-  checkDetachedExitsWhileWaiting();
-  const uncertain = retiring.filter(([, record]) => record.exitUnconfirmed);
-  if (uncertain.length === 0) {
-    return;
-  }
   const demand = eligible.find((entry) => !entry.recheckedExit);
-  if (demand) {
+  const uncertain = retiring.filter(([, record]) => record.exitUnconfirmed);
+  if (demand && uncertain.length) {
     demand.recheckedExit = true;
     for (const [key, record] of uncertain) {
       void settleRetirement(key, record);
@@ -132,18 +140,23 @@ function makeRoomForWaiters(eligible: typeof waiters): void {
   }
 }
 
-function checkDetachedExitsWhileWaiting(): void {
-  if (exitRecheck || !unconfirmedExits.size || !waiters.length) {
+function logCleanupFailure(error: unknown): void {
+  cliBackendLog.warn(`cli live session cleanup failed: ${String(error)}`);
+}
+
+function scheduleExitRecheck(): void {
+  if (
+    exitRecheck ||
+    !unconfirmedExits.size ||
+    (!waiters.length && performance.now() >= exitRecheckUntil)
+  ) {
     return;
   }
   exitRecheck = setTimeout(() => {
     exitRecheck = undefined;
-    checkDetachedExitsWhileWaiting();
+    void recheckUnconfirmedExits().catch(logCleanupFailure).finally(scheduleExitRecheck);
   }, IDLE_RETIREMENT_GRACE_MS);
   exitRecheck.unref();
-  void recheckUnconfirmedExits().catch((error: unknown) => {
-    cliBackendLog.warn(`cli live session cleanup failed: ${String(error)}`);
-  });
 }
 
 function admitWaitingStarts(): void {
@@ -162,8 +175,10 @@ function admitWaitingStarts(): void {
     waiters.splice(waiters.indexOf(next), 1);
     next.ready.resolve();
   }
-  clearTimeout(exitRecheck);
-  exitRecheck = undefined;
+  if (!unconfirmedExits.size || performance.now() >= exitRecheckUntil) {
+    clearTimeout(exitRecheck);
+    exitRecheck = undefined;
+  }
 }
 
 async function waitForAdmission(
@@ -227,6 +242,9 @@ export async function prepareCliLiveSessionStart(
       admitWaitingStarts();
     }
     if (tryReserveSlot(signal, foreground)) {
+      if (unconfirmedExits.size && !exitRecheck) {
+        void recheckUnconfirmedExits().catch(logCleanupFailure);
+      }
       return ensureCliLiveSessionMemory(context, signal, onWait);
     }
   }
@@ -391,6 +409,8 @@ function settleRetirement(key: string, record: CliLiveSessionRecord): Promise<vo
         if (error instanceof OwnedStdioCleanupError) {
           retiringSessions.delete(key);
           unconfirmedExits.add(record);
+          exitRecheckUntil = performance.now() + GRACEFUL_CANCEL_TIMEOUT_MS;
+          scheduleExitRecheck();
         } else {
           record.exitUnconfirmed = true;
         }
@@ -406,9 +426,7 @@ function settleRetirement(key: string, record: CliLiveSessionRecord): Promise<vo
       }
     })
     .finally(() => clearTimeout(grace));
-  void record.cleanupPromise.catch((error: unknown) => {
-    cliBackendLog.warn(`cli live session cleanup failed: ${String(error)}`);
-  });
+  void record.cleanupPromise.catch(logCleanupFailure);
   return record.cleanupPromise;
 }
 
@@ -423,6 +441,7 @@ async function closeRecord(
 }
 
 export async function disposeAllCliLiveSessions(): Promise<void> {
+  exitRecheckUntil = 0;
   clearTimeout(exitRecheck);
   exitRecheck = undefined;
   for (const entry of waiters.splice(0)) {

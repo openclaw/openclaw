@@ -506,18 +506,51 @@ describe("generic plugin-owned live session registry", () => {
     expect(cleanup).toHaveBeenCalledOnce();
   });
 
+  it.each([true, false])(
+    "bounds detached cleanup without demand (early proof=%s)",
+    async (early) => {
+      const cleanup = vi.fn(async () => {});
+      const original = await registeredOwner({ deferExit: true, cleanup });
+      const idle = await registeredOwner({ idle: true });
+      for (let index = 2; index < 16; index++) {
+        await registeredOwner();
+      }
+      vi.useFakeTimers();
+      try {
+        const lost = new OwnedStdioCleanupError("relay lost");
+        original.session.close("idle");
+        original.exited.reject(lost);
+        await expect(closeCliLiveSession(original.context, "restart")).rejects.toBe(lost);
+        if (early) {
+          original.waitForExit.mockResolvedValue(undefined);
+        }
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(vi.getTimerCount()).toBe(0);
+        expect(cleanup).toHaveBeenCalledTimes(early ? 1 : 0);
+        original.waitForExit.mockResolvedValue(undefined);
+        await registeredOwner();
+        expect(cleanup).toHaveBeenCalledOnce();
+        expect(idle.close).not.toHaveBeenCalled();
+      } finally {
+        original.waitForExit.mockResolvedValue(undefined);
+        await disposeAllCliLiveSessions();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("wakes the existing waiter on late owner confirmation without new demand", async () => {
     const original = await registeredOwner({ deferExit: true });
     for (let index = 1; index < 16; index++) {
       await registeredOwner();
     }
-    original.session.close("idle");
-    const lost = new OwnedStdioCleanupError("relay lost");
-    original.exited.reject(lost);
-    await expect(closeCliLiveSession(original.context, "restart")).rejects.toBe(lost);
     const next = await createOwner();
     vi.useFakeTimers();
     try {
+      original.session.close("idle");
+      const lost = new OwnedStdioCleanupError("relay lost");
+      original.exited.reject(lost);
+      await expect(closeCliLiveSession(original.context, "restart")).rejects.toBe(lost);
       const started = vi.fn();
       const pending = next.reserve().then(started, started);
       await vi.advanceTimersByTimeAsync(2_100);
