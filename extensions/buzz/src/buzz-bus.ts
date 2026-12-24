@@ -99,7 +99,11 @@ export interface BuzzBus {
   publicKey: string;
   directory: BuzzDirectoryState;
   refreshDirectory: () => Promise<void>;
-  isBotOwnedThread: (params: { channelId: string; threadId: string }) => Promise<boolean>;
+  isBotOwnedThread: (params: {
+    channelId: string;
+    threadId: string;
+    signal?: AbortSignal;
+  }) => Promise<boolean>;
   sendText: (params: {
     channelId: string;
     text: string;
@@ -397,14 +401,15 @@ export async function startBuzzBus(options: {
     publicKey,
     directory,
     refreshDirectory: async () => await directoryRelay?.refreshRooms(options.channelIds),
-    isBotOwnedThread: async ({ channelId, threadId }) => {
-      signal.throwIfAborted();
+    isBotOwnedThread: async ({ channelId, threadId, signal: roomSignal }) => {
+      const lookupSignal = roomSignal ?? signal;
+      lookupSignal.throwIfAborted();
       if (!threadRoots.has(threadId)) {
         try {
           await queryBuzzRelaySnapshot({
             relay,
             filters: [{ ids: [threadId], kinds: [...BUZZ_INBOUND_MESSAGE_KINDS], limit: 1 }],
-            signal,
+            signal: lookupSignal,
             timeoutMessage: "Timed out loading Buzz thread root",
             abortMessage: "Buzz thread root query aborted",
             failureMessage: "Buzz thread root query failed",
@@ -419,7 +424,7 @@ export async function startBuzzBus(options: {
             onTimeout: reportFatalError,
           });
         } catch (error) {
-          signal.throwIfAborted();
+          lookupSignal.throwIfAborted();
           options.onMessageError?.(
             error instanceof Error
               ? error
@@ -428,7 +433,7 @@ export async function startBuzzBus(options: {
           return false;
         }
       }
-      signal.throwIfAborted();
+      lookupSignal.throwIfAborted();
       const root = threadRoots.get(threadId);
       return root?.channelId === channelId && root.isBotOwned;
     },

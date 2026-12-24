@@ -76,7 +76,7 @@ export async function handleBuzzInbound(params: {
     !wasMentioned &&
     groupConfig?.requireMentionInBotThreads !== undefined &&
     groupConfig.requireMentionInBotThreads !== requireMention
-      ? await bus.isBotOwnedThread({ channelId, threadId: message.threadId })
+      ? await bus.isBotOwnedThread({ channelId, threadId: message.threadId, signal })
       : false;
   params.assertCurrent();
   const mentionPolicy = resolveBotThreadMentionPolicy({
@@ -246,6 +246,7 @@ export async function handleBuzzInbound(params: {
     replyToId: account.config.replyToMode === "off" ? undefined : (message.threadId ?? message.id),
   };
 
+  let turnAdopted = false;
   const result = await runtime.channel.inbound.dispatch({
     cfg,
     channel: "buzz",
@@ -283,6 +284,12 @@ export async function handleBuzzInbound(params: {
     },
     replyOptions: {
       abortSignal: signal,
+      turnAdoptionLifecycle: {
+        abortSignal: signal,
+        onAdopted: () => {
+          turnAdopted = true;
+        },
+      },
     },
     replyPipeline: {
       typing: {
@@ -341,6 +348,7 @@ export async function handleBuzzInbound(params: {
               (dispatchResult.counts.tool ?? 0) > 0)),
         );
     const hasEffect = Boolean(
+      turnAdopted ||
       deliveredVisible ||
       dispatchResult?.commandReply ||
       dispatchResult?.observedReplyDelivery ||
