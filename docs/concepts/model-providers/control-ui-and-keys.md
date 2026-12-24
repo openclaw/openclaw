@@ -49,7 +49,7 @@ Set several keys for one provider with these environment variables, highest prio
 | `<PROVIDER>_API_KEY`           | The primary key                               |
 | `<PROVIDER>_API_KEY_*`         | Numbered keys, such as `<PROVIDER>_API_KEY_1` |
 
-Google providers also use `GOOGLE_API_KEY` as a fallback.
+The `google` provider also uses `GOOGLE_API_KEY` as a fallback. `google-vertex` does not use Gemini keys.
 
 <a id="when-rotation-kicks-in" />
 

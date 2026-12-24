@@ -10,7 +10,8 @@ Every thread in the Control UI can have a **dashboard**: a grid of live widgets
 that your agent builds for you. There is nothing to set up.
 
 Choose **Dashboard** in the side panel to open the current thread's board. The
-first pinned widget also opens it. The board survives `/new` and `/reset`.
+first pinned widget also opens it, unless a plugin pinned its own full-page
+board. The board survives `/new` and `/reset`.
 
 ## Find your dashboards
 
@@ -76,7 +77,7 @@ revenue-graph with June's numbers".
 - **Tabs.** A board can have several tabs, each with its own layout. Tabs that do not
   fit are under **More dashboard tabs**.
 - **Full-width widgets.** When a tab has one full-width widget, its controls move to the
-  task toolbar's **…** menu.
+  task toolbar's **…** menu. In the iPhone and iPad app, they stay in the widget bar.
 
 If a change fails, the board shows the error. Retry from the widget menu.
 
@@ -99,6 +100,11 @@ expand the dashboard".
 To replace a widget with a different kind, remove it first. API clients can save the
 opening view with `sessions.patch`: `boardFace: "dashboard"` and `boardPresentation`.
 Set `boardPresentation: null` to restore the default.
+
+A plugin can pin its own full-page board with `board.widget.put`,
+`placement: { size: "full" }`, and `presentation: "full-bleed"`. Alone on its tab, it
+fills the dashboard beside chat. In the iPhone and iPad app, it fills the space below
+its widget bar unless someone picked another size.
 
 ## Show a website fullscreen
 

@@ -908,6 +908,12 @@ struct OpenClawChatComposer: View {
             #elseif os(iOS)
             ChatComposerTextViewIOS(
                 text: self.inputText,
+                mentionPicks: self.inputModel?.composerMentionPicks ?? [],
+                onMentionEdit: { text, picks in
+                    guard let model = self.inputModel else { return }
+                    model.input = text
+                    if model.composerMentionPicks != picks { model.sessionPresence.mentionPicks = picks }
+                },
                 provisionalText: self.dictationProvisionalText,
                 focusRequested: self.isFocused,
                 isEnabled: self.isComposerEnabled,

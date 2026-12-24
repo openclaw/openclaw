@@ -52,6 +52,7 @@ it("refreshes oMLX serving and completion budgets without replacing authored cei
           const chat = [...rows, { id: "fresh" }, { id: "fresh-chat-first" }].map(({ id }) => ({
             id,
             model_type: "llm",
+            meta: id === "missing" ? { n_ctx: 8_192 } : undefined,
             max_model_len: id === "invalid" ? "16384" : id === "missing" ? undefined : served,
           }));
           res.end(

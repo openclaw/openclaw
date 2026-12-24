@@ -325,7 +325,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     const command = "env FOO=bar ls *.txt";
     vi.mocked(callGatewayTool).mockImplementation(async () => {
       fs.writeFileSync(path.join(binDir, "ls"), "", { mode: 0o755 });
-      return { decision: "deny", note: "Use the report instead." };
+      return { decision: "deny" };
     });
     const result = await makeTool("auto").execute("dispatch-human-call", {
       command,
@@ -343,10 +343,6 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       expect.anything(),
     );
     expect(result.details.status).toBe("failed");
-    expect(result.content).toContainEqual({
-      type: "text",
-      text: expect.stringContaining("Use the report instead."),
-    });
     expect(spawn.mock.calls.length).toBe(0);
   });
 

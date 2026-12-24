@@ -13,6 +13,7 @@ import { resolveFallbackAuthProfileId } from "../../agents/model-fallback-rate-l
 import {
   nativeRuntimeRejectsAudio,
   selectedAccountAudioInput,
+  selectedRuntimeRejectsRecording,
   hasAuthoredInputWithoutAudio,
   recordingDestinationRevision,
   supportsRecordingInput,
@@ -193,12 +194,21 @@ export function recordingDecision(input: {
   const { entry, evaluation, sourceEntry } =
     (logical && chosen?.prepareRuntimeVariant(logical, runtimeId)()) ?? {};
   const requiredProfile = named ? profile : entry && chosen?.pinnedProfileForEntry(entry);
+  const profileId = evaluation?.selectedProfileId ?? profile;
   const pickerAccountUnavailable =
     choice.unavailableReason === "auth-failed" ||
     choice.unavailableReason === "missing-auth" ||
     choice.unavailableReason === "cooldown";
   if (
-    (entry && nativeRuntimeRejectsAudio(sourceEntry, evaluation?.selectedRoute ?? entry)) ||
+    (chosen &&
+      selectedRuntimeRejectsRecording(chosen, runtimeId, evaluation?.selectedCredential)) ||
+    (entry &&
+      nativeRuntimeRejectsAudio(
+        sourceEntry,
+        evaluation?.selectedRoute ?? entry,
+        profileId,
+        chosen,
+      )) ||
     (choice.available === false &&
       !(named && pickerAccountUnavailable && evaluation?.availability === true) &&
       !(attempt.cooldownProbe && choice.unavailableReason === "cooldown")) ||
@@ -208,7 +218,6 @@ export function recordingDecision(input: {
   ) {
     return unavailable;
   }
-  const profileId = evaluation?.selectedProfileId ?? profile;
   const accountAudio =
     entry && chosen
       ? selectedAccountAudioInput(chosen, profileId, entry, evaluation?.selectedRoute ?? entry)
@@ -247,6 +256,7 @@ export function recordingDecision(input: {
     model,
     runtime: runtimeId,
     profileId,
+    auth: chosen,
     api: evaluation?.selectedRoute?.api ?? entry?.api,
     baseUrl: evaluation?.selectedRoute?.baseUrl ?? entry?.baseUrl,
   });

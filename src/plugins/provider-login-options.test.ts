@@ -8,8 +8,10 @@ import {
 } from "./provider-login-options.js";
 
 const declarations = vi.hoisted(() => ({ read: vi.fn() }));
-vi.mock("./provider-auth-choices.js", () => ({
+vi.mock("./provider-auth-choices.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./provider-auth-choices.js")>()),
   resolveManifestDeclaredProviderAuthChoices: declarations.read,
+  resolveManifestProviderAuthChoices: declarations.read,
 }));
 
 function choice(overrides: Partial<ProviderAuthChoiceMetadata> = {}): ProviderAuthChoiceMetadata {
@@ -159,7 +161,7 @@ describe("provider login choices", () => {
     expect(resolveProviderChannelLoginChoice("demo")).toMatchObject({
       status: "ambiguous",
       choices: [
-        { choiceId: "demo", mode: "setup" },
+        { choiceId: "demo", mode: "setup", appGuidedDiscovery: true },
         { choiceId: "demo-cloud", mode: "secret" },
       ],
     });
@@ -190,6 +192,19 @@ describe("provider login choices", () => {
     expect(resolveProviderChannelLoginChoice("demo/demo-device")).toMatchObject({
       status: "resolved",
       choice: { mode: "setup" },
+    });
+    const setup = choice({ credentialOnly: undefined, appGuidedAuth: undefined });
+    declarations.read.mockReturnValue([
+      { ...setup, choiceId: "vllm", methodId: "custom" },
+      { ...setup, choiceId: "acme-api-key", methodId: "api-key", appGuidedSecret: true },
+    ]);
+    declarations.read.mockClear();
+    for (const input of ["demo/vllm", "demo/acme-api-key", "missing"]) {
+      resolveProviderChannelLoginChoice(input);
+    }
+    expect(declarations.read).toHaveBeenCalledTimes(3);
+    expect(resolveProviderChannelLoginChoice("demo/vllm", undefined, "handoff")).toMatchObject({
+      choice: { mode: "setup", appSetupWizardOnly: true },
     });
   });
 
