@@ -431,15 +431,18 @@ export function registerHooksCli(program: Command): void {
   const hasJsonOutput = (opts: { json?: boolean } | undefined): boolean =>
     Boolean(opts?.json || hooks.opts<{ json?: boolean }>().json);
   hooks.hook("preAction", (_thisCommand, actionCommand) => {
-    const parentAgent = hooks.opts<{ agent?: string }>().agent;
+    const { agent: parentAgent, json } = hooks.opts<HooksReportOptions>();
     if (parentAgent !== undefined && !parentAgent.trim()) {
       throw hooksCliFailure("--agent must not be blank");
     }
     if (
-      parentAgent &&
+      (parentAgent || json) &&
       actionCommand !== hooks &&
       !new Set(["list", "info", "check", "enable", "disable"]).has(actionCommand.name())
     ) {
+      if (!parentAgent) {
+        throw hooksCliFailure(`openclaw hooks ${actionCommand.name()} does not support --json.`);
+      }
       throw hooksCliFailure(
         `openclaw hooks ${actionCommand.name()} does not support --agent; the option only selects an owner for read-only hook reports.`,
       );
@@ -506,10 +509,13 @@ export function registerHooksCli(program: Command): void {
       .command(`${enabled ? "enable" : "disable"} <name>`)
       .description(enabled ? "Enable a hook" : "Disable a hook")
       .option("--agent <id>", "Agent id whose workspace to inspect")
-      .action(async (name, _opts: { agent?: string }, command: Command) =>
-        runOneShotHooksCliAction(async () => {
+      .option("--json", "Output as JSON", false)
+      .action(async (name, opts: HooksReportOptions, command: Command) => {
+        const json = hasJsonOutput(opts);
+        const failureOwner = json ? "root" : "command";
+        return runOneShotHooksCliAction(async () => {
           const agentId = resolveOptionFromCommand<string>(command, "agent");
-          return await runWithLocalStateOwner({
+          const selectedHook = await runWithLocalStateOwner({
             method: `hooks.${enabled ? "enable" : "disable"}`,
             params: {},
             target: `hook "${name}"`,
@@ -555,21 +561,26 @@ export function registerHooksCli(program: Command): void {
                         },
                       },
                     };
-                    return { nextConfig, result: { name: hook.name, emoji: hook.emoji } };
+                    return { nextConfig, result: hook };
                   }),
               });
-              const selectedHook = expectDefined(committed.result, "hook mutation result");
-              const prefix = enabled
-                ? `${theme.success("✓")} Enabled hook:`
-                : theme.warn(decorativePrefix("⏸", "Disabled hook:"));
-              const formattedName = selectedHook.emoji
-                ? `${terminalText`${selectedHook.emoji} `}${theme.command(terminalText`${selectedHook.name}`)}`
-                : decorativePrefix("🔗", theme.command(terminalText`${selectedHook.name}`));
-              defaultRuntime.log(`${prefix} ${formattedName}`);
+              return expectDefined(committed.result, "hook mutation result");
             },
           });
-        }),
-      );
+          if (json) {
+            const { name: hookName, hookKey } = selectedHook;
+            defaultRuntime.writeJson({ name: hookName, hookKey, enabled });
+            return;
+          }
+          const prefix = enabled
+            ? `${theme.success("✓")} Enabled hook:`
+            : theme.warn(decorativePrefix("⏸", "Disabled hook:"));
+          const formattedName = selectedHook.emoji
+            ? `${terminalText`${selectedHook.emoji} `}${theme.command(terminalText`${selectedHook.name}`)}`
+            : decorativePrefix("🔗", theme.command(terminalText`${selectedHook.name}`));
+          defaultRuntime.log(`${prefix} ${formattedName}`);
+        }, failureOwner);
+      });
   }
 
   hooks
