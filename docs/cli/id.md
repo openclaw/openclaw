@@ -165,10 +165,12 @@ also compromised, link this computer again as a new claw. After any leak, also c
 
 You can't move a v2 claw to new keys, and its recovery kit can't replace them.
 
-- **Keys missing, wrong, or damaged:** restore the whole `<state dir>/openclaw-id/`
-  folder from this claw's latest backup, then restart the Gateway. Without a backup, remote
-  access can't be turned back on for this installation. To end everyone's remote
-  access, [unlink the claw](#unlink) from your account. Local access keeps working.
+- **Keys missing, wrong, or damaged:** restore only the affected files under
+  `<state dir>/openclaw-id/`, then restart the Gateway. Keep key files that still work.
+  A reset replaces the Gateway key, so use a backup made after your last reset. Without
+  a matching backup, remote access can't be turned back on for this installation. To end
+  everyone's remote access, [unlink the claw](#unlink) from your account. Local access
+  keeps working.
 - **Recovery kit leaked:** [reset all remote access](#reset-all-remote-access).
 
 ## Unlink

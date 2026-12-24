@@ -63,6 +63,7 @@ export type UpgradeSetup = {
   hostname: string;
   accountId: string;
   prepare: (attemptId: string, guard: () => void) => Promise<boolean>;
+  checkKey: () => Promise<void>;
   cancel: (attemptId: string, guard: () => void) => Promise<boolean>;
   onDisconnectFailure: () => void;
   validateMembers: (members: UpgradeMember[]) => Promise<void>;
@@ -220,6 +221,7 @@ export function createProductionSetup(
           const candidate = { connection, context };
           setAttempt(candidate);
           try {
+            await upgrade?.checkKey();
             assertCurrent();
             const gateway = await api.setupKey(connection);
             if (gateway) {

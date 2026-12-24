@@ -83,6 +83,9 @@ describe("OpenClaw ID with the bound Gateway key unavailable", () => {
     ...(process.platform === "win32"
       ? []
       : [{ contents: "k".repeat(32), mode: 0o640, reason: "Other users on the Gateway computer" }]),
+    ...(process.platform === "win32" || process.getuid?.() === 0
+      ? []
+      : [{ contents: "k".repeat(32), mode: 0o200, reason: "The Gateway's user can't access" }]),
   ])("keeps the key's path in the log when the key $reason", async (key) => {
     const { service, log, stateDir } = await startWithoutBoundKey((dir) => {
       fs.mkdirSync(path.dirname(gatewayKeyPath(dir)), { recursive: true, mode: 0o700 });

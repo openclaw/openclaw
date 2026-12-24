@@ -8,6 +8,7 @@ import type {
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
 import type { ScheduledWorkImpact } from "../../cron/service/openclaw-id-impact.js";
 import type { OpenClawIdNodePairingProvenance } from "../../infra/device-pairing.types.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import { isOpenClawIdEnabled, offeredOpenClawIdProtocol } from "../../shared/openclaw-id-policy.js";
 import type { OperatorStopResult } from "../chat-abort-stop-work.js";
@@ -15,7 +16,6 @@ import {
   DISCOVERY_V2_UNSUPPORTED,
   OpenClawIdStartError,
   SIGN_IN_CLIENT_MISSING,
-  UPGRADE_REQUIRES_GATEWAY_KEY,
   UPGRADE_REQUIRES_HTTPS,
   type AuthorityAccepted,
   type AuthorityRefusal,
@@ -112,7 +112,9 @@ function authorityFailureStatus(error: unknown) {
       ? error.message
       : error instanceof KeyFileRefusedError
         ? error.guidance
-        : "OpenClaw ID couldn't start on the Gateway. Check the Gateway log for the cause, fix it, then restart the Gateway.";
+        : hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")
+          ? "The Gateway's user can't access an OpenClaw ID file or folder. The Gateway log says which one. Allow access, then restart the Gateway."
+          : "OpenClaw ID couldn't start on the Gateway. Check the Gateway log for the cause, fix it, then restart the Gateway.";
   return { state: "failed" as const, reason };
 }
 
@@ -1366,14 +1368,9 @@ export function createOpenClawIdService(params: {
                 if (!label || domain.join(".") !== config.loaderDomain) {
                   return "This claw's address doesn't match the OpenClaw ID loader domain in Settings. Restore the original domain to upgrade.";
                 }
-                try {
-                  if (await gatewayKey.refusal()) {
-                    return UPGRADE_REQUIRES_GATEWAY_KEY;
-                  }
-                } catch (error) {
-                  return error instanceof KeyFileRefusedError
-                    ? error.guidance
-                    : UPGRADE_REQUIRES_GATEWAY_KEY;
+                const keyFailure = gatewayKey.failure();
+                if (keyFailure) {
+                  return authorityFailureStatus(keyFailure).reason;
                 }
               }
               transportProblem ??= import("./tunnel-runtime.js").then((runtimeModule) =>
@@ -1444,6 +1441,7 @@ export function createOpenClawIdService(params: {
           scheduler: () => params.resetScheduler?.(),
           warn: params.log.warn,
           effects: getEffects,
+          loadKey: gatewayKey.load,
           setHold(reason) {
             upgradeHold = reason;
           },

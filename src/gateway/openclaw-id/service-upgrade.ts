@@ -138,6 +138,7 @@ export async function stageUpgrade(params: {
   scheduler: () => ResetScheduler | undefined;
   effects: () => Promise<OpenClawIdEffects> | undefined;
   warn: (message: string) => void;
+  loadKey: () => Promise<unknown>;
   setHold: (reason: string | undefined) => void;
   switchNow: () => Promise<boolean>;
   discard: () => Promise<void>;
@@ -195,6 +196,11 @@ export async function stageUpgrade(params: {
       return owner.transitionPreparation("prepare", attemptId, () => {
         check();
         guard();
+      });
+    },
+    async checkKey() {
+      await params.loadKey().catch(() => {
+        throw new OpenClawIdSetupError("upgrade_gateway_key_unavailable");
       });
     },
     async cancel(attemptId, guard) {

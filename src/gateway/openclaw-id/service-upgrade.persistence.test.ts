@@ -1598,21 +1598,39 @@ it.for([
 ])(
   "doesn't offer an upgrade while the Gateway key is $key",
   async (scenario, { state: _state }) => {
-    const { owner, rpc, stateDir } = await start();
+    const { owner, rpc, stateDir, begin, restart } = await start();
     try {
       vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
       const file = gatewayKeyPath(stateDir);
       const original = await fs.readFile(file);
+      await owner.reconcileRuntimePolicy();
+      expect((await rpc({}, "openclawId.status"))[1].upgrade.state).toBe("available");
       await fs.rm(file);
       if (scenario.contents) {
         await fs.writeFile(file, scenario.contents, { mode: 0o600 });
       }
-      expect((await rpc({}, "openclawId.status"))[1].upgrade).toMatchObject({
+      expect((await rpc(begin))[2]).toMatchObject({
+        details: { code: "upgrade_gateway_key_unavailable" },
+      });
+      expect((await readStoredClaw())?.upgrade).toBeUndefined();
+      const staged = keyfile.stagedKeyPath(file);
+      await fs.writeFile(staged, original, { mode: 0o600 });
+      expect((await rpc({}, "openclawId.status", "reader"))[1].upgrade).toMatchObject({
         state: "unavailable",
         reason: expect.stringContaining(scenario.reason),
       });
+      expect(await fs.readFile(staged)).toEqual(original);
       await fs.writeFile(file, original, { mode: 0o600 });
-      expect((await rpc({}, "openclawId.status"))[1].upgrade.state).toBe("available");
+      const { reason } = (await rpc({}, "openclawId.status"))[1].upgrade;
+      expect(reason).toContain("restart the Gateway");
+      await owner.stop();
+      const restarted = restart();
+      try {
+        await restarted.reconcileRuntimePolicy();
+        expect((await restarted.protocolStatus(true, true)).upgrade?.state).toBe("available");
+      } finally {
+        await restarted.stop();
+      }
     } finally {
       await owner.stop();
     }

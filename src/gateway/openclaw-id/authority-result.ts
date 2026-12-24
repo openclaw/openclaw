@@ -14,7 +14,7 @@ export type AuthorityAccepted = {
 
 export const UPGRADE_REQUIRES_HTTPS = "Use an HTTPS Discovery address to upgrade remote access.";
 export const UPGRADE_REQUIRES_GATEWAY_KEY =
-  "Restore the original Gateway key before upgrading remote access.";
+  "Restore the original Gateway key, then restart the Gateway to upgrade.";
 
 const setupFailures = {
   linked_elsewhere: "This OpenClaw ID belongs to someone else on this Gateway. Sign in with yours.",
