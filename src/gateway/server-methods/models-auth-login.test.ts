@@ -9,6 +9,7 @@ import type { ModelsAuthLoginFlowOptions } from "../../commands/models/auth.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderAuthChoiceMetadata } from "../../plugins/provider-auth-choices.js";
 import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
+import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createWizardSessionTracker } from "../server-wizard-sessions.js";
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { prepareTailscalePublishedOrigin } from "../tailscale-published-origin.js";
@@ -451,6 +452,71 @@ describe("models.authLogin ownership", () => {
       expect(hooks.login).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["checks the account saved for that agent", false],
+    ["signs in again once that account was refused", true],
+  ])("a free start for another agent %s, not an older one from main", async (_case, refused) => {
+    const state = await createOpenClawTestState({ layout: "state-only", label: "free-start" });
+    try {
+      const { loadAuthProfileStoreWithoutExternalProfilesAsync: load } = await vi.importActual<
+        typeof AuthStore
+      >("../../agents/auth-profiles/store-runtime.js");
+      hooks.store.mockImplementation(load);
+      hooks.choices.mockReturnValue([{ ...choice, onboardingFree: true }]);
+      hooks.activate.mockResolvedValue({
+        ok: true,
+        modelRef: "fixture/free",
+        latencyMs: 1,
+        lines: [],
+      });
+      const account = (displayName: string) => ({
+        type: "api_key",
+        provider: "fixture",
+        key: `fixture-${displayName}`,
+        displayName,
+        setup: {
+          replacement: false,
+          modelRef: "fixture/free",
+          configJson: "{}",
+          authChoice: "fixture-device",
+          pluginId: "fixture",
+        },
+      });
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: { "fixture:setup-main": account("Main") },
+      });
+      await state.writeAuthProfiles(
+        {
+          version: 1,
+          profiles: { "fixture:setup-ops": account("Ops") },
+          usageStats: refused ? { "fixture:setup-ops": { signInRejected: true } } : {},
+        },
+        "ops",
+      );
+      const h = harness({ agents: { entries: { main: {}, ops: {} } } });
+      await h.invoke("models.authLogin", {
+        sessionId: "login",
+        agentId: "ops",
+        authChoice: "fixture/fixture-device",
+      });
+      if (!refused) {
+        const { step } = await h.next();
+        expect(step?.options?.[0]).toMatchObject({ value: "saved", label: "Check Ops again" });
+        await h.session().answer(step!.id, "saved");
+      }
+      expect(await h.next()).toMatchObject({ done: true, status: "done" });
+      expectPartialCall(
+        hooks.activate,
+        refused
+          ? { kind: "provider-auth", authChoice: "fixture-device" }
+          : { kind: "saved-auth:fixture%3Asetup-ops" },
+      );
+    } finally {
+      await state.cleanup();
+    }
+  });
 
   it.each([
     ["saves nothing when the browser origin is withdrawn first", false],

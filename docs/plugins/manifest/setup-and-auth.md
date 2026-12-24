@@ -55,7 +55,7 @@ Each `providerAuthChoices` entry describes one onboarding or auth choice. Setup 
 | `personalAccount`                    | `boolean`                                                             | Offer this method in Connected accounts; see [Personal accounts](#personal-accounts).                                                                       |
 | `modelTarget`                        | `"utility"`                                                           | Set up the `utilityModel` instead of the primary model; see [Utility model choices](#utility-model-choices).                                                |
 
-Setup offers one free start. Set `onboardingFree` only on a choice that signs in through `appGuidedAuth`. If several installed plugins declare one, setup offers the first.
+Setup offers one free start. Set `onboardingFree` only on a choice that signs in through `appGuidedAuth` and returns an `api_key` credential. If several installed plugins declare one, setup offers the first.
 
 For `openclaw onboard --auth-choice`, `oauth` maps to `setup-token`. `claude-cli` switches to `anthropic-cli` with a warning in interactive onboarding; with `--non-interactive`, onboarding stops and asks for `--auth-choice anthropic-cli`.
 

@@ -47,8 +47,8 @@ export function formatAuthChoiceChoicesForCli(params?: {
 export function buildAuthChoiceGroups(params: {
   includeSkip: boolean;
   assistantVisibleOnly?: boolean;
-  /** Only guided setup saves a free start apart from existing accounts and selects its model. */
-  includeFreeStart?: boolean;
+  /** The free choice to list. Only guided setup keeps it apart from existing accounts. */
+  freeStart?: string;
   detectedProviderIds?: ReadonlySet<string>;
   config?: OpenClawConfig;
   workspaceDir?: string;
@@ -87,7 +87,7 @@ export function buildAuthChoiceGroups(params: {
   );
   const options = Array.from(optionByValue.values())
     .toSorted(compareOptionLabels)
-    .filter((option) => params.includeFreeStart || !option.onboardingFree)
+    .filter((option) => !option.onboardingFree || option.value === params.freeStart)
     .filter(
       (option) =>
         option.assistantVisibility !== "detected-only" ||

@@ -14,7 +14,10 @@ import {
 } from "../../agents/agent-scope-config.js";
 import { resolveAgentDir, resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { resolveAuthProfileMetadata } from "../../agents/auth-profiles/identity.js";
-import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../../agents/auth-profiles/store-runtime.js";
+import {
+  loadAuthProfileStoreWithoutExternalProfilesAsync,
+  resolvePersistedAuthProfileOwnerAgentDirAsync,
+} from "../../agents/auth-profiles/store-runtime.js";
 import { hasRejectedSetupSignIn } from "../../agents/auth-profiles/usage-state.js";
 import { runModelsAuthLoginFlowForGateway } from "../../commands/models/auth.js";
 import { normalizeAgentModelRefForConfig } from "../../config/model-input.js";
@@ -259,13 +262,27 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                 // Setup keeps this account apart from existing ones and remembers its free model.
                 // Starting again can check that account instead of saving another one.
                 const config = context.getRuntimeConfig();
-                const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(
-                  resolveAgentDir(config, resolveAmbientOwnerAgentId(config, params.agentId)),
+                const agentDir = resolveAgentDir(
+                  config,
+                  resolveAmbientOwnerAgentId(config, params.agentId),
                 );
-                const newest = Object.entries(store.profiles).findLast(
-                  ([, { setup }]) =>
-                    setup?.authChoice === choice.choiceId && setup.pluginId === choice.pluginId,
-                )?.[0];
+                const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
+                const pending = Object.entries(store.profiles)
+                  .filter(
+                    ([, { setup }]) =>
+                      setup?.authChoice === choice.choiceId && setup.pluginId === choice.pluginId,
+                  )
+                  .map(([profileId]) => profileId);
+                // Inherited accounts are listed last, so this agent's own newest one goes first.
+                let newest = pending.at(-1);
+                for (const profileId of pending.toReversed()) {
+                  if (
+                    await resolvePersistedAuthProfileOwnerAgentDirAsync({ agentDir, profileId })
+                  ) {
+                    newest = profileId;
+                    break;
+                  }
+                }
                 const saved = newest && !hasRejectedSetupSignIn(store, newest) ? newest : undefined;
                 try {
                   const { displayName, email } = resolveAuthProfileMetadata({

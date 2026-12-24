@@ -57,14 +57,17 @@ describe("buildAuthChoiceOptions", () => {
       groupedFlow("router", "router-free", "Router free models", "Router", {
         onboardingFree: true,
       }),
+      groupedFlow("router", "router-free-too", "Router free too", "Router", {
+        onboardingFree: true,
+      }),
     ]);
-    const values = (includeFreeStart?: boolean) =>
+    const values = (freeStart?: string) =>
       requireChoiceGroup(
-        buildAuthChoiceGroups({ includeSkip: false, includeFreeStart }).groups,
+        buildAuthChoiceGroups({ includeSkip: false, freeStart }).groups,
         "router",
       ).options.map((option) => option.value);
     expect(values()).toEqual(["router-api-key"]);
-    expect(values(true)).toEqual(["router-api-key", "router-free"]);
+    expect(values("router-free")).toEqual(["router-api-key", "router-free"]);
   });
 
   it("offers a detected-only provider after detection", () => {
