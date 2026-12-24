@@ -315,6 +315,8 @@ export async function startCodexAttemptThread(params: {
                   ...computerUseConfig,
                   pluginName: computerUseStatus.pluginName,
                   mcpServerName: computerUseStatus.mcpServerName,
+                  marketplaceName:
+                    computerUseStatus.marketplaceName ?? computerUseConfig.marketplaceName,
                 };
               } catch (error) {
                 if (startupAbandonController.signal.aborted) {
@@ -568,6 +570,10 @@ export async function startCodexAttemptThread(params: {
                 turnRouter,
                 turnRoute: startupRoute,
                 thread: startupThread,
+                computerUse:
+                  computerUseProvisioned && computerUseConfig.enabled
+                    ? computerUseConfig
+                    : undefined,
                 sandboxEnvironment: startupSandboxEnvironment,
                 environmentSelection: startupEnvironmentSelection,
                 executionCwd: startupExecutionCwd,

@@ -283,7 +283,7 @@ describe("Codex app-server elicitation bridge", () => {
       requestParams: buildComputerUseApprovalElicitation(),
       paramsForRun: createParams(true),
       pluginAppPolicyContext: createPluginAppPolicyContext({ apps: [] }),
-      computerUseMcpServerName: "computer-use",
+      computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
       autoApproveMcpTools: true,
     });
 
@@ -304,8 +304,7 @@ describe("Codex app-server elicitation bridge", () => {
         const result = await handleCodexAppServerElicitationRequest({
           requestParams: buildCurrentCodexApprovalElicitation({ serverName }, {}),
           pluginAppPolicyContext: policy,
-          computerUseMcpServerName: "computer-use",
-          computerUsePluginName: "computer-use",
+          computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
           autoApproveMcpTools: true,
           getActiveMcpToolCall: () => ({ ...item, server: serverName, pluginId: "other@fixture" }),
         });
@@ -316,8 +315,7 @@ describe("Codex app-server elicitation bridge", () => {
       const consent = await handleCodexAppServerElicitationRequest({
         requestParams: buildComputerUseApprovalElicitation(),
         pluginAppPolicyContext: policy,
-        computerUseMcpServerName: "computer-use",
-        computerUsePluginName: "computer-use",
+        computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
         autoApproveMcpTools: true,
         getActiveMcpToolCall: () => ({ ...item, pluginId: "computer-use@fixture" }),
       });
@@ -325,6 +323,61 @@ describe("Codex app-server elicitation bridge", () => {
       expectApprovalRoundtrip();
     },
   );
+
+  it("requires dedicated Computer Use consent even when its native policy allows actions", async () => {
+    const computerUse = {
+      mcpServerName: "cua_repl",
+      pluginName: "unified-computer-use",
+      marketplaceName: "openai-bundled",
+    };
+    const pluginId = "unified-computer-use@openai-bundled";
+    const policy = {
+      ...createPluginAppPolicyContext({ apps: [] }),
+      nativeMcp: {
+        plugins: [
+          {
+            pluginId,
+            configKey: "desktop",
+            marketplaceName: computerUse.marketplaceName,
+            pluginName: computerUse.pluginName,
+            allowDestructiveActions: true,
+            mcpServerNames: [computerUse.mcpServerName],
+          },
+        ],
+      },
+    };
+    const item = { id: "active", server: computerUse.mcpServerName, tool: "js", arguments: {} };
+    const requestParams = buildCurrentCodexApprovalElicitation({ serverName: item.server }, {});
+    const common = {
+      requestParams,
+      pluginAppPolicyContext: policy,
+      computerUse,
+      autoApproveMcpTools: true,
+    };
+    mockApprovalDecision("plugin:desktop", "deny");
+    await expect(
+      handleCodexAppServerElicitationRequest({
+        ...common,
+        getActiveMcpToolCall: () => ({ ...item, pluginId }),
+      }),
+    ).resolves.toMatchObject({ action: "decline" });
+    expect(approvalRequest().title).toBe("Computer Use approval");
+    expectApprovalRoundtrip();
+    await expect(
+      handleCodexAppServerElicitationRequest({
+        ...common,
+        getActiveMcpToolCall: () => ({ ...item, pluginId: null }),
+      }),
+    ).resolves.toMatchObject({ action: "accept" });
+    await expect(
+      handleCodexAppServerElicitationRequest({
+        ...common,
+        requestParams: buildComputerUseApprovalElicitation({ serverName: item.server }),
+        getActiveMcpToolCall: () => ({ ...item, pluginId: null }),
+      }),
+    ).resolves.toBeUndefined();
+    expectApprovalRoundtrip();
+  });
 
   it.each(["unknown", "projected", "active", "legacy-active", "unresolved-overlap"] as const)(
     "requires verified ownership for %s MCP approvals during incomplete plugin inventory",
@@ -519,7 +572,9 @@ describe("Codex app-server elicitation bridge", () => {
         },
       },
       getActiveMcpToolCall: () => activeItem,
-      ...(testCase.computerUse ? { computerUseMcpServerName: server } : {}),
+      ...(testCase.computerUse
+        ? { computerUse: { mcpServerName: server, pluginName: "computer-use" } }
+        : {}),
     });
     const request = approvalRequest();
     expect(request?.mcpTool).toEqual(testCase.grant ? { server, tool: item.tool } : undefined);
@@ -570,7 +625,7 @@ describe("Codex app-server elicitation bridge", () => {
     const result = await handleCodexAppServerElicitationRequest({
       requestParams: buildComputerUseApprovalElicitation({ serverName: "desktop-control" }),
       pluginAppPolicyContext: createPluginAppPolicyContext({ apps: [] }),
-      computerUseMcpServerName: "computer-use",
+      computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
     });
 
     expect(result).toBeUndefined();
@@ -588,7 +643,7 @@ describe("Codex app-server elicitation bridge", () => {
         ]),
       }),
       pluginAppPolicyContext: createPluginAppPolicyContext({ apps: [] }),
-      computerUseMcpServerName: "computer-use",
+      computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
     });
 
     expect(result).toEqual({ action: "decline", content: null, _meta: null });
@@ -610,7 +665,7 @@ describe("Codex app-server elicitation bridge", () => {
         requestedSchema: "not-a-schema",
       }),
       pluginAppPolicyContext: createPluginAppPolicyContext({ apps: [] }),
-      computerUseMcpServerName: "computer-use",
+      computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
     });
 
     expect(result).toEqual({ action: "accept", content: null, _meta: null });
@@ -622,7 +677,7 @@ describe("Codex app-server elicitation bridge", () => {
         mode: "notification",
       }),
       pluginAppPolicyContext: createPluginAppPolicyContext({ apps: [] }),
-      computerUseMcpServerName: "computer-use",
+      computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
     });
 
     expect(result).toEqual({ action: "decline", content: null, _meta: null });
@@ -797,7 +852,7 @@ describe("Codex app-server elicitation bridge", () => {
       requestParams,
       ...(computerUse
         ? {
-            computerUseMcpServerName: computerUse,
+            computerUse: { mcpServerName: computerUse, pluginName: "computer-use" },
             pluginAppPolicyContext: createPluginAppPolicyContext({ apps: [] }),
           }
         : {}),

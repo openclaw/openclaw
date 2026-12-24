@@ -30,10 +30,10 @@ import {
 } from "../../cron/human-owner.js";
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
-import { cloneCronJobForMutation } from "../../cron/service/jobs-mutation.js";
 import {
   canRetainCronRecipientSource,
   clearCronInferenceBinding,
+  cronPendingAssignmentChangesExecution,
   isCronReceivingOwnerSource,
   reconcileRuntimeAuthority,
   resolveCronExecutionChanges,
@@ -497,7 +497,13 @@ export const cronHandlers: GatewayRequestHandlers = {
         if (!operatorScopeSatisfied("operator.write", source.scopes)) {
           throw new TypeError(operatorRefusalText("role-denies", "authorize this automation"));
         }
-        if (nextJob.ownerProfileId && source.profileId !== nextJob.ownerProfileId) {
+        if (
+          nextJob.ownerProfileId &&
+          source.profileId !== nextJob.ownerProfileId &&
+          (takingOwnership ||
+            nextJob.enabled ||
+            jobToUpdate.ownerProfileId === nextJob.ownerProfileId)
+        ) {
           throw new TypeError(
             "Only the automation’s signed-in owner can authorize its execution source.",
           );
@@ -611,24 +617,17 @@ export const cronHandlers: GatewayRequestHandlers = {
         !nextJob.enabled &&
         currentJob.ownerProfileId !== nextJob.ownerProfileId &&
         !canRetainCronRecipientSource(currentJob, nextJob.ownerProfileId, nextJob);
-      if (retiresOwnerAuthority && !capture) {
-        const assignment = cloneCronJobForMutation(currentJob);
-        assignment.ownerProfileId = nextJob.ownerProfileId;
-        clearCronOwnerAccountPins(assignment);
-        reconcileRuntimeAuthority({
-          job: assignment,
-          previousJob: currentJob,
-          captured: false,
-          explicitlyMutatesToolsAllow: false,
-          defaultAgentId: context.cron.getDefaultAgentId(),
-        });
-        if (
-          !resolveCronExecutionChanges(assignment, nextJob, context.cron.getDefaultAgentId())
-            .executionChanged
-        ) {
-          keepExecutionSource = true;
-          expectedRevision ??= resolveCronJobConfigRevision(currentJob);
-        }
+      if (
+        retiresOwnerAuthority &&
+        !capture &&
+        !cronPendingAssignmentChangesExecution(
+          currentJob,
+          nextJob,
+          context.cron.getDefaultAgentId(),
+        )
+      ) {
+        keepExecutionSource = true;
+        expectedRevision ??= resolveCronJobConfigRevision(currentJob);
       }
       acceptingPendingOwner =
         currentJob.ownerTransferPending === true &&

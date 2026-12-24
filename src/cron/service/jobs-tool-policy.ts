@@ -8,7 +8,11 @@ import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.j
 import { resolveCronJobEffectiveAgentId, tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveScheduledRequester } from "../execution-context.js";
-import { cronJobRequiresHostAdmin, isCronScriptClonerSource } from "../human-owner.js";
+import {
+  clearCronOwnerAccountPins,
+  cronJobRequiresHostAdmin,
+  isCronScriptClonerSource,
+} from "../human-owner.js";
 import {
   cronOperatorSourcesHaveSameRequester,
   retainCronOperatorSource,
@@ -35,6 +39,7 @@ import type {
   CronToolsAllowExecTargetRequirement,
   CronToolsAllowProvenance,
 } from "../types.js";
+import { cloneCronJobForMutation } from "./jobs-mutation.js";
 import { isTimeScheduledJob } from "./jobs-scheduling.js";
 import type { CronAddOptions, CronUpdateOptions } from "./state.js";
 
@@ -254,6 +259,24 @@ export function resolveCronExecutionChanges(
       !runtimeAuthoritiesEqual(previous.runtimeAuthority, next.runtimeAuthority) ||
       previous.runtimeAuthorityRecoveryRequired !== next.runtimeAuthorityRecoveryRequired,
   };
+}
+
+export function cronPendingAssignmentChangesExecution(
+  previous: CronStoredJob,
+  next: CronStoredJob,
+  defaultAgentId?: string,
+): boolean {
+  const assignment = cloneCronJobForMutation(previous);
+  assignment.ownerProfileId = next.ownerProfileId;
+  clearCronOwnerAccountPins(assignment);
+  reconcileRuntimeAuthority({
+    job: assignment,
+    previousJob: previous,
+    captured: false,
+    explicitlyMutatesToolsAllow: false,
+    defaultAgentId,
+  });
+  return resolveCronExecutionChanges(assignment, next, defaultAgentId).executionChanged;
 }
 
 export function clearCronInferenceBinding(

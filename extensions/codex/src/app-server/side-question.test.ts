@@ -29,7 +29,12 @@ import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-test
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as clientCleanup from "./attempt-client-cleanup.js";
 import { codexTestTurnIds, nativeCommandItem } from "./codex-app-server.test-fixtures.js";
-import { resolveCodexSupervisionAppServerRuntimeOptions } from "./config.js";
+import { unavailableStatus } from "./computer-use-status.js";
+import * as computerUse from "./computer-use.js";
+import {
+  resolveCodexComputerUseConfig,
+  resolveCodexSupervisionAppServerRuntimeOptions,
+} from "./config.js";
 import * as elicitationBridge from "./elicitation-bridge.js";
 import { CodexEphemeralTurn } from "./ephemeral-turn.js";
 import { CodexNativeToolLifecycleProjector } from "./event-projector-native-tool-lifecycle.js";
@@ -650,8 +655,100 @@ describe("runCodexAppServerSideQuestion", () => {
     }
   });
 
+  it.each([
+    { current: "allow", bound: "allow", expected: "accept" },
+    { current: "deny", bound: "allow", expected: "decline" },
+    { current: "allow", bound: "deny", expected: "decline" },
+    { current: "disabled", bound: "allow", expected: "decline" },
+    { current: "renamed", bound: "allow", expected: "decline" },
+  ] as const)(
+    "applies current and bound native plugin policy ($bound to $current)",
+    async ({ current, bound, expected }) => {
+      const { client, turnStarted } = pendingSide();
+      const pluginId = "calendar@openai-curated";
+      const plugin = {
+        configKey: "calendar",
+        pluginName: "calendar",
+        marketplaceName: "openai-curated",
+        mcpServerNames: ["calendar-mcp"],
+      };
+      readBinding.mockReturnValue({
+        ...readBinding(),
+        pluginAppPolicyContext: {
+          fingerprint: "bound-native",
+          apps: {},
+          pluginAppIds: {},
+          nativeMcp: {
+            plugins: [
+              {
+                ...plugin,
+                pluginId,
+                allowDestructiveActions: bound === "allow",
+                destructiveApprovalMode: bound,
+              },
+            ],
+          },
+        },
+      });
+      const run = runSide(
+        {},
+        {
+          pluginConfig: {
+            appServer: { mode: "yolo" },
+            codexPlugins: {
+              enabled: current !== "disabled",
+              plugins: {
+                calendar: {
+                  marketplaceName: plugin.marketplaceName,
+                  pluginName: current === "renamed" ? "another" : plugin.pluginName,
+                  allow_destructive_actions: current !== "deny",
+                },
+              },
+            },
+          },
+        },
+      );
+      await waitForTurn(turnStarted.promise, run);
+      try {
+        emitItem(client, "started", {
+          type: "mcpToolCall",
+          id: "side-calendar",
+          server: "calendar-mcp",
+          tool: "write",
+          arguments: {},
+          status: "inProgress",
+          pluginId,
+        });
+        await expect(
+          client.handleRequest({
+            id: "side-calendar-approval",
+            method: "mcpServer/elicitation/request",
+            params: {
+              ...codexTestTurnIds("side-thread"),
+              serverName: "calendar-mcp",
+              mode: "form",
+              message: "Approve this write?",
+              _meta: { codex_approval_kind: "mcp_tool_call" },
+              requestedSchema: { type: "object", properties: {} },
+            },
+          }),
+        ).resolves.toMatchObject({ action: expected });
+      } finally {
+        completeSide(client);
+        await expect(run).resolves.toEqual({ text: "Side answer." });
+      }
+    },
+  );
+
   it("keeps Computer Use consent for its native plugin on a side question", async () => {
     const { client, turnStarted } = pendingSide();
+    const readiness = vi.spyOn(computerUse, "ensureCodexComputerUse").mockResolvedValue({
+      ...unavailableStatus(resolveCodexComputerUseConfig({}), "check_failed", "fixture"),
+      ready: true,
+      pluginName: "unified-computer-use",
+      mcpServerName: "cua_repl",
+      marketplaceName: "openai-bundled",
+    });
     const requestApproval = vi.fn(async () => ({ id: "plugin:side-computer-use" }));
     const waitForApproval = vi.fn(async () => ({
       decision: "allow-once" as const,
@@ -672,11 +769,11 @@ describe("runCodexAppServerSideQuestion", () => {
       emitItem(client, "started", {
         type: "mcpToolCall",
         id: "side-desktop",
-        server: "computer-use",
+        server: "cua_repl",
         tool: "show",
         arguments: {},
         status: "inProgress",
-        pluginId: "computer-use@openai-bundled",
+        pluginId: "unified-computer-use@openai-bundled",
       });
       await expect(
         client.handleRequest({
@@ -684,17 +781,23 @@ describe("runCodexAppServerSideQuestion", () => {
           method: "mcpServer/elicitation/request",
           params: {
             ...codexTestTurnIds("side-thread"),
-            serverName: "computer-use",
+            serverName: "cua_repl",
             mode: "form",
             message: "Allow desktop access?",
           },
         }),
       ).resolves.toMatchObject({ action: "accept" });
+      expect(readiness).toHaveBeenCalledWith(
+        expect.objectContaining({
+          overrides: { autoInstall: false, strictReadiness: false },
+        }),
+      );
       expect(requestApproval).toHaveBeenCalledOnce();
       expect(waitForApproval).toHaveBeenCalledOnce();
     } finally {
       completeSide(client);
       await expect(run).resolves.toEqual({ text: "Side answer." });
+      readiness.mockRestore();
     }
   });
 

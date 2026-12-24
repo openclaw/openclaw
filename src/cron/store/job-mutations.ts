@@ -16,6 +16,7 @@ import {
   resolveCronOwnerTransferRecoveryError,
   retireTransferredCronAuthority,
 } from "../human-owner.js";
+import { retainCronOperatorSource } from "../operator-source-retention.js";
 import {
   decodePluginCommandSchedule,
   isPluginCommandScheduleCapPeer,
@@ -32,6 +33,7 @@ import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js"
 import {
   canRetainCronRecipientSource,
   clearCronInferenceBinding,
+  cronPendingAssignmentChangesExecution,
   isCronReceivingOwnerSource,
   reconcileCronChannelRequesterAuthority,
   reconcileCronOperatorSource,
@@ -561,9 +563,30 @@ export function planCronJobMutation(
     resolveCronJobEffectiveAgentId(nextJob, defaultAgentId);
     const changedOwner =
       previousJob !== undefined && nextJob.ownerProfileId !== previousJob.ownerProfileId;
+    const sameRecipientGrant =
+      changedOwner && canRetainCronRecipientSource(previousJob, nextJob.ownerProfileId, nextJob);
     const receivingOwnerCaptured =
       options.operatorSourceCaptured === true &&
       isCronReceivingOwnerSource(options.operatorSource, nextJob.ownerProfileId, nextJob);
+    if (
+      changedOwner &&
+      previousJob.operatorSource &&
+      options.executionAccount !== "self" &&
+      !receivingOwnerCaptured &&
+      !sameRecipientGrant &&
+      cronPendingAssignmentChangesExecution(previousJob, nextJob, defaultAgentId)
+    ) {
+      retainCronOperatorSource({
+        job: previousJob,
+        currentExecutionRevision: resolveCronOperatorExecutionRevision(previousJob),
+        executionChanged: true,
+        fresh:
+          options.operatorSourceCaptured === true &&
+          options.operatorSourceExecutionRevision === requestedExecutionRevision
+            ? options.operatorSource
+            : undefined,
+      });
+    }
     if (previousJob?.ownerTransferPending && options.runtimeAuthority && !receivingOwnerCaptured) {
       throw new TypeError(
         "Accept the transfer from the new owner’s signed-in account before authorizing app tools.",
@@ -644,10 +667,6 @@ export function planCronJobMutation(
         "Reauthorize this automation with a new source after the OpenClaw ID reset.",
       );
     }
-    const sameRecipientGrant =
-      changedOwner &&
-      previousJob &&
-      canRetainCronRecipientSource(previousJob, nextJob.ownerProfileId, nextJob);
     if (changedOwner) {
       delete nextJob.pendingOwnerProfileId;
     }

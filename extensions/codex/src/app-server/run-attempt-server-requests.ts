@@ -49,7 +49,7 @@ export function createCodexAttemptServerRequestController(
   const { context } = prompt;
   const { runtime, attemptTools } = context;
   const { connection } = runtime;
-  const { params, computerUseConfig, runAbortController, appServer, sessionAgentId } = connection;
+  const { params, runAbortController, appServer, sessionAgentId } = connection;
   const autoApprove = shouldAutoApproveCodexAppServerApprovals(appServer);
   const {
     compactionPlanState,
@@ -134,13 +134,7 @@ export function createCodexAttemptServerRequestController(
           getActiveMcpToolCall: (serverName, lookupScope) =>
             projector?.getActiveMcpToolCall(serverName, lookupScope),
           pluginAppPolicyContext: resourceState.thread.pluginAppPolicyContext,
-          ...(computerUseConfig.enabled
-            ? {
-                computerUseMcpServerName: computerUseConfig.mcpServerName,
-                computerUsePluginName: computerUseConfig.pluginName,
-                computerUseMarketplaceName: computerUseConfig.marketplaceName,
-              }
-            : {}),
+          computerUse: resourceState.computerUse,
           signal,
         });
         if (approvalResult.kind === "handled") {

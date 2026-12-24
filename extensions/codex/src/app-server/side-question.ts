@@ -31,6 +31,7 @@ import {
   isCodexAppServerIndeterminateRequestCancellationError,
   type CodexAppServerClient,
 } from "./client.js";
+import { ensureCodexComputerUse, type CodexComputerUseStatus } from "./computer-use.js";
 import { readCodexEffectiveConfig } from "./config-layer-policy.js";
 import {
   canUseCodexModelBackedApprovalsReviewerForModel,
@@ -76,7 +77,7 @@ import {
 } from "./native-model-input-tools.js";
 import { createCodexNativePreToolUseFailureBuffer } from "./native-pre-tool-use-failures.js";
 import {
-  buildPluginAppPolicyContext,
+  refreshCodexNativeMcpPolicyContext,
   refreshCodexPluginAppApprovalPolicy,
 } from "./plugin-thread-config.js";
 import {
@@ -391,20 +392,11 @@ export async function runCodexAppServerSideQuestion(
       params.opts?.abortSignal?.addEventListener("abort", abortFromUpstream, { once: true });
     }
     let childThreadId: string | undefined;
-    let pluginAppPolicyContext = binding.pluginAppPolicyContext;
-    const nativePluginPolicy = resolveCodexPluginsPolicy(pluginConfig);
-    if (!pluginAppPolicyContext?.nativeMcp && nativePluginPolicy.enabled) {
-      pluginAppPolicyContext = buildPluginAppPolicyContext(
-        pluginAppPolicyContext?.apps ?? {},
-        pluginAppPolicyContext?.pluginAppIds ?? {},
-        {
-          plugins: [],
-          ...(nativePluginPolicy.pluginPolicies.some((plugin) => plugin.enabled)
-            ? { incomplete: true }
-            : {}),
-        },
-      );
-    }
+    let pluginAppPolicyContext = refreshCodexNativeMcpPolicyContext(
+      binding.pluginAppPolicyContext,
+      resolveCodexPluginsPolicy(pluginConfig),
+    );
+    let computerUse: CodexComputerUseStatus | undefined;
     let childClient: CodexAppServerClient | undefined;
     let policyWriteUncertain = false;
     let turnId: string | undefined;
@@ -590,13 +582,7 @@ export async function runCodexAppServerSideQuestion(
             getActiveMcpToolCall: (serverName, scope) =>
               nativeToolLifecycleProjector?.getActiveMcpToolCall(serverName, scope),
             pluginAppPolicyContext,
-            ...(!denyToolCalls && computerUseConfig.enabled
-              ? {
-                  computerUseMcpServerName: computerUseConfig.mcpServerName,
-                  computerUsePluginName: computerUseConfig.pluginName,
-                  computerUseMarketplaceName: computerUseConfig.marketplaceName,
-                }
-              : {}),
+            computerUse,
             signal,
           });
           return approvalResult.kind === "handled"
@@ -770,6 +756,18 @@ export async function runCodexAppServerSideQuestion(
               }
               if (!denyToolCalls) {
                 await ensureSandboxEnvironment(forkClient);
+                if (computerUseConfig.enabled) {
+                  computerUse = await ensureCodexComputerUse({
+                    client: forkClient,
+                    pluginConfig,
+                    config: params.cfg,
+                    agentDir: params.agentDir,
+                    timeoutMs: appServer.requestTimeoutMs,
+                    signal: runAbortController.signal,
+                    assertCurrent: assertCurrentBinding,
+                    overrides: { autoInstall: false, strictReadiness: false },
+                  });
+                }
               }
               assertCurrentBinding();
               const executionCwd = sandboxEnvironment?.cwd ?? cwd;

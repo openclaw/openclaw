@@ -142,6 +142,49 @@ describe("scheduled tool policy provenance", () => {
     },
   );
 
+  it("checks the saved requester for execution edits bundled with a paused owner assignment", async () => {
+    const { storePath } = await makeStorePath();
+    const state = createOkIsolatedCronState({ storePath, now: Date.now() });
+    const source = (profileId: string): NonNullable<CronAddOptions["operatorSource"]> => ({
+      version: 1,
+      kind: "gateway",
+      agentId: "main",
+      sourceRunId: profileId,
+      snapshot: operatorRecoverySnapshotFixture(profileId, "fixture", {
+        scopes: ["operator.write"],
+      }),
+    });
+    const created = await add(
+      state,
+      { ...jobInput, enabled: false, agentId: "main", ownerProfileId: "owner" },
+      {
+        operatorSource: source("owner"),
+      },
+    );
+    const before = await loadCronStore(storePath);
+    const payload = { kind: "agentTurn" as const, message: "Changed during assignment" };
+    const patch = { ownerProfileId: "recipient", payload };
+    const revision = resolveCronOperatorExecutionRevision({ ...before.jobs[0]!, ...patch });
+    const options = (profileId: string, executionRevision = revision): CronUpdateOptions => ({
+      operatorSource: source(profileId),
+      operatorSourceCaptured: true,
+      operatorSourceExecutionRevision: executionRevision,
+    });
+    for (const capture of [undefined, options("intruder"), options("owner", "stale")]) {
+      await expect(update(state, created.id, patch, capture)).rejects.toThrow("original requester");
+      expect(await loadCronStore(storePath)).toEqual(before);
+    }
+    await update(state, created.id, patch, options("owner"));
+    const saved = (await loadCronStore(storePath)).jobs[0]!;
+    expect(saved).toMatchObject({
+      ownerProfileId: "recipient",
+      enabled: false,
+      ownerTransferPending: true,
+      payload,
+    });
+    expect(saved.operatorSource).toBeUndefined();
+  });
+
   it("accepts a pending recipient's app grant after preliminary validation", async () => {
     const { storePath } = await makeStorePath();
     const state = createOkIsolatedCronState({ storePath, now: Date.now() });

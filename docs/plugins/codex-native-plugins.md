@@ -387,7 +387,11 @@ id, or an unsafe schema are declined under every value.
 For native MCP approval requests, OpenClaw checks the active tool call's plugin
 identity. An unlisted plugin is declined. An explicitly configured MCP server
 keeps its own approval policy, including when a plugin advertises the same server
-name. Computer Use keeps its separate consent flow for its configured plugin.
+name. Computer Use keeps its separate consent flow for the plugin and server
+selected at startup, even when that plugin permits destructive actions.
+A `/btw` side question applies the current native plugin settings within the
+permissions of its parent thread. To use permissions beyond the parent thread's
+grant, start a normal turn.
 
 Set `read_only: true` on a plugin entry to limit its connected apps to actions
 that both `app/read` and the hosted MCP server mark read-only. Missing or

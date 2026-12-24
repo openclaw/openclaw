@@ -669,6 +669,60 @@ export async function refreshCodexPluginAppApprovalPolicy(params: {
   };
 }
 
+const APPROVAL_RANK: Record<CodexPluginDestructiveApprovalMode, number> = {
+  deny: 0,
+  ask: 1,
+  auto: 2,
+  allow: 3,
+};
+
+export function stricterApprovalMode(
+  left: CodexPluginDestructiveApprovalMode,
+  right: CodexPluginDestructiveApprovalMode,
+): CodexPluginDestructiveApprovalMode {
+  return APPROVAL_RANK[left] <= APPROVAL_RANK[right] ? left : right;
+}
+
+export function refreshCodexNativeMcpPolicyContext(
+  context: PluginAppPolicyContext | undefined,
+  policy: ResolvedCodexPluginsPolicy,
+): PluginAppPolicyContext | undefined {
+  const bound = context?.nativeMcp;
+  if (!bound && !policy.enabled) {
+    return context;
+  }
+  const plugins = (bound?.plugins ?? []).flatMap((entry) => {
+    const current = policy.enabled
+      ? policy.pluginPolicies.find(
+          (plugin) =>
+            plugin.enabled &&
+            plugin.configKey === entry.configKey &&
+            plugin.pluginName === entry.pluginName &&
+            plugin.marketplaceName === entry.marketplaceName,
+        )
+      : undefined;
+    return current
+      ? [
+          {
+            ...entry,
+            allowDestructiveActions:
+              entry.allowDestructiveActions && current.allowDestructiveActions,
+            destructiveApprovalMode: stricterApprovalMode(
+              entry.destructiveApprovalMode ?? (entry.allowDestructiveActions ? "allow" : "deny"),
+              current.destructiveApprovalMode,
+            ),
+          },
+        ]
+      : [];
+  });
+  return buildPluginAppPolicyContext(context?.apps ?? {}, context?.pluginAppIds ?? {}, {
+    plugins,
+    ...(bound?.incomplete || (!bound && policy.pluginPolicies.some((plugin) => plugin.enabled))
+      ? { incomplete: true }
+      : {}),
+  });
+}
+
 export function buildPluginAppPolicyContext(
   apps: Record<string, CodexAppPolicyContextEntry>,
   pluginAppIds: Record<string, string[]>,

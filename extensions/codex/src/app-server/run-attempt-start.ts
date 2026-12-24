@@ -156,6 +156,7 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
     const state = Object.assign(preparingState, {
       client: startupResult.client,
       thread: startupResult.thread,
+      computerUse: startupResult.computerUse,
       turnRouter: startupResult.turnRouter,
     });
     state.runtimeArtifact = startupResult.runtimeArtifact;

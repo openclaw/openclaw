@@ -3127,6 +3127,42 @@ it.each(["owner only", "form echo"] as const)(
   },
 );
 
+it("lets the original requester edit execution while assigning a paused job", async () => {
+  await withSharedOwner(async ({ cron, context, stateDir, source, rpc, readJobs }) => {
+    const original = expectDefined(profileWriter("former").authenticatedUserProfile, "former");
+    const recipient = expectDefined(
+      profileWriter("recipient").authenticatedUserProfile,
+      "recipient",
+    );
+    const { client, snapshot } = await recoveryFixture(stateDir, original.profileId, {
+      context,
+      config: context.getRuntimeConfig(),
+    });
+    client.internal = {
+      ...client.internal,
+      authenticatedControlUi: true,
+      operatorAccessAuthority: null,
+    };
+    const job = await cron.add(jobInput, ownedBy(original.profileId, { ...source, snapshot }));
+    await rpc(client, {
+      id: job.id,
+      expectedConfigRevision: resolveCronJobConfigRevision(job),
+      patch: {
+        ownerProfileId: recipient.profileId,
+        payload: { kind: "agentTurn", message: "Reviewed replacement" },
+      },
+    });
+    const assigned = expectDefined((await readJobs()).jobs[0], "assigned job");
+    expect(assigned).toMatchObject({
+      ownerProfileId: recipient.profileId,
+      enabled: false,
+      ownerTransferPending: true,
+      payload: { message: "Reviewed replacement" },
+    });
+    expect(assigned.operatorSource).toBeUndefined();
+  });
+});
+
 it.each(["script", "command"] as const)(
   "authorizes a paused %s transfer through the receiving owner's permitted Gateway account",
   async (kind) => {

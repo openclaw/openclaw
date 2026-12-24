@@ -14,6 +14,7 @@ import { formatCodexDisplayText } from "../command-formatters.js";
 import { parseCodexPluginMarketplaceId } from "../plugin-marketplace-discovery.js";
 import { codexAppIdentityKey } from "./app-identity.js";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
+import type { ResolvedCodexComputerUseConfig } from "./config.js";
 import {
   createCodexElicitationResponse,
   type CodexElicitationResponse,
@@ -54,6 +55,7 @@ type CodexApprovalElicitationResult =
 
 type PluginElicitationResolution =
   | { kind: "not_plugin" }
+  | { kind: "computer-use" }
   | { kind: "matched"; entry: CodexAppPolicyContextEntry }
   | { kind: "decline"; reason: string };
 
@@ -91,9 +93,10 @@ export async function routeCodexAppServerElicitationRequest(params: {
   threadId: string;
   turnId: string;
   pluginAppPolicyContext?: PluginAppPolicyContext;
-  computerUseMcpServerName?: string;
-  computerUsePluginName?: string;
-  computerUseMarketplaceName?: string;
+  computerUse?: Pick<
+    ResolvedCodexComputerUseConfig,
+    "mcpServerName" | "pluginName" | "marketplaceName"
+  >;
   autoApproveMcpTools?: boolean;
   projectedMcpServers?: NonNullable<CodexBundleMcpThreadConfig["configPatch"]>["mcp_servers"];
   getActiveMcpToolCall?: (
@@ -112,8 +115,14 @@ export async function routeCodexAppServerElicitationRequest(params: {
   }
   const meta = isJsonObject(requestParams["_meta"]) ? requestParams["_meta"] : undefined;
   const serverName = readNonBlankString(requestParams.serverName);
+  const activePluginId =
+    serverName && (params.pluginAppPolicyContext?.nativeMcp || params.computerUse)
+      ? params.getActiveMcpToolCall?.(serverName, "approval-origin")?.pluginId
+      : undefined;
   const isComputerUseServer =
-    params.computerUseMcpServerName !== undefined && serverName === params.computerUseMcpServerName;
+    activePluginId !== null &&
+    params.computerUse !== undefined &&
+    serverName === params.computerUse.mcpServerName;
   const approvalShaped =
     meta?.[MCP_TOOL_APPROVAL_KIND_KEY] === MCP_TOOL_APPROVAL_KIND || isComputerUseServer;
   if (!approvalShaped) {
@@ -128,15 +137,10 @@ export async function routeCodexAppServerElicitationRequest(params: {
   const pluginResolution = resolvePluginElicitation({
     requestParams,
     pluginAppPolicyContext: params.pluginAppPolicyContext,
-    activePluginId: (name) => params.getActiveMcpToolCall?.(name, "approval-origin")?.pluginId,
-    ...(computerUsePrompt
-      ? {
-          computerUsePluginName: params.computerUsePluginName,
-          computerUseMarketplaceName: params.computerUseMarketplaceName,
-        }
-      : {}),
+    activePluginId,
+    computerUse: computerUsePrompt ? params.computerUse : undefined,
   });
-  if (pluginResolution.kind !== "not_plugin") {
+  if (pluginResolution.kind === "matched" || pluginResolution.kind === "decline") {
     if (params.paramsForRun.trigger === "cron" && params.paramsForRun.scheduledRuntimeAuthority) {
       logPluginElicitationDecline("scheduled_authority_non_interactive", requestParams);
       return handled(createCodexElicitationResponse("decline"));
@@ -159,8 +163,10 @@ export async function routeCodexAppServerElicitationRequest(params: {
     );
   }
 
-  const approvalPrompt =
-    computerUsePrompt ?? readApprovalElicitation(requestParams, { kind: "mcp" });
+  const dedicatedComputerUse = pluginResolution.kind === "computer-use";
+  const approvalPrompt = dedicatedComputerUse
+    ? computerUsePrompt
+    : readApprovalElicitation(requestParams, { kind: "mcp" });
   if (!approvalPrompt) {
     return handled(createCodexElicitationResponse("decline"));
   }
@@ -170,7 +176,7 @@ export async function routeCodexAppServerElicitationRequest(params: {
         "mcpTool" | "toolCallId" | "isMcpToolApprovalActive"
       >
     | undefined;
-  if (!computerUsePrompt) {
+  if (!dedicatedComputerUse) {
     const server = serverName ? params.paramsForRun.config?.mcp?.servers?.[serverName] : undefined;
     const mode = serverName
       ? resolveProjectedMcpCodexToolApprovalMode(
@@ -256,9 +262,8 @@ function handled(response: CodexElicitationResponse): CodexApprovalElicitationRe
 function resolvePluginElicitation(params: {
   requestParams: JsonObject;
   pluginAppPolicyContext?: PluginAppPolicyContext;
-  activePluginId: (name: string) => string | null | undefined;
-  computerUsePluginName?: string;
-  computerUseMarketplaceName?: string;
+  activePluginId?: string | null;
+  computerUse?: Pick<ResolvedCodexComputerUseConfig, "pluginName" | "marketplaceName">;
 }): PluginElicitationResolution {
   const requestParams = params.requestParams;
   const meta = isJsonObject(requestParams["_meta"]) ? requestParams["_meta"] : {};
@@ -269,28 +274,38 @@ function resolvePluginElicitation(params: {
     readFirstString(meta, keys) ?? readFirstString(requestParams, keys);
 
   const serverName = readNonBlankString(requestParams.serverName);
-  if (serverName && serverName !== CODEX_APPS_SERVER_NAME && context?.nativeMcp) {
-    const pluginId = params.activePluginId(serverName);
+  if (
+    serverName &&
+    serverName !== CODEX_APPS_SERVER_NAME &&
+    (context?.nativeMcp || params.computerUse)
+  ) {
+    const pluginId = params.activePluginId;
     if (pluginId === null) {
       return { kind: "not_plugin" };
     }
-    if (pluginId !== undefined) {
-      const matches = context.nativeMcp.plugins.filter((entry) => entry.pluginId === pluginId);
-      if (matches.length === 0 && params.computerUsePluginName) {
-        const origin = parseCodexPluginMarketplaceId(pluginId);
-        if (
-          origin?.pluginName === params.computerUsePluginName &&
-          (!params.computerUseMarketplaceName ||
-            origin.marketplaceName === params.computerUseMarketplaceName)
-        ) {
-          return { kind: "not_plugin" };
-        }
-      }
-      if (!context.nativeMcp.incomplete) {
-        return uniquePluginMatch(matches, "plugin_id");
+    if (params.computerUse) {
+      const origin = pluginId !== undefined ? parseCodexPluginMarketplaceId(pluginId) : undefined;
+      if (
+        (origin?.pluginName === params.computerUse.pluginName &&
+          (!params.computerUse.marketplaceName ||
+            origin.marketplaceName === params.computerUse.marketplaceName)) ||
+        (pluginId === undefined && !context?.nativeMcp)
+      ) {
+        return { kind: "computer-use" };
       }
     }
-    return { kind: "decline", reason: "unverified_native_plugin_policy" };
+    if (context?.nativeMcp) {
+      if (pluginId !== undefined && !context.nativeMcp.incomplete) {
+        return uniquePluginMatch(
+          context.nativeMcp.plugins.filter((entry) => entry.pluginId === pluginId),
+          "plugin_id",
+        );
+      }
+      return { kind: "decline", reason: "unverified_native_plugin_policy" };
+    }
+    if (params.computerUse && pluginId !== undefined) {
+      return { kind: "decline", reason: "computer_use_origin_mismatch" };
+    }
   }
 
   const appId = readIdentity(PLUGIN_APP_ID_META_KEYS);
