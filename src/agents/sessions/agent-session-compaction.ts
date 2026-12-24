@@ -737,7 +737,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           completedCompaction.tokensBefore,
           completedCompaction.details,
           fromExtension,
-          { itemId: options.itemId },
+          { itemId: options.itemId, ...(preparedIdle ? { idle: true as const } : {}) },
           tokensAfter,
           preparedIdle || options.historyGuard ? options.itemId : undefined,
         );

@@ -1,4 +1,9 @@
 import path from "node:path";
+import {
+  applyArtifactSummaryWorkerSync,
+  isCacheableArtifactSummaryListQuery,
+  prepareArtifactSummaryWorkerSeed,
+} from "../../gateway/session-artifact-read.js";
 import type { PreparedSessionHistoryReadTarget } from "../../gateway/session-history-read.types.js";
 import { prepareGatewaySessionStoreReadSourcesAsync } from "../../gateway/session-utils-store-sources.js";
 import {
@@ -331,6 +336,31 @@ export async function readSessionHistoryPageInWorker(
       }
     }
     const preparedTarget = resolved;
+    const artifactSummaryScope =
+      capturedRequest.kind === "artifacts" &&
+      !admission &&
+      isCacheableArtifactSummaryListQuery(capturedRequest.params.query)
+        ? {
+            databasePath: currentSource.path,
+            agentId: preparedTarget.agentId,
+            sessionId: preparedTarget.sessionId,
+            query: capturedRequest.params.query,
+          }
+        : undefined;
+    let preparedArtifactSeed: ReturnType<typeof prepareArtifactSummaryWorkerSeed> | undefined;
+    if (artifactSummaryScope && capturedRequest.kind === "artifacts") {
+      preparedArtifactSeed = prepareArtifactSummaryWorkerSeed(
+        artifactSummaryScope,
+        artifactSummaryScope.query,
+      );
+      capturedRequest.params.query = preparedArtifactSeed.workerQuery;
+      if (preparedArtifactSeed.seed) {
+        capturedRequest.params.summarySeed = preparedArtifactSeed.seed;
+      }
+      if (preparedArtifactSeed.derivedFromFiles) {
+        capturedRequest.params.assistantFallback = true;
+      }
+    }
     const acquired = await withSessionHistoryWorkerDatabase(databaseOptions, async (owner) => {
       const sourceReads =
         capturedRequest.kind === "rpc" ||
@@ -526,6 +556,20 @@ export async function readSessionHistoryPageInWorker(
     }
     if (result.kind === "transcript-binding") {
       return result.binding;
+    }
+    if (
+      result.kind === "artifacts" &&
+      result.summarySync &&
+      result.result.kind === "list" &&
+      artifactSummaryScope
+    ) {
+      return applyArtifactSummaryWorkerSync(
+        artifactSummaryScope,
+        artifactSummaryScope.query,
+        result.result,
+        result.summarySync,
+        preparedArtifactSeed,
+      );
     }
     if ("result" in result) {
       return result.result;

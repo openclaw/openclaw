@@ -1046,7 +1046,16 @@ it("rejects pasted token expiries that cannot fit in the Date timestamp range", 
   expectNoCalls(mocks.upsertAuthProfileWithLock, mocks.updateConfig);
 });
 
-it.each([
+it.each<{
+  name: string;
+  input: string | Buffer;
+  command: (
+    opts: { provider?: string; agent?: string; expiresIn?: string },
+    runtime: RuntimeEnv,
+  ) => Promise<unknown>;
+  error: string;
+  agent?: string;
+}>([
   {
     name: "line-wrapped API key used as a token",
     input: "sk-openai-\nchat-api-key-value\n",
@@ -1069,11 +1078,44 @@ it.each([
     name: "provider picker without a TTY",
     input: "",
     command: modelsAuthAddCommand,
-    error: "models auth add requires an interactive TTY",
+    error:
+      "models auth add requires an interactive TTY. In automation, use openclaw models auth paste-token --provider <provider> --agent ops",
+    agent: "ops",
   },
-])("rejects piped $name before prompting or writing", async ({ input, command, error }) => {
+  {
+    name: "login without a TTY keeps the agent in the paste-token remedy",
+    input: "",
+    command: modelsAuthLoginCommand,
+    error:
+      "models auth login requires an interactive TTY. In automation, use openclaw models auth paste-token --provider <provider> --agent ops",
+    agent: "ops",
+  },
+  {
+    name: "setup-token without a TTY keeps the agent in the paste-token remedy",
+    input: "",
+    command: modelsAuthSetupTokenCommand,
+    error:
+      "setup-token requires an interactive TTY. In automation, use openclaw models auth paste-token --provider <provider> --agent ops",
+    agent: "ops",
+  },
+  {
+    name: "login without a TTY canonicalizes a padded agent selector in the remedy",
+    input: "",
+    command: modelsAuthLoginCommand,
+    error:
+      "models auth login requires an interactive TTY. In automation, use openclaw models auth paste-token --provider <provider> --agent ops",
+    agent: "  OPS\n",
+  },
+  {
+    name: "add without a TTY tells callers to pick a configured agent when the selector is unusable",
+    input: "",
+    command: modelsAuthAddCommand,
+    error: "is not a usable agent id. Run",
+    agent: "ops research",
+  },
+])("rejects piped $name before prompting or writing", async ({ input, command, error, agent }) => {
   pipeInput(input);
-  await expect(command({ provider: "openai" }, runtime)).rejects.toThrow(error);
+  await expect(command({ provider: "openai", agent }, runtime)).rejects.toThrow(error);
   expectNoCalls(
     mocks.clackSelect,
     mocks.clackPassword,

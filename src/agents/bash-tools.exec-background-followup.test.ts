@@ -83,6 +83,7 @@ import {
 } from "./plugin-tool-execution.js";
 import { createSubagentRunRecord } from "./subagent-test-fixtures.test-helpers.js";
 import { SessionFollowupCompletion } from "./subagents/completion/session-followup-completion.js";
+import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { runWithAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
@@ -1202,6 +1203,79 @@ test.for(["before settlement", "after a later wait"])(
     expect(model).toHaveBeenCalledOnce();
   },
 );
+
+test("tells a visible child whose parent awaits its result to yield instead of ending the turn", async ({
+  signal,
+}) => {
+  const sessionKey = "agent:main:dashboard:visible-waiter";
+  await replaceSessionEntry(
+    { agentId: "main", sessionKey },
+    {
+      sessionId: "visible-waiter",
+      lifecycleRevision: "original",
+      updatedAt: Date.now(),
+      sessionStartedAt: Date.now(),
+      permissionMode: "full",
+      spawnedBy: "agent:main:main",
+      spawnDepth: 1,
+      createdVia: "spawn",
+    },
+  );
+  const exec = backgroundExec(sessionKey, {
+    agentId: "main",
+    runId: "visible-run",
+    sessionsYieldAvailabilityRef: { value: true },
+  });
+  onTestFinished(() => {
+    subagentRuns.delete("visible-run");
+  });
+  const setRun = (parentWaits: boolean) =>
+    subagentRuns.set(
+      "visible-run",
+      createSubagentRunRecord({
+        runId: "visible-run",
+        childSessionKey: sessionKey,
+        childAgentId: "main",
+        expectsCompletionMessage: true,
+        ...(parentWaits ? {} : { startedAt: 1, endedAt: 2 }),
+      }),
+    );
+  const processTool = createProcessTool({ scopeKey: sessionKey });
+  const pollText = async (sessionId: string) => {
+    const result = await processTool.execute("visible-poll", { action: "poll", sessionId });
+    return result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+  };
+  for (const parentWaits of [false, true]) {
+    setRun(parentWaits);
+    const release = path.join(state.workspaceDir, `release-visible-${parentWaits}`);
+    try {
+      const started = runningSession(
+        (await exec(`visible-${parentWaits}`, waitForRelease(release))).details,
+      );
+      expect(started.followUp).toContain("Its exit wakes this conversation with the result");
+      if (parentWaits) {
+        expect(started.followUp).toContain(
+          "Your parent receives this turn's reply as your final result, so if only waiting remains, call sessions_yield now",
+        );
+        expect(started.followUp).not.toContain("end this turn");
+        const awaited = listYieldAwaitableExecs({ agentId: "main", sessionKey });
+        expect(awaited.map((session) => session.id)).toEqual([started.sessionId]);
+        expect(await pollText(started.sessionId)).toContain(
+          "call sessions_yield instead of polling",
+        );
+        setRun(false);
+        const laterPoll = await pollText(started.sessionId);
+        expect(laterPoll).toContain("If only waiting remains, end this turn now");
+        expect(laterPoll).not.toContain("Your parent receives");
+      } else {
+        expect(started.followUp).toContain("If only waiting remains, end this turn now");
+      }
+    } finally {
+      await fs.writeFile(release, "release");
+      await withinTest(waitForExecScope(sessionKey), signal);
+    }
+  }
+});
 
 test("resumes a yielded cron run in place with the exit instead of a session event", async ({
   signal,

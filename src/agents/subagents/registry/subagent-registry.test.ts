@@ -674,6 +674,57 @@ describe("subagent registry seam flow", () => {
     expect(requesterTranscriptWrite).not.toHaveBeenCalled();
   });
 
+  it("waits for active child termination before announcing one deadline timeout", async () => {
+    mocks.persistRegistryRows.mockImplementation(saveSubagentRegistryChangesToSqlite);
+    const runId = "active-child-deadline";
+    const startedAt = Date.now();
+    const { operation, releaseExecution } = holdChildExecution(
+      runId,
+      "agent:main:subagent:child",
+      "sess-child",
+    );
+    mockAgentWait({ status: "timeout" });
+    const settleRootWork = observeRootWork();
+    try {
+      await mod.registerSubagentRun({
+        runId,
+        runTimeoutSeconds: 1,
+        expectsCompletionMessage: true,
+      });
+      await vi.advanceTimersByTimeAsync(1_100);
+      expectUnsettled(findRequesterRun(runId));
+      expect(mocks.runSubagentAnnounceFlow).not.toHaveBeenCalled();
+      operation.complete();
+      releaseExecution();
+      await operation.ownerSettlement;
+      const terminal = {
+        phase: "error",
+        startedAt,
+        endedAt: Date.now(),
+        aborted: true,
+        stopReason: "timeout",
+        error: "deadline",
+      };
+      emitLifecycle(runId, terminal);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await waitForFast(() => expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledOnce());
+      emitLifecycle(runId, { phase: "end", startedAt, endedAt: Date.now() });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledOnce();
+      expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledWith(
+        expect.objectContaining({
+          childRunId: runId,
+          outcome: expect.objectContaining({ status: "timeout", endedAt: startedAt + 1_000 }),
+        }),
+      );
+    } finally {
+      releaseExecution();
+      operation.complete();
+      await operation.ownerSettlement;
+      await settleRootWork();
+    }
+  });
+
   it("keeps published timeout stable when pre-deadline success arrives late", async () => {
     const runId = "run-timeout-late-lifecycle-predeadline-ok";
     const startedAt = Date.now();
