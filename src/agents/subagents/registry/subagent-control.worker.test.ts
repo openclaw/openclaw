@@ -95,14 +95,18 @@ async function stopVisibleChildren(turns: string[], beforeWrite: (runIds: string
       (scope) =>
         operation({
           execute: (command, commandOptions) => {
+            let tracked = false;
             if (records.isSubagentRegistryWriteCommand(command)) {
               beforeWrite(command.input.values.map((row) => row.run_id));
               peak = Math.max(peak, ++inFlight);
-              return scope.execute(command, commandOptions).finally(() => {
-                inFlight--;
-              });
+              tracked = true;
             }
-            return scope.execute(command, commandOptions);
+            const pending = scope.execute(command, commandOptions);
+            return tracked
+              ? pending.finally(() => {
+                  inFlight--;
+                })
+              : pending;
           },
         }),
       options,
