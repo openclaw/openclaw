@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty as normalizeApi } from "@openclaw/normalization-core/string-coerce";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import { snapshotReaderSlot } from "../plugins/plugin-metadata-snapshot-readers.js";
@@ -71,7 +72,7 @@ export function modelTransportRoutesMatch(
   if (!catalogBaseUrl || !configuredBaseUrl) {
     return false;
   }
-  const endpoints = resolveProviderEndpoints(capturedOwners) ?? [];
+  const endpoints = resolveRouteOwners(capturedOwners)?.providerEndpoints ?? [];
   const catalogClass = providerEndpointClass(catalogBaseUrl, endpoints);
   return (
     catalogClass !== undefined &&
@@ -80,22 +81,24 @@ export function modelTransportRoutesMatch(
   );
 }
 
-function resolveProviderEndpoints(capturedOwners?: PluginMetadataSnapshotOwnerMaps) {
+function resolveRouteOwners(
+  capturedOwners?: PluginMetadataSnapshotOwnerMaps,
+): PluginMetadataSnapshotOwnerMaps | undefined {
   // A captured catalog can disagree with the active generation, including having
   // no endpoint declarations at all. Never borrow another generation’s routes.
-  const owners =
+  return (
     capturedOwners ??
     (
       snapshotReaderSlot.getCurrentPluginMetadataSnapshot?.({
         allowWorkspaceScopedSnapshot: true,
       }) ?? snapshotReaderSlot.loadPluginMetadataSnapshot?.({ config: {} })
-    )?.owners;
-  return owners?.providerEndpoints;
+    )?.owners
+  );
 }
 
 function providerEndpointClass(
   baseUrl: string,
-  endpoints: NonNullable<ReturnType<typeof resolveProviderEndpoints>>,
+  endpoints: NonNullable<PluginMetadataSnapshotOwnerMaps["providerEndpoints"]>,
 ): string | undefined {
   const host = URL.parse(baseUrl)?.hostname.toLowerCase() ?? "";
   const normalizedBaseUrl = baseUrl.toLowerCase();
@@ -104,13 +107,25 @@ function providerEndpointClass(
   )?.endpointClass;
 }
 
-function isCustomModelTransportRoute(route: ModelTransportRoute): boolean {
-  const baseUrl = normalizeBaseUrl(route.baseUrl, normalizeApi(route.api));
-  const endpoints = baseUrl ? resolveProviderEndpoints() : undefined;
-  if (!baseUrl || !endpoints) {
+function isOperatorOwnedStreamingUsageRoute(params: {
+  provider?: string;
+  route: ModelTransportRoute;
+  owners?: PluginMetadataSnapshotOwnerMaps;
+}): boolean {
+  const api = normalizeApi(params.route.api);
+  const baseUrl = normalizeBaseUrl(params.route.baseUrl, api);
+  const provider = params.provider ? normalizeProviderId(params.provider) : "";
+  const owners =
+    api === "openai-completions" && baseUrl && provider
+      ? resolveRouteOwners(params.owners)
+      : undefined;
+  if (
+    !owners ||
+    owners.providerRequests?.get(provider)?.openAICompletions?.supportsStreamingUsage !== undefined
+  ) {
     return false;
   }
-  const endpointClass = providerEndpointClass(baseUrl, endpoints);
+  const endpointClass = providerEndpointClass(baseUrl, owners.providerEndpoints ?? []);
   return endpointClass === undefined || endpointClass === "custom";
 }
 
@@ -131,35 +146,28 @@ export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
   return match;
 }
 
-const OPERATOR_DECLARED_TRANSPORT_COMPAT_KEYS = ["supportsUsageInStreaming"] as const;
-
-export function withOperatorTransportCapabilities(
+export function withOperatorStreamingUsage(
   compat: ModelCompatConfig | undefined,
   params: {
+    provider?: string;
+    owners?: PluginMetadataSnapshotOwnerMaps;
     catalogCompat?: ModelCompatConfig;
     configuredCompat?: ModelCompatConfig;
     configuredRoute?: ModelTransportRoute;
   },
 ): ModelCompatConfig | undefined {
-  const declared: Pick<
-    ModelCompatConfig,
-    (typeof OPERATOR_DECLARED_TRANSPORT_COMPAT_KEYS)[number]
-  > = {};
-  for (const key of OPERATOR_DECLARED_TRANSPORT_COMPAT_KEYS) {
-    const value = params.configuredCompat?.[key];
-    if (
-      typeof value === "boolean" &&
-      params.catalogCompat?.[key] === undefined &&
-      compat?.[key] !== value
-    ) {
-      declared[key] = value;
-    }
-  }
+  const value = params.configuredCompat?.supportsUsageInStreaming;
   if (
-    Object.keys(declared).length === 0 ||
-    !isCustomModelTransportRoute(params.configuredRoute ?? {})
+    typeof value !== "boolean" ||
+    params.catalogCompat?.supportsUsageInStreaming !== undefined ||
+    compat?.supportsUsageInStreaming === value ||
+    !isOperatorOwnedStreamingUsageRoute({
+      provider: params.provider,
+      route: params.configuredRoute ?? {},
+      owners: params.owners,
+    })
   ) {
     return compat;
   }
-  return { ...compat, ...declared };
+  return { ...compat, supportsUsageInStreaming: value };
 }

@@ -228,6 +228,7 @@ export function mergeCatalogInlineModel(
     catalogCompat: catalogModel.compat,
     configuredRoute: inlineModel,
     configuredCompat: inlineModel.compat,
+    provider: inlineModel.provider,
   });
   const mediaInput = mergeModelMediaInput(catalogModel.mediaInput, inlineModel.mediaInput);
   const params = mergeModelParams(
@@ -640,6 +641,8 @@ export function applyConfiguredProviderOverrides(params: {
     catalogCompat,
     configuredRoute: resolvedTransport,
     configuredCompat: thinkingOverride?.compat,
+    provider: params.provider,
+    owners: params.providerMetadataOwners,
   });
   let thinkingLevelMap = (discoveredModel ? matchingDiscovery : configuredModel)?.thinkingLevelMap;
   if (configuredModel?.metadataSource !== "models-add") {

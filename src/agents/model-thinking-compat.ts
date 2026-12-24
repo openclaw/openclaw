@@ -5,6 +5,7 @@ import {
 import type { ThinkingCatalogEntry } from "../auto-reply/thinking.shared.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import type { Model } from "../llm/types.js";
+import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
 import {
   copyProfileDefaultOrigin,
   mergeProfileDefaultOrigin,
@@ -12,7 +13,7 @@ import {
 import {
   modelTransportRoutesMatch,
   type ModelTransportRoute,
-  withOperatorTransportCapabilities,
+  withOperatorStreamingUsage,
 } from "./model-compat-catalog.js";
 
 export function hasDeclaredModelReasoningEfforts(model: {
@@ -95,6 +96,8 @@ export function resolveCatalogOwnedModelCompat(params: {
   catalogCompat?: ModelCompatConfig;
   configuredRoute?: ModelTransportRoute;
   configuredCompat?: ModelCompatConfig;
+  provider?: string;
+  owners?: PluginMetadataSnapshotOwnerMaps;
 }): ModelCompatConfig | undefined {
   if (
     !params.catalogRoute ||
@@ -102,7 +105,7 @@ export function resolveCatalogOwnedModelCompat(params: {
   ) {
     return params.configuredCompat;
   }
-  return withOperatorTransportCapabilities(resolveCatalogThinkingCompat(params), params);
+  return withOperatorStreamingUsage(resolveCatalogThinkingCompat(params), params);
 }
 
 function resolveCatalogThinkingCompat(params: {
