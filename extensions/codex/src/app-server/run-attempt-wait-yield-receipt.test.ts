@@ -1,11 +1,15 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import nodePath from "node:path";
 import { setImmediate as tick } from "node:timers/promises";
-import { expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { afterEach, expect, it, vi } from "vitest";
 import { CodexNativeSubagentDeliveryReceipts } from "./native-subagent-delivery-receipts.js";
 import {
   readCodexNativeSubagentNotification,
   type CodexNativeSubagentNotification,
 } from "./native-subagent-notification.js";
-import { sampledNativeWaitCalls } from "./native-wait-input.js";
+import { openNativeWaitInputWindow } from "./native-wait-input.js";
 import type { CodexServerNotification } from "./protocol.js";
 import {
   createTerminalReleaseHarness,
@@ -14,6 +18,7 @@ import {
 } from "./run-attempt-lifecycle-controller.test-harness.js";
 
 type Harness = ReturnType<typeof createTerminalReleaseHarness>;
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 function receiptFixture(h: Harness, initial = true) {
   const receipts = new CodexNativeSubagentDeliveryReceipts();
   const consume = vi.fn();
@@ -702,40 +707,65 @@ it.each([
   ["sessions_yield", "sessions_yield", undefined],
   ["message", "message", "openclaw_direct"],
   ["message", "openclaw_message", undefined],
-] as const)("matches live wait inputs for %s on the wire as %s", (tool, wireName, namespace) => {
-  const row = (type: string, id: string, sequence: number, sampled: number, turn = "t") => ({
-    type: "response_item",
-    payload: {
-      type,
-      name: type === "function_call" ? wireName : undefined,
-      namespace: type === "function_call" ? namespace : undefined,
-      call_id: id,
-      internal_chat_message_metadata_passthrough: { turn_id: turn },
-    },
-    metadata: { history_sequence: sequence, sampled_through_sequence: sampled },
-  });
-  const a = row("function_call_output", "wait-a", 10, 7);
-  const b = row("function_call_output", "wait-b", 14, 11);
-  const answer = row("message", "text", 12, 11);
-  const later = row("function_call", "yield", 13, 11);
-  const read = (...rows: object[]) =>
-    sampledNativeWaitCalls(
-      rows.map((r) => JSON.stringify(r) + "\n").join(""),
-      { turnId: "t", callId: "yield", tool, namespace },
-      new Set(["wait-a", "wait-b"]),
-    );
-  expect(read(a, answer, later, b)).toEqual(["wait-a"]);
-  expect(read(a, b, answer, later)).toEqual(["wait-a"]);
-  expect(read(a, { ...later, payload: { ...later.payload, namespace: "foreign" } })).toEqual([]);
-  expect(read(a, { ...later, payload: { ...later.payload, name: tool + "_other" } })).toEqual([]);
-  expect(read(a, later, later)).toEqual([]);
-  expect(read(a, later, { ...later, payload: { ...later.payload, name: "other" } })).toEqual([]);
-  expect(read(b, answer, later)).toEqual([]);
-  expect(read(a, a, later)).toEqual([]);
-  expect(read(a, { type: "compacted" }, later)).toEqual([]);
-  expect(read(a, { type: "event_msg", payload: { type: "thread_rolled_back" } }, later)).toEqual(
-    [],
-  );
-  expect(read(a, row("function_call", "yield", 13, 11, "other"))).toEqual([]);
-  expect(read(a, row("function_call", "different", 13, 11))).toEqual([]);
-});
+] as const)(
+  "matches live wait inputs for %s on the wire as %s",
+  async (tool, wireName, namespace) => {
+    const row = (type: string, id: string, sequence: number, sampled: number, turn = "t") => ({
+      type: "response_item",
+      payload: {
+        type,
+        name: type === "function_call" ? wireName : undefined,
+        namespace: type === "function_call" ? namespace : undefined,
+        call_id: id,
+        internal_chat_message_metadata_passthrough: { turn_id: turn },
+      },
+      metadata: { history_sequence: sequence, sampled_through_sequence: sampled },
+    });
+    const a = row("function_call_output", "wait-a", 10, 7);
+    const b = row("function_call_output", "wait-b", 14, 11);
+    const answer = row("message", "text", 12, 11);
+    const later = row("function_call", "yield", 13, 11);
+    const home = tempDirs.make("codex-wait-input-");
+    const threadId = "native-thread";
+    const rolloutPath = nodePath.join(home, "sessions", `rollout-${threadId}.jsonl`);
+    await fs.mkdir(nodePath.dirname(rolloutPath));
+    await fs.writeFile(rolloutPath, "");
+    const read = async (...rows: object[]) => {
+      const readInput = await openNativeWaitInputWindow({
+        appServer: {
+          start: { transport: "stdio", command: "codex", args: [], headers: {}, codexHome: home },
+        },
+        agentDir: undefined,
+        actualHome: home,
+        threadId,
+        rolloutPath,
+      });
+      assert(readInput);
+      await fs.appendFile(rolloutPath, rows.map((r) => JSON.stringify(r) + "\n").join(""));
+      return readInput(
+        { turnId: "t", callId: "yield", tool, namespace },
+        new Set(["wait-a", "wait-b"]),
+      );
+    };
+    expect(await read(a, answer, later, b)).toEqual(["wait-a"]);
+    expect(await read(a, b, answer, later)).toEqual(["wait-a"]);
+    expect(
+      await read(a, { ...later, payload: { ...later.payload, namespace: "foreign" } }),
+    ).toEqual([]);
+    expect(
+      await read(a, { ...later, payload: { ...later.payload, name: tool + "_other" } }),
+    ).toEqual([]);
+    expect(await read(a, later, later)).toEqual([]);
+    expect(
+      await read(a, later, { ...later, payload: { ...later.payload, name: "other" } }),
+    ).toEqual([]);
+    expect(await read(b, answer, later)).toEqual([]);
+    expect(await read(a, a, later)).toEqual([]);
+    expect(await read(a, { type: "compacted" }, later)).toEqual([]);
+    expect(
+      await read(a, { type: "event_msg", payload: { type: "thread_rolled_back" } }, later),
+    ).toEqual([]);
+    expect(await read(a, row("function_call", "yield", 13, 11, "other"))).toEqual([]);
+    expect(await read(a, row("function_call", "different", 13, 11))).toEqual([]);
+  },
+);
