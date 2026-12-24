@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { formatCliCommand } from "../../../cli/command-format.js";
 import { quoteCliArg } from "../../../cli/quote-cli-arg.js";
 import { containsConfigIncludeDirective } from "../../../config/io.read-helpers.js";
 import { configRepairMountRefusal } from "../../../config/mutate.js";
@@ -24,6 +25,21 @@ type Decision = { pin: string } | Advisory | "complete" | undefined;
 const LAST_CREDENTIAL_ORDERED_FETCH_RELEASE = "2026.12.19";
 const isLegacy = (version: string | null | undefined) =>
   (compareOpenClawVersions(version, LAST_CREDENTIAL_ORDERED_FETCH_RELEASE) ?? 1) <= 0;
+
+function fetchOptOutHelp(config: OpenClawConfig, env: NodeJS.ProcessEnv, beforeUpdate = false) {
+  const record = formatCliCommand("openclaw config unset tools.web.fetch.provider", env);
+  if (!beforeUpdate) {
+    return `To record no plugin fallback, run ${record}.`;
+  }
+  const pause = formatCliCommand("openclaw config set tools.web.fetch.enabled false", env);
+  const restore = formatCliCommand(
+    config.tools?.web?.fetch?.enabled === true
+      ? "openclaw config set tools.web.fetch.enabled true"
+      : "openclaw config unset tools.web.fetch.enabled",
+    env,
+  );
+  return `To update without a plugin fallback, use the installed CLI to run ${pause}. This temporarily disables web fetch, not the Gateway. Retry the update. After it succeeds, use the updated CLI to run ${record}. Only after that succeeds, restore the original fetch setting with ${restore}. For an externally managed config, apply these steps in its writable deployment source, not the read-only live file.`;
+}
 
 function credential(
   entry: PluginWebFetchProviderEntry,
@@ -116,7 +132,7 @@ async function planFetchRepair(
       ? `Your saved fetch provider ${JSON.stringify(saved)} is unavailable; restore its plugin or explicitly select another. `
       : "";
     return {
-      warning: `${preference}${reason}. Your fetch selection was not changed. To retain a fallback, run ${choices}. To record no plugin fallback, run openclaw config unset tools.web.fetch.provider.`,
+      warning: `${preference}${reason}. Your fetch selection was not changed. To retain a fallback, run ${choices}.`,
     };
   };
   if (collision) {
@@ -202,7 +218,7 @@ export async function webFetchRepairRefusal(
     return undefined;
   }
   if ("warning" in plan) {
-    return plan.warning;
+    return `${plan.warning} ${fetchOptOutHelp(config, env, Boolean(path))}`;
   }
   if (
     !path ||
@@ -210,7 +226,8 @@ export async function webFetchRepairRefusal(
     resolveIsConfigReadOnly(env) ||
     configRepairMountRefusal(path)
   ) {
-    return describeLegacyWebFetchSourceEdit(plan.pin);
+    const edit = describeLegacyWebFetchSourceEdit(plan.pin);
+    return path ? `${edit} ${fetchOptOutHelp(config, env, true)}` : edit;
   }
   return undefined;
 }
@@ -232,7 +249,12 @@ export async function preserveLegacyWebFetchProvider(
   }
   if (plan !== "complete" && "warning" in plan) {
     const { warning, ...writeOptions } = plan;
-    return { config, changes: [], warnings: [warning], ...writeOptions };
+    return {
+      config,
+      changes: [],
+      warnings: [`${warning} ${fetchOptOutHelp(config, env)}`],
+      ...writeOptions,
+    };
   }
   const completed = completeWebFetchProviderMigration(config);
   if (plan === "complete") {

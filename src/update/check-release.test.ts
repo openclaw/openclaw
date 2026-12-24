@@ -182,7 +182,7 @@ it.each([undefined, "missing-reader"])(
     expect(await checkRelease()).toMatchObject({
       ok: false,
       reason: expect.stringMatching(
-        /same version.*config set tools.web.fetch.provider reader.*config unset tools.web.fetch.provider/is,
+        /same version.*config set tools.web.fetch.provider reader.*config set tools.web.fetch.enabled false.*retry the update.*updated CLI.*config unset tools.web.fetch.provider.*restore/is,
       ),
     });
     expect(await fs.readFile(configPath, "utf8")).toBe(raw);
@@ -206,7 +206,7 @@ it.each([undefined, "missing-reader"])(
       configPath,
       JSON.stringify({
         gateway: { mode: "local" },
-        meta: { migrations: { webFetchProvider: true } },
+        tools: { web: { fetch: { ...(saved ? { provider: saved } : {}), enabled: false } } },
       }),
     );
     expect(await checkRelease()).toMatchObject({ ok: true });
