@@ -16,6 +16,7 @@ import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+import { currentInlineSessionApproval } from "./session-approval-projection.ts";
 
 let container: HTMLElement;
 let onGoalAction = vi.fn<ChatGoalActionHandler>();
@@ -143,9 +144,22 @@ describe("active goal hold labels", () => {
     ],
   ];
   it.each(cases)("shows reason row %#", async (row, props, label) => {
+    const { inlineApproval, ...rest } = props;
+    const selectedSession = { ...waiting, yieldWaitReasons: [...waiting.yieldWaitReasons], ...row };
     renderChat({
-      ...props,
-      selectedSession: { ...waiting, yieldWaitReasons: [...waiting.yieldWaitReasons], ...row },
+      ...rest,
+      selectedSession,
+      ...currentInlineSessionApproval(
+        {
+          sessionKey: selectedSession.key,
+          client: null,
+          connectionEpoch: 1,
+          chatSessionApprovalQueue: inlineApproval ? [inlineApproval] : [],
+        },
+        "main",
+        undefined,
+        () => false,
+      ),
     });
     await waitForSolid(() => expect(text("label")).toBe(label));
     expect(

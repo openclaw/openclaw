@@ -7,6 +7,8 @@ import { i18n } from "../../../i18n/index.ts";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { restorePropertyDescriptor } from "../../../test-helpers/property-descriptor.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
+import { createInitializationContext } from "../chat-application-context.test-support.ts";
+import { createRenderTestChatPane } from "../chat-pane.test-support.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
 import { ChatActivityPills } from "./chat-activity-pills.tsx";
 import { publication } from "./chat-pull-requests.test-support.ts";
@@ -69,6 +71,40 @@ it("follows live goal state across a yield and opens the same goal", () => {
   expect(view.button("Waiting: Verify the release").querySelector(".text-shimmer")).toBeNull();
   view.update({ goal: { ...initial, goalRunState: "idle" } });
   expect(view.button("Paused until next reply: Verify the release")).toBeTruthy();
+});
+
+it("tracks the goal's own plugin approval behind an older child card until resolution", () => {
+  const pane = createRenderTestChatPane();
+  pane.sessionKey = "agent:main:parent";
+  const state = pane.initialize(createInitializationContext());
+  const request = { command: "Review notes", sessionKey: state.sessionKey };
+  const own = { id: "own", kind: "plugin" as const, request, createdAtMs: 2, expiresAtMs: 10_000 };
+  const child = {
+    ...own,
+    id: "child",
+    createdAtMs: 1,
+    sourceSessionKey: "agent:main:subagent:child",
+  };
+  const selectedSession = { key: state.sessionKey, kind: "direct" as const, updatedAt: 1, goal };
+  const view = mountPills({});
+  const update = () => {
+    pane.render();
+    expect(pane.chatProps?.inlineApproval?.id).toBe(child.id);
+    const goalContext = { ...pane.chatProps, selectedSession };
+    view.update({
+      goal: { value: goal, onOpen: vi.fn(), goalRunState: "continuing", goalContext },
+    });
+  };
+  state.chatSessionApprovalQueue = [child, own];
+  update();
+  expect(
+    view.button("Waiting for approval: Verify the release").querySelector(".text-shimmer"),
+  ).toBeNull();
+  state.chatSessionApprovalQueue = [child];
+  update();
+  expect(
+    view.button("Continuing: Verify the release").querySelector(".text-shimmer"),
+  ).not.toBeNull();
 });
 
 it("keeps a pending goal resume openable", () => {
