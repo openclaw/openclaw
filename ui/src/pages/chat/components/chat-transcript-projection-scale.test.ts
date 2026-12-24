@@ -376,7 +376,7 @@ describe("transcript projection", () => {
       return null;
     });
     onTestFinished(view.unmount);
-    expect(projection.hasConversation()).toBe(false);
+    expect(projection.hasVisibleEntries()).toBe(false);
     setVisible(false);
     flush();
     setCaptions([
@@ -387,18 +387,20 @@ describe("transcript projection", () => {
         isStreaming: false,
         transcriptId: "voice:question",
       },
+      { id: "rt-2", role: "assistant", text: "Live answer.", isStreaming: true },
     ]);
     flush();
-    expect(projection.hasConversation()).toBe(false);
+    expect(projection.hasVisibleEntries()).toBe(false);
     expect(projection.replacedCaptionIds().size).toBe(0);
 
     setVisible(true);
     flush();
-    expect(projection.hasConversation()).toBe(true);
+    expect(projection.hasVisibleEntries()).toBe(true);
     const shownIds = projection.replacedCaptionIds();
     expect([...shownIds]).toEqual(["voice:question"]);
     setVisible(false);
     flush();
+    expect(projection.hasVisibleEntries()).toBe(false);
     setCaptions([]);
     flush();
     expect(projection.replacedCaptionIds()).toBe(shownIds);

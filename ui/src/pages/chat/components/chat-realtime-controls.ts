@@ -60,12 +60,10 @@ export function projectRealtimeTalkConversation(
   const anchors = createMemo(() => [...new Set(entries().map((entry) => entry.afterMessageId))], {
     equals: transcriptArraysEqual,
   });
+  const hasEntries = createMemo(() => entries().length > 0);
   return {
-    hasEntries: createMemo(() => entries().length > 0),
-    // Includes captions already replaced by their saved messages.
-    hasConversation: createMemo(
-      () => presented() && (props.readRealtimeTalkConversation?.() ?? []).length > 0,
-    ),
+    hasEntries,
+    hasVisibleEntries: createMemo(() => presented() && hasEntries()),
     replacedCaptionIds: createMemo(replacedCaptionIds, {
       equals: (left, right) => left.size === right.size && [...left].every((id) => right.has(id)),
     }),
