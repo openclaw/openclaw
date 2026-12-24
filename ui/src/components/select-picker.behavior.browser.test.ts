@@ -582,6 +582,7 @@ describe("Picker", () => {
   it.each([
     ["case composition", "J\u030C", "ǰ"],
     ["full-width input", " ＣＡＦＥ ", "Cafe"],
+    ["unfinished half-width input", "ｶﾞｲﾄ", "ｶﾞｲﾄﾞ"],
     ["half-width input", "ｶﾞｲﾄﾞ", "ガイド"],
     ["NFC", "MÜNCHEN", "Mu\u0308nchen"],
     ["NFD", "MU\u0308NCHEN", "München"],
