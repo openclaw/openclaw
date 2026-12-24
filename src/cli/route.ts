@@ -3,6 +3,7 @@ import { FLAG_TERMINATOR, isValueToken } from "../infra/cli-root-options.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { setEnvLogLevelOverride } from "../logging/env-log-level.js";
 import { type LogLevel, tryParseLogLevel } from "../logging/levels.js";
+import { withoutFileLogging } from "../logging/state.js";
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveCliArgvInvocation } from "./argv-invocation.js";
@@ -20,6 +21,7 @@ import {
 } from "./command-execution-startup.js";
 import { matchesCommandPath } from "./command-path-matches.js";
 import { resolveCliStartupPolicy } from "./command-startup-policy.js";
+import { warnAboutUtf16DotEnvFiles } from "./dotenv-utf16-warning.js";
 import { parseGatewayPortOption } from "./gateway-port-option.js";
 import { MODELS_PARENT_BOOLEAN_FLAGS, MODELS_PARENT_VALUE_FLAGS } from "./parent-command-path.js";
 
@@ -634,6 +636,9 @@ export async function tryRouteCli(
     showBanner: process.stdout.isTTY && !startupPolicy.suppressDoctorStdout,
     version: VERSION,
   });
+  if (hasFlag(argv, "--dry-run")) {
+    await withoutFileLogging(warnAboutUtf16DotEnvFiles);
+  }
   await ensureCliExecutionBootstrap({
     runtime: defaultRuntime,
     commandPath: invocation.commandPath,

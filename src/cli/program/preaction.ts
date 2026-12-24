@@ -3,6 +3,7 @@ import type { StartupConfigPreflightOptions } from "../../commands/startup-confi
 import { setVerbose } from "../../globals.js";
 import { setEnvLogLevelOverride } from "../../logging/env-log-level.js";
 import type { LogLevel } from "../../logging/levels.js";
+import { withoutFileLogging } from "../../logging/state.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isHelpOrVersionInvocation, resolveCliArgvInvocation } from "../argv-invocation.js";
@@ -12,7 +13,7 @@ import {
   applyCliExecutionStartupPresentation,
   ensureCliExecutionBootstrap,
 } from "../command-execution-startup.js";
-import { inheritOptionFromParent } from "../command-options.js";
+import { inheritOptionFromParent, isDryRunCommand } from "../command-options.js";
 import { resolveCliCommandPathPolicy } from "../command-path-policy.js";
 import { resolveCliStartupPolicy } from "../command-startup-policy.js";
 import { warnAboutUtf16DotEnvFiles } from "../dotenv-utf16-warning.js";
@@ -114,6 +115,9 @@ export function registerPreActionHooks(program: Command, programVersion: string)
     if (cliLogLevel) {
       setEnvLogLevelOverride(cliLogLevel);
     }
+    await (isDryRunCommand(actionCommand)
+      ? withoutFileLogging(warnAboutUtf16DotEnvFiles)
+      : warnAboutUtf16DotEnvFiles());
     if (!verbose) {
       process.env.NODE_NO_WARNINGS ??= "1";
     }
@@ -130,7 +134,6 @@ export function registerPreActionHooks(program: Command, programVersion: string)
         secondary !== "schema" &&
         secondary !== "validate")
     ) {
-      await warnAboutUtf16DotEnvFiles();
       return;
     }
     const refreshService =

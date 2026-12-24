@@ -21,6 +21,7 @@ const emitCliBannerMock = vi.hoisted(() => vi.fn());
 const routeLogsToStderrMock = vi.hoisted(() => vi.fn());
 const ensureConfigReadyMock = vi.hoisted(() => vi.fn(async () => {}));
 const ensureCliPluginRegistryLoadedMock = vi.hoisted(() => vi.fn(async () => {}));
+const runCommandMock = vi.hoisted(() => vi.fn(async () => {}));
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 // mock-isolation: Observe startup ordering without emitting a real terminal banner.
@@ -37,6 +38,9 @@ vi.mock("./program/config-guard.js", () => ({ ensureConfigReady: ensureConfigRea
 vi.mock("./plugin-registry-loader.js", () => ({
   ensureCliPluginRegistryLoaded: ensureCliPluginRegistryLoadedMock,
 }));
+
+// mock-isolation: Dispatch the routed command without loading operator configuration.
+vi.mock("./config-cli.js", () => ({ runConfigUnset: runCommandMock }));
 
 describe("command-execution-startup", () => {
   let mod: typeof import("./command-execution-startup.js");
@@ -103,8 +107,9 @@ describe("command-execution-startup", () => {
     ["loadGlobalRuntimeDotEnvFilesAsync", "warn"],
     ["loadGlobalRuntimeDotEnvFiles", "error"],
   ] as const)("reports UTF-16 text seen by %s once at log level %s", async (loader, level) => {
-    const [dotenv, { createWarnLogCapture }] = await Promise.all([
+    const [dotenv, { withUtf16DotEnvPaths }, { createWarnLogCapture }] = await Promise.all([
       import("../infra/dotenv-global.js"),
+      import("../infra/dotenv-global-paths.js"),
       import("../logging/test-helpers/warn-log-capture.js"),
     ]);
     const root = tempDirs.make("openclaw-cli-utf16-dotenv-");
@@ -126,57 +131,86 @@ describe("command-execution-startup", () => {
         logs.cleanup();
       }
     };
-    fs.writeFileSync(stateEnvPath, "API_KEY=secret\r\n");
-    await load();
-    expect(await warns(bootstrap)).toBe(false);
+    await withUtf16DotEnvPaths(async () => {
+      fs.writeFileSync(stateEnvPath, "API_KEY=secret\r\n");
+      await load();
+      expect(await warns(bootstrap)).toBe(false);
 
-    fs.appendFileSync(stateEnvPath, "OTHER_KEY=value\r\n", "utf16le");
-    expect(await warns(load)).toBe(false);
-    vi.stubEnv("OPENCLAW_LOG_LEVEL", level);
-    ensureConfigReadyMock.mockRejectedValueOnce(new Error("invalid config"));
-    expect(await warns(() => expect(bootstrap()).rejects.toThrow("invalid config"))).toBe(
-      level === "warn",
-    );
-    expect(await warns(bootstrap)).toBe(false);
+      fs.appendFileSync(stateEnvPath, "OTHER_KEY=value\r\n", "utf16le");
+      expect(await warns(load)).toBe(false);
+      vi.stubEnv("OPENCLAW_LOG_LEVEL", level);
+      ensureConfigReadyMock.mockRejectedValueOnce(new Error("invalid config"));
+      expect(await warns(() => expect(bootstrap()).rejects.toThrow("invalid config"))).toBe(
+        level === "warn",
+      );
+      expect(await warns(bootstrap)).toBe(false);
+    });
     expect(env.API_KEY).toBe("secret");
   });
 
   it.each([
-    ["warn", true],
-    ["error", false],
+    ["config", true, true],
+    ["--log-level error config", false, false],
+    ["config set gateway.port 19002 --dry-run", true, false],
+    ["--log-level error config set gateway.port 19002 --dry-run", false, false],
+    ["message send --message --dry-run", true, true],
+    ["update --dry-run cleanup", true, false],
+    ["config unset gateway.port", true, true],
+    ["config unset gateway.port --dry-run", true, false],
+    ["--log-level error config unset gateway.port --dry-run", false, false],
   ])(
-    "applies --log-level %s to UTF-16 text reported before the config wizard",
-    async (level, reported) => {
+    "reports UTF-16 text before openclaw %s runs (terminal: %s, log file: %s)",
+    async (command, onTerminal, inLogFile) => {
       const [
-        { noteUtf16DotEnvPath },
+        { noteUtf16DotEnvPath, withUtf16DotEnvPaths },
         { registerPreActionHooks },
-        { getFileLogLevel },
-        { createWarnLogCapture },
+        { tryRouteCli },
+        { flushLogger, getFileLogLevel, resetLogger, setLoggerOverride },
+        { loggingState },
       ] = await Promise.all([
         import("../infra/dotenv-global-paths.js"),
         import("./program/preaction.js"),
+        import("./route.js"),
         import("../logging/logger.js"),
-        import("../logging/test-helpers/warn-log-capture.js"),
+        import("../logging/state.js"),
       ]);
       vi.stubEnv("OPENCLAW_LOG_LEVEL", undefined);
-      const logs = createWarnLogCapture("openclaw-cli-config-wizard-dotenv");
-      let warning: string | undefined;
       const program = new Command().name("openclaw").option("--log-level <level>");
-      program.command("config").action(async () => {
-        warning = await logs.findText("/state/.env seems to contain UTF-16 text");
-      });
+      const config = program.command("config").action(runCommandMock);
+      config.command("set <path> <value>").option("--dry-run").action(runCommandMock);
+      program.command("update").option("--dry-run").command("cleanup").action(runCommandMock);
+      const send = program.command("message").command("send").option("--message <text>");
+      send.option("--dry-run").action(runCommandMock);
       registerPreActionHooks(program, "1.2.3");
+      const file = path.join(tempDirs.make("openclaw-cli-utf16-log-"), "openclaw.log");
+      const print = vi.fn();
+      let printed: unknown[] | undefined;
+      runCommandMock.mockImplementationOnce(async () => {
+        printed = print.mock.calls.flat();
+      });
       const originalArgv = process.argv;
-      process.argv = ["node", "openclaw", "--log-level", level, "config"];
+      const originalConsole = loggingState.rawConsole;
+      process.argv = ["node", "openclaw", ...command.split(" ")];
+      loggingState.rawConsole = { log: print, info: print, warn: print, error: print };
+      setLoggerOverride({ level: "warn", consoleLevel: "warn", file });
       try {
         expect(getFileLogLevel()).toBe("warn");
-        noteUtf16DotEnvPath("/state/.env");
-        await program.parseAsync(process.argv);
+        await withUtf16DotEnvPaths(async () => {
+          noteUtf16DotEnvPath("/state/.env");
+          if (!(await tryRouteCli(process.argv))) {
+            await program.parseAsync(process.argv);
+          }
+        });
+        await flushLogger();
       } finally {
         process.argv = originalArgv;
-        logs.cleanup();
+        loggingState.rawConsole = originalConsole;
+        setLoggerOverride(null);
+        resetLogger();
       }
-      expect(warning !== undefined).toBe(reported);
+      const message = expect.stringContaining("/state/.env seems to contain UTF-16 text");
+      expect(printed).toEqual(onTerminal ? [message] : []);
+      expect(fs.existsSync(file)).toBe(inLogFile);
     },
   );
 

@@ -1,11 +1,13 @@
+import { withUtf16DotEnvPaths } from "../infra/dotenv-global-paths.js";
 import { createPluginCache, retirePluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { pluginSourceCaptureMaintenance } from "../plugins/plugin-source-capture-context.js";
 import { withCliCommandCleanup, type CliHarnessCleanup } from "./runtime-cleanup-scope.js";
 
 export async function withCliPluginInvocation<T>(
   gatewayRun: boolean,
-  run: (cleanup?: CliHarnessCleanup) => T | Promise<T>,
+  runCommand: (cleanup?: CliHarnessCleanup) => T | Promise<T>,
 ): Promise<T> {
+  const run = (cleanup?: CliHarnessCleanup) => withUtf16DotEnvPaths(() => runCommand(cleanup));
   return await withCliCommandCleanup(gatewayRun, async (cleanup) => {
     if (gatewayRun) {
       return run();

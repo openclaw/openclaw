@@ -57,3 +57,7 @@ export function inheritOptionFromParent<T = unknown>(
   }
   return undefined;
 }
+
+export function isDryRunCommand(command: Command): boolean {
+  return (inheritOptionFromParent(command, "dryRun") ?? command.getOptionValue("dryRun")) === true;
+}

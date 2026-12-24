@@ -1,15 +1,21 @@
 import path from "node:path";
+import { AsyncContext } from "../shared/async-context.js";
 
-const utf16DotEnvPaths = new Set<string>();
+const utf16DotEnvPaths = new AsyncContext<Set<string>>(Symbol.for("openclaw.utf16DotEnvPaths"));
+
+export function withUtf16DotEnvPaths<T>(run: () => T): T {
+  return utf16DotEnvPaths.run(new Set(), run);
+}
 
 export function noteUtf16DotEnvPath(filePath: string): void {
-  utf16DotEnvPaths.add(filePath);
+  utf16DotEnvPaths.getStore()?.add(filePath);
 }
 
 export function takeUtf16DotEnvPaths(): string[] {
-  const filePaths = [...utf16DotEnvPaths];
-  utf16DotEnvPaths.clear();
-  return filePaths;
+  const filePaths = utf16DotEnvPaths.getStore();
+  const taken = [...(filePaths ?? [])];
+  filePaths?.clear();
+  return taken;
 }
 
 export function resolveGatewayDotEnvPath(
