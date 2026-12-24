@@ -11,6 +11,7 @@ import {
   shouldHandleMSTeamsNativeApprovalRequest,
   shouldSuppressLocalMSTeamsExecApprovalPrompt,
 } from "./approval-native.js";
+import { msteamsPlugin } from "./channel.js";
 
 const APPROVER_ID = "40a1a0ed-4ff2-4164-a219-55518990c197";
 const OTHER_USER_ID = "b2d381f1-36dd-4120-b6fb-8dd37388ff11";
@@ -208,4 +209,26 @@ it("describes the existing Teams allowlist and default destination setup", () =>
   expect(guidance).toContain("Approve it from the Web UI for now.");
   expect(guidance).not.toMatch(/terminal UI|\bTUI\b/i);
   expect(guidance).toContain("`channels.msteams.defaultTo`");
+});
+
+it("sends a channel turn's approval to its conversation when the turn reports the Graph path", async () => {
+  const toolContext = msteamsPlugin.threading?.buildToolContext?.({
+    cfg: createConfig(),
+    context: {
+      ChatType: "channel",
+      To: `conversation:${CONVERSATION_ID}`,
+      NativeChannelId: `team-1/${CONVERSATION_ID}`,
+    },
+  });
+  const turnSourceTo = toolContext?.currentMessagingTarget;
+  expect(turnSourceTo).toBe(`team-1/${CONVERSATION_ID}`);
+  const req = createExecRequest();
+  expect(
+    await msTeamsApprovalCapability.nativeAsync?.resolveOriginTarget?.({
+      cfg: createConfig(),
+      accountId: "default",
+      approvalKind: "exec",
+      request: { ...req, request: { ...req.request, turnSourceTo } },
+    }),
+  ).toEqual({ accountId: "default", to: `conversation:${CONVERSATION_ID}`, threadId: null });
 });

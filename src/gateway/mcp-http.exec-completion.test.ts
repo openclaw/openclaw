@@ -266,3 +266,78 @@ it.for<[string, string, string, string, string[] | undefined]>([
     }
   },
 );
+
+it("routes background exec completion to currentMessagingTarget over MCP loopback", async ({
+  signal,
+}) => {
+  const sessionId = "mcp-loopback-messaging-target";
+  const sessionKey = "agent:main:discord:channel:thread-1";
+  const session = { agentId: "main", sessionKey, sessionId };
+  sessionKeys.push(sessionKey);
+  const entry = {
+    sessionId,
+    lifecycleRevision: "original",
+    updatedAt: Date.now(),
+    sessionStartedAt: Date.now(),
+    permissionMode: "full" as const,
+  };
+  await replaceSessionEntry({ agentId: "main", sessionKey }, entry);
+  const runId = `${sessionId}-source`;
+  const admission = prepareSystemAgentRunAdmission(config, runId, "main", "exec-completion-test");
+  admissions.push(admission);
+  const original = await prepareCliRunContext({
+    preparedRunAdmission: admission,
+    config,
+    ...session,
+    sessionEntry: entry,
+    sessionTarget: {
+      ...session,
+      storePath: resolveSessionStorePathCore(config.session?.store, { agentId: "main" }),
+    },
+    sessionFile: state.path(`${sessionId}.jsonl`),
+    workspaceDir: state.workspaceDir,
+    cwd: state.workspaceDir,
+    provider: "claude-cli",
+    model: "sonnet",
+    modelHasVision: false,
+    prompt: "Run the background command and continue after completion.",
+    skillsSnapshot: { prompt: "", skills: [] },
+    senderIsOwner: true,
+    messageProvider: "discord",
+    messageChannel: "discord",
+    currentChannelId: "channel:parent-1",
+    currentMessagingTarget: "channel:thread-1",
+    runId,
+    timeoutMs: 60_000,
+    abortSignal: signal,
+  });
+  contexts.push(original);
+  const enqueueSpy = vi.mocked(sessionEvents.enqueueSessionEventForHost);
+  const callsBefore = enqueueSpy.mock.calls.length;
+  const receiptsBefore = receipts.length;
+  try {
+    const call = await connectPreparedTurn(original, signal);
+    const response = await call("tools/call", {
+      command: "echo MCP_THREAD_OK",
+      background: true,
+    });
+    expect(response).toMatchObject({ status: 200, body: { result: { isError: false } } });
+    await withinTest(waitForExecScope(sessionKey), signal);
+    await withinTest(
+      vi.waitFor(() => {
+        const match = enqueueSpy.mock.calls
+          .slice(callsBefore)
+          .find(([, params]) => params?.sessionKey === sessionKey);
+        expect(match?.[1]?.deliveryContext).toMatchObject({
+          channel: "discord",
+          to: "channel:thread-1",
+        });
+      }),
+      signal,
+    );
+  } finally {
+    const created = receipts.slice(receiptsBefore);
+    created.forEach((receipt) => receipt.cancel());
+    await Promise.all(created.map((receipt) => receipt.settled));
+  }
+});

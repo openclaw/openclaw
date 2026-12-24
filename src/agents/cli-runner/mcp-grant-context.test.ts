@@ -135,9 +135,17 @@ describe("buildCliMcpGrantContext", () => {
 
   it("leaves the grant shape untouched for ordinary runs", () => {
     const grant = buildGrant();
-    for (const field of ["delegationCapability", "bashElevated", "requesterModel"]) {
+    for (const field of [
+      "delegationCapability",
+      "bashElevated",
+      "requesterModel",
+      "currentMessagingTarget",
+    ]) {
       expect(grant).not.toHaveProperty(field);
     }
+    expect(
+      buildGrant({ currentMessagingTarget: " channel:thread-1 " }).currentMessagingTarget,
+    ).toBe("channel:thread-1");
     expect(buildGrant({}, "full")).not.toHaveProperty("delegationCapability");
   });
 });

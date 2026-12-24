@@ -44,6 +44,7 @@ export type AgentRunMessageContext = Pick<
   messageActionTurnCapability?: string;
   /** Current channel ID for auto-threading (Slack). */
   currentChannelId?: string;
+  currentMessagingTarget?: string;
   /** Current thread timestamp for auto-threading (Slack). */
   currentThreadTs?: string;
   /** Authentication-derived provenance for MCP conversation fields. */
