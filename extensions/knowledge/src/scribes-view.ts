@@ -514,7 +514,13 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
         async () => {
           await setScribePaused(host, job, !paused);
           if (paused && adaptiveLearning(job)) {
-            await runScribeNow(host, job);
+            try {
+              await runScribeNow(host, job);
+            } catch (error) {
+              ui.announce(ui.errorText(error));
+              void ui.load();
+              throw error;
+            }
           }
         },
         t(paused ? "knowledge.scribes.resumed" : "knowledge.scribes.paused", {

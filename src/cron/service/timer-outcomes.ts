@@ -1,7 +1,7 @@
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
-import { paceConversationLearning } from "../conversation-learning.js";
+import { keepsLearning, paceConversationLearning } from "../conversation-learning.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
 import { recordNoticeRefusal } from "../notice-refusal.js";
 import { resolvePacedNextRunAtMs } from "../pacing.js";
@@ -196,6 +196,7 @@ export function applyJobResult(
     result.status === "error" &&
     !result.interruptedByRestart &&
     result.errorClassification?.kind !== "aborted";
+  const stoppedLearning = result.errorClassification?.kind === "aborted" && keepsLearning(job);
   const previousConsecutiveErrors = normalizeConsecutiveErrors(job.state.consecutiveErrors);
   const computeNaturalNext = (
     restartInterval: boolean,
@@ -288,6 +289,7 @@ export function applyJobResult(
     if (
       ownsSchedule &&
       result.status === "error" &&
+      !stoppedLearning &&
       previousScheduleState.pacedNextRunAtMs !== undefined
     ) {
       job.state.pacedNextRunAtMs = job.state.nextRunAtMs;
@@ -504,7 +506,7 @@ export function applyJobResult(
       let normalNextComputed = false;
       const computeNormalNext = () => {
         if (!normalNextComputed) {
-          const paced = previousScheduleState.pacedNextRunAtMs;
+          const paced = stoppedLearning ? undefined : previousScheduleState.pacedNextRunAtMs;
           normalNext =
             paced !== undefined &&
             paced >= retryFloorMs &&

@@ -1,6 +1,7 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isCronRunSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { supportsLearning } from "./conversation-progress.js";
 import type { Page } from "./page-context.js";
 import {
   checkRunMessage,
@@ -695,7 +696,12 @@ export async function loadScribes(
         );
       }
       if (job?.payload?.message !== undefined) {
-        snapshot.runMessage = checkRunMessage(scribe.id, job.payload.message, job.schedule);
+        snapshot.runMessage = checkRunMessage(
+          scribe.id,
+          job.payload.message,
+          job.schedule,
+          supportsLearning(job),
+        );
       }
       return snapshot;
     }),

@@ -1819,6 +1819,13 @@ it("keeps an all-time schedule fixed until its owner chooses automatic catch-up"
   const setup = scribeSetup("conversations", "ongoing", { scope: "all", since: "all" }, "UTC");
   const adaptive = ongoingPrompt(setup);
   const fixed = runPrompt(setup);
+  const paced = await settingsFixture(conversations, fixed, { pacing: {} }).render();
+  expect(paced.textContent).not.toMatch(/Keep caught up|Replace with new/);
+  const rolling = await settingsFixture(
+    conversations,
+    adaptive.replace("from any time", "from the last 30 days"),
+  ).render();
+  expect(rolling.textContent).not.toContain("Recovery check");
   const { render, calls, update } = settingsFixture(conversations, fixed);
   const view = await render();
   expect(calls.some(([method]) => method === "cron.update")).toBe(false);

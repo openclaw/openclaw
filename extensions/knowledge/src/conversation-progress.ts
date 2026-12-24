@@ -1,11 +1,20 @@
 import { KEEP_CAUGHT_UP } from "./scribes-catalog.js";
 import type { ScribeJob, ScribeRun } from "./scribes-state.js";
 
-export const adaptiveLearning = (job: ScribeJob) =>
-  job.payload?.message?.includes(`- ${KEEP_CAUGHT_UP}`) === true &&
+export const supportsLearning = (job: ScribeJob) =>
+  job.declarationKey === "knowledge:scribe:conversations" &&
   job.schedule.kind === "cron" &&
   !job.trigger &&
   !job.pacing;
+
+export function adaptiveLearning(job: ScribeJob) {
+  const message = job.payload?.message ?? "";
+  return (
+    supportsLearning(job) &&
+    message.includes(`\n- ${KEEP_CAUGHT_UP}\n`) &&
+    /\n- Conversations: (?:active only|active and archived), from any time\.\n/.test(message)
+  );
+}
 
 export function learningEstimate(count?: number) {
   const scale = count === undefined ? "100 chats" : `up to ${count.toLocaleString()} chats`;

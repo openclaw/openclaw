@@ -47,7 +47,7 @@ export function watchConversationLearning(cron: CronService, scheduler: GatewayS
                 current.updatedAtMs !== job.updatedAtMs ||
                 !keepsLearning(current)
               ) {
-                throw new Error("Conversation learning changed before admission");
+                throw new Error("Conversation learning job is not eligible for this wakeup");
               }
             },
           });

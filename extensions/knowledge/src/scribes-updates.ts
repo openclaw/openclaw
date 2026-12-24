@@ -107,13 +107,7 @@ export function updateNotice(
     ),
   );
   const diff = messageDiff(job.payload?.message ?? "", next);
-  if (
-    scribe.id === "conversations" &&
-    next.includes(KEEP_CAUGHT_UP) &&
-    !job.pacing &&
-    !job.trigger &&
-    job.schedule.kind === "cron"
-  ) {
+  if (scribe.id === "conversations" && next.includes(KEEP_CAUGHT_UP)) {
     const switchMode = button(
       "Keep caught up",
       async () => {
@@ -123,10 +117,10 @@ export function updateNotice(
           if (job.enabled) {
             await runScribeNow(ui.s.context.host, job);
           }
-          await ui.load();
         } catch (error) {
           ui.announce(ui.errorText(error));
-          switchMode.disabled = false;
+        } finally {
+          await ui.load();
         }
       },
       "knowledge-button knowledge-small",

@@ -655,6 +655,7 @@ export function checkRunMessage(
   id: ScribeId,
   message: string,
   schedule?: RunSchedule,
+  offerLearning = false,
 ): RunMessageCheck {
   const all = settingsChoices(id);
   const expr = schedule?.kind === "cron" ? schedule.expr : undefined;
@@ -676,11 +677,12 @@ export function checkRunMessage(
         return { state: "current", options };
       }
       if (
-        schedule &&
-        (message === generate(options) ||
-          EARLIER_WORDINGS.some((wording) => message === generate(options, wording)))
+        message === generate(options) ||
+        EARLIER_WORDINGS.some((wording) => message === generate(options, wording))
       ) {
-        return { state: "differs", current, options };
+        return offerLearning
+          ? { state: "differs", current, options }
+          : { state: "current", options };
       }
     }
     if (message === generate(options)) {

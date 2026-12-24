@@ -57,18 +57,44 @@ function pacedServices(
 }
 
 describe("CronService restart catch-up with dynamic cadence", () => {
+  const learning = cronTestInput({
+    ...pacedReminder("learn", "0 12 * * *", false),
+    declarationKey: "knowledge:scribe:conversations",
+    payload: {
+      kind: "agentTurn",
+      message:
+        "Settings:\n- Conversations: active and archived, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
+    },
+  });
+  it("does not retry an operator-stopped continuation", async () => {
+    const { storePath } = await makeStorePath();
+    const run = vi
+      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+      .mockResolvedValueOnce({
+        status: "ok",
+        summary: "Scribe status: on — 8 learned, 0 skipped, 0 incomplete, 12 remaining",
+      })
+      .mockResolvedValue({
+        status: "error",
+        error: "stopped",
+        errorClassification: { kind: "aborted" },
+      });
+    const cron = restartService(storePath, { runIsolatedAgentJob: run });
+    try {
+      await cron.start();
+      const job = await cron.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      vi.setSystemTime(FIRST_RUN_AT + 2000);
+      await cron.run(job.id, "due");
+      expect(run).toHaveBeenCalledTimes(2);
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 24 * 60 * MINUTE);
+    } finally {
+      cron.stop();
+    }
+  });
   it("continues a backlog, goes idle at zero and pauses on a provider limit", () => {
-    const job = cronTestJob({
-      id: "learn",
-      enabled: true,
-      declarationKey: "knowledge:scribe:conversations",
-      schedule: { kind: "cron", expr: "0 4 * * *" },
-      payload: {
-        kind: "agentTurn",
-        message:
-          "Settings:\n- Conversations: active and archived, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
-      },
-    });
+    const job = cronTestJob({ ...learning, id: "learn", enabled: true });
     const complete = (waiting: number) =>
       paceConversationLearning(
         job,

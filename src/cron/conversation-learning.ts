@@ -26,6 +26,7 @@ export function paceConversationLearning(
     !job.enabled ||
     !keepsLearning(job) ||
     result.interruptedByRestart ||
+    result.errorClassification?.kind === "aborted" ||
     result.admissionDeferred ||
     result.status === "skipped"
   ) {
