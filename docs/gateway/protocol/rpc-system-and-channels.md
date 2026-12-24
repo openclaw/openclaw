@@ -71,6 +71,9 @@ These methods require operator read access:
 `started` in `channels.start` means the channel is running, not that it is connected. If the
 channel configuration changes during a sign-in, start again.
 
+`channels.start` also accepts `manual: false`. The start then respects the limits on automatic
+starts, such as crash-loop protection.
+
 ### Channel DM pairing
 
 These methods manage channel DM access requests. They are separate from

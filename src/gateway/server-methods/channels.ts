@@ -100,10 +100,12 @@ function resolveChannelOperationParams(params: {
   return { params: rawParams, channelId, plugin };
 }
 
+type ChannelAccountOperationParams = ChannelAccountParams & Pick<ChannelsStartParams, "manual">;
+
 function channelAccountOperationHandler(
   method: "channels.start" | "channels.stop",
   validate: Validator<ChannelsStartParams>,
-  run: (params: ChannelAccountParams) => Promise<unknown>,
+  run: (params: ChannelAccountOperationParams) => Promise<unknown>,
 ): GatewayRequestHandler {
   return async ({ params, respond, context }) => {
     const resolved = resolveChannelOperationParams({
@@ -121,6 +123,7 @@ function channelAccountOperationHandler(
         await run({
           channelId: resolved.channelId,
           accountId: resolved.params.accountId,
+          manual: resolved.params.manual,
           cfg: context.getRuntimeConfig(),
           context,
           plugin: resolved.plugin,
@@ -187,13 +190,18 @@ function channelStatusFailureMessage(value: unknown): string | null {
   return record.error;
 }
 
-async function changeChannelAccount(params: ChannelAccountParams, action: "start" | "stop") {
+async function changeChannelAccount(
+  params: ChannelAccountOperationParams,
+  action: "start" | "stop",
+) {
   const accountId = resolveChannelGatewayAccountId(params, () =>
     params.context.getRuntimeSnapshot({ channelId: params.channelId, inspectAccounts: false }),
   );
   const outcomes =
     action === "start"
-      ? await params.context.startChannel(params.channelId, accountId, { manual: true })
+      ? await params.context.startChannel(params.channelId, accountId, {
+          manual: params.manual !== false,
+        })
       : await params.context.stopChannel(params.channelId, accountId);
   const outcome = action === "start" && outcomes ? outcomes.get(accountId) : undefined;
   if (action === "start" && !outcome) {

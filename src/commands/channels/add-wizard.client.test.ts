@@ -51,7 +51,8 @@ vi.mock("./plugin-config-persistence.js", async (importOriginal) => ({
   ),
 }));
 
-vi.mock("./start-added-account.js", () => ({
+vi.mock("./start-added-account.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./start-added-account.js")>()),
   prepareAddedChannelStart: vi.fn(async () => hoisted.startAdded),
 }));
 

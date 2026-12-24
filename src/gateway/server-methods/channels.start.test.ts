@@ -184,6 +184,23 @@ it("explains a successful manual start while configuration publication is deferr
   );
 });
 
+it("starts under automatic startup limits when manual is false", async () => {
+  mocks.getChannelPlugin.mockReturnValue({ ...pluginBase, gateway: { startAccount: vi.fn() } });
+  const startChannel = vi.fn<GatewayRequestHandlerOptions["context"]["startChannel"]>(
+    async () => new Map([[selection.accountId, { status: "handed-off" }]]),
+  );
+  const options = createOptions({ ...selection, manual: false }, { startChannel });
+  await invoke("start", options);
+  expect(startChannel).toHaveBeenCalledExactlyOnceWith(selection.channel, selection.accountId, {
+    manual: false,
+  });
+  expectReply(options.respond, {
+    ...selection,
+    started: true,
+    outcome: { status: "handed-off" },
+  });
+});
+
 describe("channelsHandlers channels.logout", () => {
   beforeEach(() => {
     vi.clearAllMocks();

@@ -411,12 +411,14 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
       const reason = suppression ? "autostart-suppressed" : "ambient-suppressed";
       for (const id of accountIds) {
         releaseRouteHandoff(store, id);
-        setStoppedRuntime(channelId, id, {
-          restartPending: false,
-          lastError:
-            suppression?.message ??
-            "ambient channel credentials suppressed; configure the channel or start the gateway with --ambient-channels",
-        });
+        if (!store.tasks.has(id)) {
+          setStoppedRuntime(channelId, id, {
+            restartPending: false,
+            lastError:
+              suppression?.message ??
+              "ambient channel credentials suppressed; configure the channel or start the gateway with --ambient-channels",
+          });
+        }
         startOutcomes.set(id, { status: "skipped", reason });
       }
       return startOutcomes;

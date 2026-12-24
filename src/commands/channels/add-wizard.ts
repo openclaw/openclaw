@@ -370,16 +370,15 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
     }
   }
 
-  const getConfiguredAccounts = () =>
-    selection.map((channel) => ({
-      channel,
-      accountId: accountIds[channel] ?? DEFAULT_ACCOUNT_ID,
-    }));
+  const configuredAccounts = selection.map((channel) => ({
+    channel,
+    accountId: accountIds[channel] ?? DEFAULT_ACCOUNT_ID,
+  }));
   const startAddedAccounts = clientHosted
     ? undefined
     : await prepareAddedChannelStart({
         previousConfig: cfg,
-        targets: getConfiguredAccounts(),
+        targets: configuredAccounts,
         runtime,
       });
   await commitWizardConfig(nextConfig);
@@ -387,7 +386,7 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
   if (operatorProfile && operatorIdentity) {
     await linkOperatorAccount(operatorProfile, operatorIdentity, prompter);
   }
-  params.onConfigured?.(getConfiguredAccounts());
+  params.onConfigured?.(configuredAccounts);
   if (!clientHosted) {
     await prompter.outro("Channels updated.");
   }

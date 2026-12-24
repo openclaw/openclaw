@@ -198,6 +198,21 @@ it("reports skips and in-flight ownership while manual recovery bypasses the bre
       manual: true,
     });
     expect(invalidOverride).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
+    const automaticStart = await rpcReq(ws, "channels.start", {
+      channel: "telegram",
+      accountId: "healthy",
+      manual: false,
+    });
+    expect(automaticStart).toMatchObject({
+      ok: true,
+      payload: {
+        channel: "telegram",
+        accountId: "healthy",
+        started: false,
+        outcome: { status: "skipped", reason: "autostart-suppressed" },
+      },
+    });
+    expect(startAccount).not.toHaveBeenCalled();
     for (const accountId of ["disabled", "unconfigured"]) {
       expect(await start(accountId)).toMatchObject({
         ok: true,
@@ -227,6 +242,15 @@ it("reports skips and in-flight ownership while manual recovery bypasses the bre
     expectStarted(await start(), "healthy");
     await firstStart.promise;
     expectStarted(await start(), "healthy", "task-owned");
+    const automaticRestart = await rpcReq(ws, "channels.start", {
+      channel: "telegram",
+      accountId: "healthy",
+      manual: false,
+    });
+    expect(automaticRestart).toMatchObject({
+      ok: true,
+      payload: { started: true, outcome: { status: "skipped", reason: "autostart-suppressed" } },
+    });
     expect(startAccount).toHaveBeenCalledOnce();
     const stopping = rpcReq(ws, "channels.stop", {
       channel: "telegram",
