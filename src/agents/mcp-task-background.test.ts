@@ -57,12 +57,13 @@ it.each(["finishes", "stopped", "unconfirmed", "restarting", "shutting down"] as
         { sessionId: "mcp-job", updatedAt: Date.now() },
       );
       const settled = { status: "completed", executionStarted: true, delivered: true } as const;
+      const reported = createDeferredCore<typeof settled>();
       const withdraw = vi.fn(() => true);
       const enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
         id: "turn",
         cancel: withdraw,
         accepted: Promise.resolve({ ok: true }),
-        settled: Promise.resolve(settled),
+        settled: reported.promise,
       });
       const result = createDeferredCore<Awaited<ReturnType<McpFollowedTask["settle"]>>>();
       const cancel = vi.fn(async () => {
@@ -149,6 +150,7 @@ it.each(["finishes", "stopped", "unconfirmed", "restarting", "shutting down"] as
       await read("poll");
       const log = await read("log");
       expect(withdraw).not.toHaveBeenCalled();
+      reported.resolve(settled);
       expect(getInternalToolResultContentSource(log)).toBe("network");
       expect(JSON.stringify(log)).toMatch(
         end === "unconfirmed" ? /may still be running/ : /Image: [^"]+\.png/,
