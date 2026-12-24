@@ -29,6 +29,7 @@ import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-act
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
 import { isDeliveredCurrentSourceReplyAsync } from "../../infra/outbound/source-reply-mirror.js";
+import { sentMediaDigestScope, sentMediaDigestsKey } from "../../media/sent-media-digests.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { getPreparedMessageToolCatalog } from "../../plugins/prepared-message-tool-catalog.js";
@@ -584,10 +585,11 @@ function* createMessageToolSteps(
           : undefined,
         async () => {
           let result: MessageActionResult;
+          const digests = new Map<string, string>();
           try {
             result = await runWithAgentToolSourceExecutionScope(assertActionCurrent, () =>
               groupThread.run(() =>
-                runMessageAction({
+                sentMediaDigestScope.run(digests, runMessageAction, {
                   cfg,
                   action,
                   params: actionParams,
@@ -718,10 +720,14 @@ function* createMessageToolSteps(
           ) {
             assertActionCurrent();
           }
-          const messageDelivery = embeddedMessageDelivery.projectEmbeddedMessageDeliveryFact(
+          const deliveryFact = embeddedMessageDelivery.projectEmbeddedMessageDeliveryFact(
             result,
             currentSourceReply,
           );
+          const messageDelivery = deliveryFact && {
+            ...deliveryFact,
+            ...(digests.size > 0 ? { [sentMediaDigestsKey]: digests } : {}),
+          };
           const creationReplyTransport =
             result.kind === "action" &&
             isMessageToolConversationCreateActionName(result.action) &&
