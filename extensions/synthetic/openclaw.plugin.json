@@ -1,6 +1,9 @@
 {
   "id": "synthetic",
   "categories": ["models"],
+  "homepage": "https://synthetic.new/landing/home",
+  "privacyPolicyUrl": "https://synthetic.new/policies/privacy",
+  "termsOfServiceUrl": "https://synthetic.new/policies/terms-of-service",
   "activation": {
     "onStartup": false
   },

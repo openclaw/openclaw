@@ -76,7 +76,10 @@ export async function admitSessionShellCall(params: {
   let observationKey: string | undefined;
   return {
     ...receipt,
-    recordDeferredOutcome: async (outcome: DeferredShellOutcome) => {
+    recordDeferredOutcome: async (
+      outcome: DeferredShellOutcome,
+      options?: { requireAdmittingWriter: true; noticeStored?: boolean },
+    ) => {
       try {
         const current = await readSessionEntryReadOnlyInWorker(target);
         if (
@@ -92,6 +95,7 @@ export async function admitSessionShellCall(params: {
           runId,
           expectedSessionId: target.sessionId,
           expectedLifecycleRevision: expected.lifecycleRevision ?? null,
+          expectedWriterRunId: options?.requireAdmittingWriter ? writer : undefined,
           expectedSessionState: {
             ...buildSessionTranscriptTurnExpectedState(current),
             pendingShellCall: { runId, key: receipt.key },
@@ -104,6 +108,7 @@ export async function admitSessionShellCall(params: {
                 role: "custom",
                 customType: "openclaw:shell-approval-outcome",
                 display: false,
+                ...(options?.noticeStored ? { excludeFromContext: true } : {}),
                 content:
                   outcome.kind === "exited"
                     ? `The shell command exited with code ${outcome.exitCode}.`

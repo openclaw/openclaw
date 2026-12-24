@@ -11,7 +11,6 @@ import {
   Show,
 } from "solid-js";
 import type { ApplicationContext } from "../../../app/context.ts";
-import { Icon } from "../../../components/solid/icon.tsx";
 import { currentDisplaySpeechConfig } from "../../../lib/config/config-state-model.ts";
 import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
 import { projectGateway } from "../../../lib/reactive/application.ts";
@@ -20,6 +19,7 @@ import { t } from "../../../lib/reactive/i18n.ts";
 import { sharedRuntimeConfigProjection } from "../../../lib/reactive/shared-application-projections.ts";
 import { GatewaySpeechPlayback, resolveSpeechTextLimit } from "../../../lib/speech-playback.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
+import { MessageActionButton } from "./chat-message-action-button.tsx";
 
 const ReadAloudStatus = lazy(() => import("./chat-read-aloud-status.tsx"));
 
@@ -159,6 +159,7 @@ function ReadAloudPlayback(props: {
         }
       } finally {
         if (isCurrent()) {
+          playback.stop();
           resolving = false;
         }
       }
@@ -171,19 +172,14 @@ function ReadAloudPlayback(props: {
   const label = () => t(playing() ? "chat.messages.stopReading" : "chat.messages.readAloud");
   return (
     <Show when={playing() || props.available}>
-      <openclaw-tooltip>
-        <span slot="content">{label()}</span>
-        <button
-          ref={(element) => props.input.buttonRef?.(element)}
-          class="chat-read-aloud-btn chat-footer-btn"
-          type="button"
-          aria-label={label()}
-          aria-pressed={playing() ? "true" : "false"}
-          onClick={() => void speak()}
-        >
-          <Icon name={playing() ? "square" : "volume2"} />
-        </button>
-      </openclaw-tooltip>
+      <MessageActionButton
+        ref={(element) => props.input.buttonRef?.(element)}
+        class="chat-read-aloud-btn"
+        label={label()}
+        icon={playing() ? "square" : "volume2"}
+        pressed={playing()}
+        onClick={() => void speak()}
+      />
       <Show when={!playing()}>
         <Errored
           fallback={(error) => (

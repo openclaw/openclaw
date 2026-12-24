@@ -180,15 +180,20 @@ it("reports a redacted, collapsed, bounded prefix of the last of two rejected re
   expect(completeModel).toHaveBeenCalledTimes(2);
 });
 
-it("publishes a digest from a utility model that answers after 15s", async () => {
+it("publishes a slow Auto digest with preferred sampling and a configured Codex command", async () => {
   const completeModel = completionAfter(15_000);
-  const harness = createHarness({ completeModel });
+  const config = {
+    agents: { defaults: { model: "openai/gpt-main" } },
+    plugins: { entries: { codex: { config: { appServer: { command: "operator-codex" } } } } },
+  };
+  const harness = createHarness({ completeModel, config });
   await startAndAddToolNotes(harness.observer);
 
   await advance(12_000);
   expect(completeModel).toHaveBeenCalledOnce();
   expect(completeModel.mock.calls[0]?.[0]).toMatchObject({
     purpose: "session-observer",
+    config,
     answerTokenBudget: 300,
     streamParams: { temperature: 0.2 },
     streamParamsMode: "preferred",

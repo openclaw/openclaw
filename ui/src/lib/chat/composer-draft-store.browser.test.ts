@@ -71,23 +71,101 @@ it("atomically consumes pending dictation with the draft across competing tabs",
   expect(await draftApi.readDurableComposerDraft(scope)).not.toHaveProperty("pendingDictationIds");
 });
 
-it("reconciles recovery against the winning tab and inserts after an explicit choice", async () => {
+async function dictationTab(tabRevision: number, chatMessage = "") {
   type State = NonNullable<
     ReturnType<ConstructorParameters<typeof composer.ChatComposerPersistence>[0]>
   >;
   const state: State = {
-    settings: { gatewayUrl: namespace + ":dictation-reconcile" },
+    settings: { gatewayUrl: namespace + ":dictation-reconcile:" + crypto.randomUUID() },
     sessionKey: "agent:main:dictation-reconcile",
-    chatMessage: "",
+    chatMessage,
     chatAttachments: [],
     chatQueue: [],
     client: { recoveryScope: "dictation-owner", recoveryScopeReady: true },
     connected: true,
     selectedChatSessionIncognito: false,
   };
+  if (tabRevision) {
+    const { persistChatComposerState } = await import("../../pages/chat/composer-draft-storage.ts");
+    expect(persistChatComposerState(state, state.sessionKey, { draftRevision: tabRevision })).toBe(
+      true,
+    );
+  }
   const persistence = new composer.ChatComposerPersistence(() => state);
-  persistence.start();
   onTestFinished(() => persistence.stop());
+  return { state, persistence };
+}
+
+function abortReconciliation(scopeKey: string) {
+  const put = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "put")
+    ?.value as IDBObjectStore["put"];
+  let aborted = false;
+  const spy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+    this: IDBObjectStore,
+    value,
+    ...args
+  ) {
+    if (
+      !aborted &&
+      this.name === "composerDrafts" &&
+      value.scopeKey === scopeKey &&
+      value.revision === 50
+    ) {
+      aborted = true;
+      this.transaction.abort();
+      throw new DOMException("Interrupted draft write", "AbortError");
+    }
+    return put.call(this, value, ...args);
+  });
+  onTestFinished(() => spy.mockRestore());
+}
+
+it.each([
+  { name: "pending stub", revision: 0, draft: "" },
+  { name: "inactive draft", revision: 10, draft: "" },
+  { name: "reconciled draft", revision: 10, draft: "Local draft" },
+  { name: "aborted reconciliation", revision: 10, draft: "Local draft", abort: true },
+])("inserts once over $name", async ({ revision, draft, abort }) => {
+  const { state, persistence } = await dictationTab(50, draft);
+  const scope = persistence.durableScope!;
+  if (revision) {
+    await draftApi.writeDurableComposerDraft(
+      scope,
+      { revision, text: draft ? "Older" : "", attachments: [] },
+      { expectedRevision: 0, writeId: "older" },
+    );
+  }
+  await draftApi.updatePendingComposerDictation(scope, { add: "pending", isCurrent: () => true });
+  if (abort) {
+    abortReconciliation(scope.scopeKey);
+  }
+  persistence.start();
+  await persistence.restoring;
+  const before = await draftApi.readDurableComposerDraft(scope);
+  expect(before).toMatchObject({ pendingDictationIds: ["pending"] });
+  if (abort) {
+    expect(state.chatError).toBeTruthy();
+    expect(before).toMatchObject({ draft: { revision, text: "Older" } });
+  } else if (draft) {
+    expect(before).toMatchObject({ draft: { revision: 50, text: draft } });
+  } else {
+    expect(before).toMatchObject({ status: "not-found", revision });
+  }
+  const recovery = persistence.dictationRecovery("session", () => true)!;
+  const append = (text: string) => `${text} spoken`.trim();
+  const insert = () => recovery.commit("pending", append, () => true);
+  await expect(insert()).resolves.toBe("saved");
+  expect(state.chatMessage).toBe(append(draft));
+  await expect(insert()).resolves.toBe("handled");
+  expect(await recovery.list()).toEqual([]);
+  await expect(draftApi.readDurableComposerDraft(scope)).resolves.toMatchObject({
+    draft: { text: append(draft) },
+  });
+});
+
+it.each([0, 1, 50])("restores the winning draft before Insert (tab %i)", async (tabRevision) => {
+  const { state, persistence } = await dictationTab(tabRevision);
+  persistence.start();
   await persistence.restoring;
   const recovery = persistence.dictationRecovery("session", () => true)!;
   const scope = persistence.durableScope!;
@@ -105,6 +183,11 @@ it("reconciles recovery against the winning tab and inserts after an explicit ch
   await expect(recovery.commit("first", first, () => true)).resolves.toBeUndefined();
   await persistence.restoring;
   expect(state.chatMessage).toBe("Newer draft from another tab");
+  expect(await recovery.list()).toEqual(["first", "second"]);
+  await expect(draftApi.readDurableComposerDraft(scope)).resolves.toMatchObject({
+    status: "found",
+    draft: { text: state.chatMessage },
+  });
   await expect(recovery.commit("first", first, () => true)).resolves.toBe("saved");
   expect(state.chatMessage).toBe("Newer draft from another tab\n\nFirst recovery");
   await expect(recovery.commit("first", first, () => true)).resolves.toBe("handled");

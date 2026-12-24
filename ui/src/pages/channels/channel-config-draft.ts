@@ -1,5 +1,5 @@
 import { jsonSchemaValuesEqual } from "@openclaw/normalization-core/json-schema";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asNullableRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   collectBaseArrayPaths,
   formatConfigPatchPath,
@@ -12,13 +12,13 @@ import {
   type ChannelConfigEdit,
 } from "../../lib/channels/index.ts";
 import {
+  configChildValue,
   isEnvPlaceholder,
   isSecretConfigField,
   pruneEmptyConfigForm,
   REDACTED_SENTINEL,
   removePathValue,
   setPathValue,
-  type JsonSchema,
 } from "../../lib/config-form-utils.ts";
 import { coerceConfigFormValues } from "../../lib/config/config-draft-model.ts";
 import { resolveEditableSnapshotConfig } from "../../lib/config/config-state-model.ts";
@@ -29,7 +29,7 @@ export function applyChannelConfigEdits(
   channelId: string,
   edits: readonly ChannelConfigEdit[],
 ): Record<string, unknown> {
-  const root: Record<string, unknown> = {
+  const root = {
     channels: { [channelId]: structuredClone(base ?? {}) },
   };
   for (const { path, value } of edits) {
@@ -39,7 +39,7 @@ export function applyChannelConfigEdits(
       setPathValue(root, path, structuredClone(value));
     }
   }
-  return (root.channels as Record<string, Record<string, unknown>>)[channelId] ?? {};
+  return root.channels[channelId] ?? {};
 }
 
 function savedAt(
@@ -49,10 +49,7 @@ function savedAt(
 ): unknown {
   let node: unknown = { channels: { [channelId]: base ?? {} } };
   for (const segment of path) {
-    node =
-      isRecord(node) || Array.isArray(node)
-        ? (node as Record<string, unknown>)[segment]
-        : undefined;
+    node = configChildValue(node, segment);
   }
   return node;
 }
@@ -78,10 +75,7 @@ function writesOverReference(
     if (isRecord(node) && isSecretRefShape(node)) {
       return true;
     }
-    node =
-      isRecord(node) || Array.isArray(node)
-        ? (node as Record<string, unknown>)[segment]
-        : undefined;
+    node = configChildValue(node, segment);
   }
   if (isRecord(node) && isSecretRefShape(node)) {
     return true;
@@ -177,14 +171,10 @@ export function buildChannelConfigPatch(params: {
   const { channelId, edits, schema } = params;
   const base = params.base ?? {};
   const edited = { channels: { [channelId]: applyChannelConfigEdits(base, channelId, edits) } };
-  const coerced = isRecord(schema)
-    ? (coerceConfigFormValues(edited, schema as JsonSchema) as Record<string, unknown>)
-    : edited;
+  const coerced = isRecord(schema) ? coerceConfigFormValues(edited, schema) : edited;
   const original = { channels: { [channelId]: base } };
-  const pruned = pruneEmptyConfigForm(coerced, original);
-  const target = (pruned.channels as Record<string, Record<string, unknown>> | undefined)?.[
-    channelId
-  ];
+  const pruned = pruneEmptyConfigForm(asNullableRecord(coerced) ?? edited, original);
+  const target = asNullableRecord(asNullableRecord(pruned.channels)?.[channelId]);
   const replacePaths: string[] = [];
   const changes = diffInto(base, target ?? {}, `channels.${channelId}`, replacePaths);
   if (Object.keys(changes).length === 0) {

@@ -9,7 +9,7 @@ import {
   hasSqliteSnapshotCapacityCode,
   SqliteSnapshotCapacityError,
 } from "./sqlite-snapshot-capacity-error.js";
-import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
+import { resolvePreferredOpenClawTmpDir, UnsafeTempDirectoryError } from "./tmp-openclaw-dir.js";
 import { createPrivateWindowsDirectory } from "./windows-private-directory.js";
 
 const SQLITE_DIRECTORY_MODE = 0o700;
@@ -49,16 +49,26 @@ function resolveSnapshotStagingRoot(env: NodeJS.ProcessEnv): string {
   const appData = process.platform === "win32" ? env.LOCALAPPDATA?.trim() : undefined;
   const defaultRoot = process.platform === "win32" ? "AppData/Local" : ".cache";
   const platformRoot = process.platform === "darwin" ? "Library/Caches" : defaultRoot;
-  const cacheRoot =
-    [env.XDG_CACHE_HOME?.trim(), appData].find((root) => root && path.isAbsolute(root)) ??
-    path.join(resolveRequiredOsHomeDir(env), platformRoot);
+  const configuredCache = [env.XDG_CACHE_HOME?.trim(), appData].find(
+    (root) => root && path.isAbsolute(root),
+  );
+  const cacheRoot = configuredCache ?? path.join(resolveRequiredOsHomeDir(env), platformRoot);
   const stateDir = resolveStateDir(env);
   const installation = createHash("sha256").update(stateDir).digest("hex").slice(0, 24);
   fsSync.mkdirSync(cacheRoot, { recursive: true, mode: SQLITE_DIRECTORY_MODE });
-  const admittedRoot = resolvePreferredOpenClawTmpDir({
-    preferredDir: path.join(cacheRoot, "openclaw"),
-    tmpdir: () => cacheRoot,
-  });
+  let admittedRoot: string;
+  try {
+    admittedRoot = resolvePreferredOpenClawTmpDir({
+      preferredDir: path.join(cacheRoot, "openclaw"),
+      tmpdir: () => cacheRoot,
+      stateDir,
+    });
+  } catch (error) {
+    if (configuredCache || !(error instanceof UnsafeTempDirectoryError)) {
+      throw error;
+    }
+    admittedRoot = resolvePreferredOpenClawTmpDir({ stateDir });
+  }
   const [enclosing = "", ...inside] = path.relative(admittedRoot, stateDir).split(path.sep);
   const namespace =
     inside.length > 0 && /^sqlite-[a-f0-9]{24}$/u.test(enclosing)

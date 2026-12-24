@@ -28,15 +28,15 @@ openclaw agent --agent main --message "hi"
 
 The login keeps standard `anthropic/*` model refs. It sets `agentRuntime: { id: "claude-cli" }` on Claude model entries without a runtime and on an `"anthropic/*"` entry, so later Claude models also use Claude Code. An entry for a specific model that names another runtime wins. Legacy `claude-cli/*` refs still work, and `openclaw doctor --fix` rewrites saved ones.
 
-If other Claude models fail with a missing Anthropic API key, the config lacks the `"anthropic/*"` entry. `openclaw doctor --fix` and `openclaw update` add it when the default model is an Anthropic model pinned to `claude-cli` and no Anthropic credential is configured (auth profile, provider API key, or `ANTHROPIC_API_KEY`/`ANTHROPIC_OAUTH_TOKEN`).
+If other Claude models fail with a missing Anthropic API key, the config lacks the `"anthropic/*"` entry. Run `openclaw doctor --fix` to add it.
 
 The Gateway service must have the CLI on its `PATH`. For a nonstandard executable path or arguments, register a [CLI backend plugin](/plugins/cli-backend-plugins).
 
 ### Utility completions
 
-Activity recaps, session titles, conversation labels, progress narration, and tool-call titles use the selected model's runtime. With a Claude CLI primary and no `agents.defaults.utilityModel`, OpenClaw uses the recommended Haiku model through Claude CLI, even if an Anthropic API credential is available. An explicit utility model or runtime pin wins.
+Short internal tasks, such as session titles and activity recaps, use the selected model's runtime. With a Claude CLI primary and no `agents.defaults.utilityModel`, OpenClaw uses the recommended Haiku model through Claude CLI, even if an Anthropic API credential is available.
 
-Utility completions need a backend that can run without tools. Config validation, Doctor, and status warn when the selected one cannot; choose another utility model or `utilityModel.fallbacks`.
+These tasks need a backend that can run without tools. Config validation, Doctor, and status warn when the selected one cannot; choose another utility model or `utilityModel.fallbacks`.
 
 To use the Anthropic API for utility work, set its runtime on the utility model:
 
@@ -73,7 +73,7 @@ Keep the model ref in its standard form and select the CLI runtime per model:
 }
 ```
 
-Credentials remain in OpenClaw auth profiles or the owning plugin's config. Command, argv, environment, parsing, session, image, and watchdog behavior is plugin code registered with `api.registerCliBackend(...)`, not `openclaw.json` config.
+Credentials stay in OpenClaw auth profiles or the owning plugin's config. The command, arguments, and output format are set by the backend plugin, not in `openclaw.json`.
 
 ## Using it as a fallback
 
@@ -100,17 +100,11 @@ Fallbacks run even when they are not in `agents.defaults.modelPolicy.allow`. Add
 
 The runtime pin applies to the model, so an `anthropic/*` primary and fallback cannot name the same model on two routes. Existing `claude-cli/<model>` fallbacks for the primary's own model keep working; see [Claude CLI model routing](/gateway/doctor/config-migrations#claude-cli-model-routing).
 
-## How it works
+<a id="how-it-works" />
 
-1. Select the backend from the model's runtime policy (`agentRuntime.id`), or from the provider prefix of a standalone backend's model ref (`acme-cli/...`).
-2. Build the system prompt from the same OpenClaw prompt and workspace context.
-3. Run the CLI with a session id, if supported. `claude-cli` keeps its subprocess warm across compatible turns.
-4. Parse the output (JSON or plain text) and return the final text.
-5. Save the session id so follow-ups reuse the same CLI session.
+## Tools and file access
 
 With `tools.fs.workspaceOnly: true` (global or per agent), turns use OpenClaw tools through the MCP bridge so file access follows the workspace policy. OpenClaw refuses to start the turn if the backend does not support bundled MCP and exact tool selection.
-
-With Claude CLI, a successful `sessions_yield` or a confirmed final `message` reply to the current conversation ends the turn. An intentional yield does not trigger model fallback.
 
 ### Keeping Claude Code orchestration tools on managed turns
 
@@ -141,19 +135,19 @@ Choose the kept tools per agent or for every agent. A list replaces the default,
 To turn native web search off, set `default: []`, or `agents.<id>: []` for one agent. Only these tools are accepted:
 
 - `Agent` and `Workflow` add orchestration. Their descendants act through the same OpenClaw tools as the parent. `Agent` offers only built-in subagent types, not custom ones in `~/.claude/agents/` or `.claude/agents/`.
-- `WebSearch` is kept only while tool policy allows `web_search`, `tools.web.search` is enabled, and no OpenClaw search provider is pinned (`tools.web.search.provider`). While kept, it replaces the managed `web_search`. Verified child completions refuse `WebSearch` calls.
+- `WebSearch` is kept only while tool policy allows `web_search`, `tools.web.search` is enabled, and no OpenClaw search provider is pinned (`tools.web.search.provider`). While kept, it replaces the managed `web_search`.
 
-`WebFetch` is not offered because it would bypass `web_fetch`'s network guards. `Skill` is not offered either.
+`WebFetch` is not offered because it would bypass `web_fetch`'s network guards.
+
+Limits on managed turns:
 
 - Claude settings, instruction files, auto-memory, hooks, plugins, slash commands, Chrome, and Claude-only MCP servers are excluded. Scheduled wake-ups, cron creation, background shell commands, and monitors are blocked.
-- Restricted senders, delegated execution, turns with an explicit tool cap, guarded permissions, and node-command routing receive no native execution tools. Workspace-only and optional sandboxed turns can keep only `WebSearch`.
+- Restricted senders, delegated execution, guarded permissions, node-command routing, and turns with an explicit tool cap receive no native execution tools. Workspace-only and optional sandboxed turns can keep only `WebSearch`.
 - Native calls pass through `before_tool_call`, where `WebSearch` appears as `web_search`. OpenClaw's exec policy and approvals do not apply to them, so a permitted call runs without an approval prompt.
-- When an agent or workflow requests a worktree, OpenClaw creates a source-only [managed worktree](/concepts/managed-worktrees) with the task's permissions, without running repository hooks, filters, setup scripts, or Git transports. If objects are missing, fetch them through an authorized Git action and retry.
-- Calls by descendants do not emit `after_tool_call`, and `sessions_yield` does not wait for them. Descendants still running when the turn ends are stopped.
+- When an agent or workflow requests a worktree, OpenClaw creates a source-only [managed worktree](/concepts/managed-worktrees) without running repository hooks or setup scripts.
+- `sessions_yield` does not wait for descendants, and their calls do not emit `after_tool_call`. Descendants still running when the turn ends are stopped.
 
-Changing the available tool names starts one fresh Claude Code session and logs `cli session reset` with `reason=prompt-tools`. The OpenClaw chat is kept.
-
-**Configured MCP servers** (`mcp.servers` and enabled bundle-MCP servers) stay available as `<safe-server>__<safe-tool>`, filtered by `tools.allow` and `tools.deny`. Their `initialize` instructions reach the CLI. Requester-scoped servers (per-requester OAuth or a plugin connection resolver) use the current turn's verified sender and list only a sign-in tool until then. A turn without a verified sender, such as an automation, refuses the call and never uses another account.
+**Configured MCP servers** (`mcp.servers` and enabled bundle-MCP servers) stay available as `<safe-server>__<safe-tool>`, filtered by `tools.allow` and `tools.deny`. Servers that use per-requester sign-in use the current turn's verified sender and list only a sign-in tool until then. A turn without a verified sender, such as an automation, refuses the call and never uses another account.
 
 ## Timeouts and long-running work
 
@@ -176,17 +170,12 @@ Managed Claude CLI turns use OpenClaw's `exec` and `process` for shell work; nat
 
 ### Claude CLI specifics
 
-OpenClaw talks directly to the installed Claude Code executable. Claude Code owns its login and subscription. Agent turns never read, save, refresh, or forward native tokens (usage polling is separate; see [Usage tracking](/concepts/usage-tracking)).
+OpenClaw talks directly to the installed Claude Code executable. Claude Code owns its login and subscription. Agent turns never read or forward its tokens. Usage polling is separate; see [Usage tracking](/concepts/usage-tracking).
 
 - **Version.** OpenClaw-managed Claude runs require Claude Code 2.1.299 or newer. Run `claude --version` and `claude update` on the execution host, then restart the Gateway.
 - **Memory.** Before starting another warm process, OpenClaw needs 1024 MiB of available host memory and closes idle processes if needed. On a small VPS, set `agents.defaults.cliLiveSessionMinFreeMiB` to a lower whole number such as `512`, or `0` to skip the check. Lower values increase out-of-memory risk. At most 16 sessions stay warm.
-- **Restarts.** A changed model, system prompt, or tool surface starts a new subprocess. The saved Claude session keeps the conversation.
-- **Stop hooks.** If a Claude Code Stop hook rejects a reply, channels that deliver one final reply get only the accepted rewrite.
 - **Tool names.** Claude Code sees OpenClaw tools as `mcp__openclaw__<name>` and can load a deferred one with `select:mcp__openclaw__<name>`.
 - **Permissions.** OpenClaw always uses Claude Code's default permission mode and checks that each native tool is available to the run, even when Claude settings would preapprove it. OpenClaw's exec policy does not gate Claude's own tools or third-party MCP tools Claude calls.
-- **Questions.** `AskUserQuestion` uses OpenClaw's `ask_user` flow. If the user skips a question, Claude continues with its best judgment.
-- **Skills.** Selected skills stay in the system prompt, or load as a temporary plugin (`--plugin-dir`) where native plugins are kept.
-- **Environment.** OpenClaw sets `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1` to keep the prompt cache valid. Git tools still work.
 
 `/think` levels map to Claude Code's `--effort` flag and, for models that allow fixed thinking budgets, to `MAX_THINKING_TOKENS`:
 
@@ -221,27 +210,17 @@ Claude Code can drive Chrome through the [Claude in Chrome extension](https://co
 
 ## Sessions
 
-Plugin authors set these on the backend:
-
-| Key                                            | Meaning                                                                                                    |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `sessionArgs`                                  | Args with a `{sessionId}` placeholder, for example `["--session-id", "{sessionId}"]`.                      |
-| `resumeArgs` / `resumeOutput`                  | Replace `args` and the output format when resuming.                                                        |
-| `sessionMode`                                  | `always`: send an id, new if none is stored. `existing`: only send a stored id. `none`: never.             |
-| `serialize: true`                              | Keep same-lane runs in order.                                                                              |
-| `reseedFromRawTranscriptWhenUncompacted: true` | Recover bounded history before any compaction, including on every turn of a `sessionMode: "none"` backend. |
-
-**Resume.** After a restart, `claude-cli` resumes from the stored session id when its project transcript exists. A missing transcript starts fresh (`reason=transcript-missing`). Stopping or timing out a turn keeps the session. A resumed session also receives messages it missed, such as cron results, Talk speech, and completion announcements: the newest eight records, at most 2,000 characters each.
+**Resume.** After a restart, `claude-cli` resumes from the stored session id when its project transcript exists. A missing transcript starts fresh (`reason=transcript-missing`). Stopping or timing out a turn keeps the session. A resumed session also receives recent messages it missed, such as cron results.
 
 **Reset.** Automatic reset is disabled by default. `/reset` and daily or idle `session.reset` policies start a new CLI session. So does a changed auth profile id, static API key, static token, or OAuth account identity, but not token rotation. Changed MCP tool names also do, logged as `cli session reset: provider=<backend> reason=prompt-tools`.
 
-**Fork.** Forking (Control UI "Fork conversation", `sessions.create` with `fork: true`, `sessions_spawn` with `context: "fork"`) branches the parent's CLI session at its last checkpoint (`--fork-session` for `claude-cli`). A changed auth profile or environment, or a backend without fork support, starts fresh. If a Claude fork uses a different account, send a regular message before running `/compact`.
+**Fork.** Forking a conversation branches the parent's CLI session. A changed auth profile or environment, or a backend without fork support, starts fresh. If a Claude fork uses a different account, send a regular message before running `/compact`.
 
 **History.** A fresh CLI session recovers saved history, including tool-result text, subject to the account boundary below. It does not run past tools. See [History after a switch](/concepts/model-failover#history-after-a-switch).
 
 ### History account boundaries
 
-Each session records the first identified CLI account that runs it, as a private fingerprint. An identified account is a static credential (API key or subscription token), a named OAuth account, or an attested native Claude login. A native login is unidentified unless you set `plugins.entries.anthropic.config.historyRecovery.attestNativeLogin: true`.
+Saved history is replayed only to the account that first ran the session. An identified account is a static credential (API key or subscription token), a named OAuth account, or an attested native Claude login. A native login is unidentified unless you set `plugins.entries.anthropic.config.historyRecovery.attestNativeLogin: true`.
 
 | Account state                                    | Fresh CLI session                                                                               |
 | ------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
@@ -251,7 +230,7 @@ Each session records the first identified CLI account that runs it, as a private
 
 `/new` starts a session with no recorded account. A fork keeps its parent's state, and compaction does not clear it. Chats with `unknown` records from older releases refuse saved history until `/new`.
 
-When history is withheld, the transcript stays intact. Claude receives a notice with the count, time range, and models of earlier messages, and can read them through `sessions_history` when tool policy allows. Native resume of the same Claude session is unaffected. A plan or token change does not change the account; moving it between the native login and a forwarded credential does.
+When history is withheld, the transcript stays intact, and Claude can read earlier messages through `sessions_history` when tool policy allows. Changing your plan or token does not change the account. Moving it between the native login and a saved credential does.
 
 <Warning>
 With `attestNativeLogin` on, OpenClaw reads the access token the Claude process would use (Keychain first, then `.credentials.json`) and sends it only to `https://api.anthropic.com/api/oauth/profile`, with a 3 second timeout. It never refreshes, writes, logs, or stores the token. While the option is off, history recovery never reads or sends it.
@@ -259,80 +238,48 @@ With `attestNativeLogin` on, OpenClaw reads the access token the Claude process 
 
 ### Reseed history cap
 
-A fresh CLI session seeded from an OpenClaw transcript receives at most 12,288 characters of history (about 3,000 tokens) by default. Claude CLI backends scale this with the model's context window, up to a fixed ceiling.
+A fresh CLI session receives at most 12,288 characters of history by default. Claude CLI backends scale this with the model's context window.
 
 ## Fallback prelude from claude-cli sessions
 
-When a `claude-cli` attempt fails over to a non-CLI model in [`agents.defaults.model.fallbacks`](/concepts/model-failover), the next attempt receives context from Claude Code's local transcript under `~/.claude/projects/`: the latest `/compact` summary or `compact_boundary` marker, then the most recent turns up to a character budget. Tool blocks become `(tool call: name)` and `(tool result: …)` hints.
+When a `claude-cli` attempt fails over to a non-CLI model in [`agents.defaults.model.fallbacks`](/concepts/model-failover), the next model receives the latest compaction summary and the most recent turns from Claude Code's local transcript.
 
 A turn that called a tool and then exceeded the stream output limit (`CLI JSONL output exceeded …`) does not fall back, because another model would repeat the completed calls.
 
 ## Images
 
-Approved images reach Claude as native image blocks. OpenClaw disables Claude's automatic `@file` expansion. Plugin authors declare image-path support with `imageArg`:
+Attached images reach Claude as native image blocks. For other backends, OpenClaw passes image paths through the plugin's image flag, or appends the paths to the prompt. Claude's automatic `@file` expansion is disabled.
 
-```json5
-imageArg: "--image",
-imageMode: "repeat"
-```
+With `tools.fs.workspaceOnly: true`, image paths in prompt text must be inside the agent workspace.
 
-Without `imageArg`, OpenClaw writes images to temp files and appends their paths to the prompt.
+<a id="plugin-owned-defaults" />
 
-Images come from the current turn's attachments and explicit references, including reply-to media. A Claude CLI fork on the Gateway host can receive up to eight saved images from the spawning message and stopped turns with a partial reply. When the limit is reached, the spawning request's images take priority. With `tools.fs.workspaceOnly: true`, image paths in prompt text must be inside the agent workspace.
+## Bundled backends
 
-## Inputs and outputs
+| Backend             | Command  | Requirements                                                                                                                                          |
+| ------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude-cli`        | `claude` | Claude Code installed and logged in on the Gateway host.                                                                                              |
+| `google-gemini-cli` | `gemini` | `brew install gemini-cli` or `npm install -g @google/gemini-cli`, plus a Gemini API key profile. Existing valid Gemini CLI OAuth profiles still work. |
 
-| Key                 | Values                                                                                                         |
-| ------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `output`            | `"text"` (default): stdout is the reply. `"json"`: JSON with text and a session id. `"jsonl"`: a JSONL stream. |
-| `input`             | `"arg"` (default): the prompt is the last CLI arg. `"stdin"`: the prompt goes to stdin.                        |
-| `maxPromptArgChars` | Longer prompts use stdin instead.                                                                              |
-| `jsonlDialect`      | `claude-stream-json` or `gemini-stream-json` event formats.                                                    |
+There is no `codex-cli` backend. OpenAI Codex runs use the Codex app-server harness through `openai/*`.
 
-Claude streaming is limited to 8 MiB of retained content and 20,000 large frames per turn, plus single-line limits.
+A Claude turn stops if its output exceeds 8 MiB of retained content or 20,000 large frames.
 
-Use `claude-stream-json` only if the backend's `result` records follow Claude Code's `terminal_reason` semantics. A result without a reply whose reason is `hook_stopped`, `stop_hook_prevented`, `aborted_tools`, `aborted_streaming`, `budget_exhausted`, or `max_turns` stops the turn without fallback.
+<a id="inputs-and-outputs" />
 
-## Plugin-owned defaults
+## Backend plugin settings
 
-Plugins register backends with `api.registerCliBackend(...)`. The backend `id` becomes the provider prefix in model refs, and the optional `normalizeConfig` hook normalizes config. There is no bundled `codex-cli` backend: OpenAI Codex runs use the Codex app-server harness through `openai/*`.
+[CLI backend plugins](/plugins/cli-backend-plugins) lists every field a plugin can set. `sessionMode` controls session ids:
 
-The bundled Anthropic plugin registers for `claude-cli`:
-
-| Key                   | Value                                                                                                                                                                                                                  |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `command`             | `claude`                                                                                                                                                                                                               |
-| `args`                | `-p --output-format stream-json --include-partial-messages --verbose --setting-sources user --allowedTools mcp__openclaw__* --disallowedTools ScheduleWakeup,CronCreate,CronList,Bash(run_in_background:true),Monitor` |
-| `output` / `input`    | `jsonl` / `stdin`                                                                                                                                                                                                      |
-| `liveSession`         | `claude-stdio`                                                                                                                                                                                                         |
-| `modelArg`            | `--model`                                                                                                                                                                                                              |
-| `sessionArgs`         | `["--session-id", "{sessionId}"]`                                                                                                                                                                                      |
-| `sessionMode`         | `always`                                                                                                                                                                                                               |
-| `systemPromptFileArg` | `--append-system-prompt-file` (one-shot side completions; agent turns replace the system prompt)                                                                                                                       |
-| `systemPromptMode`    | `append`                                                                                                                                                                                                               |
-
-On Claude Code 2.1.98 or newer, it also adds `--exclude-dynamic-system-prompt-sections`.
-
-The bundled Google plugin registers for `google-gemini-cli`:
-
-| Key                       | Value                                                                                  |
-| ------------------------- | -------------------------------------------------------------------------------------- |
-| `command`                 | `gemini`                                                                               |
-| `args`                    | `--skip-trust --approval-mode auto_edit --output-format stream-json --prompt {prompt}` |
-| `resumeArgs`              | same, with `--resume {sessionId}`                                                      |
-| `output` / `resumeOutput` | `jsonl`                                                                                |
-| `jsonlDialect`            | `gemini-stream-json`                                                                   |
-| `imageArg`                | `@`                                                                                    |
-| `imagePathScope`          | `workspace`                                                                            |
-| `modelArg`                | `--model`                                                                              |
-| `sessionMode`             | `existing`                                                                             |
-| `sessionIdFields`         | `["session_id", "sessionId"]`                                                          |
-
-Gemini CLI must be on `PATH` as `gemini` (`brew install gemini-cli` or `npm install -g @google/gemini-cli`), and the model needs a supported Gemini API key profile. Existing valid Gemini CLI OAuth profiles still work, but OpenClaw does not create or repair them. Usage comes from `stats` when `usage` is absent; `stats.cached` becomes `cacheRead`.
+| Value      | Behavior                                               |
+| ---------- | ------------------------------------------------------ |
+| `always`   | Send a session id on every run, new if none is stored. |
+| `existing` | Send only a stored session id.                         |
+| `none`     | Never send one.                                        |
 
 <a id="text-transform-overlays" />
 
-## Backend text transforms
+### Backend text transforms
 
 Declare `textTransforms` on the CLI backend that needs a compatibility rewrite:
 
@@ -347,7 +294,7 @@ api.registerCliBackend({
 });
 ```
 
-`input` rewrites the system and user prompts. `output` rewrites streamed and final text. Transforms apply only to this backend. Provider plugins can declare their own on `registerProvider`; there, `output` also restores string values in structured tool-call arguments before execution, but leaves raw provider JSON fragments unchanged.
+`input` rewrites the system and user prompts. `output` rewrites streamed and final text. Transforms apply only to this backend. Provider plugins can declare their own on `registerProvider`.
 
 ## Native compaction ownership
 
@@ -358,40 +305,20 @@ api.registerCliBackend({
 
 `/status` shows the count as Compactions. The `compaction` agent event's `end` phase carries `trigger` (`auto` or `manual`), `tokensBefore`, and `tokensAfter`.
 
-Set `ownsNativeCompaction` only for a backend that bounds its own transcript near the context window and saves a resumable session. Otherwise a session can stay over budget:
-
-```typescript
-api.registerCliBackend({
-  id: "my-cli",
-  ownsNativeCompaction: true,
-  manualCompaction: {
-    buildPrompt: (instructions) => (instructions ? `/compact ${instructions}` : "/compact"),
-    input: "arg",
-    validateOutput: (rawOutput) =>
-      rawOutput.includes('"type":"compaction_complete"')
-        ? { ok: true }
-        : { ok: false, reason: "CLI did not confirm compaction." },
-  },
-  // ...
-});
-```
-
-Add `manualCompaction` only when its command compacts the resumed session in place. `validateOutput` must require a positive acknowledgement, not just a zero exit. It is not recorded as a user turn and does not run turn hooks.
+To support compaction in your own backend, see [CLI backend plugins](/plugins/cli-backend-plugins#ownsnativecompaction-opting-out-of-openclaw-compaction).
 
 ## Bundle MCP overlays
 
-With `bundleMcp: true`, OpenClaw starts a loopback HTTP MCP server for the CLI process and merges enabled bundle-MCP servers into the backend's MCP config. A per-run grant (`OPENCLAW_MCP_TOKEN`) limits access to the current attempt, session, account, and channel. The config is strict even when no MCP servers are enabled.
+With `bundleMcp: true`, OpenClaw starts a loopback HTTP MCP server for the CLI process and merges enabled bundle-MCP servers into the backend's MCP config. Its token (`OPENCLAW_MCP_TOKEN`) is valid only for the current run, session, account, and channel.
 
-- `claude-cli` uses a generated MCP config file. If Claude Code reports the `openclaw` server as not connected during startup, the turn fails. Failed optional servers do not cause this.
-- `google-gemini-cli` uses a generated system settings file. Gemini CLI 0.60.0 and later ignore one not owned by root, so non-root runs on macOS or Linux that use an OpenClaw-staged Gemini home carry the servers in user settings. A run with an exact tool list denies every other tool. It ignores `GEMINI_CLI_TRUST_WORKSPACE`, so workspace `.gemini/settings.json` hooks do not run.
+- `claude-cli` uses a generated MCP config file. If Claude Code reports the `openclaw` server as not connected during startup, the turn fails. Optional servers that fail do not stop the turn.
+- `google-gemini-cli` uses a generated system settings file. Gemini CLI 0.60.0 and later ignore it for non-root runs on macOS or Linux, so OpenClaw puts the servers in user settings there. A run with an exact tool list denies every other tool and does not run hooks from the workspace `.gemini/settings.json`.
 
-**Messages.** Channel-origin turns can use the `message` tool for permitted reads and same-conversation actions, including reactions, until the turn ends.
-
-**Automations** created through the bridge without a finite `toolsAllow` follow the owner session's tool policy. A finite list is capped to the bridge's tools. When a run keeps native `Bash` for `exec`, the saved automation keeps its Gateway host target, and exec calls that request another host or a node fail. Run `openclaw cron edit <id> --tools exec` to change it; this replaces the tool list.
+**Automations** created through the bridge without a finite `toolsAllow` follow the owner session's tool policy. A finite list is capped to the bridge's tools. To change a saved automation's tools, run `openclaw cron edit <id> --tools <list>`; this replaces the whole list.
 
 **Node exec.** Backends that keep their native shell can also receive a node-only `exec` tool when policy permits it and a connected node advertises `system.run`. With several eligible nodes, select one explicitly. With `tools.exec.host: "node"`, Claude's native Bash still runs on the Gateway host while the bridge `exec` targets the node.
 
-**Tool policy.** `tools.allow` and `tools.deny` also limit MCP servers that a backend passes natively. For example, `agents.entries.research.tools.allow: ["docs__read_docs"]` exposes only that tool from the `docs` namespace, while `deny: ["docs__delete_*"]` removes matching siblings. A server with no permitted tools is omitted and reported. Keep this policy in OpenClaw configuration.
+**Tool policy.** `tools.allow` and `tools.deny` also limit MCP servers that a backend passes natively. For example, `agents.entries.research.tools.allow: ["docs__read_docs"]` exposes only that tool from the `docs` namespace, while `deny: ["docs__delete_*"]` removes matching siblings. A server with no permitted tools is omitted and reported.
 
 **Restricted runs**, such as cron jobs with `toolsAllow`, disable Claude's native tools and user, project, and local customizations (hooks, plugins, agents, skills, and `CLAUDE.md`). Backends that cannot enforce an exact tool list refuse to run.
 

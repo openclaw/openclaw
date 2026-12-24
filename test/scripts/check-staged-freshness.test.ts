@@ -25,7 +25,7 @@ describe("selectStagedFreshnessChecks", () => {
       trigger: "extensions/example/openclaw.plugin.json",
       entrypoint: "scripts/generate-config-doc-baseline.ts",
       script: "config:docs:check",
-      args: ["--check", "--staged"],
+      args: ["--check"],
       fix: "pnpm config:docs:gen",
     },
     {

@@ -8,11 +8,9 @@ read_when:
 title: "Session synchronization and attachment"
 ---
 
-OpenClaw keeps shared session state on the Gateway. The Control UI, mobile
-clients, ACP, `openclaw tui <target>`, and `openclaw attach <target>` project
-that Gateway-owned state instead of keeping independent session copies. This
-lets you open one session in several clients without exporting or copying its
-transcript.
+Sessions live on the Gateway. The Control UI, mobile clients, ACP,
+`openclaw tui <target>`, and `openclaw attach <target>` all show the same session,
+so you can switch between them without exporting or copying a transcript.
 
 Use `openclaw tui` when you want to continue the conversation in a terminal.
 Use `openclaw attach` when you want a coding harness beside the session with a
@@ -24,25 +22,16 @@ target. See the [TUI CLI reference](/cli/tui#notes) for local-mode behavior.
 
 ## One Gateway, many clients
 
-The Gateway owns session rows, transcript history, routing metadata, and active
-runs. Clients select a session key and read or update that same state through the
-Gateway protocol. A mobile node remains a peripheral connected to the Gateway;
-it does not become a second session owner.
-
-Most agent session keys use this shape:
+Clients select a session by its key. Most agent session keys use this shape:
 
 ```text
 agent:<agentId>:<rest>
 ```
 
-The `<rest>` portion may be a simple name, several colon-delimited routing
-segments, or a value ending in a UUID. A Gateway configured with global session
-scope uses the primary `global` session instead. When an agent-only URL is
-opened against a global-scope Gateway, the CLI asks the Gateway for its session
-scope and resolves the URL to that primary global session.
+`<rest>` can be a simple name, several colon-separated segments, or a value ending
+in a UUID. A Gateway with global session scope uses the `global` session instead.
 
-See [Session management](/concepts/session) for routing, isolation, lifecycle,
-and storage details.
+See [Session management](/concepts/session) for routing, isolation, and resets.
 
 ## Session URLs and short links
 
@@ -54,32 +43,23 @@ Control UI chat and dashboard links share this route grammar:
 /{chat|dashboard}/<agentId>/<literal-rest-segments...>
 ```
 
-A configured Control UI base path prefixes these routes. The agent-only form
-opens that agent's main projection. Literal forms encode the colon-delimited
-session key after `agent:<agentId>:` as path segments.
+A configured Control UI base path comes first. The agent-only form opens that
+agent's main session. Literal forms encode the part of the session key after
+`agent:<agentId>:` as path segments.
 
-For a key whose rest ends in a UUID, the shareable short form uses 8 to 32
-lowercase hexadecimal characters from the start of that UUID, with UUID dashes
-removed. The short ID is authoritative. The display-name slug is decorative
-unless two sessions share the same prefix, in which case one exact slug match
-breaks the tie. For CLI short-link targets, the agent segment is also decorative:
-the Gateway resolves the short ID without constraining it to that URL agent.
+A short ID is the first 8 to 32 hexadecimal characters of the session UUID, without
+dashes. The name in front of it is only a label, unless two sessions share the same
+prefix; then the name decides. If a short ID is ambiguous, the CLI lists up to ten
+candidates and you use a longer prefix. See [Control UI URLs](/web/urls) for the
+encoding rules.
 
-The Gateway method `sessions.resolve` owns resolution for exact keys, raw
-session IDs, labels, and short IDs. Discovery selectors are filtered by the
-calling client's session visibility. Short-ID ambiguity results contain at most
-ten recent candidates, so clients can ask you for a longer prefix without
-guessing. Key, full session ID, and label resolution read only matching session
-metadata without waiting for unrelated sessions to refresh. See [Control UI URLs](/web/urls) for the complete
-literal encoding and stability contract.
+Clients resolve keys, session IDs, labels, and short IDs with the Gateway method
+`sessions.resolve`. You only find sessions you are allowed to see.
 
-### Gateway version requirement
+<a id="gateway-version-requirement" />
 
-The Gateway resolves short references at the session store owner, and the
-Control UI and CLI use the returned normalized key and owning agent, including
-global sessions reached through a stale URL. Short links require a current
-Gateway. If an older or custom Gateway rejects the `shortId` selector, upgrade
-it or use a full session key.
+If an older Gateway rejects the `shortId` selector, upgrade it or use a full session
+key.
 
 ## Choose how to continue
 
@@ -98,21 +78,14 @@ separately when first pairing with a Gateway origin.
 
 ### Continue in the terminal
 
-From the Control UI, open the session header menu and choose **Continue in
-terminal…**. The dialog copies a credential-free `openclaw resume` command with
-one opaque, versioned handoff argument. The argument encodes only the exact
-agent-qualified session key and selected Gateway WebSocket URL. The key is
-bounded to 512 user-perceived characters. Its URL-safe alphabet needs no shell
-quoting, so the command is safe to paste in common POSIX shells, PowerShell, and
-`cmd.exe`. Run it in an OpenClaw CLI profile that is already configured for that
-Gateway; the terminal authenticates independently. The Gateway normalizes
-the key before the TUI attaches, and a missing session produces recovery
-guidance instead of creating another session. The session ACL still applies.
+In the Control UI, open the session header menu and choose **Continue in
+terminal…**. The dialog copies an `openclaw resume` command that holds the session
+key and Gateway URL, but no credentials. Run it with a CLI profile that is already
+set up for that Gateway. If the session no longer exists, the CLI says so and does
+not create a new one.
 
-Query-routed Gateway URLs cannot produce this credential-free command because
-Gateway authentication and stored device scope are not query-aware. The Control
-UI does not strip or copy the query. Use a manually authenticated CLI target
-with explicit `--token` or `--password`, or configure a queryless Gateway URL.
+A Gateway URL with a query string cannot produce this command. Use `openclaw tui`
+with `--token` or `--password`, or configure a Gateway URL without a query.
 
 You can also choose or query a recent session directly:
 
@@ -135,9 +108,8 @@ You can also paste a complete session URL directly at the CLI root:
 openclaw https://claw.example.com/dashboard/main/deploy-monitor-6db92d48
 ```
 
-This opens the TUI on the normalized session key returned by the Gateway. It does
-not clone the transcript or create a new session. See [TUI](/cli/tui) for target
-conflicts, supported bare-URL options, and examples.
+This does not copy the transcript or create a new session. See [TUI](/cli/tui) for
+options and examples.
 
 ### Attach a coding harness
 
@@ -148,32 +120,21 @@ openclaw attach https://claw.example.com/dashboard/main/deploy-monitor-6db92d48
 openclaw attach deploy-monitor-6db92d48
 ```
 
-The Gateway resolves the session first, then mints a temporary grant scoped to
-that session and launches the coding harness with a strict MCP configuration.
-The bearer token travels in the child environment instead of argv. A normal
-launch revokes the grant when the harness exits; `--print-config` leaves it live
-until its TTL expires. See [Attach CLI](/cli/attach) for grant lifetime and
-launch options.
+The coding harness starts with a temporary MCP grant for that session only. The
+grant is revoked when the harness exits. With `--print-config` it stays valid until
+its TTL expires. See [Attach CLI](/cli/attach) for launch options.
 
 ## Pair once per Gateway origin
 
-A URL or gateway shorthand authoritatively selects one normalized Gateway
-origin. OpenClaw never reuses configured credentials or a stored device token
-from another origin for that target. The credential-free command copied by
-**Continue in terminal…** has a narrower rule: `openclaw resume` may reuse the
-current CLI profile only when its explicit WebSocket URL byte-for-byte matches
-that profile's mode: local and public-origin targets are eligible only in local
-mode, while only `gateway.remote.url` is eligible in remote mode. It never
-searches other profiles, and any host, port, or path mismatch returns to the
-normal explicit-credential requirement. Exact direct-local targets may reuse
-the local listener's certificate fingerprint, and exact configured remote
-targets may reuse the configured remote pin. A public-origin target does not
-inherit the local listener's pin; pass `--tls-fingerprint` explicitly if that
-proxy origin needs one. The payload contains no credentials; explicit `--token`,
-`--password`, or `--tls-fingerprint` values supplied beside the handoff still
-take priority. Handoff resolution suppresses ambient
-`OPENCLAW_GATEWAY_TOKEN` and `OPENCLAW_GATEWAY_PASSWORD` fallback while keeping
-those explicit values and exact-target configured credentials eligible.
+Device tokens belong to one Gateway origin. OpenClaw never sends saved credentials
+from one Gateway to another.
+
+A command from **Continue in terminal…** uses your current CLI profile only when its
+Gateway URL matches that profile exactly: a local or public-origin URL in local
+mode, or `gateway.remote.url` in remote mode. Otherwise pass `--token` or
+`--password`. It ignores `OPENCLAW_GATEWAY_TOKEN` and `OPENCLAW_GATEWAY_PASSWORD`. If
+a public origin uses its own certificate, pass `--tls-fingerprint` when you need to
+pin it.
 
 On first contact:
 
@@ -182,32 +143,25 @@ On first contact:
    pending request. On the Gateway host, you can instead preview the newest
    request with `openclaw devices approve --latest`, verify it, and run the
    printed `openclaw devices approve <requestId>` command.
-3. Retry the original command. OpenClaw stores the issued operator device token
-   in SQLite under that exact normalized Gateway origin.
-4. Later connections to the same origin can use the stored device token. An
-   explicit `--token` or `--password` always wins for the entire connection.
+3. Retry the original command. OpenClaw saves the device token for that Gateway.
+4. Later connections to the same Gateway use the saved token. An explicit
+   `--token` or `--password` always wins.
 
-The Control UI continuation command does not perform these first-contact steps
-or carry their credentials. Configure or pair the terminal independently before
-using it. If the CLI rejects an invalid or truncated handoff, copy a fresh
-command from the Control UI instead of editing the opaque argument. If the
-session was deleted after the command was copied, return to the Control UI and
-copy a command from an available session.
+Pair the terminal before you use a copied `openclaw resume` command. If the CLI
+rejects the command as invalid or truncated, copy it again from the Control UI; do
+not edit it.
 
 Revoke or remove the device from the same Gateway's **Devices** page when that
-client should no longer connect. Tokens do not cross origins. Read-only checks
-through an SSH tunnel also suppress stored device auth because the loopback
-transport does not identify the remote origin; explicit credentials still work.
+client should no longer connect. Through an SSH tunnel, read-only checks do not use
+the saved device token; pass credentials explicitly.
 
 See [Devices](/cli/devices), [Remote access](/gateway/remote), and
 [Gateway security](/gateway/security) for approval, rotation, revocation, and
 network guidance.
 
-## Failure taxonomy
+<a id="failure-taxonomy" />
 
-Gateway connection failures use one structured-first classifier. Older
-Gateways still work through a bounded text fallback, so health, status, and the
-TUI give the same category and recovery guidance.
+## Troubleshoot connections
 
 | Failure or kind                    | What it means                                                                            | What to do                                                                                                                                                      |
 | ---------------------------------- | ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -223,7 +177,9 @@ TUI give the same category and recovery guidance.
 | `unreachable`                      | The selected origin cannot be reached.                                                   | Check the Gateway process and route. For a `*.ts.net` host, connect Tailscale and confirm tailnet reachability; for SSH, confirm the tunnel is running.         |
 | TLS fingerprint mismatch           | The presented certificate does not match the configured or explicit pin.                 | Verify the certificate and expected fingerprint. Change the pin only after confirming the Gateway identity.                                                     |
 
-## Related pages
+<a id="related-pages" />
+
+## Related
 
 - [Session management](/concepts/session)
 - [Control UI URLs](/web/urls)

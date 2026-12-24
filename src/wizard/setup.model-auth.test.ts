@@ -15,7 +15,8 @@ import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { WizardCancelledError } from "./prompts.js";
+import { runWizardWithPromptNavigation } from "./navigation-prompter.js";
+import { WizardCancelledError, WizardNavigationError, type WizardPrompter } from "./prompts.js";
 import { agentConfig, authCandidate as candidate } from "./setup.credentials.test-support.js";
 import { runSetupModelAuthStep } from "./setup.model-auth.js";
 import {
@@ -322,6 +323,111 @@ describe("runSetupModelAuthStep", () => {
     promptAuthChoiceGrouped.mockResolvedValueOnce("anthropic-cli");
     applyAuthChoice.mockRejectedValueOnce(new WizardCancelledError());
     await expect(runStep()).rejects.toThrow(WizardCancelledError);
+  });
+
+  it("returns to the provider picker when back is pressed on a provider's first question", async () => {
+    const text = vi.fn(async (params: { navigation?: { canGoBack: boolean } }) => {
+      if (params.navigation?.canGoBack) {
+        throw new WizardNavigationError("back");
+      }
+      return "pasted";
+    });
+    const prompter = createWizardPrompter({
+      disableBackNavigation: vi.fn(),
+      text: text as unknown as WizardPrompter["text"],
+    });
+    const config: OpenClawConfig = {};
+    promptAuthChoiceGrouped
+      .mockResolvedValueOnce("google-plan")
+      .mockResolvedValueOnce("anthropic-cli");
+    applyAuthChoice
+      .mockImplementationOnce(async (args) => {
+        await args.prompter.text({ message: "Paste the sign-in page address" });
+        throw new Error("unreachable");
+      })
+      .mockResolvedValueOnce(candidate(config));
+    await runStep({ config, prompter });
+    expect(promptAuthChoiceGrouped).toHaveBeenCalledTimes(2);
+    expect(applyAuthChoice).toHaveBeenLastCalledWith(
+      expect.objectContaining({ authChoice: "anthropic-cli" }),
+    );
+    expect(prompter.note).not.toHaveBeenCalledWith(expect.anything(), "Provider setup failed");
+  });
+
+  it("keeps custom setup navigable after leaving another provider", async () => {
+    const questions: string[] = [];
+    const base = createWizardPrompter({
+      text: async ({ message, navigation }) => {
+        questions.push(message);
+        expect(navigation?.canGoBack).toBe(true);
+        if (questions.length === 2) {
+          return "https://example.test/v1";
+        }
+        throw new WizardNavigationError("back");
+      },
+    });
+    promptAuthChoiceGrouped
+      .mockResolvedValueOnce("google-plan")
+      .mockResolvedValueOnce("custom-api-key")
+      .mockResolvedValueOnce("__keep-current");
+    applyAuthChoice.mockImplementationOnce(async ({ prompter }) => {
+      await prompter.text({ message: "Sign in" });
+    });
+    const askEndpoint = async ({ prompter }: { prompter: WizardPrompter }) => {
+      await prompter.text({ message: "API Base URL" });
+      await prompter.text({ message: "API Key", sensitive: true });
+    };
+    promptCustomApiConfig.mockImplementationOnce(askEndpoint).mockImplementationOnce(askEndpoint);
+    await runWizardWithPromptNavigation(base, async (prompter) => {
+      await runStep({ prompter });
+    });
+    expect(questions).toEqual(["Sign in", "API Base URL", "API Key", "API Base URL"]);
+    expect(applyAuthChoice).toHaveBeenCalledOnce();
+    expect(promptAuthChoiceGrouped).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the staged sign-in after Back from a custom provider retry", async () => {
+    const config = agentConfig({ defaults: { model: "openai/original" } });
+    const stagedCandidate = candidate(
+      agentConfig({ defaults: { model: "google/retry@google:saved" } }),
+    );
+    promptAuthChoiceGrouped
+      .mockResolvedValueOnce("custom-api-key")
+      .mockResolvedValueOnce("__keep-current");
+    promptCustomApiConfig.mockImplementationOnce(async (args) => {
+      expect(args.config).toBe(config);
+      await args.prompter.text({ message: "API Base URL" });
+      throw new Error("Unexpected custom provider answer");
+    });
+    const prompter = createWizardPrompter({
+      text: async ({ navigation }) => {
+        expect(navigation?.canGoBack).toBe(true);
+        throw new WizardNavigationError("back");
+      },
+    });
+    const kept = await runStep({ config, stagedCandidate, prompter });
+    expect(promptAuthChoiceGrouped).toHaveBeenLastCalledWith(
+      expect.objectContaining({ config: stagedCandidate.config }),
+    );
+    expect(kept).toEqual(stagedCandidate);
+    expect(stagedCandidate.persistAuthProfiles).not.toHaveBeenCalled();
+  });
+
+  it("keeps provider questions without back when the auth choice came from a flag", async () => {
+    const navigation: Array<boolean | undefined> = [];
+    const prompter = createWizardPrompter({
+      disableBackNavigation: vi.fn(),
+      text: vi.fn(async (params: { navigation?: { canGoBack: boolean } }) => {
+        navigation.push(params.navigation?.canGoBack);
+        return "answer";
+      }) as unknown as WizardPrompter["text"],
+    });
+    applyAuthChoice.mockImplementationOnce(async (args) => {
+      await args.prompter.text({ message: "Paste the sign-in page address" });
+      return candidate({});
+    });
+    await runStep({ opts: { authChoice: "google-plan" }, prompter });
+    expect(navigation).toEqual([undefined]);
   });
 
   it.each([

@@ -79,6 +79,24 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
     getLifecycleHandler,
   });
 
+  function attachFinal(requesterTurnRunId: string) {
+    const append = vi.fn(() => true);
+    const owner = {
+      requesterAgentId: "main",
+      requesterSessionKey,
+      requesterSessionId: "sess-main",
+      requesterTurnRunId,
+    };
+    const attachment = registerRequesterFinalAttachment({
+      ...owner,
+      lifecycleGeneration: getAgentEventLifecycleGeneration(),
+      timeoutMs: 60_000,
+      append,
+    });
+    onTestFinished(() => attachment.revoke());
+    return { owner, append };
+  }
+
   it.each(["never bound", "binding retired", "restored"])(
     "delivers the bound member of a frozen batch with a %s member",
     async (binding) => {
@@ -130,20 +148,7 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
           }
         }
       }
-      const append = vi.fn(() => true);
-      const owner = {
-        requesterAgentId: "main",
-        requesterSessionKey,
-        requesterSessionId: "sess-main",
-        requesterTurnRunId: "yielded-requester",
-      };
-      const attachment = registerRequesterFinalAttachment({
-        ...owner,
-        lifecycleGeneration: getAgentEventLifecycleGeneration(),
-        timeoutMs: 60_000,
-        append,
-      });
-      onTestFinished(() => attachment.revoke());
+      const { owner, append } = attachFinal("yielded-requester");
       expect(promoteRequesterFinalAttachment({ ...owner, batchRunIds, rearmGeneration: 1 })).toBe(
         true,
       );
@@ -607,13 +612,26 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
   it("reports a stopped child and its finished sibling to a yielded parent once each", async () => {
     await registry.initSubagentRegistry();
     await registry.activateSubagentRegistry(createGatewayContext);
-    const requesterTurnRunId = "requester-stopped-pair";
+    const requesterTurnRunId = "requester-stopped";
+    const { append } = attachFinal(requesterTurnRunId);
     const stopped = visibleChild("stopped");
     const finished = visibleChild("finished");
-    for (const child of [stopped, finished]) {
+    const notified = visibleChild("notified");
+    const children = [stopped, finished, notified];
+    for (const child of children) {
       await spawnVisibleChild({ ...child, requesterTurnRunId });
     }
-    await settleYield(requesterTurnRunId, [stopped, finished]);
+    await settleYield(requesterTurnRunId, children);
+    await registry.markSubagentRunTerminated({
+      runId: notified.runId,
+      reason: "killed",
+      suppressTaskDelivery: true,
+    });
+    await registry.retireSubagentObligations(
+      expectDefined(readRun(notified.runId), "canceled child"),
+      () => {},
+      { requesterNotified: true },
+    );
     const lifecycleHandler = expectDefined(getLifecycleHandler(), "lifecycle listener before Stop");
     lifecycleHandler({
       stream: "lifecycle",
@@ -637,6 +655,7 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
     const wake = String(getRequesterWakeCalls()[1]?.params?.message);
     expect(wake).toContain("finished sibling findings");
     expect(wake).not.toContain("run-stopped");
+    expect(append.mock.calls).toEqual([["completion delivered", true], ["completion delivered"]]);
     await vi.advanceTimersByTimeAsync(60_000);
     await registry.testing.sweepOnceForTests();
     await flushOwnedWork();

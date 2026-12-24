@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/workboard",
-  "version": "2026.12.17",
+  "version": "2026.12.19",
   "private": true,
   "description": "OpenClaw dashboard workboard plugin",
   "type": "module",
@@ -8,6 +8,7 @@
     "@openclaw/gateway-protocol": "workspace:*",
     "@openclaw/workboard-contract": "workspace:*",
     "@solidjs/web": "2.0.5",
+    "kysely": "0.29.9",
     "solid-js": "2.0.5",
     "typebox": "1.4.5",
     "zod": "4.6.7"
@@ -21,7 +22,7 @@
     "openclaw": "workspace:*"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.12.17"
+    "openclaw": ">=2026.12.19"
   },
   "peerDependenciesMeta": {
     "openclaw": {

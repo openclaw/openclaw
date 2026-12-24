@@ -333,18 +333,26 @@ function stripClaudeArgs(
   return normalized;
 }
 
-function resolveClaudeCliSideQuestionExecutionArgs(baseArgs: readonly string[]): string[] {
+function resolveClaudeCliSideQuestionExecutionArgs(
+  baseArgs: readonly string[],
+  webSearch: boolean,
+): string[] {
   return [
     ...stripClaudeArgs(stripClaudeEffortArgs(baseArgs), {
       bare: CLAUDE_SIDE_QUESTION_BARE_ARGS,
       variadicValue: CLAUDE_SIDE_QUESTION_VARIADIC_VALUE_ARGS,
-      value: CLAUDE_SIDE_QUESTION_VALUE_ARGS,
+      value: webSearch
+        ? new Set([...CLAUDE_SIDE_QUESTION_VALUE_ARGS, "--fallback-model"])
+        : CLAUDE_SIDE_QUESTION_VALUE_ARGS,
     }),
     CLAUDE_SAFE_MODE_ARG,
     CLAUDE_TOOLS_ARG,
     "",
     CLAUDE_DISALLOWED_TOOLS_ARG,
-    CLAUDE_DENY_MCP_TOOLS_VALUE,
+    normalizeSortedUniqueTrimmedStringList([
+      ...readClaudeToolDenials(baseArgs),
+      CLAUDE_DENY_MCP_TOOLS_VALUE,
+    ]).join(","),
     CLAUDE_STRICT_MCP_CONFIG_ARG,
     CLAUDE_NO_SESSION_PERSISTENCE_ARG,
     CLAUDE_MAX_TURNS_ARG,
@@ -425,9 +433,14 @@ export function resolveClaudeCliExecutionArgs(
         [...new Set([...readClaudeToolDenials(normalizedArgs), "Bash"])].join(","),
       ]
     : normalizedArgs;
+  const webSearch =
+    context.executionMode === "side-question" &&
+    context.toolAvailability?.native.length === 1 &&
+    context.toolAvailability.native[0] === "WebSearch" &&
+    context.toolAvailability.openClaw.length === 0;
   const executionArgs =
     context.executionMode === "side-question"
-      ? resolveClaudeCliSideQuestionExecutionArgs(baseArgs)
+      ? resolveClaudeCliSideQuestionExecutionArgs(baseArgs, webSearch)
       : applyClaudeCliFastModeArgs(
           applyClaudeCliEffortArgs(baseArgs, context.thinkingLevel),
           context,
@@ -437,6 +450,9 @@ export function resolveClaudeCliExecutionArgs(
         preserveSlashCommands: context.controlOperation === "compact",
       })
     : executionArgs;
+  if (webSearch) {
+    resolvedArgs.push(CLAUDE_ALLOWED_TOOLS_ARG, "WebSearch");
+  }
   return options.excludeDynamicSystemPromptSections && context.executionMode !== "side-question"
     ? [...resolvedArgs, CLAUDE_EXCLUDE_DYNAMIC_SYSTEM_PROMPT_SECTIONS_ARG]
     : resolvedArgs;

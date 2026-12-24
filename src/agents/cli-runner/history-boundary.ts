@@ -17,7 +17,7 @@ import {
   resolveNativeCliLoginOwner,
 } from "../cli-credentials.js";
 import { readLiveCliForkRequester, type LiveCliForkRequester } from "../cli-fork-requester.js";
-import { resolvePreparedCliChildEnv } from "./execution-env.js";
+import { resolveCliChildEnv } from "./execution-env.js";
 import { resolveCliExecutionTarget } from "./execution-target.js";
 import type { PreparedCliRunContext } from "./types.js";
 
@@ -59,7 +59,7 @@ export async function admitCliHistoryAccount(
   params: PreparedCliRunContext["params"],
   identity: {
     credential?: AuthProfileCredential;
-    preparedBackend?: Parameters<typeof resolvePreparedCliChildEnv>[1];
+    preparedBackend?: Parameters<typeof resolveCliChildEnv>[0];
   },
   forkSource?: PreparedCliRunContext["params"]["cliForkHistorySource"],
 ): Promise<CliHistoryAdmission | undefined> {
@@ -85,12 +85,7 @@ export async function admitCliHistoryAccount(
     !isNativeCliLoginAttestationEnabled(provider, params.config) ||
     resolveCliExecutionTarget({ params, backendId: provider }).kind === "node"
       ? undefined
-      : (
-          await resolveNativeCliLoginOwner(
-            provider,
-            resolvePreparedCliChildEnv(params, preparedBackend),
-          )
-        ).owner;
+      : (await resolveNativeCliLoginOwner(provider, resolveCliChildEnv(preparedBackend).env)).owner;
   const owner =
     credential?.type === "oauth"
       ? credential.accountId?.trim() || credential.email?.trim()

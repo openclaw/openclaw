@@ -3,6 +3,7 @@ import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { DeliveryContext } from "../utils/delivery-context.types.js";
 
 export type MediaGenerationOperation = {
   taskId: string;
@@ -18,6 +19,7 @@ export type MediaGenerationOperation = {
   requesterSessionId?: string;
   requesterStorePath?: string;
   requesterLifecycleRevision?: string | null;
+  boundReplyOrigin?: DeliveryContext;
   task?: string;
   status: "queued" | "running" | "succeeded" | "failed";
   endedAt?: number;
@@ -167,6 +169,7 @@ export function updateMediaGenerationOperation(
       | "provider"
       | "model"
       | "usedFallback"
+      | "boundReplyOrigin"
       | "completionDelivery"
       | "terminalOutcome"
     >

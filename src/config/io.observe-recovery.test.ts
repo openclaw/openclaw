@@ -936,11 +936,13 @@ ${snapshot.raw}`;
     const entered = createDeferredCore();
     const release = createDeferredCore();
     const readFingerprint = configObserveState.readConfigFingerprintForPath;
+    let held = false;
     const spy = vi
       .spyOn(configObserveState, "readConfigFingerprintForPath")
       .mockImplementation(async (deps, candidatePath) => {
         const result = await readFingerprint(deps, candidatePath);
-        if (candidatePath === `${first.configPath}.bak`) {
+        if (candidatePath === `${first.configPath}.bak` && !held) {
+          held = true;
           entered.resolve();
           await release.promise;
         }

@@ -53,6 +53,20 @@ it("allows the updater to reach the hard maximum and fails one line past it", ()
   expect(() => check()).toThrow(/size 6001 exceeds budget 6000 by 1/u);
 });
 
+it("reports and rejects an inherited overage on a main PR until the updater fits", () => {
+  const { root, write, check } = createRepo(5998);
+  const summary = path.join(root, "summary.md");
+  vi.stubEnv("GITHUB_ACTIONS", "true");
+  vi.stubEnv("GITHUB_EVENT_NAME", "pull_request");
+  vi.stubEnv("GITHUB_BASE_REF", "main");
+  vi.stubEnv("GITHUB_STEP_SUMMARY", summary);
+
+  expect(() => check()).toThrow(/size 6001 exceeds budget 6000 by 1/u);
+  expect(fs.readFileSync(summary, "utf8")).toContain("size 6001 exceeds budget 6000 by 1");
+  write("src/update/run.ts", lines(5997));
+  expect(check()).toBe(6000);
+});
+
 it("exempts tests, test support, fixtures and docs from the count", () => {
   const { write, check } = createRepo(5997);
   write("src/update/run.test.ts", lines(500));

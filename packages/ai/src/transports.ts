@@ -52,8 +52,12 @@ export {
   type GoogleStreamChunk,
 } from "./providers/google-stream.js";
 export {
+  assertGoogleRequestSize,
   convertGoogleTools,
+  fitGoogleAudioHistory,
+  GOOGLE_REQUEST_BYTES_EXCLUSIVE,
   projectGoogleMessages,
+  replaceGooglePartWithText,
   requiresGoogleToolCallId,
 } from "./providers/google-messages.js";
 export {

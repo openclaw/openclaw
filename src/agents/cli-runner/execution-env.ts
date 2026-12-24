@@ -1,10 +1,6 @@
 import { sanitizeHostExecEnv } from "../../infra/host-env-security.js";
 import { mergeProcessEnv } from "../../infra/process-env.js";
 import {
-  applySkillEnvOverridesFromSnapshot,
-  getActiveSkillEnvOverlay,
-} from "../../skills/runtime/env-overrides.js";
-import {
   CLAUDE_SELECTED_AUTH_ENV_KEYS,
   CLI_BACKEND_PRESERVE_ENV,
   parseCliBackendPreserveEnv,
@@ -13,7 +9,7 @@ import type { PreparedCliRunContext } from "./types.js";
 
 type ChildEnvBackend = Pick<
   PreparedCliRunContext["preparedBackend"],
-  "backend" | "env" | "resetEnv" | "secretInput"
+  "backend" | "env" | "resetEnv" | "secretInput" | "skillEnv"
 >;
 
 export function resolveCliChildEnv(
@@ -50,7 +46,7 @@ export function resolveCliChildEnv(
   );
   const backendEnv = { ...configuredBackendEnv, ...preparedBackendEnv };
   const env = sanitizeHostExecEnv({
-    baseEnv: mergeProcessEnv([getActiveSkillEnvOverlay(), process.env, defaults]),
+    baseEnv: mergeProcessEnv([preparedBackend.skillEnv, process.env, defaults]),
     blockPathOverrides: true,
   });
   const preservedEnv = new Set(
@@ -86,27 +82,4 @@ export function resolveCliChildEnv(
   Object.assign(env, overrides);
   delete env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST;
   return { env, selectedClaudeClearEnv };
-}
-
-/**
- * Execution layers the run's skill env overrides onto the process environment right before it
- * builds the child environment. Apply the same snapshot here, synchronously, so preparation
- * resolves the login and config root the child will actually run under.
- */
-export function resolvePreparedCliChildEnv(
-  params: Pick<PreparedCliRunContext["params"], "skillsSnapshot" | "controlOperation" | "config">,
-  preparedBackend: ChildEnvBackend,
-): Record<string, string> {
-  const restoreSkillEnv =
-    params.skillsSnapshot && !params.controlOperation
-      ? applySkillEnvOverridesFromSnapshot({
-          snapshot: params.skillsSnapshot,
-          config: params.config,
-        })
-      : undefined;
-  try {
-    return resolveCliChildEnv(preparedBackend).env;
-  } finally {
-    restoreSkillEnv?.();
-  }
 }

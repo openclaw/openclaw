@@ -85,6 +85,14 @@ function toolApprovalReviewOutcome(state: ToolApprovalReviewState): ToolApproval
       : "approved";
 }
 
+function canConfirmNativeReads(command: unknown): boolean {
+  return (
+    typeof command === "string" &&
+    command.trim().length > 0 &&
+    !/[|;\r\n&]/.test(command.replaceAll("&&", ""))
+  );
+}
+
 export class CodexToolTranscriptProjection {
   private readonly messages: AgentMessage[] = [];
   private readonly resultIds = new Set<string>();
@@ -93,6 +101,7 @@ export class CodexToolTranscriptProjection {
   private readonly trajectoryNamesById = new Map<string, string>();
   private readonly trajectoryItemsById = new Map<string, CodexThreadItem>();
   private readonly afterToolCallObservedItemIds = new Set<string>();
+  private readonly nativeSkillReadItemIds = new Set<string>();
   private readonly nativeMcpAppResultDetails = new Map<string, unknown>();
   private readonly approvalReviewsByCallId = new Map<string, ToolApprovalReviewState>();
   private readonly rawNativeToolOutputByCallId = new Map<string, string>();
@@ -531,6 +540,7 @@ export class CodexToolTranscriptProjection {
   }
 
   emitAfterToolCallObservation(item: CodexThreadItem): void {
+    this.recordNativeSkillReads(item);
     if (
       !isProjectedNativeToolItem(item) ||
       this.afterToolCallObservedItemIds.has(item.id) ||
@@ -566,6 +576,40 @@ export class CodexToolTranscriptProjection {
     });
   }
 
+  private recordNativeSkillReads(item: CodexThreadItem): void {
+    const record = this.params.hostCapabilities?.recordNativeSkillUse;
+    const toolName = itemName(item);
+    if (
+      !record ||
+      !toolName ||
+      item.type !== "commandExecution" ||
+      item.status !== "completed" ||
+      item.exitCode !== 0 ||
+      !canConfirmNativeReads(item.command) ||
+      this.nativeSkillReadItemIds.has(item.id)
+    ) {
+      return;
+    }
+    this.nativeSkillReadItemIds.add(item.id);
+    const actions = Array.isArray(item.commandActions) ? item.commandActions : [];
+    const readPaths = new Set(
+      actions.flatMap((action) =>
+        isJsonObject(action) && action.type === "read" && typeof action.path === "string"
+          ? [action.path]
+          : [],
+      ),
+    );
+    for (const readPath of readPaths) {
+      record({
+        path: readPath,
+        activation: "read",
+        ...(item.cwd ? { cwd: item.cwd } : {}),
+        toolName,
+        toolCallId: item.id,
+      });
+    }
+  }
+
   synthesizeMissingToolResults(params: {
     synthesize: boolean;
     locallyReleasedYieldCallId?: string;
@@ -578,26 +622,29 @@ export class CodexToolTranscriptProjection {
     const released = params.locallyReleasedYieldCallId
       ? this.callsById.get(params.locallyReleasedYieldCallId)
       : undefined;
-    const cellId = released?.parentToolCallId;
-    if (
-      released?.name === "sessions_yield" &&
-      cellId &&
-      this.resultIds.has(released.id) &&
-      this.pendingRawOutputIds.has(cellId) &&
-      !this.resultIds.has(cellId)
-    ) {
-      this.recordToolResult({
-        id: cellId,
-        name: "exec",
-        text: "Code Mode interrupted after sessions_yield paused the turn. The script's final outcome is unknown.",
-        isError: false,
-        outcomeUnknown: true,
-        details: { status: "interrupted", reason: "sessions_yield" },
-      });
-    }
+    // Codex interrupts active cells together. A nested tool has no unambiguous
+    // parent when another cell is still running, even after a wait receipt.
+    const interruptedForYield =
+      released?.name === "sessions_yield" && this.resultIds.has(released.id);
     const missingTranscript: Array<[string, string]> = [];
     for (const call of this.callsById.values()) {
-      if (!this.resultIds.has(call.id)) {
+      if (this.resultIds.has(call.id)) {
+        continue;
+      }
+      if (
+        interruptedForYield &&
+        this.runningCodeModeCellIds.has(call.id) &&
+        this.pendingRawOutputIds.has(call.id)
+      ) {
+        this.recordToolResult({
+          id: call.id,
+          name: call.name,
+          text: "Code Mode interrupted after sessions_yield paused the turn. The script's final outcome is unknown.",
+          isError: false,
+          outcomeUnknown: true,
+          details: { status: "interrupted", reason: "sessions_yield" },
+        });
+      } else {
         missingTranscript.push([call.id, call.name]);
       }
     }

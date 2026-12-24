@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -9,7 +10,7 @@ import type {
 } from "../config/types.secrets.js";
 import { openRootFileSync } from "../infra/boundary-file-read.js";
 import { isPathInside } from "../infra/path-guards.js";
-import { resolveRuntimeArgs } from "../infra/runtime-worker-url.js";
+import { resolveRuntimeArgs, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
 import { resolveWindowsNativeRedirect } from "../infra/windows-native-redirect.js";
 import { normalizePluginsConfig, type NormalizedPluginsConfig } from "../plugins/config-state.js";
 import { shouldRejectHardlinkedPluginFiles } from "../plugins/hardlink-policy.js";
@@ -158,6 +159,7 @@ function materializeExecProviderConfig(
         OPENCLAW_NATIVE_STAGED_ROOT: redirect.stagedRoot,
       }
     : integration.env;
+  const workerEnv = resolveRuntimeWorkerEnv(pathToFileURL(nodeEntrypoint), providerEnv ?? {});
   return {
     source: "exec",
     command: process.execPath,
@@ -170,7 +172,7 @@ function materializeExecProviderConfig(
       ? { maxOutputBytes: integration.maxOutputBytes }
       : {}),
     ...(integration.jsonOnly === false ? { jsonOnly: false } : {}),
-    ...(providerEnv ? { env: providerEnv } : {}),
+    ...(providerEnv || workerEnv.BUN_BE_BUN ? { env: workerEnv } : {}),
     ...(integration.passEnv ? { passEnv: integration.passEnv } : {}),
     trustedDirs: [...new Set([path.dirname(process.execPath), pluginRoot])],
   };
