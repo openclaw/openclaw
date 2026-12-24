@@ -57,6 +57,18 @@ Log files are in `logs/` in the state directory: `openclaw-YYYY-MM-DD.log`, or
 `openclaw-<profile>-YYYY-MM-DD.log` for a named profile. See
 [Where logs live](/gateway/logging#where-logs-live).
 
+## When credentials are missing
+
+If the Gateway created a temporary token at startup, `openclaw health` can work
+while `openclaw logs` reports `requires credentials before opening a websocket`.
+For the default local connection, `logs` doesn't use the CLI's device pairing.
+Supply a configured token or password with the options above to read logs through
+the Gateway.
+
+During config recovery, read the foreground Gateway's console output or the log
+file on the computer running OpenClaw. See [Where logs live](/gateway/logging#where-logs-live).
+The automatic local-file fallback doesn't handle this missing-credentials error.
+
 ## JSON output
 
 With `--follow --json`:
