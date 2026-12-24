@@ -17,8 +17,15 @@ function git(...args) {
 }
 
 function* eachRecord(...args) {
-  for (const [record] of git(...args).matchAll(/[^\0]+/g)) {
-    yield record;
+  const output = git(...args);
+  let start = 0;
+  while (start < output.length) {
+    const nul = output.indexOf("\0", start);
+    const end = nul < 0 ? output.length : nul;
+    if (end > start) {
+      yield output.slice(start, end);
+    }
+    start = end + 1;
   }
 }
 
