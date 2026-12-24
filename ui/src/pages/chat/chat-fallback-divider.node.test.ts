@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { projectChatDisplayMessages } from "../../../../src/gateway/chat-display-projection.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { buildItems } from "./chat-thread.test-support.ts";
 
@@ -215,6 +216,68 @@ describe("model fallback transcript dividers", () => {
       usage: { contextUsage: { state: "available", promptTokens: tokens } },
     });
 
+    it("keeps a silent backup's handoff after the next turn and reload", () => {
+      const silent = {
+        ...reply("b", 1500),
+        content: "NO_REPLY",
+        __openclaw: {
+          id: "hidden",
+          runId: "run-1",
+          contextHandoff: { previousModel: "fixture/a", omitted: 0 },
+        },
+      };
+      const mirror = {
+        ...notice,
+        openclawDeliveryMirror: {
+          ...notice.openclawDeliveryMirror,
+          fromModel: "fixture/failed",
+          toModel: "fixture/b",
+          reason: "rate_limit",
+        },
+      };
+      const history = [userTurn(1000), silent, mirror];
+      const live = buildItems({
+        messages: [history[0]],
+        liveContextHandoff: {
+          runId: "run-1",
+          route: "fixture/b",
+          previousModel: "fixture/a",
+          omitted: 0,
+          sentAt: 1400,
+        },
+      }).find((item) => item.kind === "notice");
+      expect(live?.label).toBe("Context handoff fixture/a → fixture/b");
+      for (const rows of [history, [...history, userTurn(3000)]]) {
+        const projected = projectChatDisplayMessages(rows);
+        expect(projected).toHaveLength(rows.length - 1);
+        expect(transitions(projected)).toMatchObject([
+          {
+            kind: "notice",
+            label: live?.label,
+            description: "Reason: rate limit",
+            handoffDetail: "Context handoff done",
+          },
+        ]);
+      }
+      for (const other of [
+        notice,
+        {
+          ...mirror,
+          openclawDeliveryMirror: { ...mirror.openclawDeliveryMirror, runId: " run-1 " },
+        },
+        {
+          ...mirror,
+          openclawDeliveryMirror: { ...mirror.openclawDeliveryMirror, runId: "other" },
+          __openclaw: { ...mirror["__openclaw"], runId: "other" },
+        },
+      ]) {
+        expect(transitions(projectChatDisplayMessages([silent, other]))).toMatchObject([
+          { kind: "divider" },
+        ]);
+      }
+      expect(mirror["__openclaw"]).not.toHaveProperty("contextHandoff");
+    });
+
     it("keeps a handoff before its prompt when a later fallback supplies the reason", () => {
       const items = buildItems({
         messages: [
@@ -299,6 +362,49 @@ describe("model fallback transcript dividers", () => {
         }),
       ]);
       expect(items[0]).not.toHaveProperty("handoffDetail");
+    });
+
+    it("keeps one reason while the reply, notice and next input arrive separately", () => {
+      const live = {
+        runId: "run-1",
+        route: "fixture/b",
+        previousModel: "fixture/a",
+        omitted: 3,
+        sentAt: 2500,
+        reason: "rate_limit",
+      };
+      const messages: unknown[] = [userTurn(2000)];
+      const notices = () =>
+        buildItems({ messages: [...messages], liveContextHandoff: live }).filter(
+          (item) => item.kind === "notice" || item.kind === "divider",
+        );
+      const handoff = {
+        label: "Context handoff fixture/a → fixture/b",
+        description: "Reason: rate limit",
+      };
+      expect(notices()).toEqual([expect.objectContaining(handoff)]);
+      const saved = reply("b", 3000, {
+        previousModel: "fixture/a",
+        omitted: 3,
+        promptTokensBefore: 21500,
+      });
+      messages.push(
+        prompt({ ...saved, __openclaw: { ...saved["__openclaw"], runId: live.runId } }, 9500),
+      );
+      const recorded = { ...handoff, handoffMetric: "21.5k → 9.5k tokens" };
+      expect(notices()).toEqual([expect.objectContaining(recorded)]);
+      messages.push({
+        ...notice,
+        openclawDeliveryMirror: {
+          ...notice.openclawDeliveryMirror,
+          toModel: live.route,
+          reason: "timeout",
+        },
+      });
+      messages.push(userTurn(4000));
+      expect(notices()).toEqual([
+        expect.objectContaining({ ...recorded, description: "Reason: timeout" }),
+      ]);
     });
 
     it("labels the running turn's switch from its live handoff until a reply records it", () => {

@@ -160,6 +160,7 @@ it.each(["creating", "uncertain"] as const)(
     const capturing = expiredImage("chk_capturing");
     capturing.operation = captureOperation("capture-owner", {
       phase,
+      leaseId: "cbx_capture_source",
       startedAtMs: Date.now() - 1_200_000,
     });
     for (const [key, record] of Object.entries({ recent, pinned, capturing })) {
@@ -186,7 +187,7 @@ it.each(["creating", "uncertain"] as const)(
     } else {
       expectText(
         s.warn.mock.calls[0]?.[0],
-        ["may still be"],
+        ["may still be", "no allocation for its source lease"],
         ["--recover", "Stop the owning Gateway", "failed"],
       );
     }
@@ -482,8 +483,16 @@ it("finishes a timed-out maintenance sweep before retrying the slow retirement",
 const deletionPending =
   'coordinator DELETE /v1/checkpoints/chk_expired: http 409: {"error":"checkpoint_delete_in_progress"}';
 
+const deletionOverloaded =
+  'coordinator DELETE /v1/checkpoints/chk_expired: http 503: {"error":"coordinator_overloaded","retryable":true}';
+const inspectionOverloaded = deletionOverloaded.replace("DELETE", "GET");
+
 it.each([
   ["timeout", "scheduled"],
+  ["delete overload", "scheduled"],
+  ["inspection overload", "manual"],
+  ["inspection overload", "replacement"],
+  ["timeout then overload", "scheduled"],
   ["timeout", "manual"],
   ["timeout", "replacement"],
   ["in progress", "scheduled"],
@@ -500,6 +509,15 @@ it.each([
     const s = scenario(({ argv }) => {
       if (blocked && argv[3] === "chk_expired") {
         attempts++;
+        if (
+          failure === "delete overload" ||
+          (failure === "timeout then overload" && attempts === 2)
+        ) {
+          return commandResult({ code: 1, stderr: deletionOverloaded });
+        }
+        if (failure === "inspection overload") {
+          return commandResult({ code: 1, stderr: inspectionOverloaded });
+        }
         if (failure === "in progress" || (failure === "mixed" && attempts === 2)) {
           return commandResult({ code: 1, stderr: deletionPending });
         }
@@ -551,6 +569,16 @@ it.each([
   deletionPending.replace("409", "503"),
   deletionPending.replace("checkpoint_delete_in_progress", "checkpoint_busy"),
   deletionPending.slice(0, -1),
+  deletionOverloaded.replace("503", "409"),
+  deletionOverloaded.replace("chk_expired", "chk_other"),
+  deletionOverloaded.replace("coordinator_overloaded", "coordinator_unavailable"),
+  deletionOverloaded.replace(',"retryable":true', ""),
+  deletionOverloaded.replace("true", "false"),
+  deletionOverloaded.replace("true", '"true"'),
+  inspectionOverloaded.replace("GET", "POST"),
+  inspectionOverloaded.replace("503", "409"),
+  inspectionOverloaded.replace("chk_expired", "chk_other"),
+  inspectionOverloaded.slice(0, -1),
 ])("keeps retrying unrelated deletion errors (%s)", async (stderr) => {
   const s = scenario(() => commandResult({ code: 1, stderr }));
   s.store.register(

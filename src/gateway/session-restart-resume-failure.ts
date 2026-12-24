@@ -1,15 +1,24 @@
 import { SUBAGENT_ENDED_REASON_ERROR } from "../agents/subagents/registry/subagent-lifecycle-events.js";
 import { completeSubagentRunWithRecovery } from "../agents/subagents/registry/subagent-registry.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
+import { selectRestartResumeOperatorSource } from "../config/sessions/session-restart-resume-scope.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { formatErrorMessageWithCode, readErrorName } from "../infra/errors.js";
+import { normalizeConversationPeerId } from "../routing/conversation-ref.js";
+import { normalizeAccountId, parseSessionDeliveryRoute } from "../routing/session-key.js";
+import { resolveSendPolicy } from "../sessions/send-policy.js";
+import { normalizeSessionPeerId } from "../sessions/session-key-utils.js";
 import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import {
   sanitizeSessionRunError,
   truncateSessionRunError,
 } from "../sessions/session-run-error-format.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
+import { resolveUserChannelAuthorizationPolicy } from "../state/user-channel-identities.js";
+import { prepareUserChannelIdentityAuthority } from "../state/user-channel-identity-operations.js";
+import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 
 export async function recordUnreachableYieldFailure(params: {
@@ -70,8 +79,9 @@ export async function recordRestartResumeFailure(params: {
   error: unknown;
   signal: AbortSignal;
   log: { warn: (message: string) => void };
+  noteContext?: GatewayRequestContext;
 }): Promise<void> {
-  const { target, entry, runId, admissionStage, error, signal, log } = params;
+  const { target, entry, runId, admissionStage, error, signal, log, noteContext } = params;
   const operatorSource = entry.resumeAfterRestart?.operatorSource;
   const operatorRecoveryUnavailableReason =
     operatorSource?.kind === "unavailable" ? operatorSource.reason : undefined;
@@ -107,6 +117,42 @@ export async function recordRestartResumeFailure(params: {
     notice: `Before retrying, check whether earlier actions took effect or any workers are still running. ${reason}`,
     assertCommitAllowed: () => signal.throwIfAborted(),
   });
+  const { channel, to, accountId, threadId } = deliveryContextFromSession(entry) ?? {};
+  const cfg = noteContext?.getRuntimeConfig();
+  const noteRunId = runId ?? entry.lastRunId;
+  if (!cfg || !channel || !to || !accountId || !noteRunId) {
+    return;
+  }
+  const source = selectRestartResumeOperatorSource(entry, entry.resumeAfterRestart ?? {});
+  const own = parseSessionDeliveryRoute(target.sessionKey);
+  const peerId = normalizeConversationPeerId(channel, to);
+  const isOwnChat = own && own.peerId === normalizeSessionPeerId({ ...own, peerId });
+  const requester =
+    source.kind === "unavailable"
+      ? isOwnChat && { channelId: own.channel, accountId: own.accountId ?? accountId }
+      : source.kind === "channel"
+        ? (
+            await prepareUserChannelIdentityAuthority({
+              authorizationId: source.snapshot.reference.id,
+              policy: resolveUserChannelAuthorizationPolicy(cfg.gateway),
+            }).catch(() => undefined)
+          )?.linked.identity
+        : source.kind === "channel-owner" && source.sender;
+  if (
+    requester &&
+    (isOwnChat || ("senderId" in requester && requester.senderId === peerId)) &&
+    requester.channelId === channel &&
+    normalizeAccountId(requester.accountId) === normalizeAccountId(accountId) &&
+    resolveSendPolicy({ cfg, entry, sessionKey: target.sessionKey, channel }) === "allow"
+  ) {
+    const text =
+      "The Gateway restarted and I couldn't continue your last request. Some steps may already be done. Check them, then send your message again.";
+    const idempotencyKey = `main-session-restart-recovery:refused:${entry.sessionId}:${noteRunId}`;
+    const isCurrent = () => !signal.aborted;
+    void noteContext?.lifecycleRuntime
+      ?.sendNotice({ channel, to, accountId, threadId, text, idempotencyKey, isCurrent })
+      .catch(() => log.warn("Could not deliver restart refusal note"));
+  }
 }
 
 export async function acceptRestartResumeReceipt(

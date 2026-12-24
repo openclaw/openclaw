@@ -9,6 +9,7 @@ import { isConversationAccessAccepted } from "./declared-surface-hash.js";
 import type { PluginCandidate } from "./discovery.js";
 import { isImmutableGitCommitRef, parseGitPluginSpec } from "./git-source-spec.js";
 import {
+  isCommunityClawHubInstallRecord,
   isThirdPartyNpmInstallRecord,
   isTrustedOfficialPluginInstallRecord,
 } from "./official-external-install-records.js";
@@ -120,6 +121,8 @@ export function resolvePluginTrust(params: {
     reason = "provenance-missing";
   } else if (isThirdPartyNpmInstallRecord(installOwner, params.candidate.packageName, record)) {
     reason = "third-party-npm";
+  } else if (isCommunityClawHubInstallRecord(installOwner, params.candidate.packageName, record)) {
+    reason = "community-clawhub";
   } else if (record.source === "git") {
     const spec = record.spec ? parseGitPluginSpec(record.spec) : null;
     reason =

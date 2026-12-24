@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { isThinTitleOpening } from "../../../../src/shared/session-title-opening.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
@@ -66,7 +67,12 @@ export function createNewSessionTitle(
 
   function sync(input: DraftTitleInput | null) {
     const next =
-      input && input.message.length >= 12 && !input.message.startsWith("/") ? input : null;
+      input &&
+      input.message.length >= 12 &&
+      !input.message.startsWith("/") &&
+      !isThinTitleOpening(input.message)
+        ? input
+        : null;
     if (sameDraft(current, next)) {
       return;
     }

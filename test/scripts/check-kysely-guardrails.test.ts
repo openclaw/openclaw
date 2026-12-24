@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { installDistArtifactScripts } from "./dist-artifact-fixture.js";
@@ -8,7 +9,7 @@ import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-it("preserves SQL guard diagnostics across forward aliases and context-free constructors", () => {
+it("preserves colored SQL guard diagnostics across forward aliases and context-free constructors", () => {
   const root = tempDirs.make("kysely-guardrails-");
   fs.mkdirSync(path.join(root, ".git"));
   installDistArtifactScripts(root, ["check-kysely-guardrails.mts"]);
@@ -72,18 +73,19 @@ it("preserves SQL guard diagnostics across forward aliases and context-free cons
     spawnSync(
       process.execPath,
       ["--import", "./scripts/tsx.mjs", "scripts/check-kysely-guardrails.mts"],
-      { cwd: root, encoding: "utf8" },
+      { cwd: root, encoding: "utf8", env: { ...process.env, FORCE_COLOR: "1" } },
     );
   const failed = run();
   expect(failed.status, failed.stdout + failed.stderr).toBe(1);
-  const diagnostics = failed.stderr.split("\n").filter((line) => line.startsWith("- "));
+  const stderr = stripVTControlCharacters(failed.stderr);
+  const diagnostics = stderr.split("\n").filter((line) => line.startsWith("- "));
   const linesByFile: Record<string, number[]> = {};
   for (const diagnostic of diagnostics) {
     const location = /^- (.+):(\d+): /u.exec(diagnostic);
     expect(location, diagnostic).not.toBeNull();
     (linesByFile[location![1]!] ??= []).push(Number(location![2]));
   }
-  expect(linesByFile).toEqual({
+  expect(linesByFile, stderr).toEqual({
     "src/imported.ts": [3, 2],
     "src/escaped-import.ts": [2],
     "src/persisted.sqlite.ts": [1],

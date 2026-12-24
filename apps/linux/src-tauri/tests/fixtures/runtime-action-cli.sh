@@ -25,6 +25,7 @@ case "$*" in
     printf 'install\n' >> "$root/calls"
     printf '%s\n' "$@" > "$root/args"
     if test -f "$root/reject"; then printf 'changed pin or definition\n' >&2; exit 1; fi
+    if test -f "$root/install-refusal"; then /bin/cat "$root/install-refusal"; exit 1; fi
     /bin/cp "$root/healthy.json" "$root/state.json"
     if test -f "$root/replacement-launcher"; then
       replacement=$(mktemp "$root/launcher.XXXXXX") || exit 1

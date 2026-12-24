@@ -230,6 +230,24 @@ it("converges plugins after a ready Gateway has migrated the deferred serving st
   );
 });
 
+it.each([
+  { nixMode: "1", scheduled: 0 },
+  { nixMode: undefined, scheduled: 1 },
+])(
+  "schedules boot plugin maintenance $scheduled time(s) with OPENCLAW_NIX_MODE=$nixMode",
+  ({ nixMode, scheduled }) => {
+    vi.stubEnv("OPENCLAW_NIX_MODE", nixMode);
+    const wake = vi.spyOn(watcherModule, "wakeUpdateRunWatcher").mockReturnValue(true);
+    try {
+      schedulePluginMaintenance({});
+      expect(wake).toHaveBeenCalledTimes(scheduled);
+    } finally {
+      wake.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
 it("closes the ClawHub request and releases the lease on CLI interruption", async ({ signal }) => {
   await withOpenClawTestState(
     {

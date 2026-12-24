@@ -13,7 +13,7 @@ import { transcriptSearchLane } from "../../config/sessions/session-transcript-w
 import type { SessionStoreTarget } from "../../config/sessions/targets.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
-import { filterSessionEntries } from "../session-list-filters.js";
+import { filterSessionEntries, type SessionListFilterParams } from "../session-list-filters.js";
 import { withReadySessionRows } from "../session-row-prepared-read.js";
 import {
   getSessionRowProjection,
@@ -45,10 +45,11 @@ export async function searchProjectedSessionTranscripts(params: {
     includeCatalog: true,
   };
   let searchIdentities: Awaited<ReturnType<typeof prepareSessionSearchIdentityNames>> | undefined;
-  const select = () => {
+  const select = (deviceFilter: SessionListFilterParams["deviceFilter"]) => {
     const { prepared, presentation, filters } = prepareProjectedSessionList({
       projection,
       opts: params.scope,
+      deviceFilter,
       personalPins: params.personalPins,
       context: params.context,
       client: params.client,
@@ -108,7 +109,7 @@ export async function searchProjectedSessionTranscripts(params: {
           right.hit.timestamp - left.hit.timestamp ||
           left.hit.messageId.localeCompare(right.hit.messageId),
       );
-  return projection.withSelectionPreparation(async () => {
+  return projection.withSelectionPreparation(async (deviceFilter) => {
     for (let attempt = 0; attempt < 2; attempt++) {
       params.onPhase?.("prepareSelection");
       do {
@@ -121,7 +122,7 @@ export async function searchProjectedSessionTranscripts(params: {
         (searchIdentities && searchIdentities.cfg !== projection.state.cfg)
       );
       params.onPhase?.("select");
-      const selected = select();
+      const selected = select(deviceFilter);
       params.onPhase?.("transcripts");
       const pages = await Promise.all(
         Array.from(selected.stores, async ([path, { target, rows }]) => ({
@@ -132,6 +133,7 @@ export async function searchProjectedSessionTranscripts(params: {
               sessionKeys: [...rows.keys()],
               query: params.query,
               match: "prefix",
+              recentWindow: true,
               includeMatchLines: hasGatewayClientCap(
                 params.client?.connect.caps,
                 GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES,
@@ -152,7 +154,7 @@ export async function searchProjectedSessionTranscripts(params: {
         continue;
       }
       params.onPhase?.("select");
-      const current = select();
+      const current = select(deviceFilter);
       if (!sameSelection(selected, current)) {
         continue;
       }
@@ -242,7 +244,7 @@ export async function searchProjectedSessionTranscripts(params: {
           if (searchIdentities && searchIdentities.cfg !== projection.state.cfg) {
             return false;
           }
-          const refreshed = select();
+          const refreshed = select(deviceFilter);
           if (!sameSelection(selected, refreshed)) {
             return false;
           }
@@ -285,5 +287,5 @@ export async function searchProjectedSessionTranscripts(params: {
       }
     }
     throw new Error("Session search scope changed while reading; retry the request");
-  });
+  }, params.scope.environmentId);
 }

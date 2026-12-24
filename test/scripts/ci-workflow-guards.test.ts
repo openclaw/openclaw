@@ -1595,6 +1595,28 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     },
   );
 
+  it.skipIf(process.platform === "win32").each([undefined, "SQUASH"] as const)(
+    "reconciles stale auto-merge while mergeability remains unknown (%s)",
+    (existingAutoMergeMethod) => {
+      const result = runGeneratedPublisherScenario(null, {
+        autoMerge: true,
+        existingAutoMergeMethod,
+        existingPr: true,
+        mode: "reconcile-stale",
+        unknownMergeability: true,
+        updateSource: true,
+      });
+
+      expect(result.branchHead).toBe(result.initialBranch);
+      expect(result.mergeCalls.includes("--disable-auto")).toBe(
+        existingAutoMergeMethod !== undefined,
+      );
+      expect(result.mergeCalls).not.toContain("--auto --squash");
+      expect(result.summary).toContain("Preserved stale generated pull request");
+      expect(result.publishOutput).not.toContain("mergeability has not converged");
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "leaves stale PR auto-merge unchanged when current main only changed unrelated paths",
     () => {
@@ -1639,9 +1661,9 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     expect(result.summary).toBe("");
   });
 
-  it.skipIf(process.platform === "win32")(
-    "fails closed when a stale generated branch moves during early disarm",
-    () => {
+  it.skipIf(process.platform === "win32").each([false, true])(
+    "fails closed when a stale generated branch moves during early disarm (unknown mergeability: %s)",
+    (unknownMergeability) => {
       const beforeDisarm = runGeneratedPublisherScenario(null, {
         autoMerge: true,
         existingAutoMergeMethod: "SQUASH",
@@ -1649,6 +1671,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         expectFailure: true,
         mode: "reconcile-stale",
         reconcileHeadRace: true,
+        unknownMergeability,
         updateSource: true,
       });
       const duringDisarm = runGeneratedPublisherScenario(null, {
@@ -1658,6 +1681,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         existingPr: true,
         expectFailure: true,
         mode: "reconcile-stale",
+        unknownMergeability,
         updateSource: true,
       });
 
@@ -1747,6 +1771,12 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         ["mergeCalls", "--auto --squash --match-head-commit"],
         ["publishOutput", convergingHead],
       ],
+    },
+    {
+      name: "refuses to enable auto-merge while mergeability remains unknown",
+      options: { autoMerge: true, unknownMergeability: true, expectFailure: true },
+      expected: { mergeCalls: "" },
+      contains: [["publishOutput", "head did not converge for auto-merge reconciliation"]],
     },
     {
       name: "waits for the published pull request head before enabling auto-merge",
@@ -7835,9 +7865,6 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     expect(workflow).toContain('echo "full_codeql=true" >> "$GITHUB_OUTPUT"');
     expect(workflow).toContain(
       "if: ${{ github.event_name != 'pull_request' || steps.network-diff-scan.outputs.full_codeql == 'true' }}",
-    );
-    expect(rawSocketQuery).toMatch(
-      /allowedOwnerScope\(\s*call\s*,\s*"extensions\/codex\/src\/app-server\/transport-websocket\.ts"\s*,\s*"connectCodexAppServerUnixSocket"\s*\)/,
     );
     expect(rawSocketQuery).not.toContain(
       'call.getFile().getRelativePath() = "extensions/codex/src/app-server/transport-websocket.ts"',

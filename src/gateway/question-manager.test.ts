@@ -17,6 +17,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import {
   QuestionManager,
   QuestionManagerError,
@@ -119,8 +120,7 @@ describe("QuestionManager", () => {
       }),
     ).toThrow(QuestionManagerError);
     expect(manager.observe("revoked-producer")).toBeNull();
-    expect(onResolved).not.toHaveBeenCalled();
-    expect(release).not.toHaveBeenCalled();
+    expectNoCalls(onResolved, release);
   });
 
   it("hides a committing question on reset and settles it without touching a reused id", async () => {
@@ -178,8 +178,7 @@ describe("QuestionManager", () => {
       expect(observation.ordinary).toBe(true);
       expect(observation.sessionAccess).toBe(sessionAccess);
       expect(onResolved.mock.calls[0]?.[1].sessionAccess).toBe(sessionAccess);
-      expect(release).not.toHaveBeenCalled();
-      expect(releaseProducer).not.toHaveBeenCalled();
+      expectNoCalls(release, releaseProducer);
       if (retirement === "cleanup") {
         await manager.drain();
         await clock.advanceBy(15_000);
@@ -490,8 +489,7 @@ describe("QuestionManager", () => {
     expect(observation.isCurrent()).toBe(false);
     expect(manager.get(original.id)).toMatchObject({ id: original.id, status: "pending" });
     expect(manager.get(original.id)).not.toBe(original);
-    expect(replacementRelease).not.toHaveBeenCalled();
-    expect(replacementWaitRelease).not.toHaveBeenCalled();
+    expectNoCalls(replacementRelease, replacementWaitRelease);
     expect(clock.armedAtMs).not.toBeNull();
     manager.close();
     expect(replacementRelease).toHaveBeenCalledOnce();
@@ -569,8 +567,7 @@ describe("QuestionManager", () => {
       await expect(closingObserver).resolves.toEqual({ status: "pending" });
       await observer.drain();
       expect(manager.get(record.id)?.status).toBe("pending");
-      expect(onResolved).not.toHaveBeenCalled();
-      expect(releaseHumanInputWait).not.toHaveBeenCalled();
+      expectNoCalls(onResolved, releaseHumanInputWait);
 
       manager.resolve(record.id, answers);
       await expect(otherObserver).resolves.toEqual({ status: "answered", answers });
@@ -855,8 +852,7 @@ it.each(["fulfilled", "rejected", "reset", "close", "reused id"] as const)(
       await clock.advanceBy(QUESTION_RESOLVED_ENTRY_GRACE_MS + 1);
       expect(observation.isCurrent()).toBe(true);
       expect(observation.record).toMatchObject({ status: "answered", answers });
-      expect(releaseSession).not.toHaveBeenCalled();
-      expect(delivered).not.toHaveBeenCalled();
+      expectNoCalls(releaseSession, delivered);
       expect(getActiveGatewayRootWorkCount()).toBe(1);
       expect(() => manager.request({ id, questions, timeoutMs: 60_000 })).toThrow("already exists");
       const retired = outcome === "reset" || outcome === "close" || outcome === "reused id";

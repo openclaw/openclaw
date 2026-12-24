@@ -13,6 +13,13 @@ import { createCliProgress, type ProgressReporter } from "../cli/progress.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 
+type AgentReplyPayloads = Array<{
+  text?: string;
+  mediaUrl?: string | null;
+  mediaUrls?: string[];
+  presentation?: unknown;
+}>;
+
 export type GatewayAgentResponse = {
   runId?: string;
   status?: string;
@@ -20,12 +27,7 @@ export type GatewayAgentResponse = {
   reason?: string;
   pendingInputId?: string;
   result?: {
-    payloads?: Array<{
-      text?: string;
-      mediaUrl?: string | null;
-      mediaUrls?: string[];
-      presentation?: unknown;
-    }>;
+    payloads?: AgentReplyPayloads;
     deliveryStatus?: unknown;
     meta?: EmbeddedAgentRunMeta;
     acceptedSessionSpawns?: readonly AcceptedSessionSpawn[];
@@ -86,6 +88,10 @@ export async function printGatewayAgentReply(
     }
     return;
   }
+  await printAgentReplyPayloads(payloads, runtime);
+}
+
+export async function printAgentReplyPayloads(payloads: AgentReplyPayloads, runtime: RuntimeEnv) {
   for (const payload of payloads) {
     const { resolveSendableOutboundReplyParts } = await import("openclaw/plugin-sdk/reply-payload");
     const { formatOutboundPayloadLog } = await import("../infra/outbound/payloads.js");
@@ -106,7 +112,7 @@ export async function printGatewayAgentReply(
 }
 
 type YieldFollowUp =
-  | { kind: "reply"; payloads?: unknown[] }
+  | { kind: "reply"; payloads?: AgentReplyPayloads }
   | { kind: "failed"; reason: string }
   | { kind: "stopped" }
   | { kind: "timeout" }
@@ -304,15 +310,16 @@ export function createYieldFollower(params: {
       }
       return true;
     },
-    finish(sessionKey: string | undefined, cancelledChildren?: readonly string[]): void {
+    finish(sessionKey: string | undefined, cancelledChildren?: readonly string[]) {
       const where = sessionKey ? `session ${sessionKey}` : "the session";
       if ((!outcome || outcome.kind === "reply") && !cancelledChildren?.length) {
         if (!json) {
           const text = settledRunId ? chatFinals.get(settledRunId) : undefined;
-          if (text) {
-            runtime.log(text);
+          if (!text) {
+            return outcome?.payloads;
           }
-          return;
+          runtime.log(text);
+          return undefined;
         }
         const payloads = outcome?.payloads;
         writeRuntimeJson(
@@ -324,7 +331,7 @@ export function createYieldFollower(params: {
             `The follow-up finished, but its reply could not be read. It is in ${where}.`,
           );
         }
-        return;
+        return undefined;
       }
       const message =
         outcome?.kind === "stopped"
@@ -346,6 +353,7 @@ export function createYieldFollower(params: {
         !cancelledChildren && (outcome?.kind === "timeout" || outcome?.kind === "disconnected")
           ? 75
           : 1;
+      return undefined;
     },
   };
 }

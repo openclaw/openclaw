@@ -31,6 +31,7 @@ vi.mock("../../config/sessions/targets-runtime.js", async (importOriginal) => ({
     resolveExistingAgentSessionStoreTargetsAsyncMock(...args),
 }));
 
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { expectRpcError } from "./rpc-response.test-support.js";
 import { sessionReadHandlers } from "./sessions-read.js";
 
@@ -101,14 +102,11 @@ async function useRestrictedSearchMetadata(others: "none" | "view" = "none") {
   }));
   cfg = {
     agents: { ownership: "explicit", entries: { main: {} } },
-    gateway: {
-      roles: {
-        default: "restricted",
-        definitions: {
-          restricted: { sessions: { others }, agents: "*", scopes: ["operator.read"] },
-        },
-      },
-    },
+    gateway: gatewayWithRole("restricted", {
+      sessions: { others },
+      agents: "*",
+      scopes: ["operator.read"],
+    }),
   };
   setRuntimeConfigSnapshot(cfg);
   return {

@@ -23,6 +23,7 @@ function describeUnverifiedDataAtRisk(params: {
   serviceRunning?: boolean;
   runningVersion: string;
   repair: string;
+  start: string;
   update: string;
 }): string {
   const { result } = params;
@@ -44,7 +45,7 @@ function describeUnverifiedDataAtRisk(params: {
       ? `Once the recorded processes have stopped, run \`${params.repair}\`.`
       : params.serviceRunning === true
         ? `Nothing is needed now: the next \`${params.update}\`, including an automatic one, checks the state on disk against the installed version before it changes anything and resolves the mark if the state is consistent. To check now, run \`${params.repair}\`.`
-        : `Run \`${params.repair}\` to bring it back: it checks the state on disk against the installed version, then finishes maintenance and starts the Gateway if the state is consistent, or names what is wrong and changes nothing. The next \`${params.update}\` runs the same check.`;
+        : `Run \`${params.repair}\`: it checks the state on disk against the installed version, then finishes maintenance if the state is consistent, or names what is wrong and changes nothing. If the repair succeeds and the Gateway is still stopped, run \`${params.start}\`. The next \`${params.update}\` runs the same check.`;
   return `This update recorded possible data at risk (${params.dataAtRisk}); nothing has verified it yet. ${gateway} ${code} Keep the recovery snapshots. ${repair}`;
 }
 
@@ -152,6 +153,7 @@ export function resolveUpdateResultNextAction(params: {
             serviceRunning: params.serviceRunning,
             runningVersion,
             repair: formatCliCommand("openclaw update repair", env),
+            start: formatCliCommand("openclaw gateway start", env),
             update: formatCliCommand("openclaw update", env),
           },
         )}`

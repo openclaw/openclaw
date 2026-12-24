@@ -74,6 +74,7 @@ import type {
 } from "./session-manager-view-types.js";
 import {
   sessionManagerReadCacheTtlTimestamp,
+  sessionManagerReadPromptHistory,
   sessionManagerReadTranscriptBranch,
   sessionManagerReadTranscriptEntry,
 } from "./session-manager-view-types.js";
@@ -434,7 +435,11 @@ export class SessionManagerCore extends SessionManagerNavigation {
         candidate.reusableTranscriptVersion = undefined;
       }
     }
-    reuseResidentSessionEntryStrings(candidate.fileEntries, this.byId);
+    reuseResidentSessionEntryStrings(
+      candidate.fileEntries,
+      this.byId,
+      candidate.pendingWritableTranscriptEntries,
+    );
     Object.assign(this, candidate.captureTranscriptView());
     this.persistenceTarget = candidate.persistenceTarget;
     this.reusableTranscriptVersion = candidate.reusableTranscriptVersion;
@@ -651,10 +656,26 @@ export class SessionManagerCore extends SessionManagerNavigation {
     this.assertTranscriptViewAvailable();
     return (
       this.persistedBoundaryCount ??
-      this[sessionManagerReadTranscriptBranch]().filter(
-        (entry) => entry.type === "compaction" || entry.type === "reset",
-      ).length
+      this.countBranchBoundaries(this[sessionManagerReadTranscriptBranch]())
     );
+  }
+
+  [sessionManagerReadPromptHistory]() {
+    const entries = this[sessionManagerReadTranscriptBranch]();
+    return {
+      entries,
+      historyBoundaryCount: this.persistedBoundaryCount ?? this.countBranchBoundaries(entries),
+    };
+  }
+
+  private countBranchBoundaries(branch: readonly SessionEntry[]): number {
+    let count = 0;
+    for (const entry of branch) {
+      if (entry.type === "compaction" || entry.type === "reset") {
+        count++;
+      }
+    }
+    return count;
   }
 
   startsAfterOmittedHistory(): boolean {

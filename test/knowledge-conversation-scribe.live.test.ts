@@ -2,12 +2,16 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { expect, it } from "vitest";
 import { setupPrompt, scribeSetup, setupIdempotencyKey } from "../extensions/knowledge/test-api.js";
+import { GATEWAY_CLIENT_IDS } from "../packages/gateway-protocol/src/client-info.js";
 import { isLiveTestEnabled } from "../src/agents/live-test-config.js";
 import type { AgentWaitResult } from "../src/agents/run-wait.types.js";
+import type { GatewayClient } from "../src/gateway/client.js";
+import { loadOrCreateDeviceIdentity } from "../src/infra/device-identity.js";
 import {
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
 } from "./helpers/fixture-receipts.js";
+import { acquireGatewayTestClient } from "./helpers/gateway-client.js";
 import { storeLiveApiKeyProfile } from "./helpers/live-api-key-profile.js";
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 import { withinTest } from "./helpers/promise.js";
@@ -30,9 +34,11 @@ it.skipIf(!isLiveTestEnabled() || !model)(
         OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
       },
     });
+    let ui: GatewayClient | undefined;
     const receipts = await openFixtureReceiptChannel();
     const readable = "agent:main:harbor-clock";
     const trace = instance.state.path("scribe-reads.jsonl");
+    const inventoryTrace = instance.state.path("scribe-inventory.jsonl");
     await runQaGatewayFixture(
       async () => {
         const hook = instance.state.path("history-barrier.mjs");
@@ -46,6 +52,7 @@ export default { id: "history-barrier", register(api) {
     if (!e.runId?.startsWith(${JSON.stringify(runIdPrefix)}) || !["sessions_list", "sessions_history"].includes(e.toolName)) return;
     const result = e.result?.details ?? JSON.parse(e.result.content[0].text);
     if (e.toolName === "sessions_list") {
+      appendFileSync(${JSON.stringify(inventoryTrace)}, JSON.stringify({ listed: result.sessions?.length, activeOnly: e.params.activeOnly, archived: e.params.archived, visibility: result.visibility?.mode }) + "\\n");
       for (const row of result.sessions ?? []) sendReceipt(row.key, "listed");
     } else {
       appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ key: e.params.sessionKey, error: result.error, messages: result.messages?.length }) + "\\n");
@@ -178,7 +185,35 @@ export default { id: "history-barrier", register(api) {
             payload: { expectedRevision: grants.revision, sessionKey, access: "read-write" },
           }),
         ).toMatchObject({ ok: true, result: { outcome: "applied" } });
-        const { runId } = await rpc<{ runId: string }>("chat.send", {
+        // Only the operator Control UI can start a bound Scribe; a CLI send is ordinary chat.
+        const build: { buildId?: string } = JSON.parse(
+          await fs.readFile("dist/build-info.json", "utf8"),
+        );
+        if (!build.buildId || build.buildId === "dev") {
+          throw new Error("Knowledge Scribe live proof requires a built checkout");
+        }
+        ui = await acquireGatewayTestClient(
+          {
+            url: instance.url,
+            origin: `http://127.0.0.1:${instance.port}`,
+            token: instance.gatewayToken,
+            deviceIdentity: loadOrCreateDeviceIdentity({
+              path: instance.state.path("scribe-ui", "client", "credentials.sqlite"),
+            }),
+            clientName: GATEWAY_CLIENT_IDS.CONTROL_UI,
+            clientBuildId: build.buildId,
+            mode: "webchat",
+            scopes: ["operator.admin", "operator.read", "operator.write"],
+          },
+          {
+            signal,
+            timeoutMs: 30_000,
+            timeoutMessage: "Scribe Control UI did not connect",
+            closeMessage: "Scribe Control UI disconnected during connect",
+          },
+        );
+        const { runId } = await ui.request<{ runId: string }>("chat.send", {
+          toolBindings: { knowledge_scribe: "conversations" },
           agentId: "main",
           sessionKey,
           message: setupPrompt(
@@ -219,6 +254,9 @@ export default { id: "history-barrier", register(api) {
           const diagnostic = JSON.stringify({
             wait: first.status,
             reason: first.error ?? first.stopReason,
+            inventory: await fs
+              .readFile(inventoryTrace, "utf8")
+              .catch(() => "no inventory receipt"),
             reply,
             tools,
           })
@@ -291,6 +329,7 @@ export default { id: "history-barrier", register(api) {
         expect(checkpoint.result.record.body).not.toContain(sessionKey);
         expect(final).toMatch(/Scribe status:\s*done/i);
       },
+      () => ui?.stopAndWait(),
       () => receipts.close(),
       () => instance.cleanup(),
     );

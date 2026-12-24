@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, assert, describe, expect, it } from "vitest";
 import {
   diffRuns,
   formatReport,
@@ -14,6 +14,7 @@ import {
   releasedReaderVerdict,
   releasedSchemaVersions,
 } from "../../scripts/lib/catalog-compare-released-gate.mts";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 function kimiRow(highEffort: string): RowObservation {
   const request = (effort: string) => ({
@@ -55,6 +56,63 @@ describe("catalog compare released diff", () => {
     expect(diffRuns(run([kimiRow("high")]), run([kimiRow("high")]))).toEqual([]);
   });
 
+  it("keeps catalog keys intact in the data and on one line in the text report", () => {
+    const key = "tier\nname\u2028plan\u2029id";
+    const entry = (level: string) =>
+      run([{ model: "a/b", catalogEntry: { [key]: level }, requests: {} }]);
+    const changes = diffRuns(entry("low"), entry("high"));
+    expect(changes[0]?.field).toBe(`catalog.entry.${key}`);
+    const report = formatReport([{ release: "fixture", label: "latest", changes }]);
+    expect(report.split("\n")).toHaveLength(2);
+    expect(report).toContain("catalog.entry.tier\\u000aname\\u2028plan\\u2029id");
+  });
+
+  it("distinguishes literal catalog keys from nested paths", () => {
+    const entry = (catalogEntry: unknown) => run([{ model: "a/b", catalogEntry, requests: {} }]);
+    const changes = diffRuns(entry({ "tier.name": "low" }), entry({ tier: { name: "low" } }));
+    expect(changes).toHaveLength(2);
+    expect(changes).toContainEqual(
+      expect.objectContaining({ field: "catalog.entry.tier\\.name", before: "low" }),
+    );
+    expect(changes).toContainEqual(
+      expect.objectContaining({ field: "catalog.entry.tier.name", after: "low" }),
+    );
+  });
+
+  it("shows declared and reader defaults when a whole row is listed or dropped", () => {
+    const row = { ...kimiRow("low"), catalogDefault: "low", catalogProfileDefault: "low" };
+    assert(row.profiles);
+    row.profiles.openclaw.catalogSelection = "low";
+    const listed = run([row]);
+    for (const [before, after, expected] of [
+      [run([]), listed, '(absent) → "low"'],
+      [listed, run([]), '"low" → (absent)'],
+    ] as const) {
+      const changes = diffRuns(before, after);
+      const report = formatReport([{ release: after.version, label: "latest", changes }]);
+      expect(report).toContain(`catalog.default: ${expected}`);
+      expect(report).toContain(`catalog.profileDefault: ${expected}`);
+      expect(report).toContain(`openclaw.default: ${expected}`);
+      expect(report).toContain(`openclaw.catalogSelection: ${expected}`);
+      expect(report).toContain(`codex.default: ${expected}`);
+      expect(report).toContain("row:");
+      expect(report).not.toContain("request.body");
+    }
+  });
+
+  it("separates an alias and a newly reported profile preference from unchanged requests", () => {
+    const before = kimiRow("high");
+    const after = kimiRow("high");
+    assert(after.profiles);
+    after.profiles.openclaw.labels = { low: "on" };
+    after.catalogProfileDefault = "low";
+    const changes = diffRuns(run([before]), run([after]));
+    expect(changes.map(({ level, field, after: value }) => [level, field, value])).toEqual([
+      ["-", "catalog.profileDefault", "low"],
+      ["low", "openclaw.label", "on"],
+    ]);
+  });
+
   it("names each changed field with its level, and listed or dropped rows", () => {
     const other: RowObservation = { ...kimiRow("high"), model: "moonshot/kimi-k2" };
     const changes = diffRuns(run([kimiRow("high"), other]), run([kimiRow("max")]));
@@ -85,11 +143,237 @@ describe("catalog compare released diff", () => {
     });
     expect(formatReport([{ release: "2026.10.8", label: "latest", changes }]).split("\n")).toEqual([
       `2026.10.8 (latest): ${changes.length} changed fields`,
+      '  moonshot/kimi-k2  -  codex.default: "low" → (absent)',
+      '  moonshot/kimi-k2  -  openclaw.default: "low" → (absent)',
       `  moonshot/kimi-k2  -  row: "listed" → (absent) (${changes.length - 2} fields)`,
       '  moonshot/kimi-k3  -  model.thinkingLevelMap.high: "high" → "max"',
       '  moonshot/kimi-k3  high  request.body.reasoning_effort: "high" → "max"',
     ]);
   });
+});
+
+describe("catalog compare released report", () => {
+  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+  it.each([
+    {
+      hasSelector: true,
+      hasOrigin: true,
+      hasNormalizer: true,
+      hasProfile: true,
+      savedLevel: "persistent",
+    },
+    {
+      hasSelector: true,
+      hasOrigin: false,
+      hasNormalizer: true,
+      hasProfile: false,
+      savedLevel: "ultra",
+    },
+    {
+      hasSelector: true,
+      hasOrigin: true,
+      hasNormalizer: false,
+      hasProfile: true,
+      savedLevel: "high",
+    },
+    {
+      hasSelector: false,
+      hasOrigin: false,
+      hasNormalizer: false,
+      hasProfile: false,
+      savedLevel: "high",
+    },
+  ])(
+    "keeps a removed $savedLevel preference distinct from a request (selector=$hasSelector, origin=$hasOrigin)",
+    ({ hasSelector, hasOrigin, hasNormalizer, hasProfile, savedLevel }) => {
+      const root = fs.realpathSync(tempDirs.make("catalog-report-"));
+      fs.writeFileSync(path.join(root, "npm"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      const version = "2099.1.1";
+      const dir = path.join(root, "openclaw-catalog-compare-released", version);
+      const release = path.join(dir, "node_modules/openclaw");
+      fs.mkdirSync(path.join(release, "dist/plugin-sdk"), { recursive: true });
+      fs.writeFileSync(path.join(dir, ".installed"), '{"plugins":[],"omitted":[]}');
+      fs.writeFileSync(
+        path.join(release, "package.json"),
+        JSON.stringify({ version, type: "module" }),
+      );
+      fs.writeFileSync(path.join(release, "dist/plugin-sdk/llm.js"), "export {}");
+      fs.writeFileSync(
+        path.join(release, "dist/fixture.mjs"),
+        `
+      "official-external-provider-catalog.json";
+      let levels;
+      function captureRuntimeConfigAsyncReader() { return async () => ({}); }
+      async function refreshRemoteModelCatalog({ config }) {
+        levels = (await (await fetch(config.models.catalogRefresh.url)).json()).levels;
+        return { status: "updated", models: 1 };
+      }
+      function prepareRemoteModelCatalogStartupSnapshot() {}
+      function ensurePluginRegistryLoaded() {}
+      function loadManifestModelCatalog() {
+        return [
+          {provider:"fixture",id:"team/model",params:{canonicalModelId:"backing"},compat:{defaultThinkingLevel:levels.length === 1 ? "low" : "high"}},
+          {provider:"fixture",id:"decision-only",inference:{chat:false},compat:{defaultThinkingLevel:levels.length === 1 ? "medium" : "low"}},
+        ];
+      }
+      function hasProfileDefaultOrigin(compat) { return compat?.defaultThinkingLevel === "low" && levels.length === 1; }
+      function resolveModelThinkingProfile() {}
+      function resolveThinkingProfile() { return { levels: levels.map(id => ({ id })) }; }
+      function resolveThinkingDefaultForModel() { return "low"; }
+      function normalizeThinkLevel(level) {
+        return level === "persistent" && ${savedLevel !== "persistent"} ? undefined : level;
+      }
+      function resolveProviderModelProfilePolicy({ provider }) { return { provider }; }
+      function prepareProvisionalModelProfile({ provider, modelId, wireModelId, selectedModel, modelParams, runtime, policy }) {
+        if (provider !== policy?.provider || modelId !== "team/model" || wireModelId !== selectedModel?.id ||
+            modelParams?.canonicalModelId !== "backing" || runtime !== "openclaw") throw new Error("wrong profile route");
+        return { preferred: levels.at(-1) };
+      }
+      function resolveThinkingSelectionForModel({ level, preparedModelProfile }) {
+        if (level === undefined && preparedModelProfile) return { level: preparedModelProfile.preferred, supported: true };
+        if (level && !normalizeThinkLevel(level)) throw new Error("unsupported preference probe");
+        const supported = levels.includes(level);
+        return { level: supported ? level : "low", supported };
+      }
+      function resolveModelAsync(provider) {
+        return { model: { provider, id: "backing", compat: { defaultThinkingLevel: "medium" } } };
+      }
+      function mapThinkingLevelForProvider(level) { return level; }
+      function mapThinkingLevel(level) { return level; }
+      function applyExtraParamsToAgent() {}
+      function registerProviderStreamForModel() {
+        return (model, context, {reasoning}) => ({
+          result: () => Promise.resolve({stopReason: "tested-" + reasoning}),
+        });
+      }
+      export { captureRuntimeConfigAsyncReader, refreshRemoteModelCatalog,
+        prepareRemoteModelCatalogStartupSnapshot, ensurePluginRegistryLoaded,
+        loadManifestModelCatalog, resolveThinkingProfile, resolveThinkingDefaultForModel,
+        ${hasSelector ? "resolveThinkingSelectionForModel as select," : ""}
+        ${hasProfile ? "prepareProvisionalModelProfile as prepare, resolveProviderModelProfilePolicy as policy," : ""}
+        ${hasNormalizer ? "normalizeThinkLevel as normalize," : ""}
+        ${hasOrigin ? "hasProfileDefaultOrigin as origin," : ""}
+        resolveModelAsync, mapThinkingLevelForProvider, mapThinkingLevel,
+        applyExtraParamsToAgent, registerProviderStreamForModel };
+    `,
+      );
+      const baseline = path.join(root, "before.json");
+      const candidate = path.join(root, "after.json");
+      fs.writeFileSync(baseline, JSON.stringify({ levels: ["low", savedLevel] }));
+      fs.writeFileSync(candidate, '{"levels":["low"]}');
+      const result = spawnSync(
+        process.execPath,
+        [
+          "scripts/catalog-compare-released.mts",
+          "--baseline",
+          baseline,
+          "--candidate",
+          candidate,
+          "--releases",
+          version,
+          "--filter",
+          "fixture",
+          "--dump",
+          root,
+          "--json",
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: `${root}${path.delimiter}${process.env.PATH ?? ""}`,
+            HOME: root,
+            TMPDIR: root,
+            TEMP: root,
+            TMP: root,
+          },
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const dump = JSON.parse(
+        fs.readFileSync(path.join(root, `${version}-candidate.json`), "utf8"),
+      ) as ReleaseRun;
+      const typed = dump.rows.find((row) => row.model === "fixture/decision-only");
+      const chat = dump.rows.find((row) => row.model === "fixture/team/model");
+      expect(chat?.runtimeModel).toMatchObject({
+        id: "backing",
+        compat: { defaultThinkingLevel: "medium" },
+      });
+      expect(chat?.profiles?.openclaw.catalogSelection).toBe(hasProfile ? "low" : undefined);
+      expect(typed).toMatchObject({ requests: {}, catalogEntry: { inference: { chat: false } } });
+      expect(typed).not.toHaveProperty("runtimeModel");
+      expect(typed).not.toHaveProperty("source");
+      expect(typed).not.toHaveProperty("profiles");
+      const { releases } = JSON.parse(result.stdout) as {
+        releases: Parameters<typeof formatReport>[0];
+      };
+      const [report] = releases;
+      assert(report);
+      expect(report).toMatchObject({
+        rows: 2,
+        unavailable: [
+          ...(hasSelector ? [] : ["inherited thinking selection"]),
+          ...(hasSelector && !hasNormalizer ? ["host-only thinking preferences"] : []),
+          ...(hasSelector && hasProfile ? [] : ["prepared catalog selection"]),
+          ...(hasOrigin ? [] : ["catalog default origin"]),
+        ],
+      });
+      const model = "fixture/team/model";
+      const changed = (field: string) =>
+        report.changes.find((change) => change.level === savedLevel && change.field === field);
+      expect(changed("request.outcome")).toMatchObject({ model, before: `tested-${savedLevel}` });
+      expect(changed("request.outcome")).not.toHaveProperty("after");
+      const declared = report.changes.filter((change) => change.model === "fixture/decision-only");
+      expect(declared).toContainEqual(
+        expect.objectContaining({ field: "catalog.default", before: "low", after: "medium" }),
+      );
+      expect(declared.every(({ field }) => field.startsWith("catalog."))).toBe(true);
+      expect(
+        report.changes.find(
+          (change) => change.model === model && change.field === "catalog.default",
+        ),
+      ).toMatchObject({
+        model,
+        before: "high",
+        after: "low",
+      });
+      const origin = report.changes.find((change) => change.field === "catalog.profileDefault");
+      const selected = report.changes.find(
+        (change) => change.field === "openclaw.catalogSelection",
+      );
+      if (hasProfile) {
+        expect(selected).toMatchObject({ model, before: savedLevel, after: "low" });
+        expect(report.changes.some((change) => change.field === "openclaw.default")).toBe(false);
+      } else {
+        expect(selected).toBeUndefined();
+      }
+      if (hasOrigin) {
+        expect(origin).toMatchObject({ model, after: "low" });
+        expect(origin).not.toHaveProperty("before");
+      } else {
+        expect(origin).toBeUndefined();
+      }
+      if (hasSelector) {
+        expect(changed("openclaw.inherited.level")).toMatchObject({
+          model,
+          before: savedLevel,
+          after: "low",
+        });
+        expect(changed("openclaw.inherited.supported")).toMatchObject({
+          before: true,
+          after: false,
+        });
+        expect(formatReport(releases)).toContain(
+          `${savedLevel}  openclaw.inherited.level: "${savedLevel}" → "low"`,
+        );
+      } else {
+        expect(changed("openclaw.inherited.level")).toBeUndefined();
+        expect(formatReport(releases)).toContain(
+          "does not expose the inherited thinking selection",
+        );
+      }
+    },
+  );
 });
 
 const FAKE_NPM = `#!/bin/sh

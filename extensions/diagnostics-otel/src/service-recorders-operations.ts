@@ -226,7 +226,13 @@ export function createOperationsRecorders(
         ...attrs,
         ...outcomeAttrs,
         ...(evt.phase === "handler"
-          ? { "openclaw.gateway.rpc.admission_ms": evt.admissionMs }
+          ? {
+              "openclaw.gateway.rpc.admission_ms": evt.admissionMs,
+              ...(evt.reply ? { "openclaw.gateway.rpc.reply_type": evt.reply.type } : {}),
+              ...(evt.reply?.bytes !== undefined
+                ? { "openclaw.gateway.rpc.reply_bytes": evt.reply.bytes }
+                : {}),
+            }
           : {}),
         ...(evt.phase === "dispatch" ? { "openclaw.gateway.rpc.response": evt.response } : {}),
       };

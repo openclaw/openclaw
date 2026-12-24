@@ -20,6 +20,24 @@ const childTask = [
   "Begin. Execute the assigned task to completion.",
 ].join("\n\n");
 
+function wrappedTask(runtime: "codex" | "openclaw", parentKey: string) {
+  const [begin, end] =
+    runtime === "codex"
+      ? ["<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>", "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>"]
+      : ["[[OPENCLAW_INTERNAL_CONTEXT_BEGIN]]", "[[OPENCLAW_INTERNAL_CONTEXT_END]]"];
+  return [
+    begin,
+    "[Subagent Context] You are running as a subagent (depth 1/5). Complete the current [Subagent Task]; inherited conversation is background context.",
+    `## Session Context\n- Requester session: ${parentKey}.\n- Your session: ${childKey}.`,
+    "[Subagent Task]",
+    end,
+    task,
+    begin,
+    "Begin. Execute the assigned task to completion.",
+    end,
+  ].join("\n\n");
+}
+
 function userInput(text: string) {
   return { role: "user", content: [{ type: "input_text", text }] } as const;
 }
@@ -95,9 +113,12 @@ const forkEvidenceCases = [
   ["inherited", "direct", undefined],
   ["plain-parent", "direct", undefined],
   ["projected", "direct", undefined],
+  ["projected-wrapped", "direct", undefined],
   ["projected-tool", "direct", undefined],
   ["code-mode", "direct", undefined],
   ["plain-parent", "catalog", undefined],
+  ["plain-parent", "flat-dispatch", undefined],
+  ["plain-parent", "wrong-flat-dispatch", /successful fork receipt/i],
   ["settled-batch", "catalog", undefined],
   ["settled-wrong-run", "catalog", /parent completion request/i],
   ["settled-wrong-requester", "catalog", /parent completion request/i],
@@ -121,7 +142,7 @@ type EvidenceCase = (typeof forkEvidenceCases)[number][0];
 
 async function runForkEvidence(
   evidence: EvidenceCase,
-  receiptWire: "direct" | "catalog" | "other-catalog-tool" | "unmatched-catalog-call" = "direct",
+  receiptWire: (typeof forkEvidenceCases)[number][1] = "direct",
 ) {
   const state = createQaBusState();
   const settledBatch = evidence.startsWith("settled-");
@@ -129,6 +150,7 @@ async function runForkEvidence(
     settledBatch ||
     evidence === "plain-parent" ||
     evidence === "projected" ||
+    evidence === "projected-wrapped" ||
     evidence === "wrong-plain-parent";
   let parentPrompt = prompt;
   let parentKey = "agent:qa:forked-context";
@@ -207,12 +229,27 @@ async function runForkEvidence(
           childSessionKey: childKey,
           runId: "child-run",
         };
+        const flatDispatch = receiptWire.endsWith("flat-dispatch");
         const receipt = {
+          body: {
+            input: flatDispatch
+              ? [
+                  {
+                    type: "function_call",
+                    name: "dispatch_action",
+                    call_id: "spawn-call",
+                    arguments: JSON.stringify({
+                      id: receiptWire === "flat-dispatch" ? "sessions_spawn" : "sessions_send",
+                    }),
+                  },
+                ]
+              : [],
+          },
           cursor: 12,
           prompt: parentPrompt,
           toolOutputCallId: receiptWire === "unmatched-catalog-call" ? "other-call" : "spawn-call",
           toolOutput: JSON.stringify(
-            receiptWire === "direct"
+            receiptWire === "direct" || flatDispatch
               ? accepted
               : {
                   tool: {
@@ -238,19 +275,37 @@ async function runForkEvidence(
               : evidence === "projected-missing-history"
                 ? "[user]\nNo inherited code."
                 : undefined;
+        const wrapped = flatDispatch || evidence === "projected-wrapped";
         const input =
-          projectedHistory !== undefined
-            ? [projectedInput(projectedHistory)]
-            : evidence === "instructions-only"
-              ? [{ ...userInput(parentPrompt), role: "developer" }, userInput(currentTask)]
-              : [...history, userInput(`[Mon 2026-08-31 12:00 UTC] ${currentTask}`)];
+          evidence === "projected-wrapped"
+            ? [
+                projectedInput(
+                  `[user sender={"id":"gateway-owner"}]\n${parentPrompt}`,
+                  wrappedTask("codex", parentKey),
+                ),
+              ]
+            : flatDispatch
+              ? [
+                  userInput(parentPrompt),
+                  userInput(wrappedTask("openclaw", parentKey)),
+                  userInput(
+                    "OpenClaw runtime context:\nSystem prompt update. The sections below replace earlier sections.\nEnd OpenClaw runtime context.",
+                  ),
+                ]
+              : projectedHistory !== undefined
+                ? [projectedInput(projectedHistory)]
+                : evidence === "instructions-only"
+                  ? [{ ...userInput(parentPrompt), role: "developer" }, userInput(currentTask)]
+                  : [...history, userInput(`[Mon 2026-08-31 12:00 UTC] ${currentTask}`)];
         const child = {
           cursor: 13,
           prompt: currentTask,
           allInputText: `${parentPrompt}\n${currentTask}`,
           body: {
             input,
-            instructions: `- Your session: ${evidence === "wrong-child" ? "agent:qa:subagent:other" : childKey}.\n- Requester session: ${parentKey}.`,
+            instructions: wrapped
+              ? undefined
+              : `- Your session: ${evidence === "wrong-child" ? "agent:qa:subagent:other" : childKey}.\n- Requester session: ${parentKey}.`,
           },
         };
         const completion = {
@@ -306,6 +361,12 @@ describe("subagent forked-context evidence", () => {
     {
       name: "similarly named tool",
       tools: ["dispatch_action", "message_preview"],
+      delivery: undefined,
+    },
+    {
+      name: "internal settlement with message declared",
+      tools: ["message"],
+      internal: true,
       delivery: undefined,
     },
     { name: "direct message", tools: ["dispatch_action", "message"], delivery: "message" },
@@ -374,7 +435,14 @@ describe("subagent forked-context evidence", () => {
                   ]
                 : []),
               userInput(prompt),
-              settledInput(childResult),
+              "internal" in testCase
+                ? userInput(
+                    settledInput(childResult).content[0].text.replace(
+                      "Child completion results:",
+                      "[Subagent Context] Child completion delivery is internal; return a visible final answer.\nChild completion results:",
+                    ),
+                  )
+                : settledInput(childResult),
             ],
           }),
         });
@@ -453,6 +521,21 @@ describe("subagent forked-context evidence", () => {
   });
 
   it.each([
+    {
+      name: "wrapped native task",
+      input: [userInput(prompt), userInput(wrappedTask("openclaw", "parent"))],
+      result: childResult,
+    },
+    {
+      name: "wrapped Codex task with a sender",
+      input: [
+        projectedInput(
+          `[user sender={"id":"gateway-owner"}]\n${prompt}`,
+          wrappedTask("codex", "parent"),
+        ),
+      ],
+      result: childResult,
+    },
     {
       name: "native timestamped task",
       input: [

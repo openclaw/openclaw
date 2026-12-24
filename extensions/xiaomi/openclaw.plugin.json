@@ -1,6 +1,9 @@
 {
   "id": "xiaomi",
   "categories": ["models"],
+  "homepage": "https://mimo.mi.com/",
+  "privacyPolicyUrl": "https://privacy.mi.com/XiaomiMiMoPlatformos/en_GB/",
+  "termsOfServiceUrl": "https://mimo.mi.com/docs/quick-start/terms/user-agreement",
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "activation": {
     "onStartup": false

@@ -10,6 +10,7 @@ import {
 } from "../../agents/prepared-model-runtime-generation-scope.js";
 import {
   createAgentRunDirectAbortError,
+  isAgentRunDirectAbortReason,
   isAgentRunRestartAbortReason,
   readAgentRunAbortCause,
   resolveAgentRunErrorLifecycleFields,
@@ -136,12 +137,16 @@ async function runCronIsolatedAgentTurnInTrace(
     preparation = await prepareCronRunContext({
       input: { ...params, abortSignal },
       isFastTestEnv,
-      onLifecycleInterrupt: (reason) =>
-        lifecycleAbortController.abort(
+      onLifecycleInterrupt: (reason) => {
+        const error =
           reason instanceof Error
             ? reason
-            : createAgentRunDirectAbortError(readAgentRunAbortCause(reason)),
-        ),
+            : createAgentRunDirectAbortError(readAgentRunAbortCause(reason));
+        if (!abortSignal.aborted && isAgentRunDirectAbortReason(error)) {
+          params.onSessionAbort?.(error);
+        }
+        lifecycleAbortController.abort(error);
+      },
       runPrepared: runPreparedCronTurn,
     });
   } catch (err) {
@@ -667,7 +672,7 @@ async function runCronIsolatedAgentTurnInTrace(
                   prepared.context.preflightDiagnostics,
                   createCronRunDiagnosticsFromError(
                     isCronLaneTimeout ? "cron-setup" : "agent-run",
-                    isCronLaneTimeout ? error : err,
+                    isCronLaneTimeout || (failover && !recoveryClassification) ? error : err,
                   ),
                 ),
               });

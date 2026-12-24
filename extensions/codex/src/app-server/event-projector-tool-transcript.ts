@@ -9,6 +9,7 @@ import {
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { withToolResultContentSource } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import type { ToolCall } from "openclaw/plugin-sdk/llm";
 import { asDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
@@ -84,14 +85,23 @@ function toolApprovalReviewOutcome(state: ToolApprovalReviewState): ToolApproval
       : "approved";
 }
 
+function canConfirmNativeReads(command: unknown): boolean {
+  return (
+    typeof command === "string" &&
+    command.trim().length > 0 &&
+    !/[|;\r\n&]/.test(command.replaceAll("&&", ""))
+  );
+}
+
 export class CodexToolTranscriptProjection {
   private readonly messages: AgentMessage[] = [];
   private readonly resultIds = new Set<string>();
-  private readonly namesById = new Map<string, string>();
+  private readonly callsById = new Map<string, ToolCall>();
   private readonly trajectoryResultIds = new Set<string>();
   private readonly trajectoryNamesById = new Map<string, string>();
   private readonly trajectoryItemsById = new Map<string, CodexThreadItem>();
   private readonly afterToolCallObservedItemIds = new Set<string>();
+  private readonly nativeSkillReadItemIds = new Set<string>();
   private readonly nativeMcpAppResultDetails = new Map<string, unknown>();
   private readonly approvalReviewsByCallId = new Map<string, ToolApprovalReviewState>();
   private readonly rawNativeToolOutputByCallId = new Map<string, string>();
@@ -377,7 +387,7 @@ export class CodexToolTranscriptProjection {
     );
     if (!result) {
       const codeModeCell = type === "custom_tool_call_output" && rawCall?.name === "exec";
-      if (rawCall && (codeModeCell || !this.namesById.has(callId))) {
+      if (rawCall && (codeModeCell || !this.callsById.has(callId))) {
         const isCommandFallback =
           type === "function_call_output" && rawCall.name === "exec_command";
         const name = isCommandFallback ? "bash" : rawCall.name;
@@ -408,7 +418,7 @@ export class CodexToolTranscriptProjection {
           ...(!execution && !commandWorkspaceRejected ? { outcomeUnknown: true } : {}),
         });
       } else if (
-        this.namesById.get(callId) === "apply_patch" &&
+        this.callsById.get(callId)?.name === "apply_patch" &&
         NATIVE_PATCH_REJECTION_RE.test(text)
       ) {
         this.progress.recordToolFailure(callId, "apply_patch");
@@ -530,6 +540,7 @@ export class CodexToolTranscriptProjection {
   }
 
   emitAfterToolCallObservation(item: CodexThreadItem): void {
+    this.recordNativeSkillReads(item);
     if (
       !isProjectedNativeToolItem(item) ||
       this.afterToolCallObservedItemIds.has(item.id) ||
@@ -565,18 +576,81 @@ export class CodexToolTranscriptProjection {
     });
   }
 
+  private recordNativeSkillReads(item: CodexThreadItem): void {
+    const record = this.params.hostCapabilities?.recordNativeSkillUse;
+    const toolName = itemName(item);
+    if (
+      !record ||
+      !toolName ||
+      item.type !== "commandExecution" ||
+      item.status !== "completed" ||
+      item.exitCode !== 0 ||
+      !canConfirmNativeReads(item.command) ||
+      this.nativeSkillReadItemIds.has(item.id)
+    ) {
+      return;
+    }
+    this.nativeSkillReadItemIds.add(item.id);
+    const actions = Array.isArray(item.commandActions) ? item.commandActions : [];
+    const readPaths = new Set(
+      actions.flatMap((action) =>
+        isJsonObject(action) && action.type === "read" && typeof action.path === "string"
+          ? [action.path]
+          : [],
+      ),
+    );
+    for (const readPath of readPaths) {
+      record({
+        path: readPath,
+        activation: "read",
+        ...(item.cwd ? { cwd: item.cwd } : {}),
+        toolName,
+        toolCallId: item.id,
+      });
+    }
+  }
+
   synthesizeMissingToolResults(params: {
     synthesize: boolean;
+    locallyReleasedYieldCallId?: string;
     terminalDisposition: "prompt_error" | "tool_error" | "diagnostic_only";
     retainedCommands?: ReadonlyMap<string, string>;
   }): string | undefined {
-    if (!params.synthesize) {
+    if (!params.synthesize || (!this.callsById.size && !this.trajectoryNamesById.size)) {
       return undefined;
     }
-    const missingTranscript = [...this.namesById].filter(([id]) => !this.resultIds.has(id));
-    const missingTrajectory = [...this.trajectoryNamesById].filter(
-      ([id]) => !this.trajectoryResultIds.has(id),
-    );
+    const released = params.locallyReleasedYieldCallId
+      ? this.callsById.get(params.locallyReleasedYieldCallId)
+      : undefined;
+    const cellId = released?.parentToolCallId;
+    if (
+      released?.name === "sessions_yield" &&
+      cellId &&
+      this.resultIds.has(released.id) &&
+      this.pendingRawOutputIds.has(cellId) &&
+      !this.resultIds.has(cellId)
+    ) {
+      this.recordToolResult({
+        id: cellId,
+        name: "exec",
+        text: "Code Mode interrupted after sessions_yield paused the turn. The script's final outcome is unknown.",
+        isError: false,
+        outcomeUnknown: true,
+        details: { status: "interrupted", reason: "sessions_yield" },
+      });
+    }
+    const missingTranscript: Array<[string, string]> = [];
+    for (const call of this.callsById.values()) {
+      if (!this.resultIds.has(call.id)) {
+        missingTranscript.push([call.id, call.name]);
+      }
+    }
+    const missingTrajectory: Array<[string, string]> = [];
+    for (const entry of this.trajectoryNamesById) {
+      if (!this.trajectoryResultIds.has(entry[0])) {
+        missingTrajectory.push(entry);
+      }
+    }
     if (missingTranscript.length === 0 && missingTrajectory.length === 0) {
       return undefined;
     }
@@ -650,26 +724,25 @@ export class CodexToolTranscriptProjection {
   }
 
   recordToolCall(params: ToolTranscriptCallInput): void {
-    if (!params.id || !params.name || this.namesById.has(params.id)) {
+    if (!params.id || !params.name || this.callsById.has(params.id)) {
       return;
     }
     // Codex names nested Code Mode calls exec-<uuid> without saying which script ran them.
     // With overlapping scripts the owner is ambiguous, so the call stays unlinked.
-    const [cellId, ...otherCells] = this.runningCodeModeCellIds;
-    const parentToolCallId =
-      cellId && cellId !== params.id && otherCells.length === 0 && isCodeModeNestedCallId(params.id)
-        ? cellId
+    const cellId =
+      this.runningCodeModeCellIds.size === 1 && isCodeModeNestedCallId(params.id)
+        ? this.runningCodeModeCellIds.values().next().value
         : undefined;
+    const parentToolCallId = cellId !== params.id ? cellId : undefined;
     const cell = parentToolCallId ? this.rawCallsById.get(parentToolCallId) : undefined;
     if (cell) {
       this.recordToolCall(cell);
     }
-    this.namesById.set(params.id, params.name);
-    this.progress.recordTranscriptCall(params);
     const message = attachCodexMirrorIdentity(
       this.createToolCallMessage(params, parentToolCallId),
       `${this.turnId}:tool:${params.id}:call`,
     );
+    this.progress.recordTranscriptCall(params);
     this.messages.push(message);
     this.options.checkpointMessage?.({ read: () => message });
   }
@@ -700,7 +773,7 @@ export class CodexToolTranscriptProjection {
       return;
     }
     const [firstMissingId, recordedName] = first;
-    const name = this.namesById.get(firstMissingId) ?? recordedName;
+    const name = this.callsById.get(firstMissingId)?.name ?? recordedName;
     const item = this.trajectoryItemsById.get(firstMissingId);
     const meta = item
       ? itemMeta(item, this.progress.toolProgressDetailMode())
@@ -727,12 +800,12 @@ export class CodexToolTranscriptProjection {
       params,
       this.nextTranscriptTimestamp(),
     );
-    if (!parentToolCallId) {
-      return message;
-    }
     for (const block of message.content) {
       if (block.type === "toolCall") {
-        block.parentToolCallId = parentToolCallId;
+        if (parentToolCallId) {
+          block.parentToolCallId = parentToolCallId;
+        }
+        this.callsById.set(block.id, block);
       }
     }
     return message;
