@@ -86,19 +86,21 @@ function required<T>(value: T | null | undefined, message: string): T {
   return value;
 }
 
-function createBrowserFixture() {
+function createBrowserFixture(stateFolder: string) {
   const resources = new AsyncDisposableStack();
   const dirs = useSessionStoreTempDirs(
     (removeRoots) =>
       onTestFinished(async () => {
         // The service and Chromium can still write through the profile. Retain
         // the fixture if either fails to stop before SQLite teardown.
-        await resources.disposeAsync();
+        await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, () => resources.disposeAsync());
         await removeRoots();
       }),
     "openclaw-extension-e2e-",
   );
-  return { root: dirs.make(), resources };
+  const root = dirs.make();
+  const stateDir = path.join(root, stateFolder);
+  return { root, stateDir, resources };
 }
 
 async function waitForExtensionId(context: BrowserContext, extensionPath: string): Promise<string> {
@@ -188,7 +190,7 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
   it("pre-registers before the first native call, auto-pairs, and revokes a paused tab", async ({
     signal,
   }) => {
-    const { root, resources } = createBrowserFixture();
+    const { root, stateDir, resources } = createBrowserFixture("custom-state");
     const diagnostic = createBootstrapDiagnostic();
     resources.defer(async () => {
       diagnostic.dispose();
@@ -196,7 +198,6 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
     });
     const existingSessionProfile = "e2e-existing-session";
     const homeDir = path.join(root, "home");
-    const stateDir = path.join(root, "custom-state");
     const configPath = path.join(root, "custom-config", "openclaw.json");
     const gatewayPort = await getFreePort();
     const proofUrl = `http://127.0.0.1:${gatewayPort}/browser-owner-proof`;
@@ -890,8 +891,7 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
       ) => Promise<BrowserDispatchResponse>;
     }) => Promise<void>,
   ) {
-    const { root, resources } = createBrowserFixture();
-    const stateDir = path.join(root, "state");
+    const { root, stateDir, resources } = createBrowserFixture("state");
     const token = relayTestKey(11);
     await fs.mkdir(path.join(stateDir, "credentials"), { recursive: true, mode: 0o700 });
     await fs.writeFile(
@@ -914,6 +914,9 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
           await daemon.done;
         });
       }
+      // Browser control detaches through the live extension. Dispose control
+      // first, then Chromium, then the borrowed daemon.
+      const chromiumResources = resources.use(new AsyncDisposableStack());
       const state = required(
         await startBrowserControlServiceFromConfig(),
         "Browser control did not start",
@@ -938,7 +941,7 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
         ],
         { stdio: "ignore" },
       );
-      resources.defer(() => stopChildProcess(child, 5_000, { force: true }));
+      chromiumResources.defer(() => stopChildProcess(child, 5_000, { force: true }));
       let browser: Browser | undefined;
       await vi.waitFor(
         async () => {

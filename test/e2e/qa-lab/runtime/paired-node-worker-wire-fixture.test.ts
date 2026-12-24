@@ -62,8 +62,18 @@ vi.mock("../../../../src/node-host/node-worker-bundle-installer.js", () => ({
 vi.mock("../../../../src/node-host/node-worker-workspace.js", () => ({
   NodeWorkerWorkspaceRuntime: vi.fn(),
 }));
+const nodeCleanup = vi.hoisted(() => ({
+  closeSupervisor: vi.fn(async () => {}),
+  closeState: vi.fn(async (_dir: string) => {}),
+}));
 vi.mock("../../../../src/node-host/node-worker-supervisor.js", () => ({
-  createNodeWorkerSupervisor: () => ({ initialize: async () => {}, close: async () => {} }),
+  createNodeWorkerSupervisor: () => ({
+    initialize: async () => {},
+    close: nodeCleanup.closeSupervisor,
+  }),
+}));
+vi.mock("../../../../src/test-utils/database-cleanup.js", () => ({
+  closeStateDatabaseInDirForTest: nodeCleanup.closeState,
 }));
 
 const review = vi.hoisted(() => ({
@@ -345,6 +355,9 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
     throw new Error("fixture cleanup failed");
   });
   const afterInvoke = vi.fn(async () => {});
+  nodeCleanup.closeSupervisor.mockClear();
+  nodeCleanup.closeState.mockClear();
+  const root = tempDirs.make("openclaw-paired-node-dispatch-");
   const host = await createPairedNodeWorkerHost({
     gateway: {
       wsUrl: "ws://fixture.invalid",
@@ -352,7 +365,7 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
       runtimeEnv: { OPENCLAW_STATE_DIR: "gateway-fixture-state" },
     },
     operator,
-    root: tempDirs.make("openclaw-paired-node-dispatch-"),
+    root,
     pluginRuntime: {
       manifest: { caps: ["fixture"], commands: [command] },
       workerHostingEnabled: false,
@@ -429,6 +442,7 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
   expect(first.invoke).not.toHaveBeenCalled();
   expect(afterInvoke).toHaveBeenCalledTimes(1);
 
+  expect(nodeCleanup.closeState).not.toHaveBeenCalled();
   const replacementClient = transport.clients.at(-1)!;
   replacementClient.request.mockClear();
   const delivered = vi.fn();
@@ -448,6 +462,8 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
   const shutdown = host.stop();
   finishShutdownInvoke.resolve();
   await shutdown;
+  expect(nodeCleanup.closeState).toHaveBeenCalledExactlyOnceWith(path.join(root, "node-state"));
+  expect(nodeCleanup.closeSupervisor).toHaveBeenCalledBefore(nodeCleanup.closeState);
   expect(replacementClient.connected).toBe(false);
   expect(delivered).not.toHaveBeenCalled();
   expect(replacement.invoke).toHaveBeenCalledTimes(1);

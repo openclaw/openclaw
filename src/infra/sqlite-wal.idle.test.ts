@@ -764,6 +764,37 @@ describe("idle WAL checkpoint ticks", () => {
     expect(modes).toEqual(["PASSIVE", "TRUNCATE"]);
   });
 
+  it("skips suspended short scans and rechecks eligibility without losing full inspection", async () => {
+    let suspended = true;
+    const checkpoint = vi.fn(() => ({ reclaimedPages: 0 }));
+    const inspect = vi.fn(() => Promise.resolve());
+    const { maintain: run } = createSqliteWalMaintenanceScheduler(
+      resources.open(),
+      checkpoint,
+      (maxPages) => (suspended ? undefined : { maxPages, checkpointMode: "PASSIVE" }),
+      () => {},
+      (error) => {
+        throw error;
+      },
+      inspect,
+      () => {},
+    );
+
+    await run();
+    expect(inspect).not.toHaveBeenCalled();
+    suspended = false;
+    const short = run();
+    suspended = true;
+    await short;
+    expect(checkpoint).not.toHaveBeenCalled();
+    suspended = false;
+    const joined = run();
+    suspended = true;
+    await Promise.all([joined, run(512)]);
+    expect(inspect.mock.calls).toEqual([["short"], ["short"], ["full"]]);
+    expect(checkpoint).not.toHaveBeenCalled();
+  });
+
   it("inspects again before a full pass joining a short scan", async () => {
     const inspected = createDeferredCore();
     const fullStarted = createDeferredCore();

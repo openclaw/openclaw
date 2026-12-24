@@ -487,6 +487,7 @@ export async function createPairedNodeWorkerHost(
     { createNodeWorkerSupervisor },
     { snapshotNodeWorkerNativeInference },
     { NodeWorkerWorkspaceRuntime },
+    { closeStateDatabaseInDirForTest },
   ] = await Promise.all([
     import("../../../../src/infra/device-identity.js"),
     import("../../../../src/node-host/invoke.js"),
@@ -494,6 +495,7 @@ export async function createPairedNodeWorkerHost(
     import("../../../../src/node-host/node-worker-supervisor.js"),
     import("../../../../src/node-host/node-worker-native-inference.js"),
     import("../../../../src/node-host/node-worker-workspace.js"),
+    import("../../../../src/test-utils/database-cleanup.js"),
   ]);
   // Like a current node host, it answers command review for its placed sessions.
   const options: WireWorkerHostOptions = requested.pluginRuntime
@@ -903,17 +905,33 @@ export async function createPairedNodeWorkerHost(
       if (failures.length > 1) {
         throw new AggregateError(failures, "paired node worker cleanup failed");
       }
+      // The journal drains with the supervisor, but the state worker outlives
+      // it. Retire this node's database only on final shutdown, never reconnect.
+      await closeStateDatabaseInDirForTest(nodeStateDir);
     },
   };
 
-  await supervisor.initialize();
-  await connect();
-  await waitForApprovedWireNode(
-    options.operator,
-    identity.deviceId,
-    options.pluginRuntime?.manifest.commands ?? [],
-  );
-  return host;
+  try {
+    await supervisor.initialize();
+    await connect();
+    await waitForApprovedWireNode(
+      options.operator,
+      identity.deviceId,
+      options.pluginRuntime?.manifest.commands ?? [],
+    );
+    return host;
+  } catch (error) {
+    try {
+      await host.stop();
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        "paired node worker setup and cleanup failed",
+        { cause: cleanupError },
+      );
+    }
+    throw error;
+  }
 }
 
 export async function startPairedNodeWorkerGateway(params: {

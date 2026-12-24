@@ -92,13 +92,15 @@ export function createSqliteWalMaintenanceScheduler(
     const scan = admissions.get(database)?.admit ? undefined : inspect;
     if (scan) {
       const full = requestedPages > 0;
+      // A short tick only protects an eligible checkpoint. Full inspection
+      // stays periodic even while the worker suspends maintenance.
+      if (!full && (isSqliteWalWorkerMaintained(database) || !prepare(0))) {
+        return;
+      }
       await scan(full ? "full" : "short");
-      // A full pass that joined mid-scan needs its own exclusive inspection.
-      // Leave its budget for the next iteration unless the owner has retired.
+      // Give a full pass that joined mid-scan its own inspection. The loop
+      // below rechecks eligibility after each asynchronous scan.
       if (!full && requestedPages > 0) {
-        if (!prepare(requestedPages)) {
-          requestedPages = 0;
-        }
         return;
       }
     }
