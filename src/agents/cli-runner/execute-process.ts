@@ -20,7 +20,6 @@ import { appendCapturedOutput, createCapturedOutputBuffers } from "../../process
 import { withChildProcessOperation } from "../../process/spawn-diagnostics.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import type { RunExit } from "../../process/supervisor/types.js";
-import { truncateUtf8Suffix } from "../../utils/utf8-truncate.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import type {
   CliNativeReplyCallbacks,
@@ -43,6 +42,7 @@ import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { cliNativeReplyKey } from "./assistant-identity.js";
 import { createCliContextPublisher } from "./context-usage.js";
+import { createCliDiagnosticTail } from "./diagnostic-tail.js";
 import type { CliEventHandlers } from "./execute-events.js";
 import { createCliAbortError, executeNodeClaudeRun } from "./execute-node-claude.js";
 import { executePluginOwnedProcess } from "./execute-plugin.js";
@@ -67,7 +67,6 @@ import { buildCliSupervisorScopeKey } from "./reliability.js";
 import type { NodeClaudePlacement, PreparedCliRunContext } from "./types.js";
 
 const CLI_RUNNER_OUTPUT_PARSE_BYTES = 1024 * 1024;
-const CLI_RUNNER_OUTPUT_TAIL_BYTES = 64 * 1024;
 
 type ExecuteCliProcessOptions = CliNativeReplyCallbacks & {
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
@@ -355,11 +354,11 @@ export async function executeCliProcess(params: {
   if (streamingParser) {
     params.diagnostics?.bindUsageReader(streamingParser.getDiagnosticUsage);
   }
-  let stdoutTail = "";
+  const stdoutTail = createCliDiagnosticTail();
   const stdoutCapture = createCapturedOutputBuffers();
   let stdoutBytes = 0;
   const stdoutHash = crypto.createHash("sha256");
-  let stderrTail = "";
+  const stderrTail = createCliDiagnosticTail();
   const stderrCapture = createCapturedOutputBuffers();
   let stderrBytes = 0;
   const stderrHash = crypto.createHash("sha256");
@@ -384,7 +383,7 @@ export async function executeCliProcess(params: {
     }
     stdoutBytes += chunkBytes;
     stdoutHash.update(chunk);
-    stdoutTail = truncateUtf8Suffix(`${stdoutTail}${chunk}`, CLI_RUNNER_OUTPUT_TAIL_BYTES);
+    stdoutTail.append(chunk);
     if (chunk && stdoutCapture.truncatedBytes === 0) {
       appendCapturedOutput(stdoutCapture, chunk, CLI_RUNNER_OUTPUT_PARSE_BYTES, "head");
     }
@@ -397,7 +396,7 @@ export async function executeCliProcess(params: {
     params.diagnostics?.observeCliOutput(chunk, "stderr");
     stderrBytes += Buffer.byteLength(chunk);
     stderrHash.update(chunk);
-    stderrTail = truncateUtf8Suffix(`${stderrTail}${chunk}`, CLI_RUNNER_OUTPUT_TAIL_BYTES);
+    stderrTail.append(chunk);
     if (chunk && stderrCapture.truncatedBytes === 0) {
       appendCapturedOutput(stderrCapture, chunk, CLI_RUNNER_OUTPUT_PARSE_BYTES, "head");
     }
@@ -672,8 +671,8 @@ export async function executeCliProcess(params: {
   let stdout: string | undefined;
   const readStdout = () =>
     (stdout ??= Buffer.concat(stdoutCapture.chunks, stdoutCapture.bytes).toString("utf8").trim());
-  const stdoutDiagnostic = stdoutTail.trim();
-  const stderrDiagnostic = stderrTail.trim();
+  const stdoutDiagnostic = stdoutTail.text().trim();
+  const stderrDiagnostic = stderrTail.text().trim();
   const processDiagnostics = {
     backendId: context.backendResolved.id,
     processReason: result.reason,
