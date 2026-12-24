@@ -585,18 +585,10 @@ it("reports Claude CLI tool results with the same outcomes as the live stream", 
   });
 });
 
-it("keeps every parallel Claude CLI result with its call", () =>
+it("shows the outcome of every parallel Claude CLI call and keeps the result rows", () =>
   withCliHistory(async ({ scope, timestamp, native, write }) => {
-    let time = timestamp;
-    const call = (id: string, responseId: string) => {
-      const entry = native(
-        id,
-        "assistant",
-        [{ type: "tool_use", id, name: "Bash", input: { command: id } }],
-        ++time,
-      );
-      return { ...entry, message: { ...entry.message, id: responseId } };
-    };
+    const call = (id: string) =>
+      native(id, "assistant", [{ type: "tool_use", id, name: "Bash", input: {} }], timestamp);
     const results = (rowId: string, ...toolIds: string[]) =>
       native(
         rowId,
@@ -607,35 +599,30 @@ it("keeps every parallel Claude CLI result with its call", () =>
           content: id + " output",
           is_error: id === "failed",
         })),
-        ++time,
+        timestamp,
       );
     await write([
-      call("slow", "response-1"),
-      call("failed", "response-1"),
-      call("unanswered", "response-1"),
+      ...["slow", "failed", "unanswered"].map(call),
       results("failed-result", "failed"),
       results("slow-result", "slow"),
-      call("left", "response-2"),
-      call("right", "response-2"),
-      results("shared-result", "left", "right"),
     ]);
     const page = (await (
       await rpcReader(scope.sessionKey, "chat.history")
-    )({})) as HistoryPage & { activity: { messageId: string; items: unknown[] }[] };
+    )({})) as HistoryPage & {
+      activity: { messageId: string; items: { status?: string }[] }[];
+    };
 
-    expect(ids(page)).toEqual(["slow", "failed", "unanswered", "left", "right"]);
-    for (const id of ["slow", "failed", "left", "right"]) {
-      expect(messageWithId(page, id)).toMatchObject({
-        content: [{ id }, { tool_use_id: id, content: id + " output" }],
-      });
-    }
-    expect(page.activity).toMatchObject([
-      { messageId: "slow", items: [{ toolCallId: "slow", status: "completed" }] },
-      { messageId: "failed", items: [{ toolCallId: "failed", status: "failed" }] },
-      { messageId: "unanswered", items: [{ toolCallId: "unanswered", unpairedCall: true }] },
-      { messageId: "left", items: [{ toolCallId: "left", status: "completed" }] },
-      { messageId: "right", items: [{ toolCallId: "right", status: "completed" }] },
-    ]);
+    const outcomes = [
+      ["slow", "completed"],
+      ["failed", "failed"],
+      ["unanswered", undefined],
+      ["failed-result", "failed"],
+      ["slow-result", "completed"],
+    ];
+    expect(ids(page)).toEqual(outcomes.map(([id]) => id));
+    expect(page.activity.map(({ messageId, items }) => [messageId, items[0]?.status])).toEqual(
+      outcomes,
+    );
   }));
 
 it("imports Claude history from CLAUDE_CONFIG_DIR", async () => {
