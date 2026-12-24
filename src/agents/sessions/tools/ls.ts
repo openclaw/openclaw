@@ -9,7 +9,7 @@ import { bindAgentToolReplaySafety } from "../../tool-replay-safety.js";
 import { toolResultFitsBudget, type ToolResultBudget } from "../../tool-result-limits.js";
 import { assertFileToolNotAborted } from "./file-tool-abort.js";
 import { normalizePositiveLimit } from "./limits.js";
-import { resolveLocalPathToCwdAsync, resolveToCwd } from "./path-utils.js";
+import { resolveLocalPathToCwd, resolveToCwd } from "./path-utils.js";
 import type { LsToolDetails } from "./tool-contracts.js";
 import { wrapToolDefinition } from "./tool-definition-wrapper.js";
 import { lsSchema } from "./tool-schemas.js";
@@ -44,7 +44,7 @@ export function createLsTool(
   },
 ): AgentTool<typeof lsSchema, LsToolDetails> {
   const ops = options?.operations ?? defaultLsOperations;
-  const resolvePath = options?.operations ? resolveToCwd : resolveLocalPathToCwdAsync;
+  const resolvePath = options?.operations ? resolveToCwd : resolveLocalPathToCwd;
   const tool = wrapToolDefinition<typeof lsSchema, LsToolDetails>({
     name: "ls",
     label: "ls",
@@ -56,7 +56,7 @@ export function createLsTool(
 
       const runListing = async () => {
         try {
-          const dirPath = await resolvePath(path || ".", cwd);
+          const dirPath = resolvePath(path || ".", cwd);
           assertNotOpenClawIdKey(dirPath);
           const directory = options?.operations
             ? dirPath

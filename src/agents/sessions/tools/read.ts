@@ -45,7 +45,7 @@ import { normalizePositiveLimit } from "./limits.js";
 import {
   selectReadPath,
   getReadQueuePaths,
-  resolveLocalPathToCwdAsync,
+  resolveLocalPathToCwd,
   resolveToCwd,
 } from "./path-utils.js";
 import { captureLocalReadFile, readLocalFile } from "./read-file.js";
@@ -314,7 +314,7 @@ async function resolveLocalReadPath(filePath: string, cwd: string): Promise<stri
   if (classifyMediaReferenceSource(normalizedMediaSource).isMediaStoreUrl) {
     return await resolveMediaReferenceLocalPath(normalizedMediaSource);
   }
-  return await resolveLocalPathToCwdAsync(filePath, cwd);
+  return resolveLocalPathToCwd(filePath, cwd);
 }
 
 async function resolveReadToolInputPath(

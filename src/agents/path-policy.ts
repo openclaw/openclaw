@@ -3,7 +3,6 @@ import { URL } from "node:url";
 import { hasEncodedFileUrlSeparator, trySafeFileURLToPath } from "@openclaw/fs-safe/advanced";
 import { isWindowsDrivePath } from "@openclaw/fs-safe/archive";
 import { pathExistsSync } from "../infra/fs-safe.js";
-import { canAccess } from "../infra/path-existence.js";
 import { normalizeWindowsPathPreservingCase } from "../infra/path-guards.js";
 import { normalizeFileReferencePrefix, resolveSandboxInputPath } from "./sandbox-paths.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
@@ -119,18 +118,6 @@ export function literalAtPathCandidate(filePath: string): string | undefined {
     return undefined;
   }
   return `./${filePath}`;
-}
-
-export async function preserveLocalAtPrefixedRelativePath(
-  filePath: string,
-  cwd: string,
-): Promise<string> {
-  const literalPath = literalAtPathCandidate(filePath);
-  if (!literalPath) {
-    return filePath;
-  }
-  const [literalAncestor = filePath] = filePath.split(process.platform === "win32" ? /[\\/]/ : "/");
-  return (await canAccess(path.resolve(cwd, literalAncestor))) ? literalPath : filePath;
 }
 
 export function preserveAtPrefixedRelativePath(filePath: string, cwd: string): string;

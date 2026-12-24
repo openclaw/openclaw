@@ -1,9 +1,6 @@
 import { asOptionalObjectRecord as getToolParamsRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AnyAgentTool } from "./agent-tools.types.js";
-import {
-  preserveAtPrefixedRelativePath,
-  preserveLocalAtPrefixedRelativePath,
-} from "./path-policy.js";
+import { preserveAtPrefixedRelativePath } from "./path-policy.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
 import { normalizeLocalWindowsDrivePath } from "./sessions/tools/path-utils.js";
 
@@ -125,12 +122,7 @@ export function normalizeFileToolPathParam(
     (match, family: string) => OFFICE_EXTENSION_BY_FAMILY[family.toLowerCase()] ?? match,
   );
   const filePath = cwd && !bridge ? normalizeLocalWindowsDrivePath(repaired) : repaired;
-  if (!cwd) {
-    return repaired;
-  }
-  return bridge
-    ? Promise.resolve(preserveAtPrefixedRelativePath(filePath, cwd, bridge))
-    : preserveLocalAtPrefixedRelativePath(filePath, cwd);
+  return cwd ? Promise.resolve(preserveAtPrefixedRelativePath(filePath, cwd, bridge)) : repaired;
 }
 
 export function stripMalformedXmlArgValueSuffixFromKeys<T extends Record<string, unknown>>(
