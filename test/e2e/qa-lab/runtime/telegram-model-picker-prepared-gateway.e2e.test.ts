@@ -7,14 +7,16 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse } from "@babel/parser";
 import { withServer, withTempDir } from "openclaw/plugin-sdk/test-env";
-import { expect, test } from "vitest";
+import { beforeEach, expect, onTestFinished as afterPickerTest, test, vi } from "vitest";
 import { createQaGatewayChild, writeJson } from "../../../../extensions/qa-lab/api.js";
+import { qaGatewayPorts as gatewayPorts } from "../../../../extensions/qa-lab/test-api.js";
 import { createChannelIngressQueue } from "../../../../src/channels/message/ingress-queue.js";
 import type { ModelDefinitionConfig } from "../../../../src/config/types.models.js";
 import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../../../src/infra/kysely-sync.js";
 import type { DB } from "../../../../src/state/openclaw-state-db.generated.js";
 import { openExistingOpenClawStateDatabaseReadOnly } from "../../../../src/state/openclaw-state-db.js";
+import { reserveTestPortListener } from "../../../../src/test-utils/port-claims.js";
 import { withinTest, withTestTimeout } from "../../../helpers/promise.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { createNativeModelPickerCliFixture } from "./telegram-model-picker-native-cli-fixture.js";
@@ -195,28 +197,21 @@ async function readTelegramIngressStatuses(stateDir: string, eventIds: string[])
   }
 }
 
-async function reservePort(): Promise<number> {
-  const server = net.createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
+async function reservePickerPort() {
+  const { claim, releaseListener } = await reserveTestPortListener({
+    offsets: [0, 1, 2, 3, 4],
+    createListener: () => net.createServer().on("connection", (socket) => socket.destroy()),
   });
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    server.close();
-    throw new Error("Could not reserve a source Gateway port");
-  }
-  await new Promise<void>((resolve, reject) => {
-    server.close((error) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve();
-      }
-    });
-  });
-  return address.port;
+  afterPickerTest(claim.release);
+  return { port: claim.port, release: releaseListener };
 }
+
+beforeEach(() => {
+  const reservation = vi
+    .spyOn(gatewayPorts, "reserveQaGatewayPort")
+    .mockImplementation(reservePickerPort);
+  return () => reservation.mockRestore();
+});
 
 async function resolveBuiltModule(params: {
   distDir: string;
@@ -261,7 +256,8 @@ async function startControlledSourceGateway(params: {
   onTestFinished: (cleanup: () => Promise<void>) => void;
 }) {
   const bootstrapPath = path.join(params.fixtureRoot, "source-gateway-control.mjs");
-  const port = await reservePort();
+  const { port, release } = await reservePickerPort();
+  await release();
   const distDir = path.join(params.repoRoot, "dist");
   const [serverUrl, runtimeUrl] = await Promise.all([
     resolveBuiltModule({ distDir, prefix: "server-", exports: ["startGatewayServer"] }),

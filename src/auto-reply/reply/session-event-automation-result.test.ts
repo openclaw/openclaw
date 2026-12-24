@@ -985,6 +985,58 @@ it.for([
   },
 );
 
+it.for([
+  { label: "announces", meta: { durationMs: 1 }, sent: ["Workspace conflict"] },
+  {
+    label: "keeps deliberate silence over",
+    meta: { durationMs: 1, terminalReply: { disposition: "silent" as const } },
+    sent: [],
+  },
+])("$label a conflict notice when a session job has no reply", ({ meta, sent }, { signal }) =>
+  withOpenClawTestState(
+    { label: "automation-notice-only", env: { OPENCLAW_TEST_FAST: "0" } },
+    async (state) => {
+      const { scope } = await prepareAutomationSession(state, "notice-only");
+      const registry = captureActivePluginRegistrySnapshot();
+      const current = expectDefined(registry.activeRegistry, "active plugin registry");
+      const sendText = vi
+        .fn<NonNullable<ChannelOutboundAdapter["sendText"]>>()
+        .mockResolvedValue({ channel: "telegram", messageId: "notice" });
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({ id: "telegram" }),
+        messaging: {
+          normalizeTarget: (raw) => raw,
+          targetResolver: { looksLikeId: (raw) => raw === "-100001" },
+        },
+        outbound: { deliveryMode: "direct", sendText },
+      };
+      const channels = createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]);
+      setActivePluginRegistry({
+        ...current,
+        channels: channels.channels,
+        channelSetups: channels.channelSetups,
+      });
+      model.mockReset().mockImplementation(async (params) => {
+        await admitModelTurn(params);
+        return { payloads: [{ text: "Workspace conflict" }], meta };
+      });
+      const job = {
+        ...silentJob("notice-only-job", scope.sessionKey, request),
+        delivery: { mode: "announce" as const, channel: "telegram", to: "-100001" },
+      };
+      try {
+        const outcome = await runScheduledEvent(state, signal, job, request);
+        expect(outcome, outcome.error).toMatchObject({ status: "ok" });
+        expect(sendText.mock.calls.map(([call]) => call.text)).toEqual(sent);
+      } finally {
+        await drainGlobalSingletonLifecycleState("restart");
+        resetSystemEventsForTest();
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    },
+  ),
+);
+
 async function prepareAutomationSession(
   state: OpenClawTestState,
   name: string,

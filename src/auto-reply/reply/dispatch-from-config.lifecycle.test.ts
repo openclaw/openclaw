@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import "./dispatch-from-config.abort-and-dedupe.test-utils.js";
 import "./dispatch-from-config.lifecycle-and-bindings.test-utils.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import type {
   ReplyOperation,
@@ -27,6 +28,23 @@ import { buildTestCtx } from "./test-ctx.js";
 
 describe("dispatchReplyFromConfig", () => {
   beforeEach(describe0BeforeEach0);
+
+  it("does not report a queued reply as successful when a reset cancels it before dispatch", async () => {
+    setNoAbort();
+    const reset = createAgentRunDirectAbortError("reset");
+    await expect(
+      dispatchReplyFromConfig({
+        ctx: buildTestCtx({
+          Provider: "webchat",
+          ChatType: "direct",
+          SessionKey: "agent:main:main",
+        }),
+        cfg: emptyConfig,
+        dispatcher: createDispatcher(),
+        replyOptions: { abortSignal: AbortSignal.abort(reset) },
+      }),
+    ).rejects.toBe(reset);
+  });
 
   it("audits an aborted prepared-runtime wait as a skipped reply operation", async () => {
     setNoAbort();

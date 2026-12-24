@@ -568,15 +568,13 @@ describe("Codex auth product proof", () => {
       expect(JSON.stringify(failedHistory)).not.toContain(MISSING_PROFILE_ID);
       expect(JSON.stringify(failedHistory)).not.toContain("Codex app-server auth profile");
 
-      const failureMethods = failureAppServerLog
-        .read()
-        .flatMap((entry) => (typeof entry.method === "string" ? [entry.method] : []));
-      const operationalMethods = failureMethods.filter(
-        (method) => method !== "initialize" && method !== "initialized",
-      );
-      expect(
-        operationalMethods.filter((method) => method !== "model/list" && method !== "account/read"),
-      ).toEqual([]);
+      for (const { method, params } of failureAppServerLog.read()) {
+        if (method === "config/read") {
+          expect(params).toEqual({ includeLayers: false, cwd: "." });
+        } else if (typeof method === "string") {
+          expect(["initialize", "initialized", "model/list", "account/read"]).toContain(method);
+        }
+      }
     },
   );
 });

@@ -96,7 +96,7 @@ export function isHostExecOnlyBlockedKey(upperKey: string): boolean {
   return HOST_ENV_SECURITY_POLICY.blockedHostExecOnlyKeys.includes(upperKey);
 }
 
-function isNoPagerOverride(key: string, value: string): boolean {
+export function isNoPagerOverride(key: string, value: string): boolean {
   return (
     (key.toUpperCase() === "GIT_PAGER" || key.toUpperCase() === "PAGER") &&
     (value === "" || value === "cat")
@@ -161,6 +161,43 @@ export function isDangerousHostEnvOverrideVarName(rawKey: string): boolean {
     (HOST_DANGEROUS_OVERRIDE_ENV_KEYS.has(upper) ||
       CARGO_TARGET_EXECUTABLE_OVERRIDE_ENV_KEY.test(upper) ||
       HOST_ENV_SECURITY_POLICY.blockedOverridePrefixes.some((prefix) => upper.startsWith(prefix)))
+  );
+}
+
+const EXECUTION_OVERRIDES = new Set([
+  "AWS_CONFIG_FILE",
+  "KUBECONFIG",
+  "CLASSPATH",
+  "EDITOR",
+  "VISUAL",
+  "GOFLAGS",
+  "GOENV",
+  "CARGO_HOME",
+  "GRADLE_USER_HOME",
+  "RUSTUP_HOME",
+  "RUSTUP_TOOLCHAIN",
+  "GIT_PAGER",
+  "MANPAGER",
+  "PAGER",
+  "GIT_SSH",
+  "GIT_SSH_COMMAND",
+  "GIT_PROXY_COMMAND",
+  "GIT_ASKPASS",
+  "SSH_ASKPASS",
+  "PHPRC",
+  "PHP_INI_SCAN_DIR",
+  "PYTHONSTARTUP",
+  "PYTHONUSERBASE",
+  "XDG_CONFIG_HOME",
+  "ZDOTDIR",
+]);
+
+export function isHostExecutionEnvVarName(name: string): boolean {
+  return (
+    isDangerousHostEnvVarName(name) ||
+    CARGO_TARGET_EXECUTABLE_OVERRIDE_ENV_KEY.test(name) ||
+    ((EXECUTION_OVERRIDES.has(name) || name.startsWith("GIT_CONFIG_")) &&
+      isDangerousHostEnvOverrideVarName(name))
   );
 }
 
