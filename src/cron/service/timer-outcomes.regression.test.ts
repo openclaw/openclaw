@@ -408,26 +408,10 @@ it("turns a finished automation off after its run and tells its owner", () => {
   expect(job.state.nextRunAtMs).toBeUndefined();
   expect(job.state.autoDisabled).toBeUndefined();
   expect(deferredNotifications).toMatchObject([
-    { kind: "auto-disabled", text: expect.stringContaining("Release 4.2 shipped.") },
+    { kind: "auto-disabled", text: expect.stringContaining("is finished and now off") },
   ]);
+  expect(JSON.stringify(deferredNotifications)).not.toContain(result.summary);
 });
-
-it.each([
-  { delivery: { mode: "none" } },
-  { delivery: { mode: "announce", channel: "telegram", to: "ops" } },
-] as const)(
-  "keeps a result meant for elsewhere out of the turn-off message: $delivery",
-  (extra) => {
-    const { job, apply, deferredNotifications } = outcomeFixture(startedAt, extra);
-    const result = { outcome: "done", summary: "Private figures." } as const;
-    apply({ status: "ok", result, nextCheck: { delayMs: Infinity } });
-    expect(job.enabled).toBe(false);
-    expect(deferredNotifications).toMatchObject([
-      { text: expect.stringContaining("Its last run in Automations says why.") },
-    ]);
-    expect(JSON.stringify(deferredNotifications)).not.toContain("Private figures.");
-  },
-);
 
 it.each([{ min: "1m" }, { min: "1m", max: "1h" }])(
   "keeps the normal schedule when a stop has no recorded result: %o",

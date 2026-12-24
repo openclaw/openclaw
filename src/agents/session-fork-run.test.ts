@@ -16,9 +16,9 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { readRunExecutionGrant } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
-import { AUTOMATIONS_GUIDANCE } from "./automations-prompt.js";
 import { modelConfig } from "./context-config.test-support.js";
 import { listSessionForkTools } from "./embedded-agent-runner/session-fork-request.js";
+import { buildSystemPromptRouteKey } from "./embedded-agent-runner/session-prompt-state.js";
 import * as embeddedAgent from "./embedded-agent.js";
 import { registerAgentHarness } from "./harness/registry.js";
 import { assertSessionForkRunSucceeded } from "./session-fork-result.js";
@@ -489,7 +489,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
     permissionMode?: "full" | "read-only";
     boundaryCount: number;
     routePeerId?: string;
-    prefix?: string;
+    surface?: string;
     participantId?: string;
     turnInput?: Pick<
       Parameters<typeof runSessionFork>[0],
@@ -518,10 +518,14 @@ describe("settled fork cache identity and fastMode propagation", () => {
       }
       const manager = SessionManager.open(scope);
       await manager.appendCustomEntryAsync("openclaw.system-prompt", {
-        routeKey: JSON.stringify(["openai", "gpt-5.6"]),
+        routeKey: buildSystemPromptRouteKey({
+          provider: "openai",
+          model: "gpt-5.6",
+          surface: params.surface,
+        }),
         historyId: null,
         boundaryCount: params.boundaryCount,
-        prefix: params.prefix ?? "Pinned system prompt",
+        prefix: "Pinned system prompt",
         unresolvedToolNames: params.execution?.unresolvedToolNames,
         tools: [
           { name: "history_tool", description: "Recorded tool", parameters: { type: "object" } },
@@ -635,13 +639,14 @@ describe("settled fork cache identity and fastMode propagation", () => {
   });
 
   it.each([
-    { asker: "ana", reused: true },
-    { asker: "ben", reused: false },
-  ])("reuses ana's automations list for a side question by $asker: $reused", async (test) => {
+    { asker: "ana", surface: "direct", reused: true },
+    { asker: "ben", surface: "direct", reused: false },
+    { asker: "ben", surface: "direct:shared", reused: true },
+  ])("reuses the $surface prompt of ana's chat for $asker: $reused", async (test) => {
     const { capturedCall } = await runSettledPrewarmFixture({
       label: `side-question-${test.asker}`,
       boundaryCount: 0,
-      prefix: `## Automations\n${AUTOMATIONS_GUIDANCE}`,
+      surface: test.surface,
       participantId: "ana",
       execution: { tools: [], unresolvedToolNames: [] },
       turnInput: {

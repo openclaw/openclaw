@@ -43,7 +43,7 @@ function appendCronUnattendedRunPreamble(
 
 export function buildCronCommandBody(params: {
   job: Pick<CronJob, "id" | "name"> &
-    Partial<Pick<CronJob, "state" | "description" | "deleteAfterRun">> &
+    Partial<Pick<CronJob, "state" | "description" | "schedule" | "deleteAfterRun">> &
     Parameters<typeof resolveCronRunToolsAllow>[0];
   cfg: OpenClawConfig;
   message: string;
@@ -84,7 +84,7 @@ export function buildCronCommandBody(params: {
   commandBody = appendCronUnattendedRunPreamble(commandBody, {
     externalHook: isExternalHook,
     automationsAllowed,
-    canStop: automationsAllowed && !job.deleteAfterRun,
+    canStop: automationsAllowed && job.schedule?.kind !== "at" && !job.deleteAfterRun,
     restartContinuation: job.state?.lastError === STARTUP_INTERRUPTED_ERROR,
   });
   const previousResult = job.state?.lastMeaningfulResult;

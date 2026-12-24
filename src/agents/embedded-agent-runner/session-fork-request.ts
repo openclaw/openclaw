@@ -185,6 +185,7 @@ type ForkModelTarget = { id: string; api?: string; baseUrl?: string | null };
 export type SessionForkPin = {
   target?: ForkModelTarget;
   modelToolsEnabled?: boolean;
+  sharedAudience?: boolean;
   prefix: string;
   tools: SessionToolDefinition[];
   unresolvedToolNames?: string[];

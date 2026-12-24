@@ -2,10 +2,6 @@ import { isDeepStrictEqual } from "node:util";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
-import {
-  cronDeliveryUsesDefaultDestination,
-  resolveCronDeliveryMode,
-} from "../delivery-defaults.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
 import { recordNoticeRefusal } from "../notice-refusal.js";
 import { resolvePacedNextRunAtMs } from "../pacing.js";
@@ -382,14 +378,13 @@ export function applyJobResult(
       (job.schedule.kind !== "at" || preserveOneShotSchedule) &&
       isJobEnabled(job)
     ) {
-      const resultsStayHere = cronDeliveryUsesDefaultDestination(job, resolveCronDeliveryMode(job));
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       opts.deferredNotifications.push({
         kind: "auto-disabled",
         skipRepairAfterPost: true,
         job: cronNotificationJob(job),
-        text: `Automation "${job.name || job.id}" is finished and now off. ${resultsStayHere ? result.result?.summary : "Its last run in Automations says why."}\nTo start it again, ask here or turn it back on in Automations.`,
+        text: `Automation "${job.name || job.id}" is finished and now off. Its last run in Automations says why.\nTo start it again, ask here or turn it back on in Automations.`,
       });
     } else if (
       permanentFailure &&

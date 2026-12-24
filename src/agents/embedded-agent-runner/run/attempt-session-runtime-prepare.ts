@@ -197,6 +197,11 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             chatType: attempt.chatType,
           }).chatType,
           config: attempt.config ?? {},
+          account: { channel: attempt.messageChannel, accountId: attempt.agentAccountId },
+          actorProfileId:
+            attempt.bootstrapContextRunKind === "cron"
+              ? readRunOperatorAuthority(attempt)?.profileId
+              : undefined,
           readParticipants: async () => {
             await waitForSessionParticipantRecording(
               sessionLock.ownedTranscriptWriteContext.sessionTarget,

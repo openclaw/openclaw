@@ -600,7 +600,7 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
             stop: Type.Optional(
               Type.Boolean({
                 description:
-                  "record_result: turn this automation off after this run because its goal is met or can no longer be met.",
+                  "record_result: turn this repeating automation off after this run because its goal is met or can no longer be met.",
               }),
             ),
           }

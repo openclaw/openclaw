@@ -8,6 +8,11 @@ import {
   type runSessionSideFork,
 } from "../../agents/session-side-fork.js";
 import { resolveMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
+import {
+  prepareSessionParticipantInput,
+  sessionParticipantInput,
+  type SessionParticipantInputContext,
+} from "../../sessions/session-participant-input.js";
 import { mockFirstObjectArg } from "../../test-utils/mock-call-assertions.js";
 import { resolveAgentDirMock } from "./commands-agent-scope.test-support.js";
 import { buildCommandContextForTest } from "./commands-context.test-support.js";
@@ -115,6 +120,20 @@ describe("handleBtwCommand", () => {
     const args = runnerArgs();
     expect(args.question).toBe("describe this");
     expect(args.images).toEqual([{ type: "image", data, mimeType: "image/png" }]);
+  });
+
+  it("counts whoever asks from the command menu as being in the chat", async () => {
+    const params = {
+      ...activeParams(),
+      storePath: path.join(tempDirs.make("btw-"), "sessions.json"),
+    };
+    const ctx: SessionParticipantInputContext = params.ctx;
+    prepareSessionParticipantInput(ctx, { type: "profile", id: "ben" });
+    runSessionSideForkMock.mockImplementation(async () => {
+      expect(ctx[sessionParticipantInput]).toMatchObject([{ recorded: true }]);
+      return { text: "nothing important" };
+    });
+    expectReply(await run(params), "nothing important", "what changed?");
   });
 
   it("delegates to the side-question runner", async () => {

@@ -32,6 +32,8 @@ async function listed(
   jobs: unknown[],
   chat: {
     chatType?: string;
+    account?: { channel: string; accountId?: string };
+    actorProfileId?: string;
     participants?: SessionParticipant[];
   },
 ) {
@@ -88,6 +90,16 @@ it.each([
   {
     name: "the owner after a stranger wrote",
     chat: { participants: [telegram("1"), telegram("2")] },
+    expected: undefined,
+  },
+  {
+    name: "the owner of one bot account writing to another",
+    chat: { account: { channel: "discord", accountId: "home" }, participants: [discord("1")] },
+    expected: undefined,
+  },
+  {
+    name: "a teammate's automation running in the owner's chat",
+    chat: { actorProfileId: "teammate", participants: [profile("gateway-owner")] },
     expected: undefined,
   },
   {

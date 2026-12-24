@@ -59,7 +59,10 @@ import {
   SESSION_FORK_SOURCE_TOOL,
 } from "../sessions/input-provenance.js";
 import { waitForSessionParticipantRecording } from "../sessions/session-participant-recording.js";
-import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
+import {
+  deliveryContextFromSession,
+  sessionDeliveryOrigin,
+} from "../utils/delivery-context.read.js";
 import {
   assertOperatorModelAllowed,
   createOperationalRunInstanceRef,
@@ -68,7 +71,7 @@ import {
 } from "./admitted-run-context.js";
 import { resolveAgentDir, resolveNativeModelPrimary } from "./agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
-import { AUTOMATIONS_GUIDANCE, preparePrivateChatAudience } from "./automations-prompt.js";
+import { preparePrivateChatAudience } from "./automations-prompt.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
 import { resolveContextTokensForModel } from "./context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
@@ -472,6 +475,7 @@ async function readSessionForkPinFromBranch(
   ) {
     return undefined;
   }
+  const surface = typeof route.surface === "string" ? route.surface.split(":") : [];
   return {
     prefix: data.prefix,
     target: {
@@ -481,9 +485,8 @@ async function readSessionForkPinFromBranch(
         ? { baseUrl: route.baseUrl }
         : {}),
     },
-    modelToolsEnabled:
-      typeof route.surface !== "string" ||
-      route.surface.split(":", 1)[0] !== MODEL_WITHOUT_TOOLS_SURFACE,
+    modelToolsEnabled: surface[0] !== MODEL_WITHOUT_TOOLS_SURFACE,
+    sharedAudience: surface.includes("shared"),
     tools: data.tools,
     unresolvedToolNames: data.unresolvedToolNames,
     reservedNodeNames: data.reservedNodeNames,
@@ -973,18 +976,20 @@ async function runSessionForkInner(
     if (cacheRead && (live || !pin || params.tools.length > 0)) {
       throw new Error("A cache read needs a settled session with its pinned prompt and no tools.");
     }
-    const askerId = params.operatorAuthority?.profileId;
     const sharedAudience =
       !cacheRead &&
-      (pin ? pin.prefix.includes(AUTOMATIONS_GUIDANCE) : live !== undefined) &&
+      (live || pin) &&
+      !pin?.sharedAudience &&
       (
         await preparePrivateChatAudience({
-          chatType: "direct",
+          chatType: entry?.chatType ?? sessionDeliveryOrigin(entry)?.chatType ?? "direct",
           config,
-          readParticipants: async () => [
-            ...(entry?.participants ?? []),
-            ...(askerId ? [{ identity: { type: "profile" as const, id: askerId } }] : []),
-          ],
+          account: {
+            channel: params.requester?.messageChannel,
+            accountId: params.requester?.agentAccountId,
+          },
+          actorProfileId: params.operatorAuthority?.profileId,
+          readParticipants: async () => entry?.participants,
         })
       )?.shared;
     await markRunningToolCalls(sessionManager, trailingToolBatch);

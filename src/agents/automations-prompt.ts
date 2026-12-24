@@ -15,7 +15,7 @@ import { getInProcessGatewayToolContext } from "./tools/in-process-gateway.js";
 const AUTOMATIONS_PROMPT_LIMIT = 200;
 const AUTOMATION_PURPOSE_MAX_CHARS = 300;
 
-export const AUTOMATIONS_GUIDANCE =
+const AUTOMATIONS_GUIDANCE =
   'The user\'s active automations, each with its id and why it exists. When the user says something that changes the plan behind one, take care of it in the same reply and tell them what you did. If its purpose lives on in a changed form, get it and update whatever no longer fits, description included: automations {"action":"update","jobId":"<id>","job":{<changed fields>}}. If its purpose is gone, turn it off with "job":{"enabled":false}. Leave the rest as they are, and mention them only when relevant.';
 
 const log = createSubsystemLogger("agents/automations-prompt");
@@ -28,6 +28,8 @@ type ChatAudience = { shared: boolean; profileIds: ReadonlySet<string> };
 export async function preparePrivateChatAudience(params: {
   chatType?: string;
   config: OpenClawConfig;
+  account?: { channel?: string; accountId?: string | null };
+  actorProfileId?: string;
   readParticipants: () => Promise<readonly SessionParticipant[] | undefined>;
 }): Promise<ChatAudience | undefined> {
   if (params.chatType !== "direct") {
@@ -39,6 +41,9 @@ export async function preparePrivateChatAudience(params: {
       identity.type === "profile" ? [canonicalProfileId(identity.id)] : [],
     ),
   );
+  if (params.actorProfileId && identities.length > 0) {
+    named.add(canonicalProfileId(params.actorProfileId));
+  }
   let hasOwner = named.delete(GATEWAY_OWNER_PROFILE_ID);
   const senders = identities.filter(
     (identity) =>
@@ -77,13 +82,17 @@ export async function preparePrivateChatAudience(params: {
     if (
       channel === null ||
       (channel &&
-        ("accountId" in sender ? [sender.accountId ?? DEFAULT_ACCOUNT_ID] : ownerAccountIds).some(
-          (accountId) =>
-            decideChannelOwnerPrincipal(params.config, {
-              channelId: channel,
-              accountId,
-              senderId: sender.id,
-            }),
+        ("accountId" in sender
+          ? [sender.accountId ?? DEFAULT_ACCOUNT_ID]
+          : params.account?.channel === channel
+            ? [params.account.accountId ?? DEFAULT_ACCOUNT_ID]
+            : ownerAccountIds
+        ).some((accountId) =>
+          decideChannelOwnerPrincipal(params.config, {
+            channelId: channel,
+            accountId,
+            senderId: sender.id,
+          }),
         ))
     ) {
       hasOwner = true;

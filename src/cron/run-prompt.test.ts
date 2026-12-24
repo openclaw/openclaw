@@ -89,6 +89,10 @@ it("supplies the retained result as data without changing job instructions", () 
 it.each([
   { payload: { kind: "agentTurn", message: "Check.", toolsAllow: ["read"] } },
   { payload: { kind: "agentTurn", message: "Check." }, deleteAfterRun: true },
+  {
+    payload: { kind: "agentTurn", message: "Check." },
+    schedule: { kind: "at", at: "2026-12-24T00:00:00Z" },
+  },
 ] as const)("offers to turn off only a job that can: %o", (job) => {
   const { commandBody } = buildCronCommandBody({
     job: { id: "check", name: "Check", ...structuredClone(job) } as never,
