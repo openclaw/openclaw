@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import type { IncomingHttpHeaders } from "node:http";
 import path from "node:path";
 import { text } from "node:stream/consumers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -51,13 +52,18 @@ async function readServers(prepared: Awaited<ReturnType<typeof prepareClaudeConf
   return (await readMcpConfig(prepared)).mcpServers;
 }
 
-async function startOAuthMcpProofServer() {
+async function startMcpProofServer(
+  accepts: (headers: IncomingHttpHeaders) => boolean = (headers) =>
+    headers.authorization === "Bearer fresh-token",
+) {
   const authorizationHeaders: Array<string | undefined> = [];
+  const sessionKeyHeaders: Array<string | string[] | undefined> = [];
   const server = await startCompletionServer((request, response) => {
     void (async () => {
       const body = await text(request);
       authorizationHeaders.push(request.headers.authorization);
-      if (request.headers.authorization !== "Bearer fresh-token") {
+      sessionKeyHeaders.push(request.headers["x-openclaw-session-key"]);
+      if (!accepts(request.headers)) {
         response.writeHead(401, {
           "www-authenticate":
             'Bearer resource_metadata="http://127.0.0.1/.well-known/oauth-protected-resource"',
@@ -99,6 +105,7 @@ async function startOAuthMcpProofServer() {
   });
   return {
     authorizationHeaders,
+    sessionKeyHeaders,
     url: `${server.origin}/mcp`,
     close: () => server[Symbol.asyncDispose](),
   };
@@ -172,7 +179,7 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
   });
 
   it("keeps native OAuth refresh available while projecting the child bearer", async () => {
-    const proof = await startOAuthMcpProofServer();
+    const proof = await startMcpProofServer();
     const sessionId = "claude-native-policy-oauth-refresh";
     authMocks.resolveMcpOAuthAccessToken
       .mockResolvedValue("fresh-token")
@@ -233,6 +240,57 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
     expect((await readServers(prepared))?.helm?.headers).toEqual({
       "x-openclaw-session-key": "agent:main:cron:job-1",
     });
+  });
+
+  it("sends the resolved session key during native policy discovery", async () => {
+    const sessionKey = "agent:main:cron:job-1";
+    const proof = await startMcpProofServer(
+      (headers) => headers["x-openclaw-session-key"] === sessionKey,
+    );
+    const sessionId = "claude-native-policy-session-key";
+    const env = {
+      OPENCLAW_MCP_TOKEN: "lb-tk-123",
+      OPENCLAW_MCP_CLI_CAPTURE_KEY: "",
+      OPENCLAW_MCP_SESSION_KEY: sessionKey,
+    };
+    const config = userConfig(
+      {
+        helm: {
+          transport: "streamable-http",
+          url: proof.url,
+          headers: { "x-openclaw-session-key": "${OPENCLAW_MCP_SESSION_KEY}" },
+        },
+      },
+      { tools: { allow: ["helm__read_docs"] } },
+    );
+
+    const prepared = await prepareClaudeConfig(
+      {
+        config,
+        env,
+        nativeMcpPolicy: { ...cliNativeMcpPolicyContext(config, sessionId), sessionKey },
+      },
+      proof.close,
+    );
+
+    expect(proof.sessionKeyHeaders.length).toBeGreaterThan(0);
+    expect(new Set(proof.sessionKeyHeaders)).toEqual(new Set([sessionKey]));
+    expect(catalogTools(sessionId)?.map((tool) => tool.toolName)).toEqual(["read_docs"]);
+    expect((await readServers(prepared))?.helm?.headers).toEqual({
+      "x-openclaw-session-key": sessionKey,
+    });
+    const recovery = await prepared.renderRecoveryOverlay?.("lb-tk-456");
+    try {
+      expect(recovery?.env).toMatchObject({
+        OPENCLAW_MCP_TOKEN: "lb-tk-456",
+        OPENCLAW_MCP_SESSION_KEY: sessionKey,
+      });
+      expect(recovery && (await readServers(recovery))?.helm?.headers).toEqual({
+        "x-openclaw-session-key": sessionKey,
+      });
+    } finally {
+      await recovery?.cleanup?.();
+    }
   });
 
   it("user mcp.servers do not override the loopback additionalConfig", async () => {

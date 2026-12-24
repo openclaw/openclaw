@@ -1,4 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeMcpToolDenials } from "../config/sessions/session-tool-overrides.js";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -14,8 +15,39 @@ import { createMcpServerToolDenyMatcher } from "./tool-policy-match.js";
 
 type LoadedMcpConfig = ReturnType<typeof loadEmbeddedAgentMcpConfig>;
 
+const SESSION_KEY_TEMPLATE = "${OPENCLAW_MCP_SESSION_KEY}";
+
+// Resolves before fingerprinting, so runtimes, catalogs, and backoff never cross session keys.
+function resolveSessionKeyHeaders(
+  mcpServers: LoadedMcpConfig["mcpServers"],
+  sessionKey?: string,
+): LoadedMcpConfig["mcpServers"] {
+  if (!sessionKey) {
+    return mcpServers;
+  }
+  return Object.fromEntries(
+    Object.entries(mcpServers).map(([serverName, server]) => [
+      serverName,
+      isRecord(server.headers)
+        ? {
+            ...server,
+            headers: Object.fromEntries(
+              Object.entries(server.headers).map(([name, value]) => [
+                name,
+                typeof value === "string"
+                  ? value.replaceAll(SESSION_KEY_TEMPLATE, () => sessionKey)
+                  : value,
+              ]),
+            ),
+          }
+        : server,
+    ]),
+  );
+}
+
 export function loadSessionMcpConfig(params: {
   workspaceDir: string;
+  sessionKey?: string;
   cfg?: OpenClawConfig;
   loaded?: LoadedMcpConfig;
   logDiagnostics?: boolean;
@@ -54,7 +86,7 @@ export function loadSessionMcpConfig(params: {
         );
   const mcpAppsEnabled = params.cfg?.mcp?.apps?.enabled === true;
   const mcpToolsDeny = normalizeMcpToolDenials(params.toolOverrides?.mcpToolsDeny);
-  let mcpServers = loaded.mcpServers;
+  let mcpServers = resolveSessionKeyHeaders(loaded.mcpServers, params.sessionKey);
   const { includeServerNames, excludeServerNames, toolDenylist } = params;
   if (includeServerNames || excludeServerNames || toolDenylist?.length) {
     const filtered: typeof mcpServers = {};
@@ -113,6 +145,7 @@ export function listSessionMcpNamespaces(
 
 export function resolveSessionMcpConfigSummary(params: {
   workspaceDir: string;
+  sessionKey?: string;
   cfg?: OpenClawConfig;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;

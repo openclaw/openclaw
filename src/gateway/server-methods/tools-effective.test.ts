@@ -37,7 +37,7 @@ type SessionMcpRuntimeView = Pick<
   NonNullable<
     ReturnType<typeof import("../../agents/agent-bundle-mcp-tools.js").peekSessionMcpRuntime>
   >,
-  "configFingerprint" | "peekCatalog" | "workspaceDir"
+  "configFingerprint" | "peekCatalog" | "sessionKey" | "workspaceDir"
 >;
 type SessionRead = Awaited<ReturnType<SessionLookup>>;
 
@@ -268,10 +268,11 @@ function mockMcpConfigSummary(
 
 function mockWarmMcpRuntime(
   catalog: McpToolCatalog,
-  params: { workspaceDir?: string; configFingerprint?: string } = {},
+  params: { workspaceDir?: string; configFingerprint?: string; sessionKey?: string } = {},
 ): void {
   runtimeMocks.peekSessionMcpRuntime.mockReturnValueOnce({
     workspaceDir: params.workspaceDir ?? "/tmp/workspace-main",
+    sessionKey: params.sessionKey,
     configFingerprint: params.configFingerprint ?? "mcp:1:test",
     peekCatalog: () => catalog,
   });
@@ -1039,6 +1040,21 @@ describe("tools.effective handler", () => {
 
     expectPayloadGroupIds(respond, ["core"], "mcp-stale-catalog");
     expect(runtimeMocks.buildBundleMcpToolsFromCatalog).not.toHaveBeenCalled();
+  });
+
+  it("compares each warm MCP runtime using its own session key", async () => {
+    for (const sessionKey of ["agent:main:chat-a", "agent:main:cron:job-1"]) {
+      mockMcpConfigSummary();
+      mockWarmMcpRuntime(makeMcpCatalog(), { sessionKey });
+      runtimeMocks.buildBundleMcpToolsFromCatalog.mockReturnValueOnce([]);
+
+      await invokeTools();
+
+      expect(runtimeMocks.resolveSessionMcpConfigSummary).toHaveBeenLastCalledWith(
+        expect.objectContaining({ sessionKey }),
+      );
+    }
+    expect(runtimeMocks.resolveSessionMcpConfigSummary).toHaveBeenCalledTimes(2);
   });
 
   it("rejects unknown agent ids before loading the session", async () => {
