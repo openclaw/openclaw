@@ -125,17 +125,23 @@ export function buildCliVisibleReplyGuidance(
   });
 }
 
+type ClaudeRuntimeFactsRun = {
+  backendId: string;
+  privateContext: boolean;
+  hookResult?: ResolvedPromptBuildHookResult;
+};
+
+export function movesClaudeRuntimeFactsToTurn(run: ClaudeRuntimeFactsRun): boolean {
+  return (
+    run.backendId === "claude-cli" && run.privateContext && !run.hookResult?.systemPrompt?.trim()
+  );
+}
+
 export function splitCliRuntimeFacts(
   systemPrompt: string,
-  run: {
-    runtimeFactsInTurn?: boolean;
-    backendId: string;
-    privateContext: boolean;
-    hookResult?: ResolvedPromptBuildHookResult;
-  },
+  run: ClaudeRuntimeFactsRun & { runtimeFactsInTurn?: boolean },
 ) {
-  return run.runtimeFactsInTurn ||
-    (run.backendId === "claude-cli" && run.privateContext && !run.hookResult?.systemPrompt?.trim())
+  return run.runtimeFactsInTurn || movesClaudeRuntimeFactsToTurn(run)
     ? splitSystemPromptRelocatableBoundary(systemPrompt)
     : undefined;
 }

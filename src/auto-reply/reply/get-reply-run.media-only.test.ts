@@ -854,10 +854,6 @@ describe("runPreparedReply media-only handling", () => {
     expect(execRun.cliSessionBindingFacts?.extraSystemPromptStatic).toBe(
       `Persistent policy.\n\n${hint}`,
     );
-    expect(execRun.cliSessionBindingFacts?.persistentExtraSystemPrompt).toBe("Persistent policy.");
-    expect(plainRun.cliSessionBindingFacts?.persistentExtraSystemPrompt).toBe(
-      execRun.cliSessionBindingFacts?.persistentExtraSystemPrompt,
-    );
   });
 
   it("admits fallback thinking during a primary probe", async () => {
@@ -1016,43 +1012,8 @@ describe("runPreparedReply media-only handling", () => {
     expect(run.extraSystemPromptTurnContext).toEqual(initialTurnContext);
     expect(run.cliSessionBindingFacts).toEqual({
       extraSystemPromptStatic: staticPrompt,
-      persistentExtraSystemPrompt: "Persistent policy.",
       sourceReplyDeliveryMode: "message_tool_only",
     });
-  });
-
-  it("keeps the silent-reply prompt mode stable between user and system-event turns", async () => {
-    vi.mocked(buildSourceConversationContexts).mockReturnValueOnce(
-      conversationModes("direct:automatic"),
-    );
-    await runPrepared({
-      ...turn("hello", { ...createProviderSurface("telegram"), ChatType: "direct" }),
-    });
-    expect(runReplyAgent).toHaveBeenCalledTimes(1);
-    const userRun = requireRunReplyAgentCall(0).followupRun.run;
-
-    vi.mocked(buildSourceConversationContexts).mockReturnValueOnce(conversationModes());
-    await runPrepared({
-      ...turn("background task finished", {
-        ...createProviderSurface("telegram"),
-        InternalTurnSource: "event",
-        InputProvenance: { kind: "internal_system", sourceTool: "background-task" },
-      }),
-    });
-    expect(runReplyAgent).toHaveBeenCalledTimes(2);
-    const eventRun = requireRunReplyAgentCall(1).followupRun.run;
-
-    expect(eventRun).not.toBe(userRun);
-    expect(userRun.extraSystemPrompt).toContain("direct:automatic");
-    expect(eventRun.extraSystemPrompt ?? "").not.toContain("direct:automatic");
-    expect(userRun.silentReplyPromptMode).toBe("generic");
-    expect(eventRun.silentReplyPromptMode).toBe(userRun.silentReplyPromptMode);
-    expect(eventRun.cliSessionBindingFacts?.persistentExtraSystemPrompt).toBe(
-      userRun.cliSessionBindingFacts?.persistentExtraSystemPrompt,
-    );
-    expect(eventRun.cliSessionBindingFacts?.sourceReplyDeliveryMode).toBe(
-      userRun.cliSessionBindingFacts?.sourceReplyDeliveryMode,
-    );
   });
 
   it("keeps addressed message-tool delivery hints out of persisted transcript rows", async () => {
@@ -2427,7 +2388,6 @@ describe("runPreparedReply media-only handling", () => {
       expect(prepared.extraSystemPromptStatic).toBe(expectedPrompt);
       expect(prepared.cliSessionBindingFacts).toEqual({
         extraSystemPromptStatic: expectedPrompt,
-        persistentExtraSystemPrompt: "",
         sourceReplyDeliveryMode: stableMode,
       });
     }

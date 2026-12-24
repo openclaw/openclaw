@@ -169,6 +169,7 @@ import {
 import {
   buildCliVisibleReplyGuidance,
   finalizeCliSystemPrompt,
+  movesClaudeRuntimeFactsToTurn,
   composeCliPromptContext,
   buildCliCurrentPrompt,
   prepareCliPromptSources,
@@ -519,17 +520,12 @@ async function prepareCliRunContextWithinReadFence(
       })
     )?.trim() ?? "";
   const bindingFacts = params.cliSessionBindingFacts;
-  // Only a backend that can resend a changed system prompt resumes through prompt drift,
-  // so only it may drop turn-only context from the binding. Others keep the full static
-  // input: a different hash would invalidate their saved native sessions.
-  const persistentBindingPrompt = canTransportSystemPrompt(backendResolved.config)
-    ? bindingFacts?.persistentExtraSystemPrompt
-    : undefined;
   const baseExtraSystemPromptHash = hashCliSessionText(
-    persistentBindingPrompt ??
-      bindingFacts?.extraSystemPromptStatic ??
-      params.extraSystemPromptStatic ??
-      persistentExtraSystemPrompt,
+    extraPrompt.turn && canTransportSystemPrompt(backendResolved.config)
+      ? persistentExtraSystemPrompt
+      : (bindingFacts?.extraSystemPromptStatic ??
+          params.extraSystemPromptStatic ??
+          persistentExtraSystemPrompt),
   );
   const subagent = isSubagentSessionKey(params.sessionKey);
   const requireExplicitMessageTarget = params.requireExplicitMessageTarget ?? subagent;
@@ -1368,6 +1364,7 @@ async function prepareCliRunContextWithinReadFence(
       backendId: backendResolved.id,
       execute,
     });
+    const privateContext = executionTarget.kind === "plugin";
     const promptToolNamesHash = bundleMcpEnabled
       ? hashCliSessionText(
           JSON.stringify(
@@ -1521,6 +1518,11 @@ async function prepareCliRunContextWithinReadFence(
             sourceReplyDeliveryMode: bindingSourceReplyDeliveryMode,
             requireExplicitMessageTarget: bindingRequireExplicitMessageTarget,
             silentReplyPromptMode: params.silentReplyPromptMode,
+            silentRepliesInRuntimeFacts: movesClaudeRuntimeFactsToTurn({
+              backendId: backendResolved.id,
+              privateContext,
+              hookResult: promptBuildHookResult,
+            }),
             runtimeChannel,
             runtimeChatType: promptRoute.chatType,
             runtimeCapabilities,
@@ -1574,7 +1576,6 @@ async function prepareCliRunContextWithinReadFence(
       : reusableCliSessionId
         ? "session-expired"
         : (invalidatedReason ?? (ignoreCliSessionCandidate ? "stateless" : "missing-transcript"));
-    const privateContext = executionTarget.kind === "plugin";
     const sessionPromptContext = includeTurnContext
       ? await loadCliSessionPromptContext({
           ...params,

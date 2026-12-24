@@ -240,7 +240,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     id: "silent_replies",
     owner: "system-prompt.ts",
     region: "dynamic",
-    includedWhen: "full prompt on a channel that allows silence",
+    includedWhen: "full prompt on a channel that allows silence, unless sent with the turn",
     budgetBytes: 420,
   },
   {

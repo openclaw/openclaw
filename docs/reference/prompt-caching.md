@@ -243,7 +243,7 @@ For `gemini-2.5*` and `gemini-3*`, set `cacheRetention` to make OpenClaw create 
 
 ### CLI-harness providers (Claude Code, Gemini CLI)
 
-The CLI manages its own cache. `cacheRetention` has no effect; OpenClaw only reports the cached tokens. The first compaction after a Gateway restart can miss the cache once.
+The CLI manages its own cache. `cacheRetention` has no effect; OpenClaw only reports the cached tokens. When the Gateway runs Claude Code through its bundled plugin, OpenClaw sends runtime facts and [silent-reply](/concepts/messages#silent-replies) guidance with the turn, so a change in that guidance does not change the system prompt. The first compaction after a Gateway restart can miss the cache once.
 
 ### Other providers
 
