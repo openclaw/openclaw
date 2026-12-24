@@ -8,7 +8,9 @@ import { resolveAgentModelFallbacksOverride } from "../../agents/agent-scope.js"
 import {
   clearRuntimeAuthProfileStoreSnapshots,
   ensureAuthProfileStoreWithoutExternalProfiles,
+  isProfileInCooldown,
   resolveApiKeyForProfile,
+  resolveAuthProfileOrder,
   replaceRuntimeAuthProfileStoreSnapshots,
   setAuthProfileOrder,
 } from "../../agents/auth-profiles.js";
@@ -387,6 +389,77 @@ it.each(["configured", "explicit", "ordered"])(
         }),
       ).resolves.toMatchObject({ apiKey: "synthetic-new-key" });
     }
+  },
+);
+
+const severalAgents = (config: OpenClawConfig = {}) =>
+  writeConfig({
+    plugins: { allow: [] },
+    agents: { ownership: "explicit", entries: { main: {}, writer: {}, reader: {} } },
+    ...config,
+  });
+const keyUsedBy = async (id: string) => {
+  const cfg = await readConfig();
+  const store = ensureAuthProfileStoreWithoutExternalProfiles(agentDir(id));
+  const profileId = resolveAuthProfileOrder({ cfg, store, provider: "sample" })[0]!;
+  expect(isProfileInCooldown(store, profileId)).toBe(id !== "writer");
+  return (await resolveApiKeyForProfile({ cfg, store, profileId, agentDir: agentDir(id) }))?.apiKey;
+};
+
+it.each<[string, OpenClawConfig]>([
+  ["no provider entry", {}],
+  ["a provider entry without a key", boundConfig()],
+])("saves one agent's key beside the shared key with %s", async (_, config) => {
+  severalAgents(config);
+  await seedKey("sample:default", "shared-key");
+  const shared = loadPersistedAuthProfileStore()!;
+  shared.usageStats = {
+    "sample:default": { disabledUntil: Date.now() + 60_000, disabledReason: "billing" },
+  };
+  authStoreRuntime.saveAuthProfileStore(shared);
+  const sharedBefore = loadPersistedAuthProfileStore();
+
+  expect(await save("writer-key", undefined, { keepSharedKey: true })).toMatchObject({
+    profileId: "sample:default",
+    warning: expect.stringContaining("Saved for writer only. Other agents keep the shared key."),
+  });
+  expect(await keyUsedBy("writer")).toBe("writer-key");
+  const rotated = await save("writer-key-2", undefined, { keepSharedKey: true });
+  expect(rotated.warning ?? "").not.toContain("shared key");
+
+  expect(await keyUsedBy("writer")).toBe("writer-key-2");
+  expect(await keyUsedBy("reader")).toBe("shared-key");
+  expect(loadPersistedAuthProfileStore()).toEqual(sharedBefore);
+  expect((await readConfig()).models).toEqual(config.models);
+});
+
+it.each(["inline-key", "sample:existing"])(
+  "saves nothing for one agent when config sets the provider key to %s",
+  async (apiKey) => {
+    severalAgents(boundConfig(apiKey));
+    await seedKey("sample:existing", "shared-key");
+    const before = configBytes();
+    await expect(save("writer-key", undefined, { keepSharedKey: true })).rejects.toThrow(
+      "Nothing was saved. The sample key is set in config, so every agent uses it.",
+    );
+    expect(configBytes()).toBe(before);
+    expect(profiles() ?? {}).toEqual({});
+    expect(savedProfile("sample:existing", null)).toMatchObject({ key: "shared-key" });
+  },
+);
+
+it.each(["main", "sole agent", "explicit profile"])(
+  "still replaces the shared key from the CLI for %s",
+  async (target) => {
+    if (target !== "sole agent") {
+      severalAgents();
+    }
+    await seedKey("sample:manual", "shared-key");
+    const id = target === "main" ? "main" : "writer";
+    const profileId = target === "explicit profile" ? "sample:manual" : undefined;
+    const options = { agentId: id, agentDir: agentDir(id), keepSharedKey: true };
+    await save("replacement-key", profileId, options);
+    expect(savedProfile("sample:manual", null)).toMatchObject({ key: "replacement-key" });
   },
 );
 

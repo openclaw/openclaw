@@ -3,6 +3,7 @@ import {
   findNormalizedProviderKey,
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
+import { listAgentIds } from "../../agents/agent-scope.js";
 import {
   ensureAuthProfileStoreWithoutExternalProfilesAsync,
   isProfileInCooldown,
@@ -16,6 +17,7 @@ import {
 import { resolveDefaultTokenProfileId } from "../../agents/auth-profiles/identity.js";
 import { resolveSharedAuthStorePath } from "../../agents/auth-profiles/path-resolve.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
+import { isSharedAuthProfileWrite } from "../../agents/auth-profiles/shared-store-bootstrap.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
 import {
   resolveProviderConfigSecretInput,
@@ -45,6 +47,8 @@ import {
 import { allowProviderModelsInConfig } from "./auth-model-policy.js";
 import { loadValidConfigSnapshotOrThrow, updateConfig } from "./shared.js";
 
+export class ProviderKeySetInConfigError extends Error {}
+
 export async function saveModelProviderApiKey(params: {
   config?: OpenClawConfig;
   provider: string;
@@ -52,6 +56,7 @@ export async function saveModelProviderApiKey(params: {
   profileId?: string;
   agentId: string;
   agentDir: string;
+  keepSharedKey?: boolean;
   assertCurrent?: () => void;
 }): Promise<{
   profileId: string;
@@ -100,7 +105,22 @@ export async function saveModelProviderApiKey(params: {
     const { providerConfig, ref } = resolveProviderConfigSecretInput(cfg, providerId);
     return ref ?? providerConfig?.apiKey;
   };
-  const connectionId = params.profileId ? undefined : configuredKey(config);
+  const agentOnly =
+    params.keepSharedKey === true &&
+    !params.profileId &&
+    listAgentIds(config).length > 1 &&
+    !isSharedAuthProfileWrite({
+      agentDir: params.agentDir,
+      allowExplicitMain: true,
+      env: process.env,
+    });
+  const configuredId = params.profileId ? undefined : configuredKey(config);
+  if (agentOnly && configuredId && configuredBinding(config, configuredId) !== undefined) {
+    throw new ProviderKeySetInConfigError(
+      `Nothing was saved. The ${provider} key is set in config, so every agent uses it. Change it in Settings → Models`,
+    );
+  }
+  const connectionId = agentOnly ? undefined : configuredId;
   const connectionBinding =
     connectionId === undefined ? undefined : configuredBinding(config, connectionId);
   const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
@@ -127,7 +147,7 @@ export async function saveModelProviderApiKey(params: {
       "Personal model accounts are managed in Settings → Profile → Connected accounts.",
     );
   }
-  const agentDir = connectionId
+  const ownerDir = connectionId
     ? undefined
     : store.profiles[profileId]
       ? await resolvePersistedAuthProfileOwnerAgentDirAsync({
@@ -135,6 +155,8 @@ export async function saveModelProviderApiKey(params: {
           profileId,
         })
       : params.agentDir;
+  const overridesSharedKey = agentOnly && ownerDir === undefined;
+  const agentDir = overridesSharedKey ? params.agentDir : ownerDir;
   const localCandidates = connectionId
     ? (await listCandidateAuthProfileStores({ cfg: config })).filter(
         (candidate) =>
@@ -212,7 +234,7 @@ export async function saveModelProviderApiKey(params: {
       withCurrentCredentials(() => {
         validateSharedBinding();
         params.assertCurrent?.();
-        const id = params.profileId ? undefined : configuredKey(current);
+        const id = params.profileId || agentOnly ? undefined : configuredKey(current);
         if (
           !params.profileId &&
           (id !== connectionId ||
@@ -257,10 +279,18 @@ export async function saveModelProviderApiKey(params: {
       { cause: error },
     );
   });
-  const warning =
+  const applyWarning =
     configChanged && !(application.claimed && (await application.result) === "applied")
       ? `API key saved, but the Gateway has not confirmed applying the provider settings. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply them.`
       : undefined;
+  const warning = [
+    overridesSharedKey
+      ? `Saved for ${params.agentId} only. Other agents keep the shared key.`
+      : undefined,
+    applyWarning,
+  ]
+    .filter(Boolean)
+    .join(" ");
   return {
     profileId,
     ...(warning ? { warning } : {}),

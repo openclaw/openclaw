@@ -478,9 +478,13 @@ export async function upsertAuthProfileWithLock(
         } else {
           store.profiles[params.profileId] = replaceAuthProfileAuthorization(credential);
         }
-        const existingStats = store.usageStats?.[params.profileId];
-        if (params.resetFailureState && store.usageStats && existingStats) {
-          store.usageStats[params.profileId] = resetAuthProfileFailureState(existingStats);
+        const existingStats =
+          store.usageStats?.[params.profileId] ?? sharedStore?.usageStats?.[params.profileId];
+        if (params.resetFailureState && existingStats) {
+          store.usageStats = {
+            ...store.usageStats,
+            [params.profileId]: resetAuthProfileFailureState(existingStats),
+          };
         }
         return true;
       },

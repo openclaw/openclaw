@@ -100,6 +100,7 @@ vi.mock("../../agents/auth-profiles.js", async (importOriginal) => ({
 }));
 
 vi.mock("../../commands/models/auth-api-key.js", () => ({
+  ProviderKeySetInConfigError: class extends Error {},
   saveModelProviderApiKey: mocks.saveModelProviderApiKey,
 }));
 
