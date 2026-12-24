@@ -20,7 +20,22 @@ sidebarTitle: "Setup"
   </Step>
 
   <Step title="Configure token and DM policy">
-    Let the CLI write the token into your config:
+    Run guided setup and paste the token when asked:
+
+```bash
+openclaw channels add --channel telegram
+```
+
+    Setup checks the token with Telegram, then offers to connect your own
+    Telegram account. Scan the QR code or open the link, tap **Start**, and
+    confirm the account it shows. Setup then sets `dmPolicy: "allowlist"` with
+    only that account, so you can skip the pairing step below. The link carries
+    a one-time code, and setup waits up to 3 minutes for it.
+
+    Setup offers this only for a new token on an account that uses pairing and
+    has no allowed senders. If you decline, DMs keep using pairing.
+
+    To save a token without the guided steps:
 
 ```bash
 openclaw channels add --channel telegram --token <bot-token>
@@ -62,6 +77,8 @@ openclaw channels status --probe
   </Step>
 
   <Step title="Approve your first DM">
+    Skip this step if you connected your account during setup.
+
     Open Telegram and send any message to your bot. That message creates the
     pairing request the next command lists:
 
