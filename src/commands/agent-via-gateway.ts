@@ -589,7 +589,10 @@ async function agentViaGatewayCommand(
       async (progress) =>
         await callGateway({
           method: "agent",
-          caps: [GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT],
+          caps: [
+            GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
+            ...(opts.deliver ? [] : [GATEWAY_CLIENT_CAPS.NO_QUESTION_INPUT]),
+          ],
           beforeDeviceIdentityLoad: prepareCliGatewayStateAccess,
           requiredCapabilities: deferSessionId
             ? [GATEWAY_SERVER_CAPS.AGENT_SESSION_ID_CREATE]
