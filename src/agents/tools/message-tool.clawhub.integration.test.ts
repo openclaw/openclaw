@@ -295,6 +295,58 @@ it.each([
   },
 );
 
+it.each([
+  ["unknown", 200, ["unknown"]],
+  ["mixed", 200, ["unknown", "community"]],
+  ["late official", 200, ["verified"]],
+  ["unknown", 503, []],
+  ["mixed", 403, []],
+  ["late official", 503, ["verified"]],
+] as const)(
+  "keeps publisher evidence for %s semantic skill results with catalog %s",
+  async (scenario, status, expected) => {
+    if (status !== 200) {
+      registry.officialSkills.mockRejectedValue(
+        new ClawHubRequestError({ path: "/catalog", status, body: "unavailable" }),
+      );
+    }
+    const unknown = { ...skill("Backup", "unknown"), official: undefined };
+    const community = skill("Backup", "community", false);
+    registry.skills.mockResolvedValue(
+      scenario === "unknown"
+        ? [unknown]
+        : scenario === "mixed"
+          ? [unknown, community]
+          : [unknown, community, skill("Backup", "other"), skill("Backup", "verified", true)],
+    );
+    const { recommendations, reply } = await search(
+      { query: "backups", kind: "skill" },
+      undefined,
+      "/workspace",
+    );
+    expect(recommendations.map((card) => card.id)).toEqual(
+      expected.map((owner) => `@${owner}/backup`),
+    );
+    const text = reply?.text ?? "";
+    expect(text).not.toContain("There is no official");
+    if (expected.some((owner) => owner === "unknown")) {
+      expect(text).toContain("couldn’t verify whether @unknown/backup is official or community");
+      expect(text).not.toContain("@unknown/backup is a community package");
+    }
+    if (expected.some((owner) => owner === "community")) {
+      expect(text).toContain("@community/backup is a community package");
+    }
+    if (!expected.length) {
+      expect(text).toContain(
+        status === 403 ? "authorized ClawHub account" : "recommendations are unavailable",
+      );
+    } else if (scenario === "late official") {
+      expect(recommendations).toMatchObject([{ official: true }]);
+      expect(text).not.toContain("community");
+    }
+  },
+);
+
 it("offers a semantic official skill before any community package when the official listing search misses", async () => {
   registry.plugins.mockImplementation(async ({ intent }) => ({
     items: intent === "official" ? [] : [{ ...remotePlugin, isOfficial: false }],

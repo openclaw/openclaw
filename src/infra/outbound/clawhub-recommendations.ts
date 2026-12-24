@@ -100,6 +100,21 @@ function pluginCards(
   }));
 }
 
+function skillPublisherStatus(official: unknown) {
+  return official === true ? "official" : official === false ? "community" : "unknown";
+}
+
+function skillReviewNotice(entry: SkillEntry) {
+  switch (skillPublisherStatus(entry.official)) {
+    case "official":
+      return undefined;
+    case "community":
+      return `${entry.installRef} is a community package. Review it before you install it.`;
+    case "unknown":
+      return `ClawHub couldn’t verify whether ${entry.installRef} is official or community. Review the publisher before installing.`;
+  }
+}
+
 async function skillCards(
   entries: readonly SkillEntry[],
   params: OfferContext,
@@ -135,7 +150,7 @@ async function skillCards(
         `@${link.ownerHandle}/${link.slug}` === entry.installRef
       );
     }),
-    official: entry.official === true,
+    official: skillPublisherStatus(entry.official) === "official",
   }));
   registerClawHubCatalogIconUrls(cards.map((card) => card.iconUrl));
   return cards;
@@ -226,14 +241,15 @@ export async function resolveClawHubRecommendations(
           official = matches?.items.find(
             (item) => item.installRef === installRef && item.official === true,
           )?.official;
-          if (official == null) {
-            if (requiresAccess) {
-              return unavailable;
-            }
-            notice = `ClawHub couldn’t verify whether ${installRef} is official or community. Review the publisher before installing.`;
+          if (official == null && requiresAccess) {
+            return unavailable;
           }
         }
-        cards = await skillCards([{ installRef, displayName, summary, icon, official }], params);
+        const entry = { installRef, displayName, summary, icon, official };
+        cards = await skillCards([entry], params);
+        if (!cards[0]?.installed) {
+          notice = skillReviewNotice(entry);
+        }
       }
     }
     const [card] = cards;
@@ -246,8 +262,8 @@ export async function resolveClawHubRecommendations(
           : `Sign in to the Control UI and look up the exact package on the ${page} page with an authorized ClawHub account.`;
       return { cards: [], text: `No public ClawHub ${kind} matched that exact name. ${review}` };
     }
-    if (!card.official && !card.installed) {
-      notice ??= `${packageReference(card) ?? "This"} is a community package. Review it before you install it.`;
+    if (card.kind === "plugin" && !card.official && !card.installed) {
+      notice = `${packageReference(card) ?? "This"} is a community package. Review it before you install it.`;
     }
   } else {
     const query = request.query.replace(/^install\s+/iu, "");
@@ -296,25 +312,27 @@ export async function resolveClawHubRecommendations(
         local,
       );
     };
-    let communitySkills: ClawHubSkillSearchResult[] = [];
+    let fallbackSkills: ClawHubSkillSearchResult[] = [];
     const skills = async (official: boolean) => {
       if (!official) {
-        return skillCards(communitySkills, params);
+        if (fallbackSkills.some((entry) => skillPublisherStatus(entry.official) === "unknown")) {
+          notice = fallbackSkills.map(skillReviewNotice).filter(Boolean).join("\n");
+        }
+        return skillCards(fallbackSkills, params);
       }
       const options = { ...access, query, limit: SKILL_SEARCH_LIMIT };
-      const eligible = (entries: ClawHubSkillSearchResult[], verified: boolean) =>
+      const eligible = (entries: ClawHubSkillSearchResult[]) =>
+        entries.filter(
+          (entry) => !entry.installOnly && CLAWHUB_SKILL_REFERENCE.test(entry.installRef),
+        );
+      const officialMatches = (entries: ClawHubSkillSearchResult[]) =>
         entries
-          .filter(
-            (entry) =>
-              (entry.official === true) === verified &&
-              !entry.installOnly &&
-              CLAWHUB_SKILL_REFERENCE.test(entry.installRef),
-          )
+          .filter((entry) => skillPublisherStatus(entry.official) === "official")
           .slice(0, CLAWHUB_RECOMMENDATION_LIMIT);
       const catalog = await fetchClawHubSkillCatalog({ ...options, officialOnly: true }).catch(
         lookupFailed("Skills"),
       );
-      const listed = eligible(catalog?.items ?? [], true);
+      const listed = officialMatches(eligible(catalog?.items ?? []));
       if (listed.length) {
         return skillCards(listed, params);
       }
@@ -322,14 +340,15 @@ export async function resolveClawHubRecommendations(
       if (!semantic) {
         return undefined;
       }
-      const matches = eligible(semantic, true);
+      const candidates = eligible(semantic);
+      const matches = officialMatches(candidates);
       if (matches.length) {
         return skillCards(matches, params);
       }
       if (!catalog) {
         return undefined;
       }
-      communitySkills = eligible(semantic, false);
+      fallbackSkills = candidates.slice(0, CLAWHUB_RECOMMENDATION_LIMIT);
       return [];
     };
     const wanted = app ? "plugin" : (request.kind ?? "plugin or skill");
@@ -351,7 +370,7 @@ export async function resolveClawHubRecommendations(
       if (cards.length === 0) {
         continue;
       }
-      if (!official) {
+      if (!official && !notice) {
         const [card] = cards;
         const found =
           cards.length === 1
