@@ -253,7 +253,9 @@ own namespace.
 After a successful upload, retention prunes timestamped keys in the namespace.
 Each `--keep-*` policy keeps the newest backup in its most recent nonempty UTC
 days, weeks (from Monday), or months, and the union is kept. The newest backup
-always stays. Counts are nonnegative integers. Without `--keep-*`, nothing is
+always stays. For backups from the same second, the current upload takes priority
+over earlier uploads. Overlapping uploads can both survive until the next
+retention run. Counts are nonnegative integers. Without `--keep-*`, nothing is
 deleted.
 
 ### List and verify remote archives
@@ -265,7 +267,8 @@ openclaw backup verify --from offsite --namespace gateway latest
 
 `list` requires `--from` and shows keys newest first with plaintext and stored
 sizes; without `--namespace`, it also lists namespaces. `verify` and `restore`
-take a key relative to the namespace or `latest`. These are read-only and work
+take a key relative to the namespace or `latest`. `latest` picks the first entry in
+the list, even when timestamps tie. These are read-only and work
 from any machine. Without `--from`, they take local paths.
 
 ## Restore a full archive
