@@ -242,14 +242,14 @@ function PluginInspectionStatus(props: DetailProps) {
   );
 }
 
-function PluginNotices(props: DetailProps) {
+function PluginNotices(props: DetailProps & { separateInspection?: boolean }) {
   const plugin = createMemo(() =>
     props.result?.plugins.find((entry) => entry.id === props.pluginId),
   );
   return (
     <>
       {props.error ? <PluginRetryError error={props.error} onRetry={props.onRefresh} /> : null}
-      <PluginInspectionStatus {...props} />
+      {props.separateInspection ? null : <PluginInspectionStatus {...props} />}
       {plugin()?.error ? (
         <InlineAlert tone="danger">{formatUiExternalText(plugin()!.error!)}</InlineAlert>
       ) : null}
@@ -380,7 +380,9 @@ function PluginOverview(props: DetailProps): JSX.Element {
         origin: owner.origin,
         packageName: owner.clawhubPackage,
         examples: owner.recommendedPrompts?.length ?? 0,
-        earlySummary: !owner.version && Boolean(owner.description),
+        earlySummary: Boolean(
+          owner.description && (!owner.version || owner.recommendedPrompts?.length),
+        ),
       };
     },
     {
@@ -592,6 +594,7 @@ function PluginOverview(props: DetailProps): JSX.Element {
             <Show when={!layout().earlySummary}>
               <div style={{ "block-size": "4.5rem", "overflow-y": "auto" }}>{renderSummary()}</div>
             </Show>
+            <PluginInspectionStatus {...props} />
           </Show>
         }
         deferredRecommendations={
@@ -622,7 +625,11 @@ function PluginOverview(props: DetailProps): JSX.Element {
           </Show>
         }
         sidebar={
-          catalog() || plugin().version || props.inspection?.overview || props.catalogLoading
+          (catalog() || plugin().version || props.inspection?.overview || props.catalogLoading) &&
+          (!recoveryLayout() ||
+            props.inspection ||
+            catalog() ||
+            (props.inspectionRead.receipt() && !isPending(props.inspectionRead.value)))
             ? renderPluginMetadata(
                 catalog(),
                 plugin().version,
@@ -631,7 +638,7 @@ function PluginOverview(props: DetailProps): JSX.Element {
               )
             : undefined
         }
-        notices={<PluginNotices {...props} />}
+        notices={<PluginNotices {...props} separateInspection={recoveryLayout()} />}
         panel={
           <>
             {renderPluginCapabilitySection(

@@ -451,14 +451,14 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
           }}
         />
       )}
-      {page().surface !== "discovery" && !detailPluginId() && (
-        <SettingsPageHeader
-          registerHeading={page().registerRemovalHeading}
-          title={t("tabs.plugins")}
-          subtitle={t("pluginsPage.settingsDescription")}
-        />
-      )}
       <SettingsWorkspace>
+        {page().surface !== "discovery" && !detailPluginId() && (
+          <SettingsPageHeader
+            registerHeading={page().registerRemovalHeading}
+            title={t("tabs.plugins")}
+            subtitle={t("pluginsPage.settingsDescription")}
+          />
+        )}
         {PluginRowMessageView(page().state.pageNotice ?? undefined)}
         {page().surface === "discovery" ? (
           <div ref={(element) => (catalogPanel = element)} {...pluginsHubPanel("plugins")}>

@@ -987,6 +987,8 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
     [1280, "inspection"],
     [400, "summary"],
     [1280, "summary"],
+    [400, "versioned"],
+    [1280, "versioned"],
     [400, "sidebar"],
     [1280, "sidebar"],
     [400, "name"],
@@ -999,6 +1001,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
     "keeps a visible installed example stationary when details arrive at %ipx: %s",
     async (width, scenario) => {
       const sidebar = scenario === "sidebar";
+      const holdInspection = sidebar || scenario === "versioned";
       const inspectionOnly = scenario === "inspection";
       const expands = scenario !== "readme" && !inspectionOnly;
       const context = await newContext({ width, height: 1100 });
@@ -1058,12 +1061,12 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       try {
         await page.goto(new URL("/new", server.baseUrl).href);
         await waitForControlUiRoute(page, { routeId: "new-session" });
-        if (sidebar) {
+        if (holdInspection) {
           await gateway.deferNext("plugins.inspect");
         }
         await gateway.deferNext("plugins.catalog.get");
         await navigate(page, "/settings/plugins/calendar-plus");
-        await gateway.waitForRequest(sidebar ? "plugins.inspect" : "plugins.catalog.get");
+        await gateway.waitForRequest(holdInspection ? "plugins.inspect" : "plugins.catalog.get");
         const example = recommendation(page).first();
         await example.waitFor();
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
@@ -1094,8 +1097,11 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         const initialSummary = await summary.boundingBox();
         let loading = before;
         let loadingSummary = initialSummary;
-        if (sidebar) {
-          expect(await page.locator(".plugin-catalog-detail__sidebar").count()).toBe(0);
+        if (holdInspection) {
+          if (sidebar) {
+            expect(await page.locator(".plugin-catalog-detail__sidebar").count()).toBe(0);
+          }
+          expect(initialSummary).not.toBeNull();
           await gateway.resolveDeferred("plugins.inspect");
           await gateway.waitForRequest("plugins.catalog.get");
           await page.locator(".plugin-catalog-detail__sidebar").waitFor();
