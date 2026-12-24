@@ -585,8 +585,16 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                     <PaletteSessionModel draft={current().draft} revision={current()} />
                   </div>
                   <div class="agent-chat__composer-actions">
-                    <openclaw-tooltip prop:content={reason()} placement="bottom-end">
-                      <Show when={!reason()}>
+                    <openclaw-tooltip
+                      prop:content={
+                        reason() ??
+                        (isMobileBrowserPlatform()
+                          ? t("palette.startSessionBackground")
+                          : undefined)
+                      }
+                      placement="bottom-end"
+                    >
+                      <Show when={!reason() && !isMobileBrowserPlatform()}>
                         <span slot="content">
                           <ShortcutHint
                             label={t("palette.startSessionBackground")}
@@ -650,10 +658,12 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                 </Show>
               }
             >
-              <CommandPaletteHint
-                shortcut={<KeyboardShortcut combo={KEYBOARD_SHORTCUT_COMBOS.modifiedEnter} />}
-                label={t("palette.footer.send")}
-              />
+              <Show when={!isMobileBrowserPlatform()}>
+                <CommandPaletteHint
+                  shortcut={<KeyboardShortcut combo={KEYBOARD_SHORTCUT_COMBOS.modifiedEnter} />}
+                  label={t("palette.footer.send")}
+                />
+              </Show>
             </Show>
           </CommandPaletteDock>
         </div>

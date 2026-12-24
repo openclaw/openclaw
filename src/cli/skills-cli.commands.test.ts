@@ -341,6 +341,14 @@ describe("skills cli commands", () => {
     expectUnused(mocks.install, mocks.sourceInstall);
   });
   it.each([
+    ["./local-skill", ""],
+    ["git:owner/tools", "   "],
+    ["@owner/calendar", ""],
+  ])("rejects a blank --as before a forced install of %s", async (spec, alias) => {
+    await expectFailure(["install", spec, "--as", alias, "--force"], "--as must not be blank");
+    expectUnused(mocks.install, mocks.sourceInstall);
+  });
+  it.each([
     ["git:owner/tools", "git"],
     [".", "path"],
     ["..", "path"],
