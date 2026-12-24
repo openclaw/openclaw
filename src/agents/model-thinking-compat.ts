@@ -9,7 +9,11 @@ import {
   copyProfileDefaultOrigin,
   mergeProfileDefaultOrigin,
 } from "../plugins/provider-manifest-defaults.js";
-import { modelTransportRoutesMatch, type ModelTransportRoute } from "./model-compat-catalog.js";
+import {
+  modelTransportRoutesMatch,
+  type ModelTransportRoute,
+  withOperatorTransportCapabilities,
+} from "./model-compat-catalog.js";
 
 export function hasDeclaredModelReasoningEfforts(model: {
   thinkingLevelMap?: unknown;
@@ -98,6 +102,13 @@ export function resolveCatalogOwnedModelCompat(params: {
   ) {
     return params.configuredCompat;
   }
+  return withOperatorTransportCapabilities(resolveCatalogThinkingCompat(params), params);
+}
+
+function resolveCatalogThinkingCompat(params: {
+  catalogCompat?: ModelCompatConfig;
+  configuredCompat?: ModelCompatConfig;
+}): ModelCompatConfig | undefined {
   const configured = params.configuredCompat;
   const thinkingOverrides = projectCatalogThinkingFields(configured, "profile");
   const efforts = configured?.supportedReasoningEfforts;

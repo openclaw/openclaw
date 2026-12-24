@@ -71,6 +71,16 @@ export function modelTransportRoutesMatch(
   if (!catalogBaseUrl || !configuredBaseUrl) {
     return false;
   }
+  const endpoints = resolveProviderEndpoints(capturedOwners) ?? [];
+  const catalogClass = providerEndpointClass(catalogBaseUrl, endpoints);
+  return (
+    catalogClass !== undefined &&
+    catalogClass !== "custom" &&
+    providerEndpointClass(configuredBaseUrl, endpoints) === catalogClass
+  );
+}
+
+function resolveProviderEndpoints(capturedOwners?: PluginMetadataSnapshotOwnerMaps) {
   // A captured catalog can disagree with the active generation, including having
   // no endpoint declarations at all. Never borrow another generation’s routes.
   const owners =
@@ -80,20 +90,28 @@ export function modelTransportRoutesMatch(
         allowWorkspaceScopedSnapshot: true,
       }) ?? snapshotReaderSlot.loadPluginMetadataSnapshot?.({ config: {} })
     )?.owners;
-  const endpoints = owners?.providerEndpoints ?? [];
-  const endpointClass = (baseUrl: string) => {
-    const host = URL.parse(baseUrl)?.hostname.toLowerCase() ?? "";
-    const normalizedBaseUrl = baseUrl.toLowerCase();
-    return endpoints.find((endpoint) =>
-      matchesPluginProviderEndpoint(endpoint, { host, normalizedBaseUrl }),
-    )?.endpointClass;
-  };
-  const catalogClass = endpointClass(catalogBaseUrl);
-  return (
-    catalogClass !== undefined &&
-    catalogClass !== "custom" &&
-    endpointClass(configuredBaseUrl) === catalogClass
-  );
+  return owners?.providerEndpoints;
+}
+
+function providerEndpointClass(
+  baseUrl: string,
+  endpoints: NonNullable<ReturnType<typeof resolveProviderEndpoints>>,
+): string | undefined {
+  const host = URL.parse(baseUrl)?.hostname.toLowerCase() ?? "";
+  const normalizedBaseUrl = baseUrl.toLowerCase();
+  return endpoints.find((endpoint) =>
+    matchesPluginProviderEndpoint(endpoint, { host, normalizedBaseUrl }),
+  )?.endpointClass;
+}
+
+function isCustomModelTransportRoute(route: ModelTransportRoute): boolean {
+  const baseUrl = normalizeBaseUrl(route.baseUrl, normalizeApi(route.api));
+  const endpoints = baseUrl ? resolveProviderEndpoints() : undefined;
+  if (!baseUrl || !endpoints) {
+    return false;
+  }
+  const endpointClass = providerEndpointClass(baseUrl, endpoints);
+  return endpointClass === undefined || endpointClass === "custom";
 }
 
 export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
@@ -113,24 +131,35 @@ export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
   return match;
 }
 
-/**
- * Transport capabilities only the operator can know for a proxy route. Live inventory
- * discovery (for example a proxy's `/v1/models`) reports which models exist, not what the
- * proxy supports, so a discovered row must not override these declarations.
- */
 const OPERATOR_DECLARED_TRANSPORT_COMPAT_KEYS = ["supportsUsageInStreaming"] as const;
 
-/** Reapply the operator's declared transport capabilities over a discovery-owned compat. */
 export function withOperatorTransportCapabilities(
   compat: ModelCompatConfig | undefined,
-  configured: ModelCompatConfig | null | undefined,
+  params: {
+    catalogCompat?: ModelCompatConfig;
+    configuredCompat?: ModelCompatConfig;
+    configuredRoute?: ModelTransportRoute;
+  },
 ): ModelCompatConfig | undefined {
-  let result = compat;
+  const declared: Pick<
+    ModelCompatConfig,
+    (typeof OPERATOR_DECLARED_TRANSPORT_COMPAT_KEYS)[number]
+  > = {};
   for (const key of OPERATOR_DECLARED_TRANSPORT_COMPAT_KEYS) {
-    const value = configured?.[key];
-    if (typeof value === "boolean" && result?.[key] !== value) {
-      result = { ...result, [key]: value };
+    const value = params.configuredCompat?.[key];
+    if (
+      typeof value === "boolean" &&
+      params.catalogCompat?.[key] === undefined &&
+      compat?.[key] !== value
+    ) {
+      declared[key] = value;
     }
   }
-  return result;
+  if (
+    Object.keys(declared).length === 0 ||
+    !isCustomModelTransportRoute(params.configuredRoute ?? {})
+  ) {
+    return compat;
+  }
+  return { ...compat, ...declared };
 }
