@@ -4,7 +4,7 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import {
-  resolveGitReleasePrefixForRoot,
+  activeGitReleaseLauncherPrefix,
   servingGitReleaseSlot,
 } from "../infra/git-release-paths.js";
 import { sendUpdateResultTelemetry } from "../infra/update-result-telemetry.js";
@@ -87,7 +87,7 @@ export async function captureLegacyTrial(
   if (!root || !buildId) {
     return undefined;
   }
-  const prefix = resolveGitReleasePrefixForRoot(root) ?? resolvePrefix();
+  const prefix = activeGitReleaseLauncherPrefix() ?? resolvePrefix();
   const trial = await readLegacyTrial(prefix);
   return trial &&
     trial.attempts > 0 &&
@@ -99,7 +99,7 @@ export async function captureLegacyTrial(
 }
 
 export async function disarmLegacyTrial(root: string, trial: LegacyTrial) {
-  const prefix = resolveGitReleasePrefixForRoot(root) ?? resolvePrefix();
+  const prefix = activeGitReleaseLauncherPrefix() ?? resolvePrefix();
   if (!(await matchesSelectedRelease(root, trial.target, prefix))) {
     return undefined;
   }

@@ -5,6 +5,7 @@ import type { Trial } from "../update/store.js";
 import { hasErrnoCode } from "./errno.js";
 import type { GitReleaseTrial } from "./git-release-launcher.js";
 import {
+  activeGitReleaseLauncherPrefix,
   gitReleaseSlot,
   resolveGitReleaseLauncherForEntrypoint,
   resolveGitReleasePrefix,
@@ -15,6 +16,10 @@ import { resolveOpenClawPackageRootSync } from "./openclaw-root.js";
 import { matchesUpdateRunId, releaseTrialPath } from "./update-run-activity.js";
 
 function servingTrialPrefix() {
+  const prefix = activeGitReleaseLauncherPrefix();
+  if (prefix) {
+    return prefix;
+  }
   const launcher = process.argv[1] && resolveGitReleaseLauncherForEntrypoint(process.argv[1]);
   if (launcher) {
     return path.dirname(launcher);
@@ -62,7 +67,7 @@ function migrationTrial(prefix: string, scope: "database" | "process" | "registr
   if (pending && previousReleaseSelected(prefix, trial.previous)) {
     return undefined;
   }
-  if (scope !== "database" && trial.config) {
+  if (scope !== "database" && "phase" in trial && trial.config) {
     const selection = resolveLauncherConfig();
     if (
       selection &&

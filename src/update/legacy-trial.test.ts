@@ -39,6 +39,7 @@ afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   for (const dir of directories.splice(0)) {
     await fs.rm(dir, { recursive: true, force: true });
   }
@@ -119,17 +120,39 @@ it.each(["repairing", "restarting"] as const)(
   },
 );
 
-it("settles the selected legacy release with matching config in another state directory", async () => {
-  const f = await fixture();
-  const config = path.join(path.dirname(resolvePrefix()), "owner.json");
-  await fs.writeFile(f.file, JSON.stringify({ ...f.trial, config }));
-  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(path.dirname(resolvePrefix()), "other-profile"));
-  vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
-  const captured = await captureLegacyTrial(f.root, f.trial.buildId);
-  expect(captured).toBeDefined();
-  expect(await observeLegacyTrialReadiness(f.trial.buildId, f.root, captured)).toBeDefined();
-  await expect(fs.stat(f.file)).rejects.toMatchObject({ code: "ENOENT" });
-});
+it.each(["matching config", "other config", "direct"])(
+  "only the legacy launcher settles a trial across state directories (%s)",
+  async (mode) => {
+    const f = await fixture();
+    const prefix = resolvePrefix();
+    const config = path.join(path.dirname(prefix), "owner.json");
+    const other = path.join(path.dirname(prefix), "other-profile");
+    const receipt = JSON.stringify({ ...f.trial, config });
+    await fs.writeFile(f.file, receipt);
+    vi.stubEnv("OPENCLAW_STATE_DIR", other);
+    vi.stubEnv(
+      "OPENCLAW_CONFIG_PATH",
+      mode === "matching config" ? config : path.join(other, "other.json"),
+    );
+    if (mode !== "direct") {
+      vi.stubGlobal(
+        Symbol.for("openclaw.gitReleaseLauncher"),
+        path.join(prefix, "openclaw-launcher.mjs"),
+      );
+    }
+    const captured = await captureLegacyTrial(f.root, f.trial.buildId);
+    const recover = await observeLegacyTrialReadiness(f.trial.buildId, f.root, captured);
+    if (mode === "direct") {
+      expect(captured).toBeUndefined();
+      expect(recover).toBeUndefined();
+      expect(await fs.readFile(f.file, "utf8")).toBe(receipt);
+    } else {
+      expect(captured).toBeDefined();
+      expect(recover).toBeDefined();
+      await expect(fs.stat(f.file)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  },
+);
 
 it("keeps the admitted activation ledger across asynchronous trial discovery", async () => {
   const f = await fixture();

@@ -69,6 +69,15 @@ export function resolveGitReleasePrefix(env: NodeJS.ProcessEnv = process.env): s
   return path.join(resolveStateDir(env), GIT_RELEASE_DIR);
 }
 
+export function activeGitReleaseLauncherPrefix(): string | undefined {
+  const launcher: unknown = Reflect.get(globalThis, Symbol.for("openclaw.gitReleaseLauncher"));
+  return typeof launcher === "string" &&
+    path.isAbsolute(launcher) &&
+    path.basename(launcher) === GIT_RELEASE_LAUNCHER
+    ? path.dirname(launcher)
+    : undefined;
+}
+
 export function gitReleaseSlot(prefix: string): string {
   return path.join(prefix, "openclaw");
 }
