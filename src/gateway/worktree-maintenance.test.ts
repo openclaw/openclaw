@@ -5,6 +5,7 @@ import { Value } from "typebox/value";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorktreesGcResultSchema } from "../../packages/gateway-protocol/src/schema/worktrees.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { addSession } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
@@ -166,6 +167,14 @@ it.runIf(process.platform !== "win32")(
         await age(folder, folderDays);
         return folder;
       };
+      const continued = async (id: string, previous: string) => {
+        const folder = await chat(id, [], 8);
+        const link = path.join(folder, "previous-folder");
+        await fs.writeFile(link, previous.repeat(32));
+        await age(link, 8);
+        await age(folder, 8);
+        return folder;
+      };
       const loose = async (name: string, days: number) => {
         const file = path.join(root, name);
         await fs.writeFile(file, "proof");
@@ -179,6 +188,7 @@ it.runIf(process.platform !== "win32")(
           8,
         ),
         await chat("b", [], 8),
+        await continued("e", "9"),
       ];
       for (let index = 0; index < 140; index++) {
         expired.push(await loose(`openclaw-exec-${index.toString(16).padStart(16, "a")}.log`, 8));
@@ -186,6 +196,7 @@ it.runIf(process.platform !== "win32")(
       const kept = [
         await chat("c", [8], 1),
         await chat("d", [8, 6], 8),
+        await continued("f", "d"),
         await loose("openclaw-exec-fedcba9876543210.log", 6),
         await loose("openclaw-exec-notes.log", 30),
         await loose("another-program.log", 30),
@@ -219,14 +230,13 @@ it.runIf(process.platform !== "win32")(
         await expect(fs.stat(file)).resolves.toBeDefined();
       }
       expect(fixture.onComplete.mock.calls[0]![0].scratch).toMatchObject({
-        entriesRemoved: 142,
-        filesRemoved: 440,
+        entriesRemoved: 143,
+        filesRemoved: 441,
         skippedLive: 2,
         errors: [],
       });
     } finally {
       resetProcessRegistryForTests();
-      vi.unstubAllEnvs();
       await dirs.cleanup();
     }
   },
@@ -573,7 +583,10 @@ function templateUse() {
   return { unregister, notify: (repoRoot: string) => notify(repoRoot) };
 }
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
 beforeEach(() => {
+  vi.stubEnv("TMPDIR", tempDirs.make("worktree-maintenance-tmp-"));
   vi.mocked(prepareScratchMaintenanceTargets).mockReset();
   vi.spyOn(hostIoPressure, "createBtrfsReservationProbe").mockReturnValue(async () => false);
   vi.spyOn(hostIoPressure, "createHostIoPressureProbe").mockReturnValue(async () => false);
@@ -698,6 +711,7 @@ afterEach(() => {
   resetConfigRuntimeState();
   resetGatewayWorkAdmission();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 it("refreshes used repositories serially in maintenance context, once per pending repository", async () => {

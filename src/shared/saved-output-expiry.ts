@@ -1,4 +1,6 @@
 export const LOOSE_EXEC_OUTPUT = /^openclaw-exec-[0-9a-f]{16}\.log$/;
+export const OUTPUT_FOLDER = /^[0-9a-f]{32}$/;
+export const PREVIOUS_FOLDER_FILE = "previous-folder";
 
 export function savedOutputExpiredMessage(file: string): string | undefined {
   return /(?:^|[/\\])(?:openclaw-tool-output(?:-\d+)?[/\\][0-9a-f]{32}[/\\][a-z-]+|openclaw-exec)-[0-9a-f]{16}\.log$/.test(

@@ -16,7 +16,11 @@ import { basename, dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
 import { resolveStateDir } from "../../../config/state-dir.js";
 import { hasErrnoCode } from "../../../infra/errno.js";
-import { savedOutputExpiredMessage } from "../../../shared/saved-output-expiry.js";
+import {
+  OUTPUT_FOLDER,
+  PREVIOUS_FOLDER_FILE,
+  savedOutputExpiredMessage,
+} from "../../../shared/saved-output-expiry.js";
 import type { SandboxFsBridge } from "../../sandbox/fs-bridge.types.js";
 import { getSandboxInputStager } from "../../sandbox/input-staging.js";
 
@@ -63,8 +67,6 @@ export async function ensureDurableLogDir(owner?: SpillOwner): Promise<string> {
   return root;
 }
 
-const PREVIOUS_FOLDER_FILE = "previous-folder";
-
 export async function markSpillOwnerActive(owner: SpillOwner): Promise<void> {
   const now = new Date();
   const seen = new Set<string>();
@@ -74,7 +76,7 @@ export async function markSpillOwnerActive(owner: SpillOwner): Promise<void> {
       seen.add(dir);
       await utimes(dir, now, now);
       const previous = await readFile(join(dir, PREVIOUS_FOLDER_FILE), "utf8");
-      if (!/^[0-9a-f]{32}$/.test(previous)) {
+      if (!OUTPUT_FOLDER.test(previous)) {
         return;
       }
       dir = join(dirname(dir), previous);

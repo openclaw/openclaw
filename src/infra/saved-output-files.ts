@@ -2,6 +2,7 @@ import {
   existsSync,
   lstatSync,
   readdirSync,
+  readFileSync,
   rmdirSync,
   unlinkSync,
   utimesSync,
@@ -9,7 +10,11 @@ import {
 } from "node:fs";
 import { opendir } from "node:fs/promises";
 import path from "node:path";
-import { LOOSE_EXEC_OUTPUT } from "../shared/saved-output-expiry.js";
+import {
+  LOOSE_EXEC_OUTPUT,
+  OUTPUT_FOLDER,
+  PREVIOUS_FOLDER_FILE,
+} from "../shared/saved-output-expiry.js";
 import { hasErrnoCode } from "./errno.js";
 import { SCRATCH_DELETE_BATCH_SIZE } from "./scratch-cleanup-tree.js";
 
@@ -50,12 +55,17 @@ async function listSavedOutput(root: string, directory: string): Promise<string[
     (process.platform === "win32" || (parent.mode & 0o077) === 0)
   ) {
     for await (const entry of await opendir(path.join(root, directory))) {
-      if (/^[0-9a-f]{32}$/.test(entry.name)) {
+      if (OUTPUT_FOLDER.test(entry.name)) {
         names.push(path.join(directory, entry.name));
       }
     }
   }
   return names;
+}
+
+function protectsPreviousFolder(entry: string, link: string): boolean {
+  const previous = readFileSync(link, "utf8");
+  return OUTPUT_FOLDER.test(previous) && existsSync(path.join(path.dirname(entry), previous));
 }
 
 function readExpired(entry: string, cutoff: number) {
@@ -74,6 +84,9 @@ function readExpired(entry: string, cutoff: number) {
     const file = path.join(entry, name);
     const child = lstatSync(file);
     if (!child.isFile() || child.mtimeMs >= cutoff) {
+      return undefined;
+    }
+    if (name === PREVIOUS_FOLDER_FILE && protectsPreviousFolder(entry, file)) {
       return undefined;
     }
     files.push({ file, size: child.size });
