@@ -391,6 +391,51 @@ describe("createVoiceCallRuntime lifecycle", () => {
     expect(mocks.webhookStop).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["twilio", 17_000, 17],
+    ["telnyx", 17_000, 17],
+    ["plivo", 17_000, 17],
+    ["twilio", 30_000, 30],
+    ["telnyx", 30_000, 30],
+    ["twilio", 500, 1],
+    ["telnyx", 500, 5],
+    ["twilio", 601_000, 600],
+    ["telnyx", 601_000, 600],
+  ] as const)("sends the configured ring timeout to %s (%i ms)", async (provider, ms, seconds) => {
+    const publicUrl = "https://voice.example.com/voice/webhook";
+    const config = createExternalProviderConfig({ provider, publicUrl });
+    config.ringTimeoutMs = ms;
+    const warn = vi.fn();
+    const runtime = await createRuntime({
+      config,
+      logger: { info: vi.fn(), warn, error: vi.fn() },
+    });
+    onTestFinished(() => runtime.stop());
+    const [carrier] = expectDefined(mocks.managerInitialize.mock.calls.at(-1), "provider");
+    mocks.carrierRequest.mockResolvedValue({
+      sid: "test",
+      data: { call_control_id: "test" },
+      request_uuid: "test",
+    });
+    await carrier.initiateCall({
+      callId: "ring",
+      from: "+15550001234",
+      to: "+15550005678",
+      webhookUrl: publicUrl,
+    });
+    const [{ body }] = expectDefined(mocks.carrierRequest.mock.calls.at(-1), "outbound call");
+    if (provider === "twilio") {
+      expect(body instanceof URLSearchParams && body.get("Timeout")).toBe(String(seconds));
+    } else {
+      expect(body).toMatchObject({
+        [provider === "plivo" ? "hangup_on_ring" : "timeout_secs"]: seconds,
+      });
+    }
+    if (seconds * 1000 !== ms) {
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("ringTimeoutMs"));
+    }
+  });
+
   it("records outbound Twilio calls only for the opted-in account", async () => {
     mocks.carrierRequest.mockResolvedValue({ sid: "CA-recording", status: "queued" });
     for (const record of [true, false, undefined]) {
