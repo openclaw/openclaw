@@ -79,7 +79,11 @@ export function showChatSelectionToolbar(
   const container = range.commonAncestorContainer;
   const selectionElement = container instanceof Element ? container : container.parentElement;
   const bubble = selectionElement?.closest<HTMLElement>(".chat-bubble");
-  if (!bubble || !threadRoot.contains(bubble)) {
+  if (
+    !bubble ||
+    !threadRoot.contains(bubble) ||
+    (!bubble.dataset.messageId && !bubble.dataset.entryId)
+  ) {
     return;
   }
   const addToHome = actions.onAddToHomeAgent ?? homeQuoteAction(actions, threadRoot);
