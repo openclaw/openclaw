@@ -52,6 +52,7 @@ const MESSAGE_WRAPPER_KEYS = [
   "viewOnceMessageV2",
   "viewOnceMessageV2Extension",
   "documentWithCaptionMessage",
+  "associatedChildMessage",
 ] as const;
 
 const MESSAGE_CONTENT_KEYS = [

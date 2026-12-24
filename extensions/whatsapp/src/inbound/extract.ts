@@ -1,5 +1,4 @@
-import type { proto } from "baileys";
-import { extractMessageContent, getContentType, normalizeMessageContent } from "baileys";
+import { extractMessageContent, getContentType, normalizeMessageContent, proto } from "baileys";
 import {
   formatLocationText,
   type ChannelInboundMediaInput,
@@ -144,6 +143,16 @@ export function extractContextInfo(
     const contextInfo = extractContextInfoFromMessage(candidate);
     if (contextInfo) {
       return contextInfo;
+    }
+  }
+  return undefined;
+}
+
+export function extractAlbumId(message: proto.IMessage | undefined): string | undefined {
+  for (const candidate of [message, ...projectWhatsAppInboundMessage(message)]) {
+    const association = candidate?.messageContextInfo?.messageAssociation;
+    if (association?.associationType === proto.MessageAssociation.AssociationType.MEDIA_ALBUM) {
+      return readNonBlankString(association.parentMessageKey?.id);
     }
   }
   return undefined;

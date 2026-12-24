@@ -551,6 +551,57 @@ describe("web inbound media saves with extension", () => {
     expect(retryNode?.attrs.from_me).toBe("true");
   });
 
+  it("keeps each photo's WhatsApp album when two albums arrive interleaved", async () => {
+    const { onMessage, send } = await startMediaCase();
+    const linked = (type: number, parentId: string): proto.IMessageContextInfo => ({
+      messageAssociation: {
+        associationType: type,
+        parentMessageKey: { id: parentId, remoteJid: "999@s.whatsapp.net", fromMe: true },
+      },
+    });
+    const albumPhoto = (albumId: string) => ({
+      ...imageMessage(),
+      messageContextInfo: linked(1, albumId),
+    });
+    const wrappedAlbumPhoto = (albumId: string) => ({
+      associatedChildMessage: { message: albumPhoto(albumId) },
+    });
+
+    for (const [id, message] of [
+      ["a-1", albumPhoto("album-a")],
+      ["b-1", wrappedAlbumPhoto("album-b")],
+      ["a-2", wrappedAlbumPhoto("album-a")],
+      ["b-2", albumPhoto("album-b")],
+      ["hd-1", { ...imageMessage(), messageContextInfo: linked(10, "a-1") }],
+      ["single", imageMessage()],
+    ] as const) {
+      send(id, message);
+      await inboundWork.waitForDrained();
+    }
+    const albums = Object.fromEntries(
+      onMessage.mock.calls.map(([inbound]) => [
+        inbound.event.id,
+        inbound.payload.channelStructuredContext?.find(
+          (entry: { type?: string }) => entry.type === "album",
+        ),
+      ]),
+    );
+    const inAlbum = (id: string) => ({
+      label: "WhatsApp album",
+      source: "whatsapp",
+      type: "album",
+      payload: { id },
+    });
+    expect(albums).toEqual({
+      "a-1": inAlbum("album-a"),
+      "b-1": inAlbum("album-b"),
+      "a-2": inAlbum("album-a"),
+      "b-2": inAlbum("album-b"),
+      "hd-1": undefined,
+      single: undefined,
+    });
+  });
+
   it("delivers incoming video notes as normal video media", async () => {
     const { onMessage, send } = await startMediaCase();
 
