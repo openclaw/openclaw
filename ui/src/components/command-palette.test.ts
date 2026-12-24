@@ -571,6 +571,9 @@ describe("CommandPalette search", () => {
       if (options?.search === "missing archive" && options.archivedFilter) {
         return archive.promise;
       }
+      if (options?.search === "leaky fixture" && options.archivedFilter) {
+        return createSessionResult("agent:main:archive", "Old portrait notes");
+      }
       return options?.search === "dripping tap" && !options.archivedFilter
         ? exact
         : { ...exact, count: 0, sessions: [] };

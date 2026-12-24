@@ -776,7 +776,7 @@ export class CommandPaletteState {
         if (!archived) {
           this.sessionSearchStatus = "archive";
           searchOutcome = "error";
-        } else if (archived.sessions.length || this.sessionItems.length) {
+        } else if (this.sessionItems.length) {
           this.sessionSearchStatus = null;
         } else {
           const related = await readLatest("related", () =>
