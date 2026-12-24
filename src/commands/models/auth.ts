@@ -23,6 +23,7 @@ import {
   restorePriorAgentsDefaultsModelUnlessOptIn,
   resolveProviderMatch,
 } from "../../plugins/provider-auth-choice-helpers.js";
+import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import {
   createProviderAuthConfigPatch,
   writeProviderAuthConfig,
@@ -677,10 +678,34 @@ async function runModelsAuthLoginFlow(
     throw new Error("The selected provider login is no longer available.");
   }
 
+  // A login only saves a connection. A free start must also select its model, so setup owns it.
+  const setupOnly = opts.ownerPluginId
+    ? []
+    : resolveManifestDeclaredProviderAuthChoices({
+        config: context.config,
+        includeUntrustedWorkspacePlugins: false,
+      }).filter(
+        (choice) =>
+          choice.onboardingFree &&
+          normalizeProviderId(choice.providerId) === normalizeProviderId(selectedProvider.id),
+      );
+  const requestedSetup = setupOnly.find(
+    (choice) => choice.methodId === opts.method?.trim().toLowerCase(),
+  );
+  if (requestedSetup) {
+    throw new Error(
+      `${requestedSetup.choiceLabel} can only be started from setup, which also selects the free model. Run ${formatCliCommand(`openclaw onboard --auth-choice ${requestedSetup.choiceId}`)}.`,
+    );
+  }
   const chosenMethod = opts.ownerPluginId
     ? selectedProvider.auth.find((method) => method.id === opts.method)
     : await pickAuthMethod({
-        provider: selectedProvider,
+        provider: {
+          ...selectedProvider,
+          auth: selectedProvider.auth.filter(
+            (method) => !setupOnly.some((choice) => choice.methodId === method.id),
+          ),
+        },
         requestedMethod: opts.method,
         prompter,
         config: context.config,

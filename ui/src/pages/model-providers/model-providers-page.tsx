@@ -4,7 +4,7 @@ import type { ApplicationContext } from "../../app/context-types.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { ModelSetupFirstRunState } from "../model-setup/model-setup-owner.ts";
-import { isSavedSignIn } from "../model-setup/state.ts";
+import { isFreeStartSignIn } from "../model-setup/state.ts";
 import { modelCatalogRef } from "./data.ts";
 import { buildLoginProviders, findFreeStart } from "./login-providers.ts";
 import { ModelProviderAccountRecovery, ModelProviderLoginView } from "./login-view.tsx";
@@ -81,7 +81,7 @@ export function ModelProvidersContent(props: {
           credentialChoices={discoveryData().credentialChoices}
           onFirstRunState={setFirstRunState}
           resultsBelow={resultsBelow() === true}
-          hiddenSignInProviderId={asksHowToStart() ? freeStart()?.id : undefined}
+          hiddenFreeStartProviderId={asksHowToStart() ? freeStart()?.id : undefined}
           onClose={() => {
             setFirstRunDiscovery(false);
             current().props.onRefresh();
@@ -107,11 +107,9 @@ export function ModelProvidersContent(props: {
     const choice = findFreeStart(props.controller.mutations.authStatus());
     return choice && { id: choice.authProvider, label: choice.groupLabel ?? choice.label, choice };
   });
-  // A saved sign-in with the free provider is not a finished setup: its first reply can still fail.
-  // It does not record which option made it, so every saved account with this provider waits until
-  // the question is answered.
+  // A saved free sign-in is not a finished setup: its first reply can still fail.
   const aiFound = () =>
-    firstRunState().candidates.some((candidate) => !isSavedSignIn(candidate, freeStart()?.id));
+    firstRunState().candidates.some((candidate) => !isFreeStartSignIn(candidate, freeStart()?.id));
   const canConnect = () =>
     current().props.canMutate && !props.controller.login.busy && !firstRunState().unresolved;
   const connectableProviders = createMemo(

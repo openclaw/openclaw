@@ -49,7 +49,7 @@ export type ModelSetupPageProps = {
   onClose?: () => void;
   onFirstRunState?: (state: ModelSetupFirstRunState) => void;
   resultsBelow?: boolean;
-  hiddenSignInProviderId?: string;
+  hiddenFreeStartProviderId?: string;
 };
 
 export function createModelSetup(
@@ -560,7 +560,7 @@ export function createModelSetup(
       embedded: routeData()?.firstRun !== true,
       discoveryOpen: routeData()?.firstRun !== true || props.discoveryOpen === true,
       resultsBelow: props.resultsBelow === true,
-      hiddenSignInProviderId: props.hiddenSignInProviderId,
+      hiddenFreeStartProviderId: props.hiddenFreeStartProviderId,
       agentLabel: props.agentLabel ?? "",
       credentialChoices: props.credentialChoices ?? [],
       onClose: props.onClose,

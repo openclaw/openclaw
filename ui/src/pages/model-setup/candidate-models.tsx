@@ -5,7 +5,7 @@ import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts"
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { renderProviderIcon } from "./model-setup-icon-loader.tsx";
-import { activationTargetId, isSavedSignIn } from "./state.ts";
+import { activationTargetId, isFreeStartSignIn } from "./state.ts";
 import type { ModelSetupViewProps } from "./view-types.ts";
 
 registerModelSetupEnglish();
@@ -38,7 +38,7 @@ export function CandidateRows(
     return result.candidates
       .filter(
         (candidate) =>
-          !isSavedSignIn(candidate, props.hiddenSignInProviderId) &&
+          !isFreeStartSignIn(candidate, props.hiddenFreeStartProviderId) &&
           (candidate.kind.startsWith("saved-auth:") ||
             ((candidate.modelTarget !== "utility" ||
               candidate.modelRef !== (result.utilityModel ?? result.setupModel)) &&

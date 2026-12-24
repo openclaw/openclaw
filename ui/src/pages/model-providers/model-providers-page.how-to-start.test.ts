@@ -49,7 +49,7 @@ function startHarness() {
   });
   const { request } = harness;
   const originalRequest = request.getMockImplementation()!;
-  let saved = false;
+  let saved: string | undefined;
   request.mockImplementation(async (method, ...args) => {
     if (method === "config.get") {
       return { config: { agents: { defaults: {} } }, hash: "hash", valid: true };
@@ -60,7 +60,7 @@ function startHarness() {
           saved && method === "openclaw.setup.detect"
             ? [
                 {
-                  kind: "saved-auth:example:default",
+                  kind: `saved-auth:${encodeURIComponent(saved)}`,
                   label: "Saved Example sign-in",
                   detail: "example/paid",
                   modelRef: "example/paid",
@@ -85,7 +85,7 @@ function startHarness() {
             {
               provider: "example",
               displayName: "Example provider",
-              profiles: [{ profileId: "example:default", type: "api_key", status: "ok" }],
+              profiles: [{ profileId: saved, type: "api_key", status: "ok" }],
             },
           ]).providers,
         }
@@ -95,7 +95,11 @@ function startHarness() {
     (request.mock.calls as unknown[][])
       .filter(([method]) => method === "models.authLogin")
       .map(([, params]) => params);
-  return { ...harness, logins, saveAccount: () => (saved = true) };
+  return {
+    ...harness,
+    logins,
+    saveAccount: (profileId = "example:free-setup") => (saved = profileId),
+  };
 }
 
 async function answerQuestion(page: ModelProvidersPageTestElement, answer: string) {
@@ -342,7 +346,10 @@ it("does not repeat the free sign-in among the local models", async () => {
     [...container.querySelectorAll<HTMLElement>(`${question} button`)]
       .find((button) => button.textContent?.includes("Run a model on this computer"))!
       .click();
-    await waitForSolid(() => expect(container.textContent).toContain("Example other setup"));
+    await waitForSolid(() => {
+      expect(container.querySelector(question)).toBeNull();
+      expect(container.textContent).toContain("Example other setup");
+    });
     expect(container.textContent).not.toContain("Example free models");
   } finally {
     unmount();
@@ -371,6 +378,22 @@ it("asks again after a reload, without offering the saved sign-in's paid default
     );
     expect(container.textContent).toContain("Claude Code");
     await waitForSolid(() => expect(saved()).not.toBeNull());
+  } finally {
+    unmount();
+  }
+});
+
+it("offers an account saved earlier instead of asking, even if its provider has free models", async () => {
+  const { context, saveAccount } = startHarness();
+  context.gateway.snapshot.hello!.features!.methods!.push("openclaw.setup.detect");
+  saveAccount("example:default");
+  const { container, load, unmount } = mountFirstRunPage(context);
+  try {
+    load();
+    await waitForSolid(() =>
+      expect(container.querySelector('[data-candidate-kind^="saved-auth:"]')).not.toBeNull(),
+    );
+    expect(container.querySelector(question)).toBeNull();
   } finally {
     unmount();
   }

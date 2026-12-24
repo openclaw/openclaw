@@ -1168,3 +1168,17 @@ it("keeps the requested agent store when interactive auth add falls back to past
     agentDir: "/tmp/openclaw/agents/coder",
   });
 });
+
+it("leaves the free start to setup, which also selects its model", async () => {
+  useProvider("openrouter", "OpenRouter", [
+    { id: "free", label: "OpenRouter free models", kind: "oauth", run: runProviderAuth },
+    { id: "oauth", label: "OpenRouter OAuth", kind: "oauth", run: runProviderAuth },
+  ]);
+  await expect(loginCommand({ provider: "openrouter", method: "free" })).rejects.toThrow(
+    "openclaw onboard --auth-choice openrouter-free",
+  );
+  expectNoCalls(runProviderAuth);
+
+  await loginCommand({ provider: "openrouter" });
+  expect(runProviderAuth).toHaveBeenCalledOnce();
+});

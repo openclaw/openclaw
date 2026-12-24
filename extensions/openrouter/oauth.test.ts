@@ -251,6 +251,6 @@ it("starts free on the router that picks a serving free model", async () => {
   expect(result.configPatch?.agents?.defaults?.model).toEqual({ primary: "openrouter/free" });
   expect(result.profiles).toMatchObject([{ credential: { key: "fixture-key" } }]);
 
-  const ordinary = await login(context().ctx);
-  expect(result.profiles[0]?.profileId).not.toBe(ordinary.profiles[0]?.profileId);
+  // Saving replaces whatever has this ID, so it must not be one people use for their own key.
+  expect(result.profiles[0]?.profileId).toBe("openrouter:free-setup");
 });

@@ -9,7 +9,7 @@ type OptionalOwnerProps =
   | "embedded"
   | "discoveryOpen"
   | "resultsBelow"
-  | "hiddenSignInProviderId"
+  | "hiddenFreeStartProviderId"
   | "onFeedback"
   | "onWizardDialog"
   | "agentLabel"

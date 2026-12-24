@@ -38,7 +38,7 @@ const OPENROUTER_OAUTH_TIMEOUT_MS = 5 * 60 * 1000;
 const OPENROUTER_OAUTH_FETCH_TIMEOUT_MS = 30 * 1000;
 const OPENROUTER_OAUTH_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
 const OPENROUTER_OAUTH_PROFILE_ID = "openrouter:default";
-const OPENROUTER_FREE_PROFILE_ID = "openrouter:free";
+const OPENROUTER_FREE_PROFILE_ID = "openrouter:free-setup";
 
 type OpenRouterOAuthKeyResult = {
   key: string;
