@@ -747,6 +747,112 @@ describe("shared chat history transient recovery", () => {
     expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
   });
 
+  it.each([
+    ["aborted", 45_000, "cursor"],
+    ["aborted", 60_050, "full"],
+    ["error", 45_000, "full"],
+    ["error", 60_050, "replacement"],
+    ["final", 45_000, "replacement"],
+    ["final", 60_050, "cursor"],
+    ["aborted", 45_000, "request denial"],
+    ["aborted", 45_000, "newer terminal"],
+    ["error", 60_050, "changed session"],
+    ["aborted", 60_050, "hidden"],
+    ["aborted", 45_000, "expired"],
+  ] as const)("handles denied history after %s at %i ms (%s)", async (terminal, at, scenario) => {
+    const { client, socket, reads, reply } = await connectHistoryClient();
+    const question = { role: "user", content: "Question" };
+    const state = makeChatHost({
+      client,
+      sessionKey: "main",
+      currentSessionId: "s",
+      chatRunId: "run",
+      chatMessages: [question],
+    });
+    if (scenario !== "full") {
+      setChatHistoryCursor(state, "cursor");
+    }
+    const history = () => reads().filter((frame) => frame.method === "chat.history");
+    const loading = loadChatHistory(state, { deferBranches: true });
+    if (scenario === "replacement") {
+      socket.emitMessage(gatewaySuccessFrame(history()[0].id, { kind: "reset" }));
+    }
+    await vi.advanceTimersByTimeAsync(31_000);
+    const attempts = history();
+    expect(attempts).toHaveLength(scenario === "replacement" ? 3 : 2);
+    reply(attempts.at(-2)!.id, []);
+    await vi.advanceTimersByTimeAsync(at - 31_000);
+    handleChatGatewayEvent(state, {
+      sessionKey: "main",
+      runId: "run",
+      state: terminal,
+      seq: 1,
+      ...(terminal === "error" ? { errorMessage: "Unable to finish" } : {}),
+    });
+    expect(state.chatRunId).toBeNull();
+    await vi.advanceTimersByTimeAsync(60_125 - at);
+    await loading;
+    expect(state.chatMessages).toContainEqual(question);
+    expect(getChatHistoryLoadState(state)).toMatchObject({ phase: "failed", retryable: true });
+    if (scenario === "newer terminal") {
+      handleChatGatewayEvent(state, {
+        sessionKey: "main",
+        runId: "next",
+        state: "delta",
+        seq: 1,
+        deltaText: "New reply",
+      });
+      expect(state.chatRunId).toBe("next");
+      handleChatGatewayEvent(state, {
+        sessionKey: "main",
+        runId: "next",
+        state: "aborted",
+        seq: 2,
+      });
+      expect(state.chatRunId).toBeNull();
+    } else if (scenario === "changed session") {
+      state.currentSessionId = "next";
+    } else if (scenario === "hidden") {
+      retireChatHistoryRead(state);
+    } else if (scenario === "expired") {
+      socket.emitMessage({ type: "event", event: "tick", payload: {} });
+      await vi.advanceTimersByTimeAsync(31_000);
+    }
+    const previous = getChatHistoryLoadState(state);
+    const denied = scenario === "request denial";
+    socket.emitMessage({
+      type: "res",
+      id: attempts.at(-1)!.id,
+      ok: false,
+      error: denied
+        ? { code: "FORBIDDEN", message: "History denied" }
+        : missingScopeErrorShape({
+            missingScope: "operator.read",
+            requiredScopes: ["operator.read"],
+          }),
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(history()).toHaveLength(attempts.length);
+    expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+    if (["newer terminal", "changed session", "hidden", "expired"].includes(scenario)) {
+      expect(getChatHistoryLoadState(state)).toBe(previous);
+      expect(state.chatMessages).toContainEqual(question);
+    } else {
+      expect(getChatHistoryLoadState(state)).toMatchObject({
+        phase: "failed",
+        retryable: false,
+        message: denied
+          ? "History denied"
+          : formatMissingOperatorReadScopeMessage("session history"),
+      });
+      if (denied) {
+        expect(state.chatMessages).toContainEqual(question);
+      } else {
+        expect(state.chatMessages).toEqual([]);
+      }
+    }
+  });
+
   it.each(["held", "before deadline", "after deadline"])(
     "fills the held gap when a reset's replacement page arrives after Retry (final: %s)",
     async (final) => {

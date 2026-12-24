@@ -189,10 +189,14 @@ export async function hydrateChatHistory(
     currentTurn?.sessionId === recovered?.turn?.sessionId
       ? currentTurn
       : (recovered?.turn ?? currentTurn);
+  const terminalGeneration = (state.chatRunLifecycleGeneration ?? 0) + (previousRunId ? 1 : 0);
+  const endedHere = () =>
+    !state.chatRunId &&
+    state.currentSessionId === turn?.sessionId &&
+    (state.chatRunLifecycleGeneration ?? 0) === terminalGeneration;
   const settled = () =>
     turn &&
-    !state.chatRunId &&
-    state.currentSessionId === turn.sessionId &&
+    endedHere() &&
     readRuns()[turn.runId]?.status === "completed" &&
     hasCompletedReply(state.chatMessages, turn.runId);
   const cursorRead = readChatHistoryCursor(state) !== undefined;
@@ -859,7 +863,7 @@ export async function hydrateChatHistory(
             }
           },
           (error: unknown) =>
-            isChatHistoryDenied(error) && ownsResult() && (active() || settled())
+            isChatHistoryDenied(error) && ownsResult() && (active() || endedHere())
               ? fail(error)
               : undefined,
         )
