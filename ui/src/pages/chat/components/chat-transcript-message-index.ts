@@ -277,13 +277,14 @@ export function projectTranscriptChain(
           : undefined;
     const activeStatusRunId =
       item.kind === "stream-run" || item.kind === "agent-run-frame" ? item.runId : undefined;
-    // Gateway-owned work can show a status before Chat has a local run ID.
+    // An anonymous indicator can precede the session's first active run ID.
     const statusOwner =
       activeStatusRunId ??
       (options.activeRunIds?.length === 1 ? options.activeRunIds[0] : undefined);
     if (
       (options.standaloneStatusRunId !== undefined &&
-        statusOwner === options.standaloneStatusRunId) ||
+        (statusOwner === options.standaloneStatusRunId ||
+          (!statusOwner && !options.activeRunIds?.length))) ||
       previous?.kind !== "group" ||
       !activeStatusParts ||
       !assistantGroupCanOwnActiveRunStatus(previous) ||

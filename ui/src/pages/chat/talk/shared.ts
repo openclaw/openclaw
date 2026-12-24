@@ -60,7 +60,11 @@ export type RealtimeTalkCallbacks = {
     event:
       | { type: "session.ready" }
       | { type: "session.closed"; outcome?: "completed" }
-      | { type: "tool.call"; name: typeof REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME; runId: string },
+      | {
+          type: "tool.call" | "tool.result";
+          name: typeof REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME;
+          runId: string;
+        },
   ) => void;
   onVideoStream?: (stream: MediaStream | null) => void;
   onVideoError?: (error: unknown) => void;

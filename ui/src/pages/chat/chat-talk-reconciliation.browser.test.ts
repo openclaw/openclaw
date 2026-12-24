@@ -187,7 +187,7 @@ it.each([true, false])("scopes the Working row to one run (Talk active: %s)", as
   await expect.poll(() => fixture!.querySelectorAll(".chat-group.assistant").length).toBe(1);
 });
 
-it.each(["consult-run", "other-run"])(
+it.each(["consult-run", "other-run", "pending", "ambiguous"])(
   "matches a Gateway-only Working indicator to its admitted consult (%s)",
   async (runId) => {
     await page.viewport(1440, 900);
@@ -207,7 +207,12 @@ it.each(["consult-run", "other-run"])(
         kind: "direct",
         updatedAt: 1,
         hasActiveRun: true,
-        activeRunIds: [runId],
+        activeRunIds:
+          runId === "pending"
+            ? undefined
+            : runId === "ambiguous"
+              ? ["consult-run", "other-run"]
+              : [runId],
       },
       runActive: true,
       stream: null,
@@ -220,7 +225,17 @@ it.each(["consult-run", "other-run"])(
     renderChatPropsInto(fixture, props);
     await expect.poll(() => fixture!.querySelector(".chat-working-indicator")).not.toBeNull();
     const groups = () => fixture!.querySelectorAll(".chat-group.assistant").length;
-    await expect.poll(groups).toBe(runId === "consult-run" ? 2 : 1);
+    await expect.poll(groups).toBe(runId === "consult-run" || runId === "pending" ? 2 : 1);
+    if (runId === "pending") {
+      props.runId = "consult-run";
+      props.readRealtimeTalkConversation = () => [];
+      renderChatPropsInto(fixture, props);
+      await expect.poll(() => fixture!.querySelector(".agent-chat__voice-turn")).toBeNull();
+      expect(groups()).toBe(2);
+      props.runId = "unrelated";
+      renderChatPropsInto(fixture, props);
+      await expect.poll(groups).toBe(1);
+    }
   },
 );
 
@@ -287,6 +302,11 @@ it.each(["direct", "idle gap", "readback only", "during consult", "standalone"])
       await expect.poll(() => fixture!.textContent).toContain("Checking.");
       await expect.poll(groups).toBe(1);
       props.runActive = true;
+      if (scenario === "idle gap") {
+        renderChatPropsInto(fixture, props);
+        await expect.poll(() => fixture!.querySelector(".chat-working-indicator")).not.toBeNull();
+        expect(groups()).toBe(1);
+      }
     }
     const saveSpeech = async () => {
       props.messages = [

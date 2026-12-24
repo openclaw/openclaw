@@ -202,9 +202,18 @@ export function projectChatTranscript(
   } = projectTranscriptActivity(chatItems, props, pendingSteerForMessage);
   const expandedToolCards = getExpandedToolCards(props.sessionKey);
   const expandedUserMessages = getExpandedUserMessages(props.sessionKey);
+  // A Gateway admission can precede both Chat and session run IDs. Only its first
+  // active interval may use that admission to place an anonymous indicator.
+  const consultId = props.realtimeTalkConsultRunId ?? undefined;
+  const pendingConsultId =
+    props.runActive &&
+    !activeRunIds?.length &&
+    (state.lastPlacedTalkConsult !== consultId || state.talkStatusPlacement?.runId === consultId)
+      ? consultId
+      : undefined;
   const statusRunId =
     props.runActive || props.runWorking
-      ? (props.runId ?? chatItemsInput.soleActiveRunId)
+      ? (props.runId ?? chatItemsInput.soleActiveRunId ?? pendingConsultId)
       : undefined;
   if (
     state.talkStatusPlacement?.sessionKey !== props.sessionKey ||
@@ -214,7 +223,7 @@ export function projectChatTranscript(
   }
   const firstConsultStatus =
     statusRunId &&
-    statusRunId === props.realtimeTalkConsultRunId &&
+    statusRunId === consultId &&
     !state.talkStatusPlacement &&
     workingIndicator &&
     realtimeConversation.presented();
@@ -237,6 +246,7 @@ export function projectChatTranscript(
   const { collapsedItems, transcriptItems, continuations } = transcriptChain;
   // Keep the first visible placement even if captions start or save mid-consult.
   if (firstConsultStatus) {
+    state.lastPlacedTalkConsult = statusRunId;
     state.talkStatusPlacement = {
       sessionKey: props.sessionKey,
       runId: statusRunId,

@@ -221,6 +221,7 @@ export function attachChatRealtimePageActions(
       closed = previous?.stop();
       state.realtimeTalk.update({
         realtimeTalkSession: null,
+        realtimeTalkConsultRunId: null,
         realtimeTalkVideoStream: null,
         realtimeTalkCameraDevices: [],
         realtimeTalkConversationState: continueRealtimeTalkConversation(

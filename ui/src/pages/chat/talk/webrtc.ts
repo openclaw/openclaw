@@ -550,6 +550,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       !this.delegationDeliveries.has(event.itemId)
     ) {
       this.setDelegationDelivery(event.itemId, { runId, messageId });
+      this.ctx.callbacks.onTalkEvent?.({ type: "tool.result", name: tool.name, runId });
     }
   }
 

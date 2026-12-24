@@ -356,6 +356,11 @@ describe("browser Talk provider item ordering", () => {
       }
       emit(call.peer, { type: "output_transcript.added", item: { text: " five files" } });
       expect(call.transcripts.at(-1)?.consultDelivery).toEqual(binding);
+      expect(call.onTalkEvent).toHaveBeenLastCalledWith({
+        type: "tool.result",
+        name: "openclaw_agent_consult",
+        runId,
+      });
       turn("done", "turn_delivery", "assistant", ` ${delivery}`);
       bind("item_expired", { voiceSessionId: "other-voice-session" });
       bind("item_expired", { final: false });

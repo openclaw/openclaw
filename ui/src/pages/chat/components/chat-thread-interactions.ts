@@ -77,6 +77,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
   threadElement?: HTMLElement;
   commentPins?: ChatCommentPinsHandle;
   observedWorkRun?: { sessionKey: string; runId: string };
+  lastPlacedTalkConsult?: string;
   talkStatusPlacement?: {
     sessionKey: string;
     runId: string;
@@ -342,6 +343,7 @@ export function resetTranscriptSession(paneId: string, owner?: ParentNode): void
     state.asyncQuestionDrafts = new Map();
     state.observedWorkRun = undefined;
     state.talkStatusPlacement = undefined;
+    state.lastPlacedTalkConsult = undefined;
     state.readerExpandedWork = undefined;
     state.search.reset();
   }

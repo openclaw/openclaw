@@ -161,6 +161,11 @@ it.each([false, true])(
     }
     const oldSession = read().realtimeTalkSession!;
     const old = inspectSession();
+    old.callbacks.onTalkEvent?.({
+      type: "tool.call",
+      name: "openclaw_agent_consult",
+      runId: "old-consult",
+    });
     old.callbacks.onTranscript?.({ role: "user", text: "Old speech", final: true, itemId: "same" });
     stopSpy.mockImplementationOnce(async () => {
       old.callbacks.onTranscriptOrder?.([
@@ -186,6 +191,7 @@ it.each([false, true])(
     await vi.waitFor(() => expect(creates).toBe(2));
     expect(state.sessionKey).toBe("main");
     expect(read().realtimeTalkSession).not.toBe(oldSession);
+    expect(read().realtimeTalkConsultRunId).toBeNull();
     expect(read()).toMatchObject({
       realtimeTalkVideoStream: null,
       realtimeTalkCameraDevices: [],
@@ -717,6 +723,10 @@ it("ties Gateway consult placement to the active call without creating a local C
   callbacks.onTalkEvent?.(event);
   expect(read().realtimeTalkConsultRunId).toBe("consult-1");
   expect(state.chatRunId).toBeFalsy();
+  callbacks.onTalkEvent?.({ ...event, type: "tool.result", runId: "stale" });
+  expect(read().realtimeTalkConsultRunId).toBe("consult-1");
+  callbacks.onTalkEvent?.({ ...event, type: "tool.result" });
+  expect(read().realtimeTalkConsultRunId).toBeNull();
   await state.toggleRealtimeTalk();
   await start();
   callbacks.onTalkEvent?.(event);
