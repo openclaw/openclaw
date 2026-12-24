@@ -349,6 +349,11 @@ export function showRemoteSetupDialog(options: Options) {
           modal.finish(false);
           return;
         }
+        if (next.setupProblem) {
+          setMessage(next.setupProblem);
+          setStep("failed");
+          return;
+        }
         if (next.pendingSetup) {
           if (switching) {
             setMessage(
@@ -366,11 +371,6 @@ export function showRemoteSetupDialog(options: Options) {
         }
         if (state === "failed" || state === "unavailable") {
           setMessage(next.upgrade?.reason ?? t("openclawId.remoteError"));
-          setStep("failed");
-          return;
-        }
-        if (next.setupProblem) {
-          setMessage(next.setupProblem);
           setStep("failed");
           return;
         }

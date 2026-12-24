@@ -1483,6 +1483,38 @@ it("names missing v2 settings instead of offering an upgrade", async ({ state: _
   }
 });
 
+it.for([
+  {
+    discoveryUrl: "http://127.0.0.1:48662",
+    hostname: undefined,
+    reason: "Use an HTTPS Discovery address to upgrade remote access.",
+  },
+  {
+    discoveryUrl: config.discoveryUrl,
+    hostname: "studio-abcde.old.example.test",
+    reason: "doesn't match the OpenClaw ID loader domain",
+  },
+  {
+    discoveryUrl: config.discoveryUrl,
+    hostname: `studio-abcde.old.${config.loaderDomain}`,
+    reason: "doesn't match the OpenClaw ID loader domain",
+  },
+])("explains why an upgrade can't start: $reason", async (scenario, { state: _state }) => {
+  const { owner, restart } = await start(true, scenario.discoveryUrl);
+  await owner.stop();
+  const record = (await readStoredClaw())!;
+  await writeStoredClaw({ ...record, hostname: scenario.hostname ?? record.hostname });
+  const service = restart();
+  try {
+    expect((await service.protocolStatus(true, true)).upgrade).toMatchObject({
+      state: "unavailable",
+      reason: expect.stringContaining(scenario.reason),
+    });
+  } finally {
+    await service.stop();
+  }
+});
+
 it("explains leftover v1 unlink records without offering v1 or clearing them", async ({
   state: _state,
 }) => {

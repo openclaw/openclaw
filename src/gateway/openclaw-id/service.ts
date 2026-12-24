@@ -15,6 +15,7 @@ import {
   DISCOVERY_V2_UNSUPPORTED,
   OpenClawIdStartError,
   SIGN_IN_CLIENT_MISSING,
+  UPGRADE_REQUIRES_HTTPS,
   type AuthorityAccepted,
   type AuthorityRefusal,
 } from "./authority-result.js";
@@ -1347,6 +1348,20 @@ export function createOpenClawIdService(params: {
               if (missing) {
                 const names = missing.map((key) => V2_SETTING_NAMES[key]).join(", ");
                 return `An admin needs to add these OpenClaw ID settings first: ${names}.`;
+              }
+              const discovery = new URL(config.discoveryUrl ?? "");
+              const saved = pendingInitialSetup(record?.client_trust);
+              if (saved && saved.request.audience !== discovery.origin) {
+                return "This setup was started with a different Discovery server. Restore its address in Settings to finish.";
+              }
+              if (record?.authority) {
+                if (discovery.protocol !== "https:") {
+                  return UPGRADE_REQUIRES_HTTPS;
+                }
+                const [label, ...domain] = (record.hostname ?? "").split(".");
+                if (!label || domain.join(".") !== config.loaderDomain) {
+                  return "This claw's address doesn't match the OpenClaw ID loader domain in Settings. Restore the original domain to upgrade.";
+                }
               }
               transportProblem ??= import("./tunnel-runtime.js").then((runtimeModule) =>
                 runtimeModule.tunnelTransportProblem(params.log.warn),

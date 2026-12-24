@@ -12,6 +12,8 @@ export type AuthorityAccepted = {
   events: AuthorityEvent[];
 };
 
+export const UPGRADE_REQUIRES_HTTPS = "Use an HTTPS Discovery address to upgrade remote access.";
+
 const setupFailures = {
   linked_elsewhere: "This OpenClaw ID belongs to someone else on this Gateway. Sign in with yours.",
   profile_linked: "Your profile already uses a different OpenClaw ID. Sign in with that one.",
@@ -21,7 +23,7 @@ const setupFailures = {
   profile_links_changed: "A profile on this Gateway changed during setup. Start setup again.",
   upgrade_members_changed:
     "Check the former members and their roles, then select who to invite again.",
-  upgrade_requires_https: "Use an HTTPS Discovery address to upgrade remote access.",
+  upgrade_requires_https: UPGRADE_REQUIRES_HTTPS,
   upgrade_binding_changed:
     "The claw no longer matches the approved setup. Check the address and start again.",
   upgrade_work_unconfirmed:

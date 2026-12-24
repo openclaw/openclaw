@@ -7,7 +7,7 @@ import {
 import type { OpenClawIdAuthority } from "./authority.js";
 import { emptyRecord, remotePaused, type StoredClaw, type UpgradeMember } from "./claw-store.js";
 import { advance } from "./client-recovery-operations.js";
-import type { ClientTrust, ResetScheduler } from "./client-trust.js";
+import { pendingInitialSetup, type ClientTrust, type ResetScheduler } from "./client-trust.js";
 import { createLiveAuthority } from "./live-authority.js";
 import { freshMemberGrant, requireRole } from "./live-membership.js";
 import { createProductionAuthority } from "./production-authority.js";
@@ -81,7 +81,9 @@ export async function describeProtocol(
     : !registeredOwner(record)
       ? "Finish v1 registration with Discovery before upgrading remote access."
       : undefined;
-  const starting = active === null ? offered === "v2" : hostname && !blocked && !record?.upgrade;
+  const setupPending = Boolean(pendingInitialSetup(record?.client_trust));
+  const starting =
+    setupPending || (active === null ? offered === "v2" : hostname && !blocked && !record?.upgrade);
   const problem =
     starting && findProblem
       ? active === null && (pending || record?.token_bindings?.length)
@@ -118,7 +120,7 @@ export async function describeProtocol(
   return {
     protocol: { active, offered },
     upgrade,
-    ...(active === null && problem
+    ...((active === null || setupPending) && problem
       ? {
           setupProblem:
             problem === DISCOVERY_V2_UNSUPPORTED ? DISCOVERY_V2_SETUP_UNSUPPORTED : problem,
