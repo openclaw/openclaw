@@ -1391,7 +1391,7 @@ validate_baseline_config() {
           const recipe = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
           const step = recipe.steps.at(-1);
           if (recipe.scenario !== process.argv[2] || step?.id !== "validate" || step.ok !== true) process.exit(1);
-          if (step.stdout.length >= 2400 || step.stderr.length >= 2400) process.exit(1);
+          if (step.outputComplete !== true) process.exit(1);
           process.stdout.write(step.stderr + step.stdout);
         ' "$1" "$SCENARIO" >"$BASELINE_CONFIG_VALIDATE_LOG"; then
           return 0

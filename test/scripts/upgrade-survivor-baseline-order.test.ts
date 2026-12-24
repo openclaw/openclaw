@@ -5,6 +5,7 @@ import path, { delimiter, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, expect, it } from "vitest";
+import { runUpgradeSurvivorOpenClawStep } from "../../scripts/e2e/lib/upgrade-survivor/config-recipe.mts";
 import { cronOwnerHardeningEntrypoints } from "../../src/cron/owner-hardening-runtime.test-support.js";
 import { resolveRuntimeWorkerUrl } from "../../src/infra/runtime-worker-url.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -15,7 +16,8 @@ const runner = path.resolve("scripts/e2e/lib/upgrade-survivor/run.sh");
 
 it.skipIf(process.platform === "win32").each([
   ["configured-plugin-installs", "validated", "warning: validated"],
-  ["configured-plugin-installs", "x".repeat(2400), "fresh"],
+  ["configured-plugin-installs", undefined, "fresh"],
+  ["configured-plugin-installs", "x".repeat(10000), "fresh"],
   ["base", "validated", "fresh"],
 ] as const)("keeps complete validation evidence for %s (%#)", (scenario, stdout, expected) => {
   const root = tempDirs.make("survivor-validation-");
@@ -26,13 +28,14 @@ it.skipIf(process.platform === "win32").each([
   );
   const recipe = join(root, "recipe.json");
   const log = join(root, "validate.log");
-  writeFileSync(
-    recipe,
-    JSON.stringify({
-      scenario,
-      steps: [{ id: "validate", ok: true, stdout, stderr: "warning: " }],
-    }),
-  );
+  const step =
+    stdout === undefined
+      ? { id: "validate", ok: true, stdout: "unknown completeness", stderr: "" }
+      : runUpgradeSurvivorOpenClawStep(
+          { id: "validate", intent: "validate", argv: ["config", "validate"] },
+          { spawnSyncCommand: () => ({ status: 0, signal: null, stdout, stderr: "warning: " }) },
+        );
+  writeFileSync(recipe, JSON.stringify({ scenario, steps: [step] }));
   const result = spawnSync(
     "bash",
     [

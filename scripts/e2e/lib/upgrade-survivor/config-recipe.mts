@@ -473,6 +473,8 @@ export function runUpgradeSurvivorOpenClawStep(step: ConfigStep, params: ConfigC
     windowsVerbatimArguments: invocation.windowsVerbatimArguments,
   });
   const code = errorCode(result.error);
+  const stdout = tail(result.stdout);
+  const stderr = tail(result.stderr);
   return {
     id: step.id,
     intent: step.intent,
@@ -483,8 +485,9 @@ export function runUpgradeSurvivorOpenClawStep(step: ConfigStep, params: ConfigC
     ok: result.status === 0 && !result.error,
     errorCode: code,
     errorMessage: result.error?.message ? tail(result.error.message) : undefined,
-    stdout: tail(result.stdout),
-    stderr: tail(result.stderr),
+    stdout,
+    stderr,
+    outputComplete: stdout === result.stdout && stderr === result.stderr,
   };
 }
 
