@@ -61,6 +61,7 @@ import { resolveSessionMutationAuthorizationAsync } from "../../session-sharing-
 import { sharingPolicyClient } from "../../session-sharing.test-utils.js";
 import { adoptRpcSourceSessionKeyForTest } from "../../test-helpers.rpc-source.js";
 import type { GatewayControlOwner } from "../client-agent-consult.types.js";
+import { createControlFixture } from "../client-control-fixture.test-support.js";
 import { closeTalkClientGatewayControlSession } from "../client-gateway-control.js";
 import * as clientTranscript from "../client-transcript.js";
 import { drainingRelaySessions } from "../relay/state.js";
@@ -856,6 +857,49 @@ it("restores bounded relay history after the original voice provider finishes cl
     cleanupTalkConnection(client.connId, context.logGateway);
     await changing.catch(() => {});
   }
+});
+
+it("trusts only consult deliveries issued to this browser for transcript attachment", async () => {
+  const voiceSessionId = "voice-delivery";
+  const { owner } = createControlFixture({
+    voiceSessionId,
+    connId: client.connId,
+    sessionTarget: await prepareTalkSessionTarget(config, "main"),
+    controlSource: "delegation",
+  });
+  owner.activate();
+  onTestFinished(() => owner.close());
+  const append = vi
+    .spyOn(clientTranscript, "appendTalkClientTranscript")
+    .mockResolvedValue(undefined);
+  onTestFinished(() => append.mockRestore());
+  const delivery = { runId: "run-1", messageId: "answer-1" };
+  const submit = async (consultDelivery = delivery) => {
+    const respond = await dispatch("talk.client.transcript", {
+      sessionKey: "main",
+      voiceSessionId,
+      entryId: String(append.mock.calls.length + 1),
+      role: "assistant",
+      text: "Spoken answer.",
+      consultDelivery,
+    });
+    expectOk(respond, { ok: true });
+    return append.mock.calls.at(-1)?.[0].consultDelivery;
+  };
+  expect(await submit()).toBeUndefined();
+  owner.publishDelegationConsultDelivery({ ...delivery, delegationItemId: "item-1" });
+  expect(await submit()).toEqual(delivery);
+  expect(await submit({ ...delivery, messageId: "other-answer" })).toBeUndefined();
+  expect(await submit({ ...delivery, runId: "other-run" })).toBeUndefined();
+  const previous = client;
+  client = { ...previous, connId: "other-connection" };
+  try {
+    expect(await submit()).toBeUndefined();
+  } finally {
+    client = previous;
+  }
+  await owner.close();
+  expect(await submit()).toBeUndefined();
 });
 
 it.each(["browser", "cancelled", "gateway", "ios", "no-transcript"] as const)(

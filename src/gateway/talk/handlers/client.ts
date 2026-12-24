@@ -70,6 +70,7 @@ import { prepareTalkClientControlAuthority } from "../client-agent-consult.js";
 import {
   assertTalkClientVoiceConsultSupported,
   closeTalkClientGatewayControlSession,
+  resolveTalkClientConsultDelivery,
   sendTalkClientGatewayControlSpeech,
 } from "../client-gateway-control.js";
 import { resolveTalkAgentConsultAuthority } from "../client-tool-authority.js";
@@ -561,12 +562,21 @@ export const talkClientHandlers: GatewayRequestHandlers = {
   "talk.client.transcript": defineValidatedGatewayHandler(
     "talk.client.transcript",
     validateTalkClientTranscriptParams,
-    async ({ params, respond, context, sessionMutationAuthorization }) => {
+    async ({ params, respond, context, client, sessionMutationAuthorization }) => {
       const config = context.getRuntimeConfig();
       const target =
         sessionMutationAuthorization?.talkSessionTarget ??
         (await prepareTalkSessionTarget(config, params.sessionKey));
       sessionMutationAuthorization?.assertCurrent();
+      const consultDelivery =
+        params.role === "assistant" && params.consultDelivery
+          ? resolveTalkClientConsultDelivery({
+              voiceSessionId: params.voiceSessionId,
+              sessionTarget: target,
+              connId: client?.connId,
+              consultDelivery: params.consultDelivery,
+            })
+          : undefined;
       const result = await appendTalkClientTranscript(
         {
           agentId: target.agentId,
@@ -578,7 +588,7 @@ export const talkClientHandlers: GatewayRequestHandlers = {
           text: params.text,
           ...(params.timestamp !== undefined ? { timestamp: params.timestamp } : {}),
           config,
-          ...(params.consultDelivery ? { consultDelivery: params.consultDelivery } : {}),
+          ...(consultDelivery ? { consultDelivery } : {}),
           findConsultReply: findTalkConsultReply,
         },
         context,

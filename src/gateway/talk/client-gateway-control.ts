@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { retireUnadoptedReplySource } from "../../auto-reply/reply/reply-source-binding.js";
 import { formatErrorMessage as formatError, readErrorName } from "../../infra/errors.js";
+import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -45,6 +46,7 @@ import type { PreparedTalkSessionTarget } from "./session-target.types.js";
 const owners = new Map<string, GatewayControlOwner>();
 const pendingOwners = new Set<GatewayControlOwner>();
 const MAX_ACCEPTED_TALK_CONSULTS = 9;
+const MAX_DELEGATION_DELIVERIES = 1_024;
 
 export function createTalkClientGatewayControlOwner(
   params: TalkClientGatewayControlOptions,
@@ -52,6 +54,7 @@ export function createTalkClientGatewayControlOwner(
   let commands: GatewayControlCommands | undefined;
   let ready = false;
   let retainedExactSpeechTexts: string[] = [];
+  const delegationDeliveries = new Map<string, string>();
   let closeProvider: (() => Promise<void>) | undefined;
   let closing: Promise<void> | undefined;
   const lifetime = new AbortController();
@@ -443,7 +446,11 @@ export function createTalkClientGatewayControlOwner(
           result: { runId: delivery.runId, messageId: delivery.messageId },
         },
       });
+      delegationDeliveries.set(delivery.runId, delivery.messageId);
+      pruneMapToMaxSize(delegationDeliveries, MAX_DELEGATION_DELIVERIES);
     },
+    hasDelegationConsultDelivery: (runId, messageId) =>
+      delegationDeliveries.get(runId) === messageId,
     sendSpeech: (text) => {
       assertActive();
       if (!ready || !commands?.sendUserMessage) {
@@ -570,6 +577,7 @@ export function createTalkClientGatewayControlOwner(
       }
       ready = false;
       retainedExactSpeechTexts = [];
+      delegationDeliveries.clear();
       const preserveRuns = options?.preserveRuns ?? true;
       acceptingProviderTranscripts = !options?.skipProvider && closeProvider !== undefined;
       pendingOwners.add(owner);
@@ -643,12 +651,13 @@ export function assertTalkClientVoiceConsultSupported(voiceSessionId: string): v
   }
 }
 
-export function sendTalkClientGatewayControlSpeech(params: {
+type GatewayControlTarget = {
   voiceSessionId: string;
   sessionTarget: PreparedTalkSessionTarget;
   connId?: string;
-  text: string;
-}): void {
+};
+
+function requireGatewayControlOwner(params: GatewayControlTarget): GatewayControlOwner {
   const owner = owners.get(params.voiceSessionId);
   if (!owner) {
     throw new Error("Gateway-controlled voice session is not active");
@@ -663,7 +672,30 @@ export function sendTalkClientGatewayControlSpeech(params: {
   ) {
     throw new Error("Gateway-controlled voice session is not owned by this client");
   }
-  owner.sendSpeech(params.text);
+  return owner;
+}
+
+export function sendTalkClientGatewayControlSpeech(
+  params: GatewayControlTarget & { text: string },
+): void {
+  requireGatewayControlOwner(params).sendSpeech(params.text);
+}
+
+export function resolveTalkClientConsultDelivery(
+  params: GatewayControlTarget & { consultDelivery: { runId?: string; messageId?: string } },
+) {
+  const { runId, messageId } = params.consultDelivery;
+  if (!runId || !messageId) {
+    return undefined;
+  }
+  try {
+    const owner = requireGatewayControlOwner(params);
+    owner.assertOpen();
+    return owner.hasDelegationConsultDelivery(runId, messageId) ? { runId, messageId } : undefined;
+  } catch {
+    // Unverified readbacks remain ordinary speech, including retries after disconnect.
+    return undefined;
+  }
 }
 
 export async function closeTalkClientGatewayControlSession(params: {
