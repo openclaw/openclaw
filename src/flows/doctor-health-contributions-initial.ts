@@ -2,6 +2,7 @@ import { note } from "../../packages/terminal-core/src/note.js";
 import { noteBackupDoctorHint } from "../commands/backup-health.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+import { agentConfiguredPathsCheck } from "./doctor-agent-configured-paths-check.js";
 import {
   checkGatewayAuthRepairPending,
   runGatewayAuthHealth,
@@ -433,6 +434,11 @@ export function resolveInitialDoctorHealthContributions(params: {
     createDoctorHealthContribution("doctor:stale-runtime-build", "Stale runtime build", {
       healthCheckIds: ["core/doctor/stale-runtime-build"],
       ...coreHealthContribution("core/doctor/stale-runtime-build"),
+    }),
+    createDoctorHealthContribution("doctor:agent-configured-paths", "Agent configured paths", {
+      pending: "diagnostic-only",
+      placement: "after-restart",
+      healthChecks: agentConfiguredPathsCheck,
     }),
     createDoctorHealthContribution("doctor:disk-space", "Disk space", {
       pending: "diagnostic-only",

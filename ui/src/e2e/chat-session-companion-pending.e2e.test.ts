@@ -141,7 +141,7 @@ suite.define(() => {
         .locator("openclaw-chat-pane")
         .getByRole("textbox", { name: "Chat composer", exact: true })
         .filter({ visible: true });
-      await expect.poll(() => shown.count()).toBe(1);
+      await expect.poll(() => shown.getAttribute("id")).toContain(encodeURIComponent(otherKey));
       const parent = page.locator(`[id="${await shown.getAttribute("id")}"]`);
       await parent.click();
       await parent.fill("Still typing here");

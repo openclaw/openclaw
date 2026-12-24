@@ -1400,8 +1400,12 @@ struct ChatViewModelSessionActionTests {
                 mimeType: "image/png",
                 data: larger.base64EncodedString(),
                 fileName: "above.png"),
+            OpenClawChatEditorAttachment(
+                mimeType: "audio/mp4",
+                data: larger.base64EncodedString(),
+                fileName: "long.m4a"),
         ])
-        #expect(viewModel.attachments.map(\.fileName) == ["within.png"])
+        #expect(viewModel.attachments.map(\.fileName) == ["within.png", "long.m4a"])
         #expect(viewModel.attachments.first?.data == image)
         #expect(viewModel.composerNotice == String(
             localized: "An attachment could not be loaded. Review the message and reattach the file before sending."))

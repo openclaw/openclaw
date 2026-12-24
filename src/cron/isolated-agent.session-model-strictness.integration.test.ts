@@ -51,6 +51,7 @@ type ModelCase = [
 ];
 it.each<ModelCase>([
   ["user pin", "user", undefined, []],
+  ["user pin after billing failure", "user", undefined, [], "billing"],
   ["legacy pin", undefined, undefined, []],
   ["explicit fallbacks", "user", { fallbacks: ["jobfallback/model-c"] }, ["jobfallback/model-c"]],
   ["its own model", "user", { model: "pinned/model-x" }, ["fallback/model-b"]],
@@ -169,7 +170,8 @@ it.each<ModelCase>([
       expect(requests).toEqual(["pinned/model-x", ...expected]);
       expect(result.status, result.error).toBe(expected.length ? "ok" : "error");
       if (!expected.length) {
-        expect(result.error).toContain("invalid_api_key");
+        expect(result.error).toContain(failure ? "insufficient_quota" : "invalid_api_key");
+        expect(result.diagnostics?.summary).toBe(result.error);
       }
     });
   },

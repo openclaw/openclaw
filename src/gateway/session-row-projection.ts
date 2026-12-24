@@ -910,6 +910,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
         : withSelectionPreparation(consume);
     },
     needsSelectionPreparation: selectionNeedsPreparation,
+    needsEntryPreparation: () => dirty.size > 0 || rowFacts.needsPreparation(),
     ...membershipRead,
     get materializedCount() {
       return materializedCount;

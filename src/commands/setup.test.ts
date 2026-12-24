@@ -7,6 +7,7 @@ import * as stateOwner from "../cli/local-state-owner.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import { replaceConfigFile } from "../config/mutate.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { withUserPathBaseDirectory } from "../infra/home-dir.js";
 import { setupCommand } from "./setup.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -128,6 +129,71 @@ describe("setupCommand", () => {
       expect(await readConfig()).toBe(original);
     });
   });
+
+  it.each([
+    { prior: "previous", shared: "previous", selection: "./notes", separate: false },
+    { prior: "./notes", shared: "shared", selection: "./notes", separate: true },
+    { prior: "./notes", shared: "notes", selection: "absolute", separate: false },
+    { prior: "absolute", shared: "shared", selection: "alternate", separate: true },
+  ])(
+    "anchors $selection with agent $prior and shared $shared",
+    async ({ prior, shared, selection, separate }) => {
+      await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+        const expected = path.join(home, "notes");
+        const workspace = prior === "absolute" ? expected : prior;
+        const picked =
+          selection === "absolute"
+            ? expected
+            : selection === "alternate"
+              ? home + path.sep + "." + path.sep + "notes"
+              : selection;
+        const root = separate ? path.join(home, shared) : shared;
+        await writeConfig({
+          agents: {
+            ownership: "explicit",
+            defaults: { workspace: root, systemAgent: { agentId: "ops" } },
+            entries: { ops: { workspace }, support: {} },
+          },
+        });
+        await withUserPathBaseDirectory(home, () => setupCommand({ workspace: picked }, runtime));
+        expect(runtime.error.mock.calls).toEqual([]);
+        expect(JSON.parse(await readConfig()).agents).toMatchObject({
+          defaults: { workspace: separate ? root : expected },
+          entries: {
+            ops: { workspace: separate && selection === "alternate" ? picked : expected },
+          },
+        });
+        const other = path.join(home, "other");
+        await withUserPathBaseDirectory(other, () => setupCommand({ json: true }, runtime));
+        expect(JSON.parse(String(runtime.log.mock.calls.at(-1)?.[0]))).toMatchObject({
+          configStatus: "unchanged",
+          workspaceDir: expected,
+        });
+        await expect(fs.stat(path.join(other, "notes"))).rejects.toMatchObject({ code: "ENOENT" });
+      });
+    },
+  );
+
+  it.each(["project ", "${UNSET_PROJECT:-other}"])(
+    "rejects a workspace that would resolve differently when read back (%s)",
+    async (folder) => {
+      await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+        const original = await writeConfig({ gateway: { mode: "local" } });
+        const owner = vi.spyOn(stateOwner, "runWithLocalStateOwner");
+        await withUserPathBaseDirectory(path.join(home, folder), () =>
+          setupCommand({ workspace: ".", json: true }, runtime),
+        );
+        expect(owner).not.toHaveBeenCalled();
+        expect(runtime.exit).toHaveBeenCalledWith(1);
+        expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toMatchObject({
+          ok: false,
+          phase: "options",
+          message: expect.stringContaining("Invalid --workspace"),
+        });
+        expect(await readConfig()).toBe(original);
+      });
+    },
+  );
 
   it("keeps the working config when workspace creation fails", async () => {
     await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {

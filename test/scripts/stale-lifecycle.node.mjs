@@ -287,6 +287,44 @@ function batchHarness(...members) {
   };
 }
 
+function delayOwnCommentTimestamp(h, duringObservation = () => {}) {
+  const { issues, pulls, repos } = h.options.github.rest;
+  const resource = h.state.pr.head ? pulls : issues;
+  const { get } = resource;
+  const { createComment } = issues;
+  const { getCollaboratorPermissionLevel } = repos;
+  let previous;
+  let observations = 0;
+  issues.createComment = async (params) => {
+    previous = h.state.pr.updated_at;
+    const response = await createComment(params);
+    h.state.pr.updated_at = new Date(NOW + 1000).toISOString();
+    return response;
+  };
+  resource.get = async (params) => {
+    const response = await get(params);
+    if (previous) {
+      response.data.updated_at = previous;
+      previous = undefined;
+      observations = 1;
+    }
+    return response;
+  };
+  repos.getCollaboratorPermissionLevel = async (params) => {
+    if (observations) {
+      duringObservation(h.state, observations++);
+    }
+    return getCollaboratorPermissionLevel(params);
+  };
+}
+
+const replyDuringObservation = (state, observation) => {
+  if (observation !== 1) {
+    return;
+  }
+  state.comments.push(comment(999, "Still reproducible.", state.pr.updated_at, human));
+};
+
 function issueSnapshot({ assigned = false, bug = false } = {}) {
   const value = snapshot();
   delete value.pr.head;
@@ -2058,6 +2096,93 @@ describe("Barnacle PR inactivity", () => {
         /Unfinished PR mutation.*"commentId":200.*changed-before-close/,
       );
       assert.deepEqual(h.writes, ["close-comment"]);
+    });
+  }
+
+  for (const { effect, seedFor, completed, interrupted } of [
+    {
+      effect: "warning",
+      seedFor: issueSnapshot,
+      completed: ["warning", "label"],
+      interrupted: ["warning"],
+    },
+    {
+      effect: "close",
+      seedFor: snapshot,
+      completed: ["close-comment", "close"],
+      interrupted: ["close-comment"],
+    },
+  ]) {
+    it(`completes a ${effect} when its own comment timestamp arrives late`, async () => {
+      const h = harness(seedFor());
+      delayOwnCommentTimestamp(h);
+      const result = await runStaleLifecycle({ ...h.options, dryRun: false });
+      assert.equal(result.unfinished, false);
+      assert.deepEqual(h.writes, completed);
+    });
+
+    for (const { change, duringObservation, reason } of [
+      {
+        change: "a same-second human reply",
+        duringObservation: replyDuringObservation,
+        reason: "human-or-head-activity",
+      },
+      {
+        change: "a same-second milestone change",
+        duringObservation: (state) => {
+          state.pr.milestone = { id: 1 };
+        },
+        reason: "changed-during-observation",
+      },
+      {
+        change: "a later update",
+        duringObservation: (state) => {
+          state.pr.updated_at = new Date(NOW + 2000).toISOString();
+        },
+        reason: "changed-during-observation",
+      },
+      {
+        change: "an update while checking again",
+        duringObservation: (state, observation) => {
+          if (observation === 2) {
+            state.pr.updated_at = new Date(NOW + 2000).toISOString();
+          }
+        },
+        reason: "changed-during-observation",
+      },
+    ]) {
+      it(`withholds a ${effect} when ${change} coincides with its delayed comment timestamp`, async () => {
+        const h = harness(seedFor());
+        delayOwnCommentTimestamp(h, duringObservation);
+        await assert.rejects(
+          runStaleLifecycle({ ...h.options, dryRun: false }),
+          new RegExp(`Unfinished PR mutation.*"commentId":200.*: ${reason}`),
+        );
+        assert.deepEqual(h.writes, interrupted);
+      });
+    }
+  }
+
+  for (const replied of [false, true]) {
+    it(`handles a delayed response comment timestamp, human reply=${replied}`, async () => {
+      const seed = issueSnapshot();
+      seed.pr.labels = [{ name: "invalid" }];
+      const h = harness(seed);
+      delayOwnCommentTimestamp(h, replied ? replyDuringObservation : undefined);
+      const run = runBarnacleAutoResponse({
+        github: h.options.github,
+        context: {
+          repo: h.options.context.repo,
+          payload: { action: "labeled", label: { name: "invalid" }, issue: seed.pr },
+        },
+        expectedAppId: 2729701,
+      });
+      if (replied) {
+        await assert.rejects(run, /changed after notice/);
+      } else {
+        await run;
+      }
+      assert.deepEqual(h.writes, replied ? ["warning"] : ["warning", "close"]);
     });
   }
 

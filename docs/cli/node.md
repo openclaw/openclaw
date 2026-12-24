@@ -223,7 +223,8 @@ version before you restart it.
 
 Packaged `node run` processes and installed services check for updates every hour and when they
 reconnect. A node updates only when it is idle, at most once every 12 hours, and keeps its pairing and
-settings. The global CLI and a Gateway on the same machine are not changed.
+settings. The global CLI and a Gateway on the same machine are not changed. To update a connected node
+now, use [**Update** in New Session](/install/updating/automatic-updates#update-a-node-now).
 
 To turn this off on the node machine:
 

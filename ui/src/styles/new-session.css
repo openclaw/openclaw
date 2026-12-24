@@ -931,10 +931,6 @@ span.new-session-page__select {
   color: var(--muted);
 }
 
-.new-session-page__menu-field span {
-  flex: 0 0 auto;
-}
-
 .new-session-page__menu-field input {
   flex: 1 1 auto;
   min-width: 0;
@@ -1625,6 +1621,7 @@ span.new-session-page__select {
 
 .new-session-page__environment-card {
   display: grid;
+  align-content: start;
   gap: 6px;
   min-width: 180px;
   font-size: var(--control-ui-text-sm);
@@ -1635,6 +1632,14 @@ span.new-session-page__select {
 .new-session-page__hosted-reason {
   display: block;
   block-size: 2lh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+
+.new-session-page__update-status {
+  max-block-size: 4lh;
   overflow-y: auto;
   overscroll-behavior: contain;
   overflow-wrap: anywhere;

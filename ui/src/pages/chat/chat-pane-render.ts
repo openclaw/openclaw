@@ -13,7 +13,11 @@ import { personActivityRouting } from "../../components/person-activity-link.ts"
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts";
-import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import {
+  canCallGatewayMethod,
+  canPresentGatewayMethod,
+  isGatewayMethodAdvertised,
+} from "../../lib/gateway-methods.ts";
 import {
   pickFreshestObserverDigest,
   projectSessionObserverDigest,
@@ -66,12 +70,7 @@ import type { ChatProps } from "./chat-view.tsx";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
 import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
 import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
-import {
-  chatFailureRunId,
-  dismissChatRunError,
-  hasAbortableSessionRun,
-  hasDirectSessionRun,
-} from "./run-lifecycle.ts";
+import { chatFailureRunId, hasAbortableSessionRun, hasDirectSessionRun } from "./run-lifecycle.ts";
 import { lockChatScroll, scheduleChatScroll } from "./scroll.ts";
 import { resolveChatProjectionRunId } from "./tool-stream-snapshot.ts";
 import { workspaceResultConflictFromPlacement } from "./workspace-conflict.ts";
@@ -262,15 +261,18 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       isPresented: () => this.presented && !this.sessionDetailsDeferred,
       participationBlocked: sessionParticipationBlocked,
     };
+    const publicationRunActive = hasAbortableSessionRun(state);
+    const runEnded = this.publicationRunActive && !publicationRunActive;
+    this.publicationRunActive = publicationRunActive;
     synchronizeChatPanePublication({
       ...publicationPresentation,
       holder: this.publication,
       readRow: readPublicationRow,
-      runActive: hasAbortableSessionRun(state),
+      runActive: publicationRunActive,
       workspaceConflict: Boolean(workspaceConflict),
     });
     const readTaskRows = () => this.swarm.hydrator?.rows ?? [];
-    syncPublicationTasks(this.publicationTasks, readTaskRows, publicationPresentation);
+    syncPublicationTasks(this.publicationTasks, readTaskRows, publicationPresentation, runEnded);
     const sessionDisabledBanner = this.sessionDisabledBanner({
       catalogDisabledReason: catalogReason?.text ?? null,
       onModelSetup: modelSetupRequired ? onModelSetup : undefined,
@@ -602,7 +604,11 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         hello: state.hello,
       },
       contextGateway: this.context.gateway,
-      onOpenContext: this.openContextPanel,
+      onOpenContext: canPresentGatewayMethod(gatewaySnapshot, "sessions.usage", "operator.read", {
+        requireAdvertisement: false,
+      })
+        ? this.openContextPanel
+        : undefined,
       providerUsage: {
         basePath: state.basePath,
         modelAuthStatusResult: state.modelAuthStatusResult,
@@ -651,7 +657,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       cameraActive: this.conversationPresented,
       onRemoveAttachment: this.removeBrowserAnnotation,
       retryTimer: state.chatModelSwitchPromises[state.sessionKey] ? undefined : retryTimer,
-      onDismissRunError: state.chatRunError ? () => dismissChatRunError(state) : undefined,
       ...(chatFailureRunId(state.chatRunError, selectedSession) &&
         this.runRecoveryActions(state, {
           canSend: state.connected && composerAvailability.canSend && nativeConversation,

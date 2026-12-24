@@ -228,6 +228,7 @@ run_gateway_up() {
 wait_for_gateway_health() {
 
 
+  GATEWAY_HEALTHY=false
   local timeout_seconds=180
   local deadline=$((SECONDS + timeout_seconds))
   echo "Waiting for gateway health..."
@@ -240,6 +241,7 @@ wait_for_gateway_health() {
     fi
     sleep 1
   done
+  GATEWAY_HEALTHY=true
 }
 
 resolve_offline_sandbox_images() {
@@ -829,13 +831,19 @@ else
   echo "Tailscale exposure: Off (use host-level tailnet/Tailscale setup separately)."
   echo "Install Gateway daemon: No (managed by Docker Compose)"
   echo ""
-  run_prestart_cli onboard \
-    --mode local \
-    --no-install-daemon \
-    --gateway-auth token \
-    --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN \
-    --skip-ui \
+  ONBOARD_ARGS=(
+    --mode local
+    --no-install-daemon
+    --gateway-auth token
+    --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN
+    --skip-health
+    --skip-ui
     --suppress-gateway-token-output
+  )
+  if run_prestart_cli onboard --help | grep -F -- "--gateway-bind-display" >/dev/null; then
+    ONBOARD_ARGS+=(--gateway-bind-display "$OPENCLAW_GATEWAY_BIND")
+  fi
+  run_prestart_cli onboard "${ONBOARD_ARGS[@]}"
 fi
 
 echo ""
@@ -976,7 +984,9 @@ elif [[ -z "$PRESERVE_SANDBOX" ]]; then
 fi
 
 echo ""
-echo "Gateway running with host port mapping."
+if [[ "$GATEWAY_HEALTHY" == true ]]; then
+  echo "Gateway running with host port mapping."
+fi
 echo "Access from tailnet devices via the host's tailnet IP."
 echo "Config: $OPENCLAW_CONFIG_DIR"
 echo "Workspace: $OPENCLAW_WORKSPACE_DIR"
