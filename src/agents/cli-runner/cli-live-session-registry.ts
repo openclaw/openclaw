@@ -561,8 +561,9 @@ export async function ensureCliLiveSessionMemory(
   if (minFreeBytes === 0) {
     return;
   }
-  for (const record of Array.from(liveSessions.values())) {
-    if (!record.handle.isIdle()) {
+  const candidates = Array.from(liveSessions.values());
+  for (const [index, record] of candidates.entries()) {
+    if (record.cleanupPromise || !record.handle.isIdle()) {
       continue;
     }
     if (availableCliMemoryBytes() >= minFreeBytes) {
@@ -571,17 +572,35 @@ export async function ensureCliLiveSessionMemory(
     cliBackendLog.warn(
       `cli live session memory pressure: closing idle session activeSessions=${liveSessions.size}`,
     );
-    await waitForAdmission(
-      context,
-      signal,
-      () => {
-        const retirement = closeRecord(record, "idle");
-        return isForegroundStart(context)
-          ? raceWithTimeout(retirement, IDLE_RETIREMENT_GRACE_MS, () => undefined, { signal })
-          : retirement;
-      },
-      onWait,
-    );
+    let recheck: NodeJS.Timeout | undefined;
+    try {
+      await waitForAdmission(
+        context,
+        signal,
+        () => {
+          const retirement = closeRecord(record, "idle");
+          if (!isForegroundStart(context)) {
+            return retirement;
+          }
+          const progress = createDeferredCore();
+          recheck = setInterval(() => {
+            if (
+              availableCliMemoryBytes() >= minFreeBytes ||
+              candidates.some(
+                (other, i) => i > index && !other.cleanupPromise && other.handle.isIdle(),
+              )
+            ) {
+              progress.resolve();
+            }
+          }, IDLE_RETIREMENT_GRACE_MS);
+          recheck.unref();
+          return Promise.race([retirement, progress.promise]);
+        },
+        onWait,
+      );
+    } finally {
+      clearInterval(recheck);
+    }
   }
   assertLaunchMemory(context, minFreeBytes);
 }

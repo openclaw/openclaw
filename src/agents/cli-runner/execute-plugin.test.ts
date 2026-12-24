@@ -716,6 +716,68 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(starts).toEqual(["user", "internal"]);
   });
 
+  it.each(["exit", "external recovery", "still low", "stop"] as const)(
+    "keeps the last memory eviction pending after one second: %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const { context: owner } = await createExecution();
+      owner.params.sessionId = "last-idle";
+      const idle = await registerOwnerSession(owner, "last-idle");
+      const exit = createDeferred();
+      vi.spyOn(idle.handle, "waitForExit").mockReturnValue(exit.promise);
+      const controller = new AbortController();
+      const { context } = await createExecution({
+        timeoutMs: 5_000,
+        abortSignal: controller.signal,
+      });
+      context.params.trigger = "user";
+      hostMemory.freeBytes.mockReturnValue(LOW_MEMORY);
+      const started = vi.fn();
+      const settled = vi.fn();
+      const pending = runTurn(context, started, { liveSession: true, noOutputTimeoutMs: 100 }).then(
+        () => settled("launched"),
+        settled,
+      );
+      try {
+        await vi.advanceTimersByTimeAsync(1_500);
+        expect(idle.close).toHaveBeenCalledExactlyOnceWith("idle");
+        expect(started).not.toHaveBeenCalled();
+        expect(settled).not.toHaveBeenCalled();
+        if (outcome === "stop") {
+          controller.abort();
+        } else {
+          if (outcome !== "still low") {
+            hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
+          }
+          if (outcome !== "external recovery") {
+            exit.resolve();
+          }
+        }
+        await vi.advanceTimersByTimeAsync(500);
+        if (outcome === "stop") {
+          expect(settled).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ name: "AbortError" }),
+          );
+        } else if (outcome === "still low") {
+          expect(settled).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ code: "cli_live_session_host_memory" }),
+          );
+        } else {
+          expect(settled).toHaveBeenCalledExactlyOnceWith("launched");
+        }
+      } finally {
+        hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
+        exit.resolve();
+        await pending;
+        await closeCliLiveSession(owner, "restart");
+      }
+      expect(started).toHaveBeenCalledTimes(
+        outcome === "exit" || outcome === "external recovery" ? 1 : 0,
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
   it.each(["recovered", "second idle", "still low"] as const)(
     "rechecks foreground memory during a stalled eviction: %s",
     async (outcome) => {
