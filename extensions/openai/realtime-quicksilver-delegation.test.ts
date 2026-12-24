@@ -326,6 +326,52 @@ it("consumes aborted ownership before starting the pending replacement", async (
   });
 });
 
+it("ignores a reissued item only for the same delivered voice turn and input", async () => {
+  const runAgentConsult = vi.fn<ConsultRunner>().mockResolvedValue({
+    text: "Here are the links.",
+    runId: "run",
+    messageId: "answer",
+  });
+  const onDelegationConsultDelivery = vi.fn();
+  const { controller, socket } = createDelegationHarness({
+    runAgentConsult,
+    onDelegationConsultDelivery,
+  });
+  function request(id: string, turn: string | undefined, text = "Fetch me all news items") {
+    frame(controller, {
+      type: "delegation.created",
+      item: {
+        id,
+        type: "delegation",
+        target: "client",
+        user_bidi_turn_id: turn,
+        content: inputText(text),
+      },
+    });
+  }
+  request("first", "voice-1");
+  await waitForAppend(socket, "first", "Here are the links.");
+  request("retry", "voice-1");
+  await nextEventLoopTurn();
+  expect(runAgentConsult).toHaveBeenCalledOnce();
+  expect(onDelegationConsultDelivery).toHaveBeenCalledOnce();
+  expect(readAppends(socket)).toHaveLength(1);
+  request("next", "voice-2");
+  await waitForAppend(socket, "next", "Here are the links.");
+  request("change", "voice-2", "Include article links");
+  await waitForAppend(socket, "change", "Here are the links.");
+  request("missing", undefined);
+  await waitForAppend(socket, "missing", "Here are the links.");
+  request("unknown", undefined);
+  await waitForAppend(socket, "unknown", "Here are the links.");
+  runAgentConsult.mockResolvedValueOnce({ text: "Still working." });
+  request("unbound", "voice-3");
+  await waitForAppend(socket, "unbound", "Still working.");
+  request("try-again", "voice-3");
+  await waitForAppend(socket, "try-again", "Here are the links.");
+  expect(runAgentConsult).toHaveBeenCalledTimes(7);
+});
+
 it("binds a completed answer to the delegation that received it after steering", async () => {
   const steerAgentConsult = vi
     .fn<NonNullable<ConsultRunner["steer"]>>()

@@ -23,6 +23,7 @@ import { OpenAIQuicksilverTranscript } from "./realtime-quicksilver-transcript.j
 import {
   boundOpenAIQuicksilverDelegationResult,
   chunkOpenAIQuicksilverAppendText,
+  OPENAI_QUICKSILVER_CONTEXT_MAX_UTF8_BYTES,
   parseOpenAIQuicksilverEvent,
   type OpenAIQuicksilverInboundEvent,
 } from "./realtime-quicksilver-wire.js";
@@ -129,6 +130,7 @@ export class OpenAIQuicksilverDelegationController {
     const reason = this.options.signal.reason;
     this.stop(reason instanceof Error ? reason : new Error("GPT-Live session stopped"));
   };
+  private lastVoiceRequest?: { id: string; turn: string; input: string; delivered: boolean };
   private pendingDelegation: PendingDelegation | undefined;
   private requesterFinalOwner: { delegationId: string; generation: number } | undefined;
   private steeringPromise: Promise<void> | undefined;
@@ -263,6 +265,19 @@ export class OpenAIQuicksilverDelegationController {
         );
         return;
       }
+      // A provider can issue a new item for the same spoken request after
+      // accepting its answer. A new user turn may intentionally repeat it.
+      const last = this.lastVoiceRequest;
+      if (last?.delivered && last.turn === event.userTurnId && last.input === input) {
+        return;
+      }
+      this.lastVoiceRequest =
+        this.options.onDelegationConsultDelivery &&
+        event.userTurnId &&
+        event.prompt &&
+        Buffer.byteLength(input) <= OPENAI_QUICKSILVER_CONTEXT_MAX_UTF8_BYTES
+          ? { id: event.id, turn: event.userTurnId, input, delivered: false }
+          : undefined;
       this.startDelegation(event.id, input);
     }
   }
@@ -546,6 +561,9 @@ export class OpenAIQuicksilverDelegationController {
     } else if (binding) {
       // A successful steer keeps the run but changes the item that receives
       // its answer. Bind the readback to the same item as the accepted append.
+      if (this.lastVoiceRequest?.id === delegationId) {
+        this.lastVoiceRequest.delivered = true;
+      }
       this.options.onDelegationConsultDelivery?.({ delegationItemId: delegationId, ...binding });
     }
   }
