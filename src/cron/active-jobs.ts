@@ -6,6 +6,7 @@ import {
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import type { ReplyOperationObservation } from "../sessions/reply-operation-state.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { CRON_REPLACEMENT_EDITED } from "./execution-error-constants.js";
 
 type CronActiveJobState = {
   activeJobs: Map<string, CronActiveJobMarker>;
@@ -98,6 +99,7 @@ export type CronActiveJobMarker = {
   cancellation?:
     | { kind: "bound"; cancel: (reason: string) => void }
     | { kind: "requested"; reason: string };
+  replacementWait?: { receiptId: string; ready: boolean };
   scheduleMutated?: true;
   deferredNoticeIds?: Set<string>;
   unreadNoticeThroughMs?: number;
@@ -367,6 +369,23 @@ export function captureActiveCronJobAgentDeletion(
       }
     }
   };
+}
+
+export function parkedCronReceipts(storeKey: string): string[] {
+  const receipts: string[] = [];
+  for (const marker of getCronActiveJobState().activeJobs.values()) {
+    if (marker.storeKey === storeKey && marker.replacementWait && !marker.replacementWait.ready) {
+      receipts.push(marker.replacementWait.receiptId);
+    }
+  }
+  return receipts;
+}
+
+export function cancelEditedCronWait(jobId: string, storeKey: string) {
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  if (marker?.storeKey === storeKey && marker.replacementWait) {
+    requestCronActiveJobMarkerCancellation(marker, CRON_REPLACEMENT_EDITED);
+  }
 }
 
 export function isCronJobActive(jobId: string) {

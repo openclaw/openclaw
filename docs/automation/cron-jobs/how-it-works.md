@@ -25,7 +25,7 @@ Automations run inside the Gateway, so the Gateway must be running for schedules
 
 **While running**
 
-- Edits and config reloads apply to the next run.
+- Edits and config reloads normally apply to the next run. While a run waits for a plugin reload, changing only its description or display name keeps the same run and trigger result. Changing what it runs or when it runs cancels the waiting attempt. A new schedule takes effect; an unchanged recurring schedule keeps its next run. Check Automation history before using **Run now** for a cancelled one-time job.
 - Pressing Stop, or removing or disabling the job from another turn, cancels the active run. A running automation can remove itself and still finish its reply.
 - Set the time limit with `--timeout-seconds`. The defaults are 60 minutes for isolated agent turns, 10 minutes for commands, and 5 minutes for scripts. The limit covers setup, execution, and delivery. It is separate from `agents.defaults.timeoutSeconds` (default 48 hours), which applies to each model attempt.
 

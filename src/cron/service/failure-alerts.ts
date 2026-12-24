@@ -49,6 +49,7 @@ import type {
   CronMessageChannel,
   CronRunErrorClassification,
   CronStoredJob,
+  CronTriggerEvalOutcome,
 } from "../types.js";
 import { normalizeHttpWebhookUrl } from "../webhook-url.js";
 import {
@@ -617,6 +618,7 @@ function buildFailureAlertPayload(params: {
   errorReason?: FailoverReason;
   terminalAuthRecovery?: CronAuthRecovery;
   failureNotificationDetail?: CronFailureNotificationDetail;
+  triggerFired?: boolean;
   consecutiveErrors: number;
   delivery?: CronDeliveryTrace;
   route: ResolvedFailureAlert;
@@ -663,6 +665,11 @@ function buildFailureAlertPayload(params: {
           ...(errorReason || refusal ? [`Cause: ${errorReason ?? refusal}`] : []),
           ...(refusal ? [operatorRefusalGuidance(refusal)] : []),
           `${detailLabel}: ${truncateUtf16Safe(params.error?.trim() || "unknown reason", 200)}`,
+          ...(params.failureNotificationDetail?.kind === "runtime-replacement"
+            ? cronFailureDetailLines(undefined, params.failureNotificationDetail, {
+                triggerFired: params.triggerFired,
+              })
+            : []),
         ]
       : params.localProviderUnavailable
         ? [
@@ -679,6 +686,7 @@ function buildFailureAlertPayload(params: {
               params.failureNotificationDetail,
               {
                 modelTarget,
+                triggerFired: params.triggerFired,
                 latestRun: params.consecutiveErrors > 1 && modelTarget !== undefined,
                 nextRunShown: nextRunTimestamp !== undefined,
                 legacySetupTimeout:
@@ -970,6 +978,7 @@ function maybeEmitFailureAlert(
     errorReason?: FailoverReason;
     terminalAuthRecovery?: CronAuthRecovery;
     failureNotificationDetail?: CronFailureNotificationDetail;
+    triggerFired?: boolean;
     runAtMs: number;
     consecutiveCount: number;
     streakCount?: number;
@@ -1095,6 +1104,7 @@ function maybeEmitFailureAlert(
       errorReason: params.errorReason,
       terminalAuthRecovery: params.terminalAuthRecovery,
       failureNotificationDetail: params.failureNotificationDetail,
+      triggerFired: params.triggerFired,
       consecutiveErrors: consecutiveCount,
       delivery: params.delivery,
       route: alertConfig,
@@ -1155,6 +1165,7 @@ export function finalizeCronFailureNotifications(
       status: "ok" | "error" | "skipped";
       error?: string;
       failureNotificationDetail?: CronFailureNotificationDetail;
+      triggerEval?: CronTriggerEvalOutcome;
       errorClassification?: CronRunErrorClassification;
       interruptedByRestart?: boolean;
       terminalAuthRecovery?: CronAuthRecovery;
@@ -1204,6 +1215,7 @@ export function finalizeCronFailureNotifications(
       terminalAuthRecovery: params.result.terminalAuthRecovery,
       hadPotentialSideEffects: params.result.hadPotentialSideEffects,
       failureNotificationDetail: params.result.failureNotificationDetail,
+      triggerFired: params.result.triggerEval?.fired,
       runAtMs: params.result.startedAt,
       delivery: params.result.delivery,
       consecutiveCount: Math.max(

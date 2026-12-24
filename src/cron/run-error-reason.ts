@@ -71,6 +71,9 @@ export function resolveCronRunErrorReason(
   provider?: string,
   classification?: CronRunErrorClassification,
 ): FailoverReason | undefined {
+  if (classification?.kind === "runtime-replacement" && classification.timedOut) {
+    return "timeout";
+  }
   if (
     (classification && classification.kind !== "reason") ||
     (typeof error === "string" && readOperatorRefusalCause(error))

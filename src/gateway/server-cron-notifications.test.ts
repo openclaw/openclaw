@@ -224,6 +224,12 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       notice: false,
     },
     { name: "unstarted error", status: "error", quietTrigger: false, notice: true },
+    {
+      name: "reload failure",
+      status: "error",
+      failureNotificationDetail: { kind: "runtime-replacement", timedOut: false },
+      notice: true,
+    },
     { name: "active-hours", status: "skipped", deferred: "active-hours", notice: false },
     { name: "busy", status: "skipped", deferred: "busy", notice: false },
   ] as const)(
@@ -237,6 +243,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
         status,
         completionStatus: "failed" as const,
         runAtMs,
+        ...("failureNotificationDetail" in admission ? { triggerFired: true } : {}),
         error: "error" in admission ? admission.error : "The payload did not run.",
       };
       dispatchCompletion(job, {
@@ -256,7 +263,16 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
         expect(mocks.commitCronConversationResult).toHaveBeenCalledWith(
           expect.objectContaining({
             conversation: { sessionKey: "agent:main:owner", lifecycleRevision: undefined },
-            payloads: [{ text: expect.stringContaining("did not start") }],
+            payloads: [
+              {
+                text:
+                  "failureNotificationDetail" in admission
+                    ? expect.stringMatching(
+                        /^Automation "[^"]+": The trigger ran, but the agent could not start.*check Automation history and what the trigger changed before using Run now.*automatic retry/i,
+                      )
+                    : expect.stringContaining("did not start"),
+              },
+            ],
           }),
         );
       }

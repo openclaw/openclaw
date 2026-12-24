@@ -18,6 +18,7 @@ type ScriptFixture = Omit<
   timeoutSeconds?: number;
   toolBudget?: number;
   abortSignal?: AbortSignal;
+  onPotentialSideEffects?: () => void;
   executionIdentity?: CronExecutionIdentityAdmission;
   deliveryAttemptFence?: CronCompletionDeliveryFence | null;
   occurrence?: ScheduledOccurrence;
@@ -52,6 +53,7 @@ export function createCronScriptRuntimeFixture(deps: RuntimeDeps) {
         job: job(params, { kind: "agentTurn", message: "condition payload" }),
         script: params.script,
         state: params.state,
+        onPotentialSideEffects: params.onPotentialSideEffects,
         streamBatch: params.streamBatch,
         abortSignal: params.abortSignal,
         executionIdentity: params.executionIdentity,

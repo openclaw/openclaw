@@ -156,6 +156,7 @@ export function resolveTransientCronRetryDecision(params: {
   }
   const retryHint =
     params.errorClassification?.kind === "session-conflict" ||
+    params.errorClassification?.kind === "runtime-replacement" ||
     params.errorClassification?.kind === "transient-preflight"
       ? { retryable: params.executionStarted !== true, category: undefined }
       : resolveCronExecutionRetryHint({

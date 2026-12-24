@@ -126,6 +126,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
   const publishedRuntime = await loadPublishedGatewayReplyDispatchRuntime({
     agentId: initialAgentId,
     demand: "scheduled",
+    waitForReplacement: input.waitForReplacement,
     abortSignal: input.abortSignal ?? input.signal,
     onRuntimeLease: (lease) => {
       runtimeLease = runtimeResources.use(scopePreparedModelRuntimeLease(lease));

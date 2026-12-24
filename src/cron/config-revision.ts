@@ -27,6 +27,23 @@ export function resolveCronJobConfigRevision(job: CronStoredJob): string {
   return hashCronJobDefinition(configRevisionDefinition(projected));
 }
 
+export function resolveCronReplacementRevision(job: CronStoredJob): string {
+  const { description: _description, displayName: _displayName, failureAlert, ...definition } = job;
+  if (!failureAlert) {
+    return resolveCronJobConfigRevision({ ...definition, failureAlert });
+  }
+  const {
+    after: _after,
+    cooldownMs: _cooldown,
+    includeSkipped: _skipped,
+    ...destination
+  } = failureAlert;
+  return resolveCronJobConfigRevision({
+    ...definition,
+    failureAlert: Object.keys(destination).length ? destination : undefined,
+  });
+}
+
 export type CronJobConfigRevisionResult = string | Error;
 
 export function captureCronJobConfigRevision(job: CronStoredJob): CronJobConfigRevisionResult {

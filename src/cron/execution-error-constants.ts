@@ -5,7 +5,11 @@ export const CRON_JOB_EXECUTION_TIMEOUT_ERROR = "cron: job execution timed out";
 export const CRON_SETUP_TIMEOUT_ERROR = "cron: agent setup timed out before runner start";
 export const CRON_PRE_EXECUTION_TIMEOUT_ERROR = "cron: agent run stalled before execution start";
 
+export const CRON_REPLACEMENT_EDITED = "Cron job edited while waiting for Gateway reload.";
+export const CRON_REPLACEMENT_TIMEOUT = "cron: Gateway runtime replacement timed out";
+
 const CRON_TIMEOUT_ERROR_PREFIXES = [
+  CRON_REPLACEMENT_TIMEOUT,
   CRON_JOB_EXECUTION_TIMEOUT_ERROR,
   CRON_SETUP_TIMEOUT_ERROR,
   CRON_PRE_EXECUTION_TIMEOUT_ERROR,

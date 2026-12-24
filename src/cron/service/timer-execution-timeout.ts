@@ -10,6 +10,7 @@ import type {
   CronAgentExecutionPhaseUpdate,
   CronAgentExecutionStarted,
   CronCompletionStatus,
+  CronTriggerEvalOutcome,
   CronJob,
   CronJobExecutionResult,
   CronNextCheckProposal,
@@ -95,7 +96,13 @@ export type ExecuteJobCoreOptions = {
   onPotentialSideEffects?: () => void;
   onSessionAbort?: (reason: Error) => void;
   onLaneWait?: (info?: { waiting?: boolean }) => void;
+  waitForReplacement?: (
+    pending: Promise<void>,
+    signal?: AbortSignal,
+    publicationLost?: () => boolean,
+  ) => Promise<void>;
   onReplyCommitted?: (result: CronJobExecutionResult) => void;
+  onTriggerEvaluated?: (outcome: CronTriggerEvalOutcome) => void;
   onConditionFired?: (wait: ConditionFiredWait) => Promise<ConditionFiredRunSlot>;
   providerRunSlot?: CronProviderRunSlot;
   executionIdentity?: import("./state.js").CronExecutionIdentityAdmission;

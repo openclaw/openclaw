@@ -741,6 +741,61 @@ it.each([
   expect(isRunnableJob({ job, nowMs: nextRunAtMs! })).toBe(true);
 });
 
+it("admits the next scheduled tick after an edit cancels a reload wait", () => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "cron", expr: "0,18 * * * * *", tz: "UTC", staggerMs: 0 },
+  });
+  apply({
+    status: "error",
+    error: "Cron job edited while waiting for Gateway reload.",
+    errorClassification: { kind: "aborted" },
+  });
+  expect(job.state.nextRunAtMs).toBe(startedAt + 18_000);
+  expect(isRunnableJob({ job, nowMs: startedAt + 18_000 })).toBe(true);
+});
+
+it.each([
+  { kind: "at", at: new Date(startedAt).toISOString() },
+  { kind: "every", everyMs: 3_600_000, anchorMs: startedAt },
+] as const)(
+  "retries $kind after a pre-start replacement failure only without possible writes",
+  (timing) => {
+    for (const hadPotentialSideEffects of [false, true]) {
+      const { job, apply } = outcomeFixture(startedAt, {
+        schedule: timing,
+      });
+      apply({
+        status: "error",
+        error: "cron: Gateway runtime replacement failed",
+        errorClassification: { kind: "runtime-replacement", timedOut: false },
+        executionStarted: false,
+        hadPotentialSideEffects,
+      });
+      expect(job.enabled).toBe(timing.kind === "every" || !hadPotentialSideEffects);
+      const normal = timing.kind === "every" ? startedAt + timing.everyMs : undefined;
+      expect(job.state.nextRunAtMs).toBe(hadPotentialSideEffects ? normal : startedAt + 30_010);
+    }
+  },
+);
+
+it("includes trigger effects and pending retry guidance in a reload failure webhook", () => {
+  const { apply, deferredNotifications } = outcomeFixture(startedAt, {
+    failureAlert: { after: 1, mode: "webhook", to: "https://example.invalid/alerts" },
+  });
+  apply({
+    status: "error",
+    error: "cron: Gateway runtime replacement failed",
+    failureNotificationDetail: { kind: "runtime-replacement", timedOut: false },
+    triggerEval: { fired: true, stateChanged: false },
+    executionStarted: false,
+    hadPotentialSideEffects: true,
+  });
+  const alert = deferredNotifications.find((notice) => notice.kind === "failure-alert");
+  expect(alert?.payload.text).toContain("The trigger ran, but the agent could not start");
+  expect(alert?.payload.text).toContain("what the trigger changed before using Run now");
+  expect(alert?.payload.text).toContain("If an automatic retry is pending, wait for it");
+});
+
 it.each([
   { resetMs: undefined, retryMs: 30_010, alert: false },
   { resetMs: -1, retryMs: 30_010, alert: false },

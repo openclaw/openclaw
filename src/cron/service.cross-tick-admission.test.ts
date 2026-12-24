@@ -20,6 +20,7 @@ import * as clocks from "../test-utils/gateway-scheduler-clock.js";
 import { createTestCronOperatorSource } from "./execution-context.test-support.js";
 import { createNoopLogger, mockCronAvailableMemory } from "./service.test-harness.js";
 import { handOver, start, stop } from "./service/ops-lifecycle.js";
+import { remove, update } from "./service/ops-mutations.js";
 import {
   captureCronProviderBackoff,
   watchCronProviderPushback,
@@ -375,6 +376,119 @@ it("checks conditions while every run slot is busy and runs a fired payload when
   }
 });
 
+it.each([
+  ["description", { description: "new label" }, 1],
+  ["no-op", { enabled: true }, 1],
+  ["alert threshold", { failureAlert: { after: 2 } }, 1],
+  ["inherited threshold", { failureAlert: { after: 2 } }, 1],
+  ["before parking", { payload: { kind: "agentTurn", message: "different" } }, 1],
+  ["changed work", { payload: { kind: "agentTurn", message: "different" } }, 0],
+  ["disabled", { enabled: false }, 0],
+  ["removed", undefined, 0],
+  ["reset", undefined, 0],
+] as const)("settles a parked one-shot once after a %s edit", async (action, patch, calls) => {
+  const session = new AbortController();
+  const nowMs = Date.now();
+  const job = dueJob("once", nowMs);
+  if (action !== "inherited threshold") {
+    job.failureAlert = { after: 1 };
+  }
+  const store = await seedJobs([job]);
+  const replacement = createDeferred();
+  const execute = vi.fn();
+  const state = cron.createCronRegressionState({
+    storePath: store.storePath,
+    nowMs: () => nowMs,
+    cronConfig: { failureAlert: { enabled: true, after: 1, channel: "last" } },
+    runIsolatedAgentJob: async ({ waitForReplacement }) => {
+      if (action === "before parking") {
+        await update(state, job.id, patch);
+      }
+      await waitForReplacement?.(replacement.promise, session.signal);
+      execute();
+      return { status: "ok" };
+    },
+  });
+  try {
+    await start(state);
+    await vi.waitFor(async () =>
+      expect(
+        (await loadCronStore(store.storePath)).jobs[0]?.state.runSlotWaitReceiptId,
+      ).toBeTruthy(),
+    );
+    if (action === "reset") {
+      session.abort(new Error("Session reset"));
+    } else if (action === "removed") {
+      await remove(state, job.id);
+    } else if (action !== "before parking") {
+      await update(state, job.id, patch);
+    }
+  } finally {
+    replacement.resolve();
+    await waitForCronRunQueue(state);
+    stop(state);
+  }
+  expect(execute).toHaveBeenCalledTimes(calls);
+  if (action === "reset") {
+    expect((await loadCronStore(store.storePath)).jobs[0]?.enabled).toBe(false);
+  }
+});
+
+it("lends replacement slots to a command and re-admits fired jobs without repeating conditions", async () => {
+  let nowMs = Date.now();
+  const due = nowMs + 1_000;
+  const jobs = Array.from({ length: 8 }, (_, i) => ({
+    ...dueJob(`wait-${i}`, nowMs, due),
+    schedule: { kind: "every" as const, everyMs: 300_000, anchorMs: due },
+    trigger: { script: "return { fire: true }" },
+  }));
+  const command = dueJob("command", nowMs, due + 1_000);
+  command.payload = { kind: "command", argv: ["true"] };
+  const store = await seedJobs([...jobs, command]);
+  const replacement = createDeferred();
+  const finish = createDeferred();
+  const releaseCommand = createDeferred();
+  const resumed: string[] = [];
+  const evaluated = vi.fn(async () => ({ kind: "evaluated" as const, fire: true }));
+  const runCommandJob = vi.fn(async () => {
+    await releaseCommand.promise;
+    return { status: "ok" as const };
+  });
+  const state = cron.createCronRegressionState({
+    storePath: store.storePath,
+    nowMs: () => nowMs,
+    cronConfig: { triggers: { enabled: true } },
+    evaluateCronTrigger: evaluated,
+    runCommandJob,
+    runIsolatedAgentJob: async ({ job, waitForReplacement }) => {
+      await waitForReplacement?.(replacement.promise);
+      resumed.push(job.id);
+      await finish.promise;
+      return { status: "ok" };
+    },
+  });
+  const running = await captureCronSchedulerWakeForTest(() => start(state));
+  try {
+    nowMs = due;
+    await running.wake(state);
+    await vi.waitFor(() => expect(evaluated).toHaveBeenCalledTimes(8));
+    nowMs += 1_000;
+    await running.wake(state);
+    await vi.waitFor(() => expect(runCommandJob).toHaveBeenCalledOnce());
+    replacement.resolve();
+    await vi.waitFor(() => expect(resumed).toHaveLength(7));
+    releaseCommand.resolve();
+    await vi.waitFor(() => expect(resumed.toSorted()).toEqual(jobs.map((job) => job.id)));
+    expect(evaluated).toHaveBeenCalledTimes(8);
+  } finally {
+    replacement.resolve();
+    releaseCommand.resolve();
+    finish.resolve();
+    await waitForCronRunQueue(state);
+    stop(state);
+  }
+});
+
 it("retries a timed condition after a transient run-slot error without evaluating it again", async () => {
   let nowMs = Date.parse("2026-02-06T10:08:00.000Z");
   const dueAtMs = nowMs + 1_000;
@@ -470,6 +584,102 @@ it.each([
     await waitForCronRunQueue(state);
     stop(state);
     stop(replacement);
+  }
+});
+
+it("wakes a parked job after the first post-publication drain is busy", async () => {
+  const store = await seedJobs([dueJob("busy", Date.now())]);
+  const publication = createDeferred();
+  const execute = vi.fn();
+  const session = new AbortController();
+  const state = cron.createCronRegressionState({
+    storePath: store.storePath,
+    runIsolatedAgentJob: async ({ waitForReplacement }) => {
+      await waitForReplacement?.(publication.promise, session.signal);
+      execute();
+      return { status: "ok" };
+    },
+  });
+  try {
+    await start(state);
+    await vi.waitFor(async () =>
+      expect(
+        (await loadCronStore(store.storePath)).jobs[0]?.state.runSlotWaitReceiptId,
+      ).toBeTruthy(),
+    );
+    let failed = false;
+    const runWorker = stateWorker.runOpenClawStateWorkerOperation;
+    using _ = vi
+      .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
+      .mockImplementation((context, run, options) =>
+        runWorker(
+          context,
+          (scope) =>
+            run({
+              ...scope,
+              execute: async (command, executeOptions) => {
+                if (!failed && command.type === "cron.drainQueue") {
+                  failed = true;
+                  throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+                }
+                return scope.execute(command, executeOptions);
+              },
+            }),
+          options,
+        ),
+      );
+    publication.resolve();
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+    expect(failed).toBe(true);
+  } finally {
+    session.abort();
+    publication.resolve();
+    await waitForCronRunQueue(state);
+    stop(state);
+  }
+});
+
+it("resumes a job that parks after the successor scheduler starts", async () => {
+  const store = await seedJobs([dueJob("late", Date.now())]);
+  const entered = createDeferred();
+  const park = createDeferred();
+  const publication = createDeferred();
+  const execute = vi.fn();
+  const session = new AbortController();
+  const state = cron.createCronRegressionState({
+    storePath: store.storePath,
+    runIsolatedAgentJob: async ({ waitForReplacement }) => {
+      entered.resolve();
+      await park.promise;
+      await waitForReplacement?.(publication.promise, session.signal);
+      execute();
+      return { status: "ok" };
+    },
+  });
+  const successor = cron.createCronRegressionState({
+    storePath: store.storePath,
+    runIsolatedAgentJob: state.deps.runIsolatedAgentJob,
+  });
+  try {
+    await start(state);
+    await entered.promise;
+    handOver(state);
+    await start(successor);
+    park.resolve();
+    await vi.waitFor(async () =>
+      expect(
+        (await loadCronStore(store.storePath)).jobs[0]?.state.runSlotWaitReceiptId,
+      ).toBeTruthy(),
+    );
+    publication.resolve();
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  } finally {
+    session.abort();
+    park.resolve();
+    publication.resolve();
+    await waitForCronRunQueue(state);
+    stop(state);
+    stop(successor);
   }
 });
 

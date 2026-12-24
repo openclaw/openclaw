@@ -99,8 +99,20 @@ export function cronFailureDetailLines(
     modelTarget?: "automation" | "conversation";
     nextRunShown?: boolean;
     legacySetupTimeout?: boolean;
+    triggerFired?: boolean;
   } = {},
 ): readonly string[] {
+  if (failureNotificationDetail?.kind === "runtime-replacement") {
+    const reason = failureNotificationDetail.timedOut
+      ? "the Gateway took too long to finish reloading"
+      : "the Gateway reload failed";
+    return [
+      options.triggerFired
+        ? `The trigger ran, but the agent could not start because ${reason}.`
+        : `The agent could not start because ${reason}.`,
+      `${options.triggerFired ? "Check Automation history and what the trigger changed" : "Check Automation history"} before using Run now. If an automatic retry is pending, wait for it. Running manually does not cancel the retry and can repeat the work.`,
+    ];
+  }
   const schedulerDeadline = failureNotificationDetail?.kind === "scheduler-execution-deadline";
   if (
     errorReason === "timeout" &&

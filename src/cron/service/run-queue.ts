@@ -13,6 +13,7 @@ import { waitForAgentDatabasePreparation } from "../../state/agent-database-prep
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
+import { parkedCronReceipts } from "../active-jobs.js";
 import { CronEventClaimInvalidatedError } from "../event-source.js";
 import { captureCronMutationCommit } from "../mutation-completion.js";
 import { currentPluginCommandHostProcessId } from "../plugin-command-schedule.js";
@@ -71,6 +72,7 @@ type LaunchState = {
   contexts: Map<string, CronLaunchContext>;
   running: Set<Promise<unknown>>;
   drain?: Promise<void>;
+  drainRequested?: boolean;
 };
 const launchStates = new WeakMap<CronServiceState, LaunchState>();
 function launchState(state: CronServiceState): LaunchState {
@@ -350,7 +352,11 @@ export function getCronRunQueueRequests(
   state: CronServiceState,
   selection: { includePendingEvents?: boolean } = {},
 ): CronRunRequestContext[] {
-  return projectCronRunQueueRequests(launchState(state).contexts.values(), selection);
+  const requests = projectCronRunQueueRequests(launchState(state).contexts.values(), selection);
+  for (const receiptId of parkedCronReceipts(state.deps.storeKey)) {
+    requests.push({ receiptId, mode: "scheduled", waitingForReplacement: true });
+  }
+  return requests;
 }
 
 export async function drainCronRunQueue(state: CronServiceState): Promise<void> {
@@ -359,12 +365,19 @@ export async function drainCronRunQueue(state: CronServiceState): Promise<void> 
     (![...launchState(state).contexts.values()].some((pending) => !pending.started) &&
       !state.store?.jobs.some(
         (job) => job.state.queuedAtMs !== undefined || job.state.runSlotWaitReceiptId !== undefined,
+      ) &&
+      !listCronRunQueueOwners(state).some(
+        (owner) =>
+          owner.handedOver &&
+          owner.store?.jobs.some((job) => job.state.runSlotWaitReceiptId !== undefined),
       ))
   ) {
     return;
   }
-  if (launchState(state).drain) {
-    return await launchState(state).drain;
+  const queue = launchState(state);
+  if (queue.drain) {
+    queue.drainRequested = true;
+    return await queue.drain;
   }
   let retryAfterGuardRefusal = false;
   launchState(state).drain = locked(state, async () => {
@@ -457,8 +470,9 @@ export async function drainCronRunQueue(state: CronServiceState): Promise<void> 
       await launchCronRunQueueResult(state, result, context, observedRevision);
     }
   }).finally(() => {
-    launchState(state).drain = undefined;
-    if (retryAfterGuardRefusal) {
+    queue.drain = undefined;
+    if (queue.drainRequested || retryAfterGuardRefusal) {
+      queue.drainRequested = false;
       pumpCronRunQueues(state);
     }
   });

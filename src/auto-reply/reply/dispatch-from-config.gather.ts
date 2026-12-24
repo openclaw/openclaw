@@ -477,6 +477,7 @@ export async function gatherDispatchRequest(
         return await loadPublishedGatewayReplyDispatchRuntime({
           agentId: preparedReplyDispatchAgentId,
           demand: params.replyOptions?.scheduledAutomation ? "scheduled" : "interactive",
+          waitForReplacement: params.replyOptions?.scheduledAutomation?.waitForReplacement,
           abortSignal: params.replyOptions?.abortSignal,
           onRuntimeLease,
         });

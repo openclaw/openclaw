@@ -1,3 +1,4 @@
+import { getInternalToolExecutionPreparer } from "../../packages/agent-core/src/internal-hooks.js";
 import { bindAgentToolSourceExecutionGuard } from "../agents/agent-tool-source-execution-guard.js";
 import { wrapToolWithAbortSignal } from "../agents/agent-tools.abort.js";
 import { rewrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
@@ -26,6 +27,7 @@ export function createCronScriptToolExecutor(
   caller: Parameters<typeof withGatewayToolCallerIdentity>[0],
   assertActive: () => void,
   signal: AbortSignal,
+  onPotentialSideEffects?: () => void,
 ): NonNullable<ToolSearchToolContext["executeTool"]> {
   return (call) =>
     withGatewayToolCallerIdentity(caller, async () => {
@@ -37,7 +39,32 @@ export function createCronScriptToolExecutor(
         ),
         signal,
       );
-      const result = await tool.execute(call.toolCallId, call.input, call.signal, call.onUpdate);
+      const report = call.replaySafe ? undefined : onPotentialSideEffects;
+      const prepare = report && getInternalToolExecutionPreparer(tool);
+      const execute = async () => {
+        if (!prepare) {
+          report?.();
+          return await tool.execute(call.toolCallId, call.input, call.signal, call.onUpdate);
+        }
+        const prepared = await prepare({
+          toolCallId: call.toolCallId,
+          args: call.input,
+          signal: call.signal,
+          onUpdate: call.onUpdate,
+        });
+        try {
+          if (prepared.kind === "immediate") {
+            if (prepared.outcome.kind === "error") {
+              throw prepared.outcome.error;
+            }
+            return prepared.outcome.result;
+          }
+          return await prepared.execute(report);
+        } finally {
+          prepared.dispose();
+        }
+      };
+      const result = await execute();
       assertActive();
       return await call.acceptResultBeforeProjection(result);
     });

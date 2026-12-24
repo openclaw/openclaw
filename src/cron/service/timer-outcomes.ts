@@ -1,7 +1,10 @@
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
-import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
+import {
+  CRON_REPLACEMENT_EDITED,
+  STARTUP_INTERRUPTED_ERROR,
+} from "../execution-error-constants.js";
 import { recordNoticeRefusal } from "../notice-refusal.js";
 import { resolvePacedNextRunAtMs } from "../pacing.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
@@ -91,7 +94,10 @@ export function applyJobResult(
   state: CronJobPolicyContext,
   job: CronStoredJob,
   result: CronJobRunResult &
-    Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked">,
+    Pick<
+      CronRunFinalizationOutcome,
+      "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked" | "triggerEval"
+    >,
   opts: {
     eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
@@ -127,6 +133,7 @@ export function applyJobResult(
   job.state.queuedAtMs = undefined;
   job.state.runningAtMs = undefined;
   job.state.runningReceiptId = undefined;
+  delete job.state.runSlotWaitReceiptId;
   if (result.status !== "error" || !isRecurringTimeSchedule(job.schedule)) {
     delete job.state.runningScheduleChangeId;
   }
@@ -214,9 +221,11 @@ export function applyJobResult(
       return undefined;
     }
   };
+  const cancelledByEdit =
+    result.errorClassification?.kind === "aborted" && result.error === CRON_REPLACEMENT_EDITED;
   const alertConfig = resolveFailureAlert(state, job, result.delivery?.resolved);
   if (result.status === "error") {
-    if (runFailed) {
+    if (runFailed && !cancelledByEdit) {
       job.state.consecutiveErrors = previousConsecutiveErrors + 1;
     }
     job.state.consecutiveSkipped = 0;
@@ -482,7 +491,7 @@ export function applyJobResult(
         job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
         job.state.forcePreservedNextRunAtMs = preservedNextRunAtMs;
       }
-    } else if (result.status === "error" && isJobEnabled(job)) {
+    } else if (result.status === "error" && isJobEnabled(job) && !cancelledByEdit) {
       const retryDecision = resolveTransientCronRetryDecision({
         error: result.error,
         errorClassification: result.errorClassification,
@@ -672,6 +681,7 @@ export function applyTriggerNoFireResult(
   job.state.queuedAtMs = undefined;
   job.state.runningAtMs = undefined;
   job.state.runningReceiptId = undefined;
+  delete job.state.runSlotWaitReceiptId;
   delete job.state.runningScheduleChangeId;
   delete job.state.admissionDeferred;
   job.updatedAtMs = result.endedAt;

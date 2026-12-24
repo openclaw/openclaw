@@ -12,7 +12,10 @@ import { getFileLockProcessStartTime } from "../../shared/pid-alive.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
-import { resolveCronJobConfigRevision } from "../config-revision.js";
+import {
+  resolveCronJobConfigRevision,
+  resolveCronReplacementRevision,
+} from "../config-revision.js";
 import {
   getPluginCommandRunBudgetError,
   isPluginCommandCronJob,
@@ -373,12 +376,16 @@ function drainCronQueueInDatabase(
       error: row.error_text ?? "cron: queued request was cancelled",
     }));
   const receipts = rows.filter((row) => row.status === "running").map(receiptFromRow);
+  const waitingAgents = new Set<string>();
   const queued = receipts
-    .filter(
-      (receipt) =>
-        jobs.get(receipt.jobId)?.state.queuedAtMs === receipt.startedAtMs ||
-        waitsForCronRunSlot(jobs.get(receipt.jobId), receipt.receiptId),
-    )
+    .filter((receipt) => {
+      const job = jobs.get(receipt.jobId);
+      if (waitsForCronRunSlot(job, receipt.receiptId)) {
+        waitingAgents.add(receipt.agentId);
+        return true;
+      }
+      return job?.state.queuedAtMs === receipt.startedAtMs;
+    })
     .toSorted((left, right) => {
       const leftSlot = parseCronScheduledRunId(left.receiptId)?.scheduledSlotMs ?? left.startedAtMs;
       const rightSlot =
@@ -403,6 +410,9 @@ function drainCronQueueInDatabase(
     const handle = receiptHandle(receipt);
     const job = jobs.get(receipt.jobId)!;
     if (waitsForCronRunSlot(job, receipt.receiptId)) {
+      if (contexts.get(receipt.receiptId)?.waitingForReplacement) {
+        continue;
+      }
       if (!input.schedulingPaused && hasRunSlot(job.state.runSlotWaitProvider)) {
         delete job.state.runSlotWaitReceiptId;
         delete job.state.runSlotWaitProvider;
@@ -477,6 +487,7 @@ function drainCronQueueInDatabase(
     const withoutRunSlot = checksCondition && startsWithoutRunSlot(job, receipt.receiptId);
     if (
       (input.schedulingPaused && context.mode === "scheduled") ||
+      (job.schedule.kind === "on-exit" && job.idleOnly && waitingAgents.has(agentId)) ||
       (checksCondition && checkingCount >= MAX_CONCURRENT_CONDITION_CHECKS) ||
       (!withoutRunSlot && !hasRunSlot())
     ) {
@@ -660,10 +671,19 @@ export function reconcileCronRunSlotInWorker(
       if (!job || job.state.runningReceiptId !== input.receiptId) {
         return { runSlot: false, stale: true };
       }
+      if (
+        input.expectedRevision &&
+        resolveCronReplacementRevision(job) !== input.expectedRevision
+      ) {
+        return { runSlot: false, stale: true };
+      }
       if (waitsForCronRunSlot(job, input.receiptId)) {
         return { runSlot: false };
       }
-      if (input.parkProvider !== undefined && job.state.extraRunSlotReceiptId === input.receiptId) {
+      if (
+        input.parkForReplacement ||
+        (input.parkProvider !== undefined && job.state.extraRunSlotReceiptId === input.receiptId)
+      ) {
         delete job.state.extraRunSlotReceiptId;
         job.state.runSlotWaitReceiptId = input.receiptId;
         job.state.runSlotWaitProvider = input.parkProvider;

@@ -11,7 +11,9 @@ import {
   markCronJobActive,
   requestActiveCronJobCancellation,
 } from "../active-jobs.js";
+import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { resolveCronRecoveryFailureDetail } from "../isolated-agent/run-finalize.js";
+import { cronRunStorageStatus } from "../run-history-detail.js";
 import { readCronRunRecordsForTests } from "../run-history.test-support.js";
 import { saveCronStore } from "../store.js";
 import { inspectActiveCronRunReceipt } from "../store/run-receipt-store.test-support.js";
@@ -691,6 +693,135 @@ it("returns cancellation attribution before the core finishes its owned cleanup 
     resetActiveCronTaskRunsForTests();
   }
 });
+
+it("delivers one primary webhook and keeps the safe retry after publication rejection", async () => {
+  const job = agentJob("publication-error", 120);
+  job.sessionTarget = "main";
+  const to = "https://example.invalid/cron";
+  job.delivery = { mode: "webhook", to };
+  job.failureAlert = { mode: "webhook", to, after: 1 };
+  const sendCronWebhook = vi.fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>(async () => ({
+    status: "delivered",
+  }));
+  const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>();
+  const { state, jobState } = await fixture(job, {
+    sendCronWebhook,
+    sendCronFailureAlert,
+    runSessionEvent: async ({ waitForReplacement }) => {
+      await waitForReplacement?.(Promise.reject(new Error("publication rejected")));
+      return done;
+    },
+  });
+  await onTimer(state);
+  expect(sendCronWebhook).toHaveBeenCalledOnce();
+  expect(sendCronWebhook.mock.calls[0]?.[0].event).toMatchObject({
+    status: "error",
+    error: "cron: Gateway runtime replacement failed",
+  });
+  expect(sendCronFailureAlert).not.toHaveBeenCalled();
+  expect(jobState().nextRunAtMs).toBe(SCHEDULED_AT + 30_000);
+});
+
+it("keeps the setup deadline for a reserved exit waiting for runtime publication", async () => {
+  const job = agentJob("reserved-exit", 75);
+  job.schedule = { kind: "on-exit", command: "true" };
+  const started = createDeferred<AbortSignal | undefined>();
+  const release = createDeferred();
+  const { state, advance } = await fixture(job, {
+    runIsolatedAgentJob: async ({ abortSignal, waitForReplacement }) => {
+      started.resolve(abortSignal);
+      await waitForReplacement?.(release.promise);
+      return done;
+    },
+  });
+  const run = executeJobCoreWithTimeout(state, job, {
+    idleAdmission: { signal: new AbortController().signal, assertCurrent: () => {} },
+  });
+  try {
+    const signal = await started.promise;
+    await advance(60_100);
+    expect(signal?.aborted).toBe(true);
+    expect((await run).error).toContain("setup timed out");
+  } finally {
+    release.resolve();
+    await run;
+  }
+});
+
+it.each(["setup", "replacement"] as const)(
+  "preserves the remaining %s budget across runtime replacement waits",
+  async (budget) => {
+    const job = agentJob(`replacement-${budget}`, budget === "setup" ? 1200 : 0);
+    job.schedule = { kind: "every", everyMs: 300_000 };
+    job.trigger = { script: "return { fire: true };" };
+    const started = createDeferred<AbortSignal | undefined>();
+    const release = createDeferred();
+    const delay = (ms: number) =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, ms);
+      });
+    const prepare = vi.fn(
+      async ({
+        abortSignal,
+        waitForReplacement,
+      }: Pick<RunnerArgs, "abortSignal" | "waitForReplacement">) => {
+        started.resolve(abortSignal);
+        await delay(40_000);
+        await waitForReplacement?.(delay(500_000));
+        await delay(10_000);
+        await waitForReplacement?.(budget === "setup" ? delay(70_000) : release.promise);
+        await release.promise;
+        return done;
+      },
+    );
+    job.sessionTarget = budget === "setup" ? "current" : "session:agent:main:other";
+    const { state, advance } = await fixture(job, {
+      evaluateCronTrigger: async () => ({ kind: "evaluated", fire: true }),
+      runIsolatedAgentJob: prepare,
+      runSessionEvent: prepare,
+    });
+    const run = executeJobCoreWithTimeout(state, job, {
+      withReleasedSlot: async (published, signal) => {
+        await published;
+        signal.throwIfAborted();
+        await delay(12_000);
+      },
+    });
+    try {
+      const signal = await started.promise;
+      await advance(budget === "setup" ? 653_999 : 661_999);
+      expect(signal?.aborted).toBe(false);
+      await advance(1);
+      expect(signal?.aborted).toBe(true);
+      expect(await run).toMatchObject({
+        status: "error",
+        error: expect.stringContaining(
+          budget === "setup" ? "setup timed out" : "replacement timed out",
+        ),
+        triggerEval: { fired: true },
+        errorClassification:
+          budget === "replacement"
+            ? { kind: "runtime-replacement", timedOut: true }
+            : { kind: "reason", reason: "timeout" },
+      });
+      if (budget === "replacement") {
+        expect(
+          cronFailureDetailLines(undefined, (await run).failureNotificationDetail)[0],
+        ).toContain("took too long");
+        expect(cronRunStorageStatus({ status: "error", error: (await run).error })).toBe(
+          "timed_out",
+        );
+        expect(
+          cronFailureDetailLines(undefined, (await run).failureNotificationDetail)[1],
+        ).toContain("automatic retry");
+      }
+      expect(prepare).toHaveBeenCalledOnce();
+    } finally {
+      release.resolve();
+      await drain(run, release.promise);
+    }
+  },
+);
 
 it("gives CPU-starved isolated setup time to run but still bounds a hung runner", async () => {
   const job = agentJob("busy-setup", 600);

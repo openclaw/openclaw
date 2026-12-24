@@ -1,11 +1,13 @@
-import { resolveAgentRunErrorLifecycleFields } from "../../agents/run-termination.js";
-import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-error.js";
 import { waitForSessionRunIdle } from "../../sessions/session-controller.wait.js";
 import type { createDeferredCore } from "../../shared/deferred.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
 import { clearCronJobActive, isCronActiveJobMarkerCurrent } from "../active-jobs.js";
 import { describeUnavailableCronAgent } from "../agent-availability.js";
+import { resolveCronReplacementRevision } from "../config-revision.js";
 import { cronEventPayload } from "../event-source.js";
 import { CRON_QUEUED_JOB_REMOVED } from "../execution-error-constants.js";
 import { parseAbsoluteTimeMs } from "../parse.js";
@@ -14,7 +16,6 @@ import { resolveCronContinuationSessionKey } from "../session-target.js";
 import { cronSourceIdentity, ownsCronSource } from "../source-schedule.js";
 import type { CronQueuedRun } from "../store/run-queue.types.js";
 import { hasUnstartedCronAdmission } from "./admission-deferred.js";
-import { normalizeCronRunErrorText } from "./execution-errors.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 import { assertExecutionPolicy } from "./jobs-validation.js";
 import { blockedByOpenClawIdReset } from "./openclaw-id-impact.js";
@@ -33,7 +34,11 @@ import {
 } from "./state.js";
 import { ensureLoaded } from "./store.js";
 import type { ConditionFiredRunSlot, ConditionFiredWait } from "./timer-execution-timeout.js";
-import { authorCronRunCompletion, executeJobCoreWithTimeout } from "./timer-job-runner.js";
+import {
+  authorCronRunCompletion,
+  cronRunFailureOutcome,
+  executeJobCoreWithTimeout,
+} from "./timer-job-runner.js";
 import { maybeNotifyIsolatedAgentSetupTimeout } from "./timer-notifications.js";
 import { finalizeCompletedCronRunOutcomes } from "./timer-outcome-finalization.js";
 import { noticeExposureThroughMs, preparesCronSessionEvents } from "./timer-session-route.js";
@@ -60,6 +65,7 @@ async function takeRunSlot(
   pending: CronLaunchContext,
   wait: ConditionFiredWait & {
     parkProvider?: string;
+    replacement?: { pending: Promise<void>; marker: { ready: boolean } };
     onGranted: (extra: boolean) => void;
   },
 ): Promise<ConditionFiredRunSlot> {
@@ -68,7 +74,8 @@ async function takeRunSlot(
   const ended = () =>
     signal.aborted || (state.lifecycleGeneration !== pending.generation && !state.handedOver);
   let parkProvider = wait.parkProvider;
-  const settle = async () => {
+  let expectedRevision: string | undefined;
+  const reconcile = async (parkForReplacement: boolean) => {
     const { job, runSlot, stale } = await runOpenClawStateWorkerOperation(context, (scope) =>
       scope.execute({
         type: "cron.reconcileRunSlot",
@@ -77,12 +84,17 @@ async function takeRunSlot(
           jobId: run.job.id,
           receiptId: run.runReceipt.receiptId,
           parkProvider,
+          parkForReplacement,
+          expectedRevision,
         },
       }),
     );
     parkProvider = undefined;
-    if (job && runSlot) {
-      wait.onGranted(job.state.extraRunSlotReceiptId === run.runReceipt.receiptId);
+    if (job && parkForReplacement) {
+      expectedRevision = resolveCronReplacementRevision(job);
+    }
+    if (job && (runSlot || parkForReplacement)) {
+      wait.onGranted(runSlot && job.state.extraRunSlotReceiptId === run.runReceipt.receiptId);
     }
     if (job) {
       applyCronRuntimeRowsToState(state, [job]);
@@ -90,13 +102,43 @@ async function takeRunSlot(
     }
     return stale ? "stale" : runSlot;
   };
+  const settle = async (park = false) => {
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      try {
+        return await reconcile(park);
+      } catch (error) {
+        if (
+          !wait.replacement ||
+          attempt >= 2 ||
+          !isSqliteLockError(error) ||
+          hasSqliteWorkerOutcomeUnknown(error)
+        ) {
+          throw error;
+        }
+        await delay(50 * (attempt + 1), undefined, { signal });
+      }
+    }
+  };
+  if (wait.replacement) {
+    const { pending: replacement } = wait.replacement;
+    void replacement.catch(() => {});
+    const parked = await settle(true);
+    signal.throwIfAborted();
+    if (parked !== false || ended()) {
+      return "stopped";
+    }
+    await replacement;
+    signal.throwIfAborted();
+    wait.replacement.marker.ready = true;
+  }
   let next: ReturnType<typeof awaitCronRunQueueTurn> | undefined;
   let waited = false;
   try {
     while (!ended()) {
       next = awaitCronRunQueueTurn(state, signal);
       const answer = await settle().catch((error: unknown) => {
-        if (pending.options.streamBatch !== undefined) {
+        if (wait.replacement || pending.options.streamBatch !== undefined) {
           throw error;
         }
         state.deps.log.warn(
@@ -109,11 +151,14 @@ async function takeRunSlot(
         return "taken";
       }
       if (answer === "stale") {
-        return waited || wait.parkProvider !== undefined ? "stopped" : "taken";
+        return waited || wait.replacement || wait.parkProvider !== undefined ? "stopped" : "taken";
       }
       if (!waited) {
         waited = true;
         wait.onWait?.(true);
+        if (wait.replacement) {
+          wakeCronRunQueues(state);
+        }
       }
       await next.turn;
     }
@@ -283,6 +328,26 @@ export async function launchCronRun(
       streamBatch: options.streamBatch,
       streamScheduleKey: options.streamScheduleKey,
       streamSourceIdentity: options.streamSourceIdentity,
+      withReleasedSlot: async (replacement, signal) => {
+        if (!activeJobMarker) {
+          return await replacement;
+        }
+        const parked = { receiptId: entry.runReceipt.receiptId, ready: false };
+        activeJobMarker.replacementWait = parked;
+        try {
+          const slot = await takeRunSlot(state, entry, pending, {
+            signal,
+            replacement: { pending: replacement, marker: parked },
+            onGranted: charge.onGranted,
+          });
+          signal.throwIfAborted();
+          if (slot !== "taken") {
+            throw new Error("Automation changed during Gateway reload");
+          }
+        } finally {
+          delete activeJobMarker.replacementWait;
+        }
+      },
       onConditionFired: (wait) =>
         takeRunSlot(state, entry, pending, { ...wait, onGranted: charge.onGranted }),
       providerRunSlot: {
@@ -325,18 +390,7 @@ export async function launchCronRun(
         : {}),
     });
   } catch (error) {
-    result = authorCronRunCompletion(executionJob, {
-      status: "error",
-      error: normalizeCronRunErrorText(error),
-      ...(isOperatorAuthorityUnavailable(error)
-        ? {
-            executionStarted: false,
-            errorClassification: { kind: "reason" as const, reason: "server_error" as const },
-          }
-        : {}),
-      interruptedByRestart:
-        resolveAgentRunErrorLifecycleFields(error, undefined).stopReason === "restart",
-    });
+    result = authorCronRunCompletion(executionJob, cronRunFailureOutcome(error));
   }
   if (result.executionSettlement) {
     void result.executionSettlement.then(charge.release, charge.release);

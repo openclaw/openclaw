@@ -1,3 +1,6 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import type { CronServiceState } from "./state.js";
 
 type CronRunQueueOwner = {
@@ -49,6 +52,20 @@ export function isCronRunPreservingCadence(
   return false;
 }
 
+async function drainAfterWake(owner: CronServiceState, drain: CronRunQueueOwner["drain"]) {
+  for (let attempt = 0; !owner.stopped; attempt++) {
+    try {
+      return await drain();
+    } catch (error) {
+      if (attempt >= 2 || !isSqliteLockError(error) || hasSqliteWorkerOutcomeUnknown(error)) {
+        owner.deps.log.warn({ err: String(error) }, "cron: queue drain delayed");
+        return;
+      }
+      await delay(50 * (attempt + 1));
+    }
+  }
+}
+
 export function wakeCronRunQueues(state: CronServiceState): void {
   const storeKey = state.deps.storeKey;
   const handedOverWaiting = [...queueTurns.keys()].some(
@@ -59,17 +76,13 @@ export function wakeCronRunQueues(state: CronServiceState): void {
     if (owner.deps.storeKey === storeKey) {
       refresh();
       if (handedOverWaiting && !pendingQueues.has(owner)) {
-        void drain().catch((error: unknown) =>
-          owner.deps.log.warn({ err: String(error) }, "cron: queue drain delayed"),
-        );
+        void drainAfterWake(owner, drain);
       }
     }
   }
   for (const [owner, { drain }] of pendingQueues) {
     if (owner.deps.storeKey === storeKey) {
-      void drain().catch((error: unknown) =>
-        owner.deps.log.warn({ err: String(error) }, "cron: queue drain delayed"),
-      );
+      void drainAfterWake(owner, drain);
     }
   }
 }

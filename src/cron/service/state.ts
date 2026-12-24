@@ -136,6 +136,7 @@ export type CronServiceDeps = {
     state: unknown;
     streamBatch?: string;
     abortSignal?: AbortSignal;
+    onPotentialSideEffects?: () => void;
     executionIdentity?: CronExecutionIdentityAdmission;
   }) => Promise<CronTriggerEvaluationResult>;
   defaultAgentId?: string;
@@ -239,6 +240,7 @@ export type CronServiceDeps = {
     onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
     onPotentialSideEffects?: () => void;
     onLaneWait?: (info?: { waiting?: boolean }) => void;
+    waitForReplacement?: (pending: Promise<void>, signal?: AbortSignal) => Promise<void>;
     providerRunSlot?: import("./timer-execution-timeout.js").CronProviderRunSlot;
     executionIdentity?: CronExecutionIdentityAdmission;
   }) => Promise<
@@ -261,6 +263,7 @@ export type CronServiceDeps = {
     onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
     onPotentialSideEffects?: () => void;
     onLaneWait?: (info?: { waiting?: boolean }) => void;
+    waitForReplacement?: (pending: Promise<void>, signal?: AbortSignal) => Promise<void>;
     providerRunSlot?: import("./timer-execution-timeout.js").CronProviderRunSlot;
     executionIdentity?: CronExecutionIdentityAdmission;
     job: CronStoredJob;

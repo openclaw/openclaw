@@ -17,6 +17,7 @@ import {
   markPreparedModelRuntimeSnapshotsStale as invalidate,
   prepareModelRuntimeSnapshot as prepare,
   refreshPreparedModelRuntimeSnapshots as refresh,
+  rejectPendingPreparedModelRuntimeReplacement as rejectReplacement,
   type PreparedModelRuntimeInput as RuntimeInput,
 } from "./prepared-model-runtime.js";
 import { acquirePreparedModelRuntimeSnapshotInvocation } from "./prepared-model-runtime.resources.js";
@@ -29,6 +30,25 @@ async function publishConfigured(config: RuntimeInput["config"] = {}) {
   await refresh(config, { gatewayLifecycle: true });
   return fixture.agentInput("default", config);
 }
+
+it("reports a lost publication when cron regains its slot after another reload failed", async () => {
+  await publishConfigured();
+  invalidate(undefined, { waitForReplacement: true });
+  const dispatch = loadDispatch({
+    agentId: "default",
+    demand: "scheduled",
+    waitForReplacement: async (pending, _signal, publicationLost) => {
+      await pending;
+      const second = invalidate(undefined, { waitForReplacement: true });
+      rejectReplacement(second, new Error("second publication failed"));
+      if (publicationLost?.()) {
+        throw new Error("cron replacement failed");
+      }
+    },
+  });
+  await publishConfigured();
+  await expect(dispatch).rejects.toThrow("cron replacement failed");
+});
 
 it.each(["draining", "replacing"] as const)(
   "keeps an admitted turn on its own generation while plugins are %s",

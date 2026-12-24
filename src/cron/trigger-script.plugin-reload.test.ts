@@ -100,6 +100,22 @@ it.each(["registry", "hook plugin"] as const)(
   },
 );
 
+it("reports a trigger's possible effect before its tool writes", async () => {
+  const order: string[] = [];
+  const { prepared } = preparePluginRuntime(1, () => {
+    order.push("write");
+    return jsonResult({ generation: 1 });
+  });
+  const runtime = createCronScriptRuntime({ config: {}, prepareRuntime: async () => prepared });
+  const result = await runtime.evaluateTrigger({
+    ...request,
+    script: "await probe({}); return {fire: true};",
+    onPotentialSideEffects: () => order.push("reported"),
+  });
+  expect(result).toMatchObject({ kind: "evaluated", fire: true });
+  expect(order).toEqual(["reported", "write"]);
+});
+
 it("never replays a script that fails after a tool effect and plugin retirement", async () => {
   let effects = 0;
   const current = preparePluginRuntime(1, () => {

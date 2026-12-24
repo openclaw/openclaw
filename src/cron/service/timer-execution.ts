@@ -317,6 +317,7 @@ export async function executeJobCore(
         job,
         script: job.trigger.script,
         state: job.state.triggerState,
+        onPotentialSideEffects: options?.onPotentialSideEffects,
         streamBatch: options?.streamBatch,
         abortSignal,
         executionIdentity: options?.executionIdentity,
@@ -346,6 +347,7 @@ export async function executeJobCore(
       if (!evaluation.fire) {
         return { status: "ok", triggerEval };
       }
+      options?.onTriggerEvaluated?.(triggerEval);
       const runSlot = await options?.onConditionFired?.({
         signal: abortSignal,
         onWait: (waiting) => options.onLaneWait?.({ waiting }),
@@ -509,6 +511,7 @@ async function executeMainSessionCronJob(
     onExecutionPhase: options?.onExecutionPhase,
     onPotentialSideEffects: options?.onPotentialSideEffects,
     onLaneWait: options?.onLaneWait,
+    waitForReplacement: options?.waitForReplacement,
     providerRunSlot: options?.providerRunSlot,
     executionIdentity: options?.executionIdentity,
     job,
@@ -622,6 +625,7 @@ async function executeDetachedCronJob(
     onExecutionPhase: options?.onExecutionPhase,
     onPotentialSideEffects: options?.onPotentialSideEffects,
     onLaneWait: options?.onLaneWait,
+    waitForReplacement: options?.waitForReplacement,
     providerRunSlot: options?.providerRunSlot,
     executionIdentity: options?.executionIdentity,
   });

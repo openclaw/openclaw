@@ -626,7 +626,12 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         runId,
         catalogRef,
         abortSignal: evaluationScope.signal,
-        executeTool: createCronScriptToolExecutor(caller, assertActive, evaluationScope.signal),
+        executeTool: createCronScriptToolExecutor(
+          caller,
+          assertActive,
+          evaluationScope.signal,
+          params.onPotentialSideEffects,
+        ),
       };
 
       return await withPluginRuntimeRegistryScope(runtime.pluginRegistry, async () => {
