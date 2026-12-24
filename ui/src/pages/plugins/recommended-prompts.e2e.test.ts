@@ -869,6 +869,93 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await context.close();
     }
   });
+  it.each([400, 1280])(
+    "keeps installed prose independent of a populated sidebar at %ipx",
+    async (width) => {
+      const context = await newContext({ width, height: 1400 });
+      const page = await context.newPage();
+      const plugin = cachedInstalled([prompts[1]]);
+      const remote = publishedRelease(plugin.version, [prompts[1]]);
+      const gateway = await installMockGateway(page, {
+        featureMethods: methods,
+        methodResponses: {
+          ...responses(plugin),
+          "plugins.list": inventory([plugin]),
+          "plugins.inspect": {
+            ...calendarInspection,
+            plugin,
+            overview: { readme: "# Local guide\n\nChoose a shared calendar to plan your week." },
+          },
+          "plugins.catalog.get": {
+            ...remote,
+            plugin: {
+              ...remote.plugin,
+              catalog: {
+                ...remote.plugin.catalog,
+                categories: ["tools", "productivity", "channels"],
+                downloads: 1200,
+              },
+            },
+            detail: {
+              ...remote.detail,
+              createdAt: 1710000000000,
+              updatedAt: 1720000000000,
+              repositoryUrl: "https://github.com/acme/calendar",
+              documentationUrl: "https://example.org/calendar/docs",
+              security: {
+                status: "clean",
+                verdict: "review",
+                auditUrl: "https://clawhub.ai/acme/plugins/calendar/security-audit?version=1.2.3",
+              },
+            },
+          },
+        },
+      });
+      try {
+        await page.goto(new URL("/new", server.baseUrl).href);
+        await waitForControlUiRoute(page, { routeId: "new-session" });
+        await gateway.deferNext("plugins.catalog.get");
+        await navigate(page, "/settings/plugins/calendar-plus");
+        await gateway.waitForRequest("plugins.catalog.get");
+        const summary = page.locator(".plugin-catalog-detail__summary");
+        const guide = page.getByText("Local guide", { exact: true });
+        const sidebar = page.locator(".plugin-catalog-detail__sidebar");
+        await guide.waitFor({ timeout: 5000 });
+        await summary.waitFor();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const dir = capture ? createControlUiE2eArtifactDir(`full-rail-${width}`) : undefined;
+        const measure = async (stage: string) => {
+          await settleLaunch(page);
+          if (dir) {
+            const shot = await takeControlUiScreenshotFrame(
+              page,
+              page.locator("#control-ui-main"),
+              [guide, summary],
+              { animations: "disabled" },
+            );
+            writeFileSync(`${dir}/${stage}.png`, shot.png);
+          }
+          return {
+            summary: await summary.boundingBox(),
+            guide: await guide.boundingBox(),
+            rail: await sidebar.boundingBox(),
+          };
+        };
+        const before = await measure("pending");
+        await gateway.resolveDeferred("plugins.catalog.get");
+        await page.getByRole("link", { name: /Security audit/iu }).waitFor({ timeout: 5000 });
+        const after = await measure("resolved");
+        if (dir) {
+          writeFileSync(`${dir}/geometry.json`, JSON.stringify({ before, after }));
+        }
+        expect(after.rail!.height).toBeGreaterThan(before.rail!.height);
+        expect(after.summary).toEqual(before.summary);
+        expect(after.guide).toEqual(before.guide);
+      } finally {
+        await context.close();
+      }
+    },
+  );
   it.each([
     [400, "readme"],
     [1280, "readme"],

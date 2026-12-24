@@ -575,12 +575,12 @@ function PluginOverview(props: DetailProps): JSX.Element {
             renderExamples()
           )
         }
-        footer={
-          <>
-            {layout().earlySummary ? undefined : renderSummary()}
-            {layout().examples ? undefined : renderExamples()}
-          </>
+        afterPanel={
+          <Show when={recoveryLayout() && !layout().earlySummary}>
+            <div style={{ "block-size": "4.5rem", "overflow-y": "auto" }}>{renderSummary()}</div>
+          </Show>
         }
+        footer={layout().examples ? undefined : renderExamples()}
         titleAction={
           <Show
             when={Boolean(props.installProgress)}

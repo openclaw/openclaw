@@ -101,6 +101,7 @@ export function renderPluginDetailShell(props: {
   sidebar?: JSX.Element;
   recommendations?: JSX.Element;
   recoveryLayout?: boolean;
+  afterPanel?: JSX.Element;
   footer?: JSX.Element;
   panel: JSX.Element;
   notices?: JSX.Element;
@@ -173,28 +174,13 @@ export function renderPluginDetailShell(props: {
           ) : undefined}
           {props.recoveryLayout ? undefined : props.recommendations}
           <section class="plugin-catalog-detail__panel">{props.panel}</section>
-          {props.recoveryLayout ? undefined : readme()}
+          {props.afterPanel}
+          {readme()}
         </div>
         {props.sidebar ? (
-          <aside
-            class="plugin-catalog-detail__sidebar"
-            style={
-              props.recoveryLayout
-                ? { "min-height": "clamp(13rem, 22vw, 18rem)", "align-content": "start" }
-                : undefined
-            }
-          >
-            {props.sidebar}
-          </aside>
+          <aside class="plugin-catalog-detail__sidebar">{props.sidebar}</aside>
         ) : undefined}
-        {props.recoveryLayout ? (
-          <div
-            style={{ display: "grid", "grid-column": "1", gap: "var(--space-7)", "min-width": "0" }}
-          >
-            {props.footer}
-            {readme()}
-          </div>
-        ) : undefined}
+        {props.recoveryLayout ? props.footer : undefined}
       </div>
     </section>
   );
