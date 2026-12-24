@@ -393,6 +393,14 @@ it.each([
   await phase(surface(), "hidden");
 });
 
+async function startHover(id: string) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  trigger(id).dispatchEvent(
+    new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }),
+  );
+  await vi.advanceTimersByTimeAsync(0);
+}
+
 async function finishHover() {
   await vi.advanceTimersByTimeAsync(300);
   flush();
@@ -451,9 +459,7 @@ describe("Solid menu branch lifetime", () => {
   it("opens a clicked submenu without waiting for its pending hover delay", async () => {
     mountMenu();
     await openMenu();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    await userEvent.hover(trigger("people-assign"));
-    await vi.advanceTimersByTimeAsync(0);
+    await startHover("people-assign");
     expect(surface("people-assign").matches(":popover-open")).toBe(false);
     trigger("people-assign").click();
     await vi.advanceTimersByTimeAsync(0);
@@ -526,11 +532,7 @@ describe("Solid menu branch lifetime", () => {
     async (operation) => {
       const view = mountMenu();
       await openMenu();
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      trigger("people-assign").dispatchEvent(
-        new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }),
-      );
-      await vi.advanceTimersByTimeAsync(0);
+      await startHover("people-assign");
       if (operation === "leave trigger") {
         trigger("people-assign").dispatchEvent(
           new PointerEvent("pointerleave", { pointerType: "mouse" }),
