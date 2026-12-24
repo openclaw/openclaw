@@ -31,7 +31,8 @@ read_when:
     | Finding | Fix |
     | --- | --- |
     | Pending first-time pairing, or a role or scope upgrade | `openclaw devices list`, then `openclaw devices approve <requestId>` |
-    | Missing active token, token scopes outside the approved pairing, or a stale local cached token | `openclaw devices rotate --device <deviceId> --role <role>` |
+    | Missing active token, or token scopes outside the approved pairing | `openclaw devices rotate --device <deviceId> --role <role>` |
+    | Stale local cached token, or local cached scopes that differ from the Gateway | Follow the [cached token steps](/cli/devices#doctor-pairing-findings) |
     | Device identity no longer matches the approved record | `openclaw devices remove <deviceId>`, then approve again |
     | Retired `identity/device-auth.json` | Stop the Gateway and run `openclaw doctor --fix` |
     | Retired `devices/*.json` and `nodes/*.json` | Stop the Gateway and run `openclaw doctor --fix`. Existing SQLite records take precedence, and the originals are archived. |
