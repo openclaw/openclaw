@@ -212,3 +212,42 @@ describe("telegram account retirement skips disabled credentials", () => {
     },
   );
 });
+
+describe("telegram account retirement with a stored token", () => {
+  const STORED_REF = { source: "store", provider: "default", id: "TELEGRAM_BOT_TOKEN" } as const;
+
+  it("removes an account whose own token is stored", async () => {
+    const prevCfg = { channels: { telegram: { botToken: STORED_REF } } } as OpenClawConfig;
+
+    await expect(releaseRemovedTelegramAccountThrottler(prevCfg, "default")).resolves.toBe(false);
+  });
+
+  it.each(["removes", "stops"] as const)(
+    "%s an account but keeps its limiter while an enabled account's token is unknown",
+    async (action) => {
+      const token = "444:dddd";
+      const work = { botToken: STORED_REF };
+      const throttler = getOrCreateAccountThrottler(token);
+
+      if (action === "removes") {
+        const prevCfg = config({ gone: { botToken: token }, work });
+        await expect(releaseRemovedTelegramAccountThrottler(prevCfg, "gone")).resolves.toBe(false);
+      } else {
+        const cfg = config({ work });
+        setTelegramRuntime(createPluginRuntimeMock({ config: { current: () => cfg } }));
+        await releaseStoppedTelegramAccountResources({ token, accountId: "gone" });
+      }
+
+      expect(getOrCreateAccountThrottler(token)).toBe(throttler);
+    },
+  );
+
+  it("disables an account whose token is stored", async () => {
+    const prevCfg = config({ work: { botToken: STORED_REF } });
+    const nextCfg = config({ work: { enabled: false, botToken: STORED_REF } });
+
+    await expect(releaseRotatedTelegramAccountThrottler(prevCfg, nextCfg, "work")).resolves.toBe(
+      false,
+    );
+  });
+});
