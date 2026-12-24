@@ -327,6 +327,23 @@ describe("reply directive resolution", () => {
     },
   );
 
+  it.each([
+    [
+      "/model anthropic/claude-opus-4-6 -2 + 5: explain the result",
+      "-2 + 5: explain the result",
+      true,
+    ],
+    ["/model fable -- explain this", "-- explain this", true],
+    ["/model options -- how does this work?", "/model options -- how does this work?", false],
+    ["/model options --ſession", "/model options --ſession", false],
+  ] as const)("preserves dash-led tasks and prose: %s", async (body, cleaned, selected) => {
+    const { result } = await resolveModelDirective({ body });
+    const turn = continued(result);
+    expect(turn.directives.command).toBeUndefined();
+    expect(turn.directives.hasModelDirective).toBe(selected);
+    expect(turn.cleanedBody).toBe(cleaned);
+  });
+
   it.each(["/defaults please", "see https://example.test/default now"])(
     "does not treat %s as the /default shortcut",
     async (body) => {

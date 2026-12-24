@@ -279,15 +279,16 @@ export async function resolveReplyDirectives(params: {
   const cleanStatus = (text: string, onRemove?: DirectiveRemoval) =>
     canInterpretMessageDirectives ? stripInlineStatus(text, onRemove).cleaned : text;
   let directives = parseDirectives(directiveCommandText);
-  // A text channel can deliver /model without a typed command. Preserve inline
-  // tasks, but route leftover options through the same check as native commands.
   if (
-    canInterpretMessageDirectives &&
-    directives.hasModelDirective &&
-    !directives.command &&
-    /^\s*(?:--?\S|runtime=|harness=)/i.test(directives.cleaned)
+    directives.invalidModelProfile &&
+    (canInterpretMessageDirectives || routingCommand?.kind === "native")
   ) {
-    directives.command = { name: "model", unconsumedArguments: directives.cleaned };
+    typing.cleanup();
+    recordReplyPreRunRejection(resolveReplyOperationRunState(opts), "session-directive-rejected");
+    return {
+      kind: "reply" as const,
+      reply: markCommandReplyForDelivery({ text: "Invalid quoted profile for /model." }),
+    };
   }
   const rawModel = directives.rawModelDirective?.trim();
   if (
@@ -308,6 +309,9 @@ export async function resolveReplyDirectives(params: {
       preparedModelCatalog,
     }));
     directives = parseDirectives(directiveCommandText);
+  }
+  if (canInterpretMessageDirectives && !directives.command && directives.unexpectedModelOption) {
+    directives.command = { name: "model", unconsumedArguments: directives.unexpectedModelOption };
   }
   const inlineStatusRequested =
     directives.hasStatusDirective && directives.cleaned.trim().length > 0;

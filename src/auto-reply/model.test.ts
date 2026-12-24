@@ -30,6 +30,7 @@ describe("extractModelDirective", () => {
     "vllm/qwen --agent",
     "vllm/qwen --runtime codex",
     "vllm/qwen@work",
+    "vllm/qwen@",
     'vllm/qwen "quoted"\\name\n-g',
   ])("preserves JSON-quoted model data: %j", (rawModel) => {
     expect(
@@ -50,6 +51,27 @@ describe("extractModelDirective", () => {
       rawModel: "数学",
       scope: "session",
       rawRuntime: "codex",
+      cleaned: "",
+    });
+  });
+
+  it.each([
+    String.raw`"openai/gpt-5.5"@"openai:work\U0041"`,
+    String.raw`数学@"openai:work\U0041"`,
+    String.raw`"数学"@"bad\q"`,
+    '"数学"@"unfinished',
+    '数学@""',
+  ])("rejects the entire reference with a malformed profile: %s", (ref) => {
+    const body = `/model ${ref} --global`;
+    expect(extractModelDirective(body)).toMatchObject({ hasDirective: false, cleaned: body });
+  });
+
+  it.each(['"数学"', "数学"])("decodes valid quoted profiles after %s", (ref) => {
+    expect(extractModelDirective(String.raw`/model ${ref}@"openai:work\u0041" -s`)).toMatchObject({
+      hasDirective: true,
+      rawModel: "数学",
+      rawProfile: "openai:workA",
+      scope: "session",
       cleaned: "",
     });
   });

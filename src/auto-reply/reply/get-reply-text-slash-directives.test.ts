@@ -94,6 +94,17 @@ it.each([
 );
 
 const codeTask = "Please inspect this code:\n```python\nif True:\n    print('a  b')\n```";
+it("rejects a malformed quoted profile before selecting a model", async () => {
+  const { result, read, storedBefore } = await resolveTextSlashDirective(
+    String.raw`/model "openai/gpt-5.5"@"openai:work\U0041" -g`,
+  );
+  expect(result).toMatchObject({
+    kind: "reply",
+    reply: { text: "Invalid quoted profile for /model." },
+  });
+  expect(read()).toEqual(storedBefore);
+});
+
 it("ignores mixed model information metadata without persisting it", async () => {
   const body = "/model list@work --runtime codex -g Review this";
   for (const authorized of [true, false]) {
