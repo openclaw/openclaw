@@ -179,6 +179,33 @@ Parameter lengths are on tool spans, not on metrics.
 
 - `openclaw.exec.duration_ms` (histogram, attrs: `openclaw.exec.target`, `openclaw.exec.mode`, `openclaw.outcome`, `openclaw.failureKind`)
 
+### Audit health
+
+The internal `audit.health` snapshot exports metadata-only, process-wide metrics.
+Read [audit accounting and limitations](/gateway/audit#detecting-audit-degradation)
+before interpreting them as evidence.
+
+- `openclaw.audit.writer.rows`: cumulative queue row units, attribute `outcome`
+  (`accepted`, `rejected_full`, `rejected_stopped`, `rejected_invalid`,
+  `acknowledged`, `failed`, `unconfirmed`, `shutdown`).
+- `openclaw.audit.writer.retries`, `openclaw.audit.writer.unknown_outcomes`,
+  `openclaw.audit.writer.maintenance_errors`: cumulative backoff schedules,
+  unknown worker outcomes, and maintenance errors respectively.
+- `openclaw.audit.writers`, `openclaw.audit.writer.retrying`: current writer
+  and retrying-writer gauges.
+- `openclaw.audit.writer.pending_requests`,
+  `openclaw.audit.writer.pending_rows`,
+  `openclaw.audit.writer.in_flight_rows`: current backlog gauges.
+- `openclaw.audit.buffered_run_starts`,
+  `openclaw.audit.pending_run_terminals`: recorder-buffer gauges.
+- `openclaw.audit.writer.oldest_pending_ms`,
+  `openclaw.audit.oldest_buffered_start_ms`: oldest current backlog ages in
+  milliseconds, not commit latency.
+
+Only the row-unit counter has a label; the remaining metrics have none.
+A new meter receives the process totals; restarting the service on the same
+meter and prefix does not recount earlier snapshots.
+
 ### Diagnostics internals (memory, payloads, exporter health)
 
 - `openclaw.gc.duration_ms` (histogram, attrs `openclaw.gc.kind`, `openclaw.gc.thread`, optional `openclaw.gc.worker_slot`; elapsed garbage-collection time, not CPU time or a full pause). See [Garbage-collection duration](/gateway/prometheus#garbage-collection-duration).
