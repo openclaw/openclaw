@@ -12,10 +12,11 @@ import { compactToolInputHint } from "../agents/tool-schema-hints.js";
 import { jsonResult } from "../agents/tools/common.js";
 import type { OpenClawPluginGatewayEvents } from "../plugins/gateway-events.js";
 import {
+  describePluginJsonValueViolation,
   isPluginJsonValue,
   type PluginJsonValue,
-  type PluginSessionActionContext,
-} from "../plugins/host-hooks.js";
+} from "../plugins/host-hook-json.js";
+import type { PluginSessionActionContext } from "../plugins/host-hooks.js";
 import type { PluginCommandContext, PluginCommandResult } from "../plugins/plugin-command.types.js";
 import { validateJsonSchemaValue } from "../plugins/schema-validator.js";
 import type { JsonSchemaObject } from "../shared/json-schema.types.js";
@@ -99,7 +100,10 @@ function validateFeatureValue(
 ): PluginJsonValue {
   const code = direction === "input" ? "INVALID_INPUT" : "INVALID_OUTPUT";
   if (!isPluginJsonValue(value)) {
-    throw new FeatureValidationError(code, `Feature ${direction} must be bounded JSON`);
+    throw new FeatureValidationError(
+      code,
+      `Feature ${direction} must be bounded JSON: it ${describePluginJsonValueViolation(value)}`,
+    );
   }
   const validation = validateJsonSchemaValue({
     // SAFETY: the contract supplies a TypeBox schema; canonical validation rejects unsupported schema shapes.

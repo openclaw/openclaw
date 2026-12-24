@@ -2,7 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { createCapturedPluginRegistration } from "../plugins/captured-registration.js";
-import { isPluginJsonValue } from "../plugins/host-hooks.js";
+import { isPluginJsonValue, type PluginJsonValue } from "../plugins/host-hooks.js";
 import type {
   PluginCommandContext,
   OpenClawPluginCommandDefinition,
@@ -229,6 +229,71 @@ describe("typed feature plugins", () => {
     expect(execute).not.toHaveBeenCalled();
     expect(await invoke("valid")).toMatchObject({ ok: false, code: "INVALID_OUTPUT" });
     expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  const nest = (levels: number): unknown => (levels === 0 ? 0 : [nest(levels - 1)]);
+  const withKeys = (count: number) =>
+    Object.fromEntries(Array.from({ length: count }, (_, index) => [`key${index}`, 0]));
+  // Four strings serialize with 13 bytes of quotes, commas, and brackets.
+  const withBytes = (bytes: number) => [
+    ...Array.from({ length: 3 }, () => "x".repeat(65_536)),
+    "x".repeat(bytes - 3 * 65_536 - 13),
+  ];
+  it.each([
+    ["nodes", Array(4095).fill(0), Array(4096).fill(0), "has more than 4096 nodes"],
+    ["depth", nest(32), nest(33), "is nested more than 32 levels deep"],
+    ["object keys", withKeys(512), withKeys(513), "has an object with more than 512 keys"],
+    [
+      "string length",
+      "x".repeat(65_536),
+      "x".repeat(65_537),
+      "has a string or key longer than 65536 UTF-16 code units",
+    ],
+    [
+      "serialized size",
+      withBytes(262_144),
+      withBytes(262_145),
+      "is larger than 262144 bytes of serialized UTF-8 JSON",
+    ],
+    ["non-JSON value", [null], [undefined], "has a value that is not plain JSON"],
+  ])("names the violated payload limit: %s", async (_limit, accepted, rejected, reason) => {
+    const echoContract = defineFeatureContract({
+      pluginId: contract.pluginId,
+      operations: {
+        echo: {
+          kind: "query",
+          description: "Return the requested fixture.",
+          input: Type.Unknown(),
+          output: Type.Unknown(),
+        },
+      },
+      events: {},
+    });
+    let output: unknown = accepted;
+    defineFeaturePlugin({
+      ...definition,
+      contract: echoContract,
+      setup: () => ({ echo: () => output }),
+    }).register(captured.api);
+    const action = expectDefined(captured.sessionActions[0], "registered echo action");
+    const invoke = (payload: unknown) =>
+      action.handler({
+        pluginId: contract.pluginId,
+        actionId: "echo",
+        payload: payload as PluginJsonValue,
+      });
+    await expect(invoke(accepted)).resolves.toEqual({ ok: true, result: accepted });
+    await expect(invoke(rejected)).resolves.toEqual({
+      ok: false,
+      code: "INVALID_INPUT",
+      error: `Feature input must be bounded JSON: it ${reason}`,
+    });
+    output = rejected;
+    await expect(invoke(accepted)).resolves.toEqual({
+      ok: false,
+      code: "INVALID_OUTPUT",
+      error: `Feature output must be bounded JSON: it ${reason}`,
+    });
   });
 
   it.each([
