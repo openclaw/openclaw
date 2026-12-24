@@ -1,15 +1,24 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as roots from "../../infra/windows-install-roots.js";
 import * as commands from "../../process/exec.js";
-import { prepareNativeComputerLaunch } from "./native-computer-launch.js";
-import { windowsComputerArgv } from "./windows-computer-launch.js";
+import {
+  openNativeReadinessWindow,
+  prepareNativeComputerLaunch,
+} from "./native-computer-launch.js";
+import {
+  assertWindowsComputerSession,
+  prepareWindowsComputerLaunch,
+} from "./windows-computer-launch.js";
 
 const launch = {
   argv: ["node", "worker.js"],
   env: { DISPLAY: ":99", WAYLAND_DISPLAY: "wayland-9", XAUTHORITY: "/stale", WAYLAND_SOCKET: "4" },
 };
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 describe.runIf(process.platform === "linux")("native computer seat", () => {
   function fixture() {
@@ -84,7 +93,61 @@ describe.runIf(process.platform === "linux")("native computer seat", () => {
     expect(launch.env.DISPLAY).toBe(":99");
   });
 
-  it("requires a live Wayland socket and both portal capabilities, without falling back to Xwayland", async () => {
+  it("binds proof to the worker login and strips unrelated environment values", async () => {
+    const { replies } = fixture();
+    const { env } = await prepareNativeComputerLaunch({
+      ...launch,
+      env: {
+        ...launch.env,
+        OPENCLAW_PROFILE: "fixture",
+        OTHER: "unrelated",
+        NODE_OPTIONS: "unrelated",
+        GDK_BACKEND: "wayland",
+      },
+    });
+    expect(env.OTHER).toBeUndefined();
+    expect(env.NODE_OPTIONS).toBeUndefined();
+    expect(env.OPENCLAW_PROFILE).toBe("fixture");
+    const controller = new AbortController();
+    const options = {
+      title: "fixture",
+      field: "input",
+      signal: controller.signal,
+      assertCurrent: vi.fn(),
+    };
+    const close = vi.fn(async () => {});
+    const open = vi.fn(() => ({ close }));
+    vi.stubEnv("OPENCLAW_DESKTOP_LOGIN", undefined);
+    await expect(openNativeReadinessWindow(options, open)).rejects.toThrow("prepared Gateway");
+    for (const [key, value] of Object.entries(env)) {
+      vi.stubEnv(key, value);
+    }
+    const proof = await openNativeReadinessWindow(options, open);
+    expect(open).toHaveBeenCalledWith({
+      title: "fixture",
+      field: "input",
+      env: expect.objectContaining({
+        DISPLAY: ":3",
+        GDK_BACKEND: "x11",
+        XAUTHORITY: env.XAUTHORITY,
+      }),
+    });
+    expect(open).not.toHaveBeenCalledWith(
+      expect.objectContaining({ env: expect.objectContaining({ OPENCLAW_PROFILE: "fixture" }) }),
+    );
+    controller.abort();
+    await Promise.resolve();
+    expect(close).toHaveBeenCalledTimes(1);
+    await proof.close();
+    expect(close).toHaveBeenCalledTimes(1);
+    replies.ActiveSession = "c2";
+    await expect(
+      openNativeReadinessWindow({ ...options, signal: new AbortController().signal }, open),
+    ).rejects.toThrow("login changed");
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not treat a live Wayland socket and capable portals as a desktop grant", async () => {
     const { seat, replies } = fixture();
     seat.Type = "wayland";
     replies.WAYLAND_DISPLAY = "wayland-1";
@@ -96,10 +159,9 @@ describe.runIf(process.platform === "linux")("native computer seat", () => {
     replies.AvailableDeviceTypes = "u 2";
     await expect(prepareNativeComputerLaunch(launch)).rejects.toThrow("RemoteDesktop");
     replies.AvailableDeviceTypes = "u 7";
-    const { env } = await prepareNativeComputerLaunch(launch);
-    expect(env.WAYLAND_DISPLAY).toBe("wayland-2");
-    expect(env.DISPLAY).toBeUndefined();
-    expect(env.XAUTHORITY).toBeUndefined();
+    await expect(prepareNativeComputerLaunch(launch)).rejects.toThrow(
+      "cannot verify a screen and input grant",
+    );
   });
 
   it("rejects a seat switch during preparation", async () => {
@@ -117,12 +179,14 @@ describe.runIf(process.platform === "linux")("native computer seat", () => {
   });
 });
 
-it("keeps Windows worker paths and profile selection as data, not shell text or a copy of the Gateway environment", () => {
+it("keeps Windows worker paths and profile selection as data, not shell text or a copy of the Gateway environment", async () => {
   vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
-  const argv = windowsComputerArgv({
+  const plan = prepareWindowsComputerLaunch({
     argv: ["C:\\Program Files\\node.exe", "C:\\it's $(a) worker.js"],
     env: { OPENCLAW_PROFILE: "fixture", OTHER: "unrelated" },
   });
+  const { argv } = plan;
+  expect(plan.env).toEqual({});
   const script = Buffer.from(argv.at(-1) ?? "", "base64").toString("utf16le");
   expect(script).not.toContain("$(a)");
   const data = /FromBase64String\('([^']+)'\)/u.exec(script)?.[1];
@@ -132,4 +196,25 @@ it("keeps Windows worker paths and profile selection as data, not shell text or 
     profile: { OPENCLAW_PROFILE: "fixture" },
   });
   expect(argv.join(" ").length).toBeLessThan(32767);
+  const task = /OpenClaw-Computer-[a-f0-9-]+/u.exec(script)?.[0];
+  expect(task).toBeTruthy();
+  const runner = vi.spyOn(commands, "runExec").mockResolvedValue({ stdout: "", stderr: "" });
+  await plan.cleanup?.();
+  const cleanup = Buffer.from(runner.mock.calls[0]?.[1].at(-1) ?? "", "base64").toString("utf16le");
+  expect(cleanup).toContain("DeleteTask('" + task + "', 0)");
+  expect(cleanup).not.toContain("unrelated");
+  runner.mockRejectedValue(new Error("unrelated"));
+  await expect(plan.cleanup?.()).rejects.toThrow("Could not confirm");
+});
+
+it("rejects a Windows proof outside the worker console or after a console switch", async () => {
+  vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
+  const runner = vi.spyOn(commands, "runExec").mockResolvedValue({ stdout: "", stderr: "" });
+  await expect(assertWindowsComputerSession({})).rejects.toThrow("signed-in");
+  expect(runner).not.toHaveBeenCalled();
+  const env = { OPENCLAW_DESKTOP_CONSOLE: "2", OTHER: "unrelated" };
+  await expect(assertWindowsComputerSession(env)).rejects.toThrow("signed-in");
+  runner.mockResolvedValue({ stdout: "active\r\n", stderr: "" });
+  await expect(assertWindowsComputerSession(env)).resolves.toBeUndefined();
+  expect(runner.mock.calls[0]?.[2]).toMatchObject({ baseEnv: {}, logOutput: false });
 });

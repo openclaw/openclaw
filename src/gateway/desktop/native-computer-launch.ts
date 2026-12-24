@@ -1,10 +1,75 @@
+import { resolveDiagnosticProcessEnv } from "../../infra/process-env.js";
 import { runExec } from "../../process/exec.js";
-import { windowsComputerArgv } from "./windows-computer-launch.js";
+import {
+  assertWindowsComputerSession,
+  prepareWindowsComputerLaunch,
+} from "./windows-computer-launch.js";
 
 export type NativeComputerLaunch = { argv: string[]; env: NodeJS.ProcessEnv };
 
 function unavailable(message: string): never {
   throw new Error(`COMPUTER_DRIVER_UNAVAILABLE: ${message}`);
+}
+
+export type PreparedComputerLaunch = NativeComputerLaunch & { cleanup?(): Promise<void> };
+
+export async function openNativeReadinessWindow<T extends { close(): Promise<void> }>(
+  options: { title: string; field: string; signal: AbortSignal; assertCurrent(): void },
+  open: (input: { title: string; field: string; env: NodeJS.ProcessEnv }) => T,
+) {
+  const { title, field, signal } = options;
+  const env = await nativeReadinessWindowEnv(process.env, signal);
+  signal.throwIfAborted();
+  options.assertCurrent();
+  const fixture = open({ title, field, env });
+  let closing: Promise<void> | undefined;
+  const close = () => {
+    signal.removeEventListener("abort", cancel);
+    return (closing ??= Promise.resolve().then(() => fixture.close()));
+  };
+  const cancel = () => {
+    void close().catch(() => {});
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  if (signal.aborted) {
+    cancel();
+  }
+  return { ...fixture, close };
+}
+
+async function nativeReadinessWindowEnv(
+  env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<NodeJS.ProcessEnv> {
+  signal?.throwIfAborted();
+  if (process.platform === "win32") {
+    await assertWindowsComputerSession(env, signal);
+    return resolveDiagnosticProcessEnv(env);
+  }
+  if (
+    process.platform !== "linux" ||
+    !env.OPENCLAW_DESKTOP_LOGIN ||
+    env.OPENCLAW_DESKTOP_LOGIN !== env.XDG_SESSION_ID
+  ) {
+    unavailable("Run the check inside the prepared Gateway desktop worker.");
+  }
+  const current = await linuxDesktop(env, signal);
+  if (
+    current.XDG_SESSION_ID !== env.OPENCLAW_DESKTOP_LOGIN ||
+    current.DISPLAY !== env.DISPLAY ||
+    current.XAUTHORITY !== env.XAUTHORITY
+  ) {
+    unavailable("The Gateway desktop login changed. Retry the desktop check.");
+  }
+  return {
+    ...resolveDiagnosticProcessEnv(env),
+    DISPLAY: env.DISPLAY,
+    XAUTHORITY: env.XAUTHORITY,
+    XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR,
+    XDG_SESSION_TYPE: "x11",
+    DBUS_SESSION_BUS_ADDRESS: env.DBUS_SESSION_BUS_ADDRESS,
+    GDK_BACKEND: "x11",
+  };
 }
 
 async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
@@ -63,21 +128,25 @@ async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
     unavailable(login);
   }
   const desktop: NodeJS.ProcessEnv = {
-    ...env,
+    ...resolveDiagnosticProcessEnv(env),
+    GDK_BACKEND: "x11",
     ...bus,
     XDG_SESSION_ID: id,
+    OPENCLAW_DESKTOP_LOGIN: id,
     XDG_SESSION_TYPE: session.Type,
   };
   for (const key of [
-    "DISPLAY",
-    "WAYLAND_DISPLAY",
-    "WAYLAND_SOCKET",
-    "XAUTHORITY",
-    "SWAYSOCK",
-    "HYPRLAND_INSTANCE_SIGNATURE",
-    "AT_SPI_BUS_ADDRESS",
+    "OPENCLAW_HOME",
+    "OPENCLAW_STATE_DIR",
+    "OPENCLAW_CONFIG_PATH",
+    "OPENCLAW_PROFILE",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
   ]) {
-    delete desktop[key];
+    if (env[key]) {
+      desktop[key] = env[key];
+    }
   }
   const managerValue = (name: string) =>
     query(
@@ -154,7 +223,9 @@ async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
     };
     await portal("ScreenCast", "AvailableSourceTypes", 1);
     await portal("RemoteDesktop", "AvailableDeviceTypes", 3);
-    desktop.WAYLAND_DISPLAY = display;
+    unavailable(
+      "Wayland portals are present, but the bundled driver cannot verify a screen and input grant for this login through the desktop check. Sign out, choose an Xorg session on the Gateway computer and retry, or skip desktop control.",
+    );
   } else {
     unavailable(login);
   }
@@ -168,13 +239,13 @@ async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
 export async function prepareNativeComputerLaunch(
   launch: NativeComputerLaunch,
   signal?: AbortSignal,
-): Promise<NativeComputerLaunch> {
+): Promise<PreparedComputerLaunch> {
   signal?.throwIfAborted();
   if (process.platform === "linux") {
     return { argv: launch.argv, env: await linuxDesktop(launch.env, signal) };
   }
   if (process.platform === "win32") {
-    return { argv: windowsComputerArgv(launch), env: launch.env };
+    return prepareWindowsComputerLaunch(launch);
   }
   unavailable("This launch adapter requires Windows or Linux.");
 }
