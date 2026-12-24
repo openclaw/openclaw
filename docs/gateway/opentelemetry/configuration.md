@@ -89,11 +89,13 @@ Config keys win over environment variables. A signal-specific variable wins over
 | `OTEL_SEMCONV_STABILITY_OPT_IN`                                                                                                                                                                                                   | `gen_ai_latest_experimental` uses the latest GenAI span names, `CLIENT` span kind, and `gen_ai.provider.name` instead of `gen_ai.system`.                |
 | `OPENCLAW_OTEL_PRELOADED`                                                                                                                                                                                                         | `1` when another preload or host process already registered OpenTelemetry. The plugin then uses those trace and metric providers and never changes them. |
 
-When several Gateways share a collector, use `service.instance.id` to match Gateway and Control UI spans. By default it identifies the running Gateway process, and `service.version` is the OpenClaw version. For a stable label across restarts, set a unique ID for each Gateway. If you also enable the `serviceinstance` detector, put `env` last so your label wins:
+When several Gateways share a collector, use `service.instance.id` to match Gateway and Control UI spans. By default it identifies the running Gateway process, and `service.version` is the OpenClaw version. For a stable label across restarts, set a unique ID for each Gateway:
 
 ```bash
 export OTEL_RESOURCE_ATTRIBUTES=service.instance.id=gateway-blue,deployment.environment.name=production
 ```
+
+`OTEL_RESOURCE_ATTRIBUTES` requires the `env` detector, which is enabled by default. If you customize `OTEL_NODE_RESOURCE_DETECTORS`, keep `env` in the list. Put it after `serviceinstance` if you use both, so your configured ID takes precedence.
 
 ### Migrate from Jaeger propagation
 
