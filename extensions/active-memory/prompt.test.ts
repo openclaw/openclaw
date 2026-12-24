@@ -17,6 +17,8 @@ describe("normalizeActiveSummary", () => {
     "The user's preferred value is NONE.",
     "The user set the fallback to **NONE**",
     "Allowed values are `AUTO` and `NONE`.",
+    "User's saved status text is `Retry disabled. NONE`.",
+    "The banner reads **Offline. NONE**",
     "Fallback values: NONE",
     "The file is named profile.NONE",
     "Remaining allergies: none.",
