@@ -394,12 +394,15 @@ it("propagates cancellation during discovery of an already prepared workspace", 
 
 it("propagates cancellation during the final progress report", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
+  const rootDir = path.join(state.root, "sandboxes");
+  await fs.mkdir(rootDir);
+  await fs.writeFile(path.join(rootDir, "report"), "shared");
   const controller = new AbortController();
   const failure = new Error("cancelled during the final progress report");
   const detach = attachSharedWorkspaceProgressReporter(
     captureOpenClawStateWorkerContext(),
     async () => async (status) => {
-      if (status.state === "completed") {
+      if (status.state === "completed" && status.completed === 1) {
         controller.abort(failure);
       }
     },
@@ -407,7 +410,7 @@ it("propagates cancellation during the final progress report", async () => {
   try {
     await expect(
       runSharedSandboxWorkspaceRepair({
-        config: { agents: { defaults: { sandbox: shared(path.join(state.root, "sandboxes")) } } },
+        config: { agents: { defaults: { sandbox: shared(rootDir) } } },
         cursor: {},
         signal: controller.signal,
         assertCurrent: owner.assertCurrent,
