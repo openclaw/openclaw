@@ -411,6 +411,60 @@ async function commitRows<T>(
   });
 }
 
+export function createSubagentRetirementBatch(context: OpenClawStateWorkerContext) {
+  const start = () => {
+    const postimages = new Map<string, SubagentRunRecord>();
+    const guards: Array<() => void> = [];
+    const committed = Promise.resolve().then(() => {
+      pending = undefined;
+      return commitRows(
+        { value: undefined, postimages },
+        context,
+        {
+          assertDatabase: () => assertSubagentRegistryWriteSourceCurrent(context),
+          assertCurrent: () => guards.forEach((guard) => guard()),
+        },
+        subagentRuns,
+      );
+    });
+    return { postimages, guards, committed };
+  };
+  let pending: ReturnType<typeof start> | undefined;
+  return {
+    context,
+    async commit<T>(
+      this: void,
+      planned: SubagentRunMutation<T>,
+      authority: SubagentRegistryWriteAuthority,
+    ) {
+      const row = planned.postimages?.values().next().value;
+      if (
+        !row ||
+        planned.postimages?.size !== 1 ||
+        planned.terminalEvents ||
+        planned.terminalRows ||
+        planned.rekeys
+      ) {
+        return commitRows(planned, context, authority, subagentRuns);
+      }
+      const batch = (pending ??= start());
+      batch.guards.push(authority.assertCurrent);
+      batch.postimages.set(row.runId, row);
+      const receipt = await batch.committed;
+      const committed = receipt.postimages?.get(row.runId);
+      if (!committed) {
+        throw new SubagentRegistryCommitReceiptError(new Error("Missing retirement row"));
+      }
+      return {
+        value: planned.value,
+        postimages: new Map([[row.runId, committed]]),
+      };
+    },
+  };
+}
+
+export type SubagentRetirementBatch = ReturnType<typeof createSubagentRetirementBatch>;
+
 export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>(
   selectedRunIds: readonly string[],
   plan: (rows: ReadonlyMap<string, SubagentRunRecord>) => P,

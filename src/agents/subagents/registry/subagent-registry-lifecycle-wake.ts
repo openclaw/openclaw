@@ -50,6 +50,7 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   assertSubagentRegistryWriteOutcomeKnown,
   mutateSubagentRuns,
+  type SubagentRetirementBatch,
   SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
 import {
@@ -121,6 +122,7 @@ export async function retireSubagentObligationsInContext(
     requesterNotified?: boolean;
     detachRequester?: boolean;
     retirePendingDelivery?: boolean;
+    retirementBatch?: SubagentRetirementBatch;
   } = {},
 ): Promise<boolean> {
   assertCurrent();
@@ -144,7 +146,8 @@ export async function retireSubagentObligationsInContext(
   ) {
     return false;
   }
-  const workerContext = captureOpenClawStateWorkerContext();
+  const batch = options.retirementBatch;
+  const workerContext = batch?.context ?? captureOpenClawStateWorkerContext();
   const resumeRetiredDeliveryCleanup = (stateContext = workerContext) => {
     const current = getCurrentSubagentRunOwner(context.options.runs, entry);
     if (
@@ -259,6 +262,7 @@ export async function retireSubagentObligationsInContext(
     {
       runs: context.options.runs,
       context: workerContext,
+      commit: batch?.commit,
       assertCurrent,
       onCommitted: (retired) => {
         if (retired?.pendingDelivery) {

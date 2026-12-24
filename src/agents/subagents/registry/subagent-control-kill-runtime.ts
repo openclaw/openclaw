@@ -106,6 +106,7 @@ export async function mutateSubagentRunForKill(
       : Promise.resolve(0);
   };
   const killSettlement = createSubagentKillSettlementOwner({
+    retirementBatch: params.retirementBatch,
     currentEntry,
     isCurrent,
     assertState,

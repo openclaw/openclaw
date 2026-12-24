@@ -3,6 +3,7 @@ import type { SessionControllerInput } from "../../../sessions/session-controlle
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { captureSubagentCommands } from "./subagent-control-commands.js";
 import type { SubagentKillSession } from "./subagent-control-session.js";
+import type { SubagentRetirementBatch } from "./subagent-registry-persistence.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 export type KillScope = {
@@ -81,6 +82,7 @@ export type SubagentRunKillResult = {
 };
 
 export type SubagentRunKillParams = {
+  retirementBatch?: SubagentRetirementBatch;
   entry: SubagentRunRecord;
   session: SubagentKillSession;
   stateContext: OpenClawStateWorkerContext;

@@ -68,6 +68,61 @@ import { testing as registryTesting } from "./subagent-registry.test-helpers.js"
 
 const fixture = useSubagentControlFixture();
 beforeEach(() => captureRuntimeConfigAsyncReader()());
+
+it("bounds retirement writes and reports one stopped turn across visible children", async () => {
+  const runs = Array.from({ length: 33 }, (_, index) =>
+    records.createSubagentRunRecord({
+      runId: `visible-${index}`,
+      childSessionKey: `agent:main:dashboard:child-${index}`,
+      childAgentId: "main",
+      requesterAgentId: "main",
+      requesterTurnRunId: "parked",
+      requesterTurnYielded: true,
+      expectsCompletionMessage: true,
+    }),
+  );
+  const rows = new Map(runs.map((run) => [run.runId, run]));
+  await persistence.mutateSubagentRuns([...rows.keys()], () => ({
+    value: undefined,
+    postimages: rows,
+  }));
+  const sizes: number[] = [];
+  fixture.worker.mockImplementation((context, operation, options) =>
+    runSubagentStateWorkerOperation(
+      context,
+      (scope) =>
+        operation({
+          execute: (command, commandOptions) => {
+            if (records.isSubagentRegistryWriteCommand(command)) {
+              sizes.push(command.input.values.length);
+            }
+            return scope.execute(command, commandOptions);
+          },
+        }),
+      options,
+    ),
+  );
+  const result = await abortControlledSubagents({
+    cfg: getRuntimeConfig(),
+    sessionKey: "agent:main:main",
+    agentId: "main",
+    sessionId: "parent",
+    stopSource: "client-session",
+  });
+  expect(result).toMatchObject({ status: "ok", killed: 0, continuationRetired: true });
+  expect(sizes).toEqual([16, 16, 1]);
+  expect(result?.cancelledRequesters).toEqual([
+    expect.objectContaining({ requesterTurnRunId: "parked" }),
+  ]);
+  const saved = loadSubagentRegistryFromSqlite();
+  for (const { runId } of runs) {
+    expect(saved.get(runId)).toMatchObject({
+      execution: { status: "running" },
+      expectsCompletionMessage: false,
+    });
+  }
+});
+
 function seedSession(sessionKey: string, entry: Partial<SessionEntry>, agentId = "main") {
   sessions.replaceSessionEntrySync(
     { agentId, sessionKey },
