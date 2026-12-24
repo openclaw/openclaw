@@ -164,9 +164,11 @@ it("keeps the active run's separate working row after captions save and Talk end
   await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(2);
   expect(fixture.querySelectorAll(".chat-group.assistant")).toHaveLength(2);
   props.realtimeTalkActive = false;
-  props.readRealtimeTalkConversation = () => [];
   renderChatPropsInto(fixture, props);
   await expect.poll(() => fixture!.querySelectorAll(".chat-group.assistant").length).toBe(2);
+  props.runId = "later-typed-run";
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.querySelectorAll(".chat-group.assistant").length).toBe(1);
 });
 
 it("keeps a saved voice turn above the live captions that followed it", async () => {
