@@ -311,7 +311,7 @@ it("follows a replacement session generation at the same dashboard target", asyn
     },
   });
   await vi.waitFor(() => expect(runtime()).toContain(t("sessionProgressCard.runtime.working")));
-  expect(element.querySelector(".session-run-spinner")).toBeNull();
+  expect(element.querySelector(".session-run-spinner")).not.toBeNull();
   expect(owner.subscriptions()).toEqual([1, 2]);
   element.remove();
   await element.updateComplete;
