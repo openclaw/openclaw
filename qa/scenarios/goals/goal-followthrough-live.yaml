@@ -154,7 +154,7 @@ flow:
           args:
             - lambda:
                 async: true
-                expr: "env.gateway.call('sessions.list', {}, { timeoutMs: 30000 }).then((result) => result.sessions?.find((session) => String(session.goal?.objective ?? '').includes(artifactFile) && session.hasActiveRun === false))"
+                expr: "env.gateway.call('sessions.list', {}, { timeoutMs: 30000 }).then((result) => result.sessions?.find((session) => session.key === goalSession.key && goalSession.goal.id && session.goal?.id === goalSession.goal.id && session.goal.status === 'complete' && String(session.goal?.objective ?? '').includes(artifactFile) && session.hasActiveRun === false))"
             - expr: liveTurnTimeoutMs(env, 90000)
             - 100
         - set: doneReply

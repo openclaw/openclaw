@@ -243,7 +243,17 @@ const planningEvidenceFixtures = readQaScenarioPack()
 const goalArtifact = "goal-continuance-live-00000000.txt";
 const goalArtifactText = "Goal continuance advanced the concrete next step.";
 
-function runGoalFlow(mode: "continue" | "premature-completion" | "early-artifact") {
+function runGoalFlow(
+  mode:
+    | "continue"
+    | "premature-completion"
+    | "early-artifact"
+    | "successor"
+    | "wrong-goal"
+    | "wrong-session"
+    | "still-active"
+    | "busy",
+) {
   const state = createQaBusState();
   const sessionListCalls: string[] = [];
   const hasContinued = () =>
@@ -257,13 +267,24 @@ function runGoalFlow(mode: "continue" | "premature-completion" | "early-artifact
           workspaceDir: "/qa-goal",
           call: async (method: string) => {
             sessionListCalls.push(method);
+            const continued = hasContinued();
+            const successor = mode === "successor" && sessionListCalls.length === 4;
+            const complete =
+              mode === "premature-completion" ||
+              (continued &&
+                mode !== "still-active" &&
+                (mode !== "successor" || sessionListCalls.length >= 4));
             return {
               sessions: [
                 {
-                  key: "agent:qa:main",
-                  hasActiveRun: mode !== "premature-completion" && sessionListCalls.length === 1,
+                  key: continued && mode === "wrong-session" ? "agent:qa:other" : "agent:qa:main",
+                  hasActiveRun:
+                    successor ||
+                    (continued && mode === "busy") ||
+                    (mode !== "premature-completion" && sessionListCalls.length === 1),
                   goal: {
-                    status: mode === "premature-completion" ? "complete" : "active",
+                    id: continued && mode === "wrong-goal" ? "other" : "goal",
+                    status: complete ? "complete" : "active",
                     objective: goalArtifact,
                   },
                 },
@@ -276,7 +297,7 @@ function runGoalFlow(mode: "continue" | "premature-completion" | "early-artifact
       fs: {
         readFile: async (file: string) => {
           if (
-            (mode === "continue" && file === `/qa-goal/${goalArtifact}` && hasContinued()) ||
+            (file === `/qa-goal/${goalArtifact}` && hasContinued()) ||
             (mode === "early-artifact" && sessionListCalls.length >= 2)
           ) {
             return goalArtifactText;
@@ -294,8 +315,7 @@ function runGoalFlow(mode: "continue" | "premature-completion" | "early-artifact
         accountId: "qa-channel",
         to: "dm:goal-followthrough-live-00000000",
         replyToId: currentInbound?.id,
-        text:
-          mode === "continue" && waitCount > 1 ? "GOAL-CONTINUANCE-DONE" : "GOAL-CONTINUANCE-READY",
+        text: waitCount > 1 ? "GOAL-CONTINUANCE-DONE" : "GOAL-CONTINUANCE-READY",
       });
     },
   });
@@ -330,6 +350,21 @@ describe("scenario-flow-runner", () => {
     expect(objective).toContain(goalArtifactText);
     expect(hasContinued()).toBe(true);
   });
+
+  it("waits across idle continue and an automatic successor until the completed goal settles", async () => {
+    const { result, sessionListCalls } = runGoalFlow("successor");
+    expect((await result).status).toBe("pass");
+    expect(sessionListCalls).toHaveLength(5);
+  });
+
+  it.each(["wrong-goal", "wrong-session", "still-active", "busy"] as const)(
+    "rejects %s despite a continue marker and artifact",
+    async (mode) => {
+      const { result, hasContinued } = runGoalFlow(mode);
+      await expect(result).rejects.toThrow("test condition was not met");
+      expect(hasContinued()).toBe(true);
+    },
+  );
 
   it("fails before continuation when the model prematurely completes a staged goal", async () => {
     const { result, hasContinued } = runGoalFlow("premature-completion");
