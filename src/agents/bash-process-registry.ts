@@ -99,6 +99,7 @@ export interface ProcessSession {
   stallNotice?: SessionEventReceipt | null;
   operatorSource?: QueuedOperatorRecoverySource;
   exitWakeAfterYield?: true;
+  parentAwaitsReply?: () => boolean;
   resumesYieldedRun?: boolean;
   yieldWaiterRunId?: string;
   yieldWakeListeners?: Set<(adopted: boolean) => void>;
@@ -106,6 +107,7 @@ export interface ProcessSession {
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
   exitNotified?: boolean;
+  exitNoticeStored?: boolean;
   terminalPollObserved?: boolean;
   notifyOnExitRemoval?: NotifyOnExitRemoval;
   child?: ChildProcessWithoutNullStreams;
