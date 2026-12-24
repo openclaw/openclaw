@@ -153,5 +153,8 @@ async function encode(texts: string[]) {
   process.send?.({ model, vectors });
 }
 process.on("message", (texts: string[]) => {
-  void encode(texts).catch(() => process.exit(1));
+  void encode(texts).catch(() => {
+    process.exitCode = 1;
+    process.disconnect?.();
+  });
 });
