@@ -15,6 +15,7 @@ import {
   resolveExternalLauncher,
 } from "../infra/exec-command-resolution.js";
 import {
+  extractEnvAssignmentKeysFromDispatchWrappers,
   isBlockedShellWrapperCommand,
   isShellWrapperInvocation,
 } from "../infra/exec-wrapper-resolution.js";
@@ -68,6 +69,23 @@ export function buildEnvOverrideRejectionMessage(params: {
     );
   }
   return `SYSTEM_RUN_DENIED: environment override rejected (${details.join("; ")})`;
+}
+
+export function getEnvAssignmentError(argv: string[]): string | undefined {
+  const envAssignmentKeys = extractEnvAssignmentKeysFromDispatchWrappers(argv);
+  const envAssignmentOverrides =
+    envAssignmentKeys.length > 0
+      ? Object.fromEntries(envAssignmentKeys.map((key) => [key, "1"]))
+      : undefined;
+  const envAssignmentDiagnostics = inspectHostExecEnvOverrides({
+    scope: "host-exec",
+    overrides: envAssignmentOverrides,
+    blockPathOverrides: true,
+  });
+  if (envAssignmentDiagnostics.rejectedOverrideBlockedKeys.length > 0) {
+    return `SYSTEM_RUN_DENIED: command env assignment rejected (blocked env assignment keys: ${envAssignmentDiagnostics.rejectedOverrideBlockedKeys.join(", ")})`;
+  }
+  return undefined;
 }
 
 function buildSystemRunPrepareCoverageEnv(params: {
@@ -205,6 +223,10 @@ export async function buildSystemRunApprovalPlan(
   }
   if (command.argv.length === 0) {
     return { ok: false, message: "command required" };
+  }
+  const assignmentError = getEnvAssignmentError(command.argv);
+  if (assignmentError) {
+    return { ok: false, message: assignmentError };
   }
   if (bindApproval && command.shellPayload === null && isBlockedShellWrapperCommand(command.argv)) {
     return {

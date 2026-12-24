@@ -312,7 +312,7 @@ A Gateway running as a macOS LaunchAgent can fail to reach LAN devices even when
 
 ### Python environments (`uv`)
 
-Host exec keeps `PYTHONPLATLIBDIR` from Gateway `env.vars`, the shared store, or the node service environment. Workspace `.env` files cannot set it. Move per-request overrides to trusted startup settings or use an interpreter packaged for your layout.
+Set `PYTHONPLATLIBDIR` in Gateway `env.vars` or the shared store, the node service environment for direct execution, or the macOS app environment for companion execution. Workspace `.env` files and request overrides cannot set it.
 
 In [uv projects](https://docs.astral.sh/uv/guides/projects/), set `workdir` to the project directory. To avoid `ModuleNotFoundError` from the host's Python, add this to `AGENTS.md`:
 

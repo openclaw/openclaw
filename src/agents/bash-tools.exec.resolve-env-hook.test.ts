@@ -152,6 +152,7 @@ it("merges filtered plugin env into gateway execution and approval-visible reque
     EXISTING: "plugin",
     PLUGIN_SAFE: "yes",
     PATH: "/tmp/plugin-bin",
+    pythonplatlibdir: "lib64",
     NODE_OPTIONS: "--require /tmp/hook.js",
     OPENCLAW_CLI: "0",
     "bad-key": "bad",

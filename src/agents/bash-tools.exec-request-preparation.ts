@@ -107,7 +107,10 @@ function isExecToolArgsObject(value: unknown): value is ExecToolArgs {
   return isRecord(value);
 }
 
-function filterPluginExecEnv(rawEnv: Record<string, string>): Record<string, string> | undefined {
+function filterPluginExecEnv(
+  rawEnv: Record<string, string>,
+  host: ExecHost,
+): Record<string, string> | undefined {
   const env: Record<string, string> = {};
   for (const [rawKey, value] of Object.entries(rawEnv)) {
     const key = normalizeHostOverrideEnvVarKey(rawKey);
@@ -116,6 +119,7 @@ function filterPluginExecEnv(rawEnv: Record<string, string>): Record<string, str
     }
     const upperKey = key.toUpperCase();
     if (
+      (host !== "sandbox" && isHostExecOnlyBlockedKey(upperKey)) ||
       upperKey === "PATH" ||
       upperKey === OPENCLAW_CLI_ENV_VAR ||
       isDangerousHostEnvVarName(upperKey) ||
@@ -287,7 +291,7 @@ export function createExecRequestPreparation(params: {
           : {}),
       },
     );
-    const pluginEnv = filterPluginExecEnv(rawPluginEnv);
+    const pluginEnv = filterPluginExecEnv(rawPluginEnv, host);
     resolvedExecEnvPreparedStates.set(execParams, {
       host,
       ...(pluginEnv ? { pluginEnv } : {}),

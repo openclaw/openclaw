@@ -688,6 +688,21 @@ describe("node host invoke", () => {
     }
   });
 
+  it.runIf(process.platform !== "win32")(
+    "rejects blocked layout assignments before approval",
+    async () => {
+      const { result } = await invokeCommand("system.run.prepare", {
+        command: ["env", "PYTHONPLATLIBDIR=lib64", "echo", "ready"],
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          message: expect.stringContaining("blocked env assignment keys: PYTHONPLATLIBDIR"),
+        },
+      });
+    },
+  );
+
   it("wraps malformed paramsJSON for built-in commands", async () => {
     const { result } = await invokeCommand("system.run", undefined, { paramsJSON: "{not json" });
     expect(result).toMatchObject({
