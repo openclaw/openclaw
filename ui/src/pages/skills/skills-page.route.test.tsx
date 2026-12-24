@@ -165,6 +165,7 @@ describe("Installed skill page route", () => {
         pathname: "/settings/skills/repo-skill",
         search,
       });
+      await vi.dynamicImportSettled();
       await waitForFast(() =>
         expect(mounted.page.querySelector(".skill-page h1")?.textContent).toBe("Repo Skill"),
       );
