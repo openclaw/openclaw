@@ -472,6 +472,7 @@ export type GatewayRequestOptions = {
   prepareDispatchCurrent?: () => Promise<void>;
   onSessionQueueClearApplied?: () => void;
   onSessionLabelCommitted?: () => void;
+  onSessionMessageSubscriptionApplied?: () => void;
   takeSessionInterventionDecision?: () => (() => void) | undefined;
   /**
    * In-process Gateway lifetime guard composed into durable session mutations.

@@ -1037,6 +1037,106 @@ it.each([
 });
 
 it.each([
+  ["subscribe", "unsubscribe", bareGlobal, qualifiedObserver, "panel"],
+  ["unsubscribe", "subscribe", qualifiedObserver, bareGlobal, "panel"],
+  ["subscribe", "subscribe", qualifiedObserver, bareGlobal, undefined],
+] as const)(
+  "applies observer %s before %s on the same registry slot (%j, %j, %s)",
+  async (firstMethod, secondMethod, first, second, subscriptionId) => {
+    const { createSessionMessageSubscriberRegistry } = await import("../../server-chat-state.js");
+    const { sessionSubscriptionHandlers } =
+      await import("../../server-methods/sessions-subscriptions.js");
+    const scopedRead = await import("../../server-methods/session-scoped-read.js");
+    const admission = createEnteredGate();
+    const replay = createEnteredGate();
+    const registry = createSessionMessageSubscriberRegistry();
+    const slot = qualifiedObserver.key;
+    const conn = "viewer";
+    const otherId = subscriptionId === undefined ? "panel" : undefined;
+    registry.subscribe(conn, slot, { subscriptionId: otherId, mode: "narration" });
+    const dispatch = browser(conn, {
+      buildRequestContext: () => ({
+        getRuntimeConfig: () => globalConfig,
+        subscribeSessionMessageEvents: registry.subscribe,
+        unsubscribeSessionMessageEvents: registry.unsubscribe,
+        listSessionPendingApprovals: async () => {
+          await replay.hold();
+          return {
+            replay: { sessionKey: slot, approvals: [], updatedAtMs: 1, truncated: false },
+            isCurrent: () => true,
+            release: () => {},
+          };
+        },
+      }),
+    });
+    const live: boolean[] = [];
+    const responded: string[] = [];
+    if (firstMethod === "subscribe") {
+      const retain = scopedRead.retainSessionScopedRead;
+      vi.spyOn(scopedRead, "retainSessionScopedRead").mockImplementationOnce(async (...args) => {
+        await admission.hold();
+        return retain(...args);
+      });
+    }
+    handle.mockImplementation(async (options) => {
+      const { req } = options;
+      if (req.id === "first" && firstMethod === "unsubscribe") {
+        await admission.hold();
+      }
+      if (req.id === "write") {
+        live.push(registry.get(slot).has(conn));
+      }
+      await sessionSubscriptionHandlers[req.method]?.({
+        ...options,
+        params: req.params as Record<string, unknown>,
+        respond: (ok, ...args) => {
+          if (ok) {
+            responded.push(req.id);
+          }
+          options.respond(ok, ...args);
+        },
+      });
+    });
+    const firstRequest = dispatch("first", `sessions.messages.${firstMethod}`, {
+      ...first,
+      subscriptionId,
+      ...(firstMethod === "subscribe" ? { includeApprovals: true } : {}),
+    });
+    const pending = [firstRequest];
+    try {
+      await admission.waitForEntry(firstRequest, "first observer did not reach admission");
+      pending.push(
+        dispatch("other", "sessions.messages.unsubscribe", { ...second, subscriptionId: otherId }),
+        dispatch("write", "chat.send", { ...send, sessionKey: second.key, agentId: "work" }),
+        dispatch("second", `sessions.messages.${secondMethod}`, {
+          ...second,
+          subscriptionId,
+          ...(secondMethod === "subscribe" ? { includeLiveToolOutput: true } : {}),
+        }),
+      );
+      await dispatch("before", "health");
+      expect.soft([...responded]).toEqual(["other"]);
+      expect.soft([...live]).toEqual([]);
+      admission.release();
+      if (firstMethod === "subscribe") {
+        await replay.waitForEntry(firstRequest, "first observer did not register provisionally");
+        await dispatch("during", "health");
+        expect.soft([...responded]).toEqual(["other", "second"]);
+        expect.soft([...live]).toEqual([true]);
+      }
+    } finally {
+      admission.release();
+      replay.release();
+      await Promise.all(pending);
+    }
+    expect(live).toEqual([firstMethod === "subscribe"]);
+    expect(registry.get(slot).has(conn)).toBe(secondMethod === "subscribe");
+    expect(registry.getLiveToolOutput(slot).has(conn)).toBe(secondMethod === "subscribe");
+    expect(registry.getApprovals(slot).has(conn)).toBe(false);
+  },
+);
+
+it.each([
   ["different agents", undefined, { key: "global", agentId: "main" }, bareGlobal, false],
   ["qualified aliases", undefined, { key }, workMain, false],
   ["opposite owner", undefined, bareGlobal, { key }, false],
@@ -1253,12 +1353,13 @@ it.each([
     const held = createEnteredGate();
     const replay = createEnteredGate();
     const starts: string[] = [];
-    handle.mockImplementation(async ({ req, respond }) => {
+    handle.mockImplementation(async ({ req, respond, onSessionMessageSubscriptionApplied }) => {
       if (req.id.startsWith("hold-")) {
         respond(true);
         await held.hold();
       } else {
         starts.push(req.id);
+        onSessionMessageSubscriptionApplied?.();
         if (req.id === "subscribe") {
           await replay.hold();
         }
@@ -1572,6 +1673,7 @@ it.each([
 );
 
 it.each([
+  ["observer admission", 1, ["observe", "stop"], ["observe", "stop", "send"]],
   ["execute", 1, ["stop"], ["stop", "observe", "send"]],
   ["exact execute", 1, ["stop"], ["stop", "observe", "send"]],
   ["native attach", 1, ["stop"], ["stop", "observe", "send"]],
@@ -1592,6 +1694,7 @@ it.each([
         requestEntryLifetime: lifetime,
       }),
     });
+    const admitting = outcome === "observer admission";
     const held = createEnteredGate();
     const starts: string[] = [];
     handle.mockImplementation(async ({ req, respond }) => {
@@ -1600,12 +1703,17 @@ it.each([
         await held.hold();
       } else {
         starts.push(req.id);
+        if (admitting && req.id === "observe") {
+          await held.hold();
+        }
       }
     });
     const requests: Promise<void>[] = [];
     let listeners = 0;
     try {
-      await saturatePreparations(requests);
+      if (!admitting) {
+        await saturatePreparations(requests);
+      }
       const subscribe = workMetrics.onGatewayWorkMetricsChanged;
       vi.spyOn(workMetrics, "onGatewayWorkMetricsChanged").mockImplementation((listener) => {
         const remove = subscribe(listener);
@@ -1619,10 +1727,16 @@ it.each([
         vi.useFakeTimers({ now: 0, toFake: ["Date", "setTimeout", "clearTimeout"] });
         vi.spyOn(performance, "now").mockImplementation(Date.now);
       }
-      requests.push(
-        dispatch("observe", "sessions.messages.subscribe", { key, includeApprovals: true }),
-        dispatch("send", "chat.send", send),
+      const observe = dispatch(
+        "observe",
+        "sessions.messages.subscribe",
+        admitting ? { key } : { key, includeApprovals: true },
       );
+      requests.push(observe);
+      if (admitting) {
+        await held.waitForEntry(observe, "observer did not start admission");
+      }
+      requests.push(dispatch("send", "chat.send", send));
       if (outcome === "mutation") {
         requests.push(dispatch("barrier", "question.list"));
       }
@@ -1639,7 +1753,7 @@ it.each([
       );
       requests.push(stop);
       await nextTurn();
-      expect([...starts]).toEqual([]);
+      expect([...starts]).toEqual(admitting ? ["observe"] : []);
       const initialListeners = listeners;
       if (outcome === "close") {
         workMetrics.notifyGatewayWorkMetricsChanged([beta]);

@@ -502,6 +502,7 @@ export async function handleGatewayRequest(
               acceptsDeflatedSegments: opts.acceptsDeflatedSegments,
               onSessionQueueClearApplied: opts.onSessionQueueClearApplied,
               onSessionLabelCommitted: opts.onSessionLabelCommitted,
+              onSessionMessageSubscriptionApplied: opts.onSessionMessageSubscriptionApplied,
               takeSessionInterventionDecision: opts.takeSessionInterventionDecision,
               context,
               signal,
