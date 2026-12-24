@@ -585,6 +585,46 @@ it("reports Claude CLI tool results with the same outcomes as the live stream", 
   });
 });
 
+it("shows the outcome of every parallel Claude CLI call and keeps the result rows", () =>
+  withCliHistory(async ({ scope, timestamp, native, write }) => {
+    const call = (id: string) =>
+      native(id, "assistant", [{ type: "tool_use", id, name: "Bash", input: {} }], timestamp);
+    const results = (rowId: string, ...toolIds: string[]) =>
+      native(
+        rowId,
+        "user",
+        toolIds.map((id) => ({
+          type: "tool_result",
+          tool_use_id: id,
+          content: id + " output",
+          is_error: id === "failed",
+        })),
+        timestamp,
+      );
+    await write([
+      ...["slow", "failed", "unanswered"].map(call),
+      results("failed-result", "failed"),
+      results("slow-result", "slow"),
+    ]);
+    const page = (await (
+      await rpcReader(scope.sessionKey, "chat.history")
+    )({})) as HistoryPage & {
+      activity: { messageId: string; items: { status?: string }[] }[];
+    };
+
+    const outcomes = [
+      ["slow", "completed"],
+      ["failed", "failed"],
+      ["unanswered", undefined],
+      ["failed-result", "failed"],
+      ["slow-result", "completed"],
+    ];
+    expect(ids(page)).toEqual(outcomes.map(([id]) => id));
+    expect(page.activity.map(({ messageId, items }) => [messageId, items[0]?.status])).toEqual(
+      outcomes,
+    );
+  }));
+
 it("imports Claude history from CLAUDE_CONFIG_DIR", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const configDir = path.join(state.home, "claude-config");
