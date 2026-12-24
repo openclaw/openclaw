@@ -648,6 +648,8 @@ async function evaluateSystemRunPolicyPhase(
     segments,
     segmentSatisfiedBy,
     authorizationPlan: allowlistEvaluation.authorizationPlan,
+    shellGrant: allowlistEvaluation.shellGrant,
+    uncertainCwd: allowlistEvaluation.uncertainCwd,
     plannedAllowlistArgv: plannedAllowlistArgv ?? undefined,
     isWindows,
     approvedCwdSnapshot,
@@ -798,7 +800,10 @@ async function executeSystemRunPhase(
           cwd: phase.cwd,
           env: phase.env,
           platform: process.platform,
-          commandText: phase.commandText,
+          commandText: phase.uncertainCwd ? undefined : phase.commandText,
+          preparedCoverage: phase.shellGrant
+            ? { complete: true, patterns: [phase.shellGrant] }
+            : undefined,
           strictInlineEval: phase.strictInlineEval,
           authorizationPlan: phase.authorizationPlan,
           runtimePayload: phase.inlineEvalHit !== null,

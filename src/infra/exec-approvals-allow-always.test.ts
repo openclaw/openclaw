@@ -53,7 +53,12 @@ it("uses POSIX literal words when installed Git Bash delegates an inline grant",
       resolvedRealPath: fs.realpathSync(shell),
       executableName: "bash.exe",
     });
-    for (const [word, expected, literal] of [
+    fs.mkdirSync(path.join(root, "~"));
+    fs.writeFileSync(path.join(root, "~", "tool.exe"), "", { mode: 0o755 });
+    const absolute = `"${tool.replaceAll("\\", "/")}"`;
+    for (const [word, expected, literal, selector = absolute] of [
+      ["blue", false, "blue", "\\~/tool.exe"],
+      ["blue", false, "blue", "'~/tool.exe'"],
       ["*.txt", false, "*.txt"],
       ["'*.txt'", true, "*.txt"],
       ["dest=~/out", false, "dest=~/out"],
@@ -61,7 +66,7 @@ it("uses POSIX literal words when installed Git Bash delegates an inline grant",
       ["blue\\ grey", true, "blue grey"],
       ["''", true, ""],
     ] as const) {
-      const argv = [shell, "-c", `"${tool.replaceAll("\\", "/")}" ${word}`];
+      const argv = [shell, "-c", `${selector} ${word}`];
       const rule = {
         pattern: tool,
         argPattern: buildCwdBoundHashedArgPattern([tool, literal], root, "win32"),
@@ -86,10 +91,16 @@ it("uses POSIX literal words when installed Git Bash delegates an inline grant",
           { raw: argv.join(" "), argv, resolution: makeMockCommandResolution({ execution }) },
         ],
       };
-      const context = { cwd: root, platform: "win32", safeBins: new Set<string>(), analysis };
+      const context = {
+        cwd: root,
+        env: { HOME: root, USERPROFILE: root, OPENCLAW_HOME: root },
+        platform: "win32",
+        safeBins: new Set<string>(),
+        analysis,
+      };
       expect(
         (await evaluateExecAllowlist({ ...context, allowlist: [rule] })).allowlistSatisfied,
-        word,
+        argv[2],
       ).toBe(expected);
       const outer = {
         pattern: shell,

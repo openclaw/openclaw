@@ -17,6 +17,7 @@ import {
 import {
   requiresShellArgvAuthorization,
   resolveAllowAlwaysPatternEntries,
+  resolveShellTransportCoverage,
 } from "../infra/exec-approvals-allowlist.js";
 import { DEFAULT_ASK, DEFAULT_SECURITY } from "../infra/exec-approvals-config.js";
 import {
@@ -201,6 +202,12 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
       return { complete: false, patterns: [] };
     }
     segments = analysis.segments;
+    if (shellWrapper.command && segments[0]) {
+      const coverage = resolveShellTransportCoverage(segments[0], shellWrapper.command, cwd);
+      if (coverage) {
+        return coverage;
+      }
+    }
   }
   const coverage = await resolveAllowAlwaysPatternCoverage({ ...context, segments });
   return { ...coverage, complete: coverage.complete && complete };

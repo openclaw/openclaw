@@ -1071,6 +1071,47 @@ describe("mutable file operand binding", () => {
   });
 
   it.runIf(process.platform !== "win32")(
+    "binds a forwarded program file by filename even when a sibling is named after the option",
+    async () => {
+      await withTempDir("forwarded-program-", async (dir) => {
+        const cwd = await fsp.realpath(dir);
+        const file = path.join(cwd, "rules.sed");
+        await fsp.writeFile(file, "p");
+        vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload").mockResolvedValue(false);
+        const shellCommand = '"$0" "$@"';
+        const prepare = (flag: string, ...args: string[]) =>
+          prepareSystemRunMutableFileBinding({
+            command: {
+              kind: "argv",
+              argv: ["/bin/sh", flag, shellCommand, "/usr/bin/sed", ...args, "input.txt"],
+              shellCommand,
+            },
+            cwd,
+          });
+        await expect(prepare("-lc", "-frules.sed")).resolves.toMatchObject({ ok: false });
+        for (const result of [
+          await prepare("-c", "-f", "rules.sed"),
+          await prepare("-c", "-frules.sed"),
+          await prepare("-lc", `-f${file}`),
+          await prepareSystemRunMutableFileBinding({
+            command: { kind: "argv", argv: ["/usr/bin/sed", "-frules.sed", "input.txt"] },
+            cwd,
+          }),
+        ]) {
+          expect(scriptPaths(expectOk(result).binding)).toEqual([file]);
+        }
+        await fsp.writeFile(path.join(cwd, "-frules.sed"), "sibling");
+        const { binding } = expectOk(await prepare("-c", "-frules.sed"));
+        expect(scriptPaths(binding)).toEqual([file]);
+        await fsp.writeFile(file, "q");
+        await expectRevalidation(binding, cwd, false);
+        await fsp.writeFile(file, "p");
+        await expectRevalidation(binding, cwd);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "requires startup-independent positional executable and script paths at login",
     async () => {
       await withTempDir("forwarded-login-", async (dir) => {
@@ -1345,22 +1386,30 @@ describe("mutable file operand binding", () => {
     },
   );
 
-  it("binds a single Node test with built-in reporters and refuses unbound inputs", async () => {
+  it("binds a single Node test with built-in filters and reporters and refuses unbound inputs", async () => {
     await withTempDir("node-reporters-", async (root) => {
       const cwd = fs.realpathSync(root);
       const file = path.join(cwd, "one.test.mjs");
       fs.writeFileSync(file, "");
       fs.writeFileSync(path.join(cwd, "other.mjs"), "");
       for (const flags of [
+        ["--test"],
+        ["--test", "--test-name-pattern=smoke"],
+        ["--test", "--test-name-pattern", "smoke"],
         ["--test-reporter=spec", "--test"],
         ["--test", "--test-reporter", "dot"],
         ["--test", "--test-reporter=tap", "--"],
       ]) {
         const argv = ["node", ...flags, "./one.test.mjs"];
-        expect(scriptPaths(await bind({ kind: "argv", argv }, cwd))).toEqual([file]);
+        const binding = await bind({ kind: "argv", argv }, cwd);
+        expect(scriptPaths(binding)).toEqual([file]);
+        fs.writeFileSync(file, "changed");
+        await expectRevalidation(binding, cwd, false);
+        fs.writeFileSync(file, "");
       }
       for (const tail of [
         [],
+        ["--test-name-pattern", "smoke", "--import", "./other.mjs", "./one.test.mjs"],
         ["--test-reporter=./other.mjs", "./one.test.mjs"],
         ["./one.test.mjs", "other.mjs"],
         ["*.mjs"],

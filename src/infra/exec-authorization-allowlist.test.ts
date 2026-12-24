@@ -162,18 +162,8 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       if (name === "pwsh ") {
         continue;
       }
-      const legacy = {
-        pattern: shell,
-        argPattern: buildCwdBoundHashedArgPattern(shellArgv, cwd, process.platform),
-      };
-      if (name === "bash") {
-        const old = await evaluate(command, { ...options, shellArgv, allowlist: [legacy] });
-        expect(old.allowlistSatisfied).toBe(false);
-        expect(result.shellGrant).toBeDefined();
-      } else {
-        expect(result.shellGrant).toBeUndefined();
-      }
-      const allowlist = [result.shellGrant ?? legacy];
+      expect(result.shellGrant).toBeDefined();
+      const allowlist = [result.shellGrant!];
       expect(
         (await evaluate(command, { ...options, shellArgv, allowlist })).allowlistSatisfied,
       ).toBe(true);
@@ -183,6 +173,49 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       ).toBe(false);
     }
   });
+
+  it.each(["bash", "pwsh"])(
+    "keeps exact %s receiver grants in the directory that saved them",
+    async (name) => {
+      const root = fs.realpathSync(makeExecApprovalsTempDir());
+      const receiver = makeExecutable(root, name);
+      const alias = path.join(root, "alias", name);
+      fs.mkdirSync(path.dirname(alias));
+      fs.symlinkSync(receiver, alias);
+      const script = makeExecutable(root, "job.ps1");
+      const command = name === "bash" ? "printf blue" : script;
+      const flags = name === "bash" ? ["-c", command] : ["-NoProfile", "-File", script, "blue"];
+      const dirs = [path.join(root, "team/app"), path.join(root, "team\\app")];
+      for (const dir of dirs) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      for (const origin of dirs) {
+        const shellArgv = [receiver, ...flags];
+        const legacy = {
+          pattern: receiver,
+          argPattern: buildCwdBoundHashedArgPattern(shellArgv, origin),
+        };
+        const { shellGrant } = await evaluate(command, { cwd: origin, shellArgv });
+        expect(shellGrant).toBeDefined();
+        const unbound = await evaluate(command, {
+          cwd: origin,
+          shellArgv: [alias, ...flags],
+          allowlist: [legacy, shellGrant!, { pattern: "*" }],
+        });
+        expect(unbound.allowlistSatisfied).toBe(false);
+        expect(unbound.shellGrant).toBeUndefined();
+        for (const cwd of dirs) {
+          for (const spelling of [receiver, root + "/./" + name]) {
+            const options = { cwd, shellArgv: [spelling, ...flags] };
+            const old = await evaluate(command, { ...options, allowlist: [legacy] });
+            expect(old.allowlistSatisfied).toBe(false);
+            const fresh = await evaluate(command, { ...options, allowlist: [shellGrant!] });
+            expect(fresh.allowlistSatisfied).toBe(cwd === origin);
+          }
+        }
+      }
+    },
+  );
 
   it("does not use a Gateway cwd lookup to grant remote bare commands", async () => {
     const cwd = fs.realpathSync(makeExecApprovalsTempDir());

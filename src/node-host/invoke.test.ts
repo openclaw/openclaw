@@ -636,7 +636,10 @@ describe("node host invoke", () => {
         cwd,
       });
       expect(JSON.parse(local.result?.payloadJSON ?? "{}")).toMatchObject({
-        allowAlwaysCoverage: { complete: false, patterns: [] },
+        allowAlwaysCoverage: {
+          complete: true,
+          patterns: [{ pattern: pwsh, argPattern: expect.any(String) }],
+        },
       });
       simulateInstalledShell(pwsh);
       for (const options of [[], ["-NoProfile", "-ConfigurationFile", config]]) {

@@ -48,7 +48,10 @@ function isPosixShellStdinOption(
   return token.startsWith("-") && shortOptionFlags(token, executable).includes("s");
 }
 
-export type ShellFileOperand = { argvIndex: number; filePath?: string } | "unstable" | null;
+export type ShellFileOperand =
+  | { argvIndex: number; filePath?: string; programFile?: string }
+  | "unstable"
+  | null;
 
 export function isLookupPreservingAssignment(word: string): boolean {
   return isEnvAssignmentToken(word) && !word.startsWith("PATH=");

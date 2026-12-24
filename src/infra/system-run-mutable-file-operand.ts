@@ -507,12 +507,13 @@ async function resolveMutableFileOperand(
     if (!script.ok) {
       return "unsupported-forwarding";
     }
-    if (script.argvIndex === null) {
+    const { argvIndex: index, programFile, filePath } = script;
+    if (index === null) {
       return executableOperand;
     }
-    return mutable || (startup && !path.isAbsolute(forwarded[script.argvIndex] ?? ""))
+    return mutable || (startup && !path.isAbsolute(programFile ?? forwarded[index] ?? ""))
       ? "unsupported-forwarding"
-      : { argvIndex: argvIndex + script.argvIndex, filePath: script.filePath };
+      : { argvIndex: argvIndex + index, filePath, programFile };
   }
   const powerShell = process.platform !== "win32" && POWERSHELL_WRAPPERS.has(executable);
   if (isNodeInterpreter(executable) || powerShell) {
@@ -982,7 +983,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     return { ok: true, argvIndex: null };
   }
   const { argvIndex } = operand;
-  const rawOperand = params.argv[argvIndex];
+  const rawOperand = operand.programFile ?? params.argv[argvIndex];
   if (
     !rawOperand?.trim() ||
     (params.firstExpansion !== undefined && params.firstExpansion <= argvIndex) ||
