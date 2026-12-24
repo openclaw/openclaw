@@ -20,7 +20,7 @@ const NARROW = COLLAPSE_BELOW - 30;
 const HYSTERESIS = COLLAPSE_BELOW + 10;
 const WIDE = RAIL_SIDEBAR_AND_HOME_WIDTH + 632;
 
-async function openChatBesideHome(page: Page) {
+async function openChat(page: Page) {
   await installMockGateway(page, {
     sessionKey: SESSION_KEY,
     sessions: [{ key: SESSION_KEY, label: "Release notes", kind: "direct", updatedAt: Date.now() }],
@@ -28,6 +28,10 @@ async function openChatBesideHome(page: Page) {
   });
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, SESSION_KEY));
   await page.locator(".agent-chat__composer-shell").first().waitFor();
+}
+
+async function openChatBesideHome(page: Page) {
+  await openChat(page);
   await page.locator(".sidebar-footer-bar__home").click();
   await page.locator(".assistant-panel--right").waitFor();
   await openSidebarFromRail(page);
@@ -174,6 +178,30 @@ suite.define(() => {
       },
     );
   });
+
+  it.each([960, 991])(
+    "keeps the chat readable while a side panel is open at %i px",
+    async (width) => {
+      await suite.withPage(
+        { ...createControlUiE2eContextOptions(), viewport: { width, height: 878 } },
+        async ({ page }) => {
+          await openChat(page);
+          await openSidebarFromRail(page);
+          const closedWidth = await composerWidth(page);
+          const toggle = page.locator(".chat-pane__panels-toggle").first();
+
+          await toggle.click();
+          await page.locator(".sidebar-region--side-visible").waitFor();
+          await expectSidebar(page, "collapsed");
+          await expect.poll(() => composerWidth(page)).toBeGreaterThanOrEqual(400);
+
+          await toggle.click();
+          await expectSidebar(page, "open");
+          await expect.poll(() => composerWidth(page)).toBe(closedWidth);
+        },
+      );
+    },
+  );
 
   it("keeps a sidebar the user collapsed closed when the window widens", async () => {
     await suite.withPage(
