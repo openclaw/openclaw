@@ -203,7 +203,11 @@ function isErrorStatus(value: unknown): value is number {
 
 // A validation label and an upstream failure code can coexist in one
 // attempt or arrive in separate copies. Neither may mask the other.
-function extraFailureLabels(code: string | undefined, type: string | undefined, values: unknown[]) {
+function extraFailureLabels(
+  code: string | undefined,
+  type: string | undefined,
+  values: unknown[],
+): { additionalLabels?: readonly string[] } {
   const labels = new Set<string>();
   for (const value of values) {
     const label = isErrorStatus(value) ? String(value) : normalizeOptionalString(value);
