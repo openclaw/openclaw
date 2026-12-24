@@ -8,6 +8,7 @@ import { readConfigFileSnapshot } from "../config/config.js";
 import { replaceConfigFile } from "../config/mutate.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { withUserPathBaseDirectory } from "../infra/home-dir.js";
+import { displayPath } from "../utils.js";
 import { setupCommand } from "./setup.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -211,20 +212,19 @@ describe("setupCommand", () => {
           gateway: { mode: "local" },
         });
         if (root === "gateway") {
-          const scope = {
-            env: process.env,
-            signal: new AbortController().signal,
-            assertCurrent() {},
-            requestOwner: async <R>() => ({ path: configPath }) as R,
-          };
+          const { signal } = new AbortController();
+          const requestOwner = async <R>(method: string) =>
+            method === "config.get"
+              ? ({ path: configPath } as R)
+              : Promise.reject(new Error(`unexpected owner request: ${method}`));
           vi.spyOn(stateOwner, "runWithLocalStateOwner").mockImplementationOnce((p) =>
             typeof p.onForeignOwner === "function"
-              ? p.onForeignOwner(scope)
+              ? p.onForeignOwner({ env: process.env, signal, assertCurrent() {}, requestOwner })
               : Promise.reject(new Error("no foreign owner")),
           );
           await setupCommand(undefined, runtime);
           const out = runtime.log.mock.calls.join("\n");
-          expect(out).toContain("Workspace: ~/team/ops (owned by the running Gateway;");
+          expect(out).toContain(`Workspace: ${displayPath(dir)} (owned by the running Gateway;`);
           expect(out).toContain(
             "The running Gateway prepares the workspace on the first agent run.",
           );
