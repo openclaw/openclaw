@@ -40,7 +40,6 @@ export async function stopExactClientRun(params: {
   assertCurrent?: () => void;
   hookContext: Omit<SessionStopHookContext, "sessionKey" | "sessionId">;
   afterParent?: () => void;
-  onAbortPrepared?: () => (() => void) | void;
   stoppedSession?: { agentId?: string; sessionKey: string };
   notifyStoppedSubagents?: boolean;
   onAborted?: () => void;
@@ -61,6 +60,13 @@ export async function stopExactClientRun(params: {
   const markAborted = () => {
     if (!result.aborted) {
       result.aborted = true;
+      if (params.stoppedSession) {
+        notifySessionRunStopped({
+          source: "client-run",
+          sessions: [params.stoppedSession],
+          runIds: [runId],
+        });
+      }
       params.onAborted?.();
     }
   };
@@ -99,16 +105,6 @@ export async function stopExactClientRun(params: {
             active.input.phase === "injecting"
               ? "user-stop"
               : undefined,
-          onAbortPrepared: () => {
-            if (params.stoppedSession) {
-              notifySessionRunStopped({
-                source: "client-run",
-                sessions: [params.stoppedSession],
-                runIds: [runId],
-              });
-            }
-            return params.onAbortPrepared?.();
-          },
           onAbortCommitted: markAborted,
         }).aborted,
       stopChildren: async (applyParentStop) => {

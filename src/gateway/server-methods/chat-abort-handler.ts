@@ -35,6 +35,7 @@ import { captureSessionTarget } from "../../sessions/session-controller.target.j
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { captureWaitingRestartTurns } from "../../sessions/session-restart-waiting-turns.js";
 import { resolveStateContentionPresentation } from "../../sessions/session-run-error-presentation.js";
+import { notifySessionRunStopped } from "../../sessions/session-run-stopped.js";
 import {
   waitForChatAbortAcknowledgment,
   waitForChatAbortTerminalPersistence,
@@ -223,6 +224,12 @@ export async function handleChatAbortRequestWithLifecycle(
     });
     return;
   }
+  const announceRunStopped = (sessionKey: string, agentId = abortAgentId) =>
+    notifySessionRunStopped({
+      source: "client-run",
+      sessions: [{ agentId, sessionKey }],
+      runIds: [runId],
+    });
   const resolveGatewayContext = context.resolveGatewayContext;
   const matchesGateway = captureGatewayScopeMatcher(resolveGatewayContext);
   const capturedSources = listRpcSourceEntries().filter(
@@ -510,6 +517,7 @@ export async function handleChatAbortRequestWithLifecycle(
         onCancelled: (target) => {
           if (target === reserved) {
             aborted = true;
+            announceRunStopped(activeIdentity.sessionKey, activeIdentity.agentId);
           }
         },
         stopChildren: async (applyParentStop) => {
@@ -612,6 +620,7 @@ export async function handleChatAbortRequestWithLifecycle(
           await stopWithoutCapturedRun("rpc", cancelWorker);
           return true;
         },
+        onExecAborted: () => announceRunStopped(canonicalAbortSessionKey),
         stopSource: "client-run",
       });
       await respondRunStop(descendants, descendants?.execAborted);
