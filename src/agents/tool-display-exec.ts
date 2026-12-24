@@ -335,7 +335,6 @@ function isUnsafeSearchSummaryPattern(pattern: string): boolean {
   );
 }
 
-// Match the two labels this formatter emits, without hiding normal prose such as
 const GENERATED_SEARCH_SUMMARY_FRAGMENT_RE = /^search\s+(?:["']|text(?:\s+in(?:\s|$)|$))/iu;
 
 function containsGeneratedSearchSummary(pattern: string): boolean {

@@ -22,6 +22,7 @@ const NATIVE_KIMI_TOOL_CALL_ID_RE = /^functions\.[A-Za-z0-9_-]+:\d+$/;
 const OPENAI_TOOL_CALL_ID_RE = /^call_[A-Za-z0-9_-]+$/;
 
 const STRICT9_LEN = 9;
+const STRICT_MAX_LEN = 40;
 
 function sanitizeToolCallId(id: string, mode: ToolCallIdMode = "strict"): string {
   if (!id) {
@@ -107,6 +108,10 @@ function collectReplaySafeThinkingToolIds<Message, Block>(
   return { reservedIds: reserved, preservedIndexes };
 }
 
+export function replayToolCallIdBase(id: string, mode: ToolCallIdMode): string {
+  return sanitizeToolCallId(id, mode).slice(0, STRICT_MAX_LEN);
+}
+
 function makeUniqueToolId(params: { id: string; used: Set<string>; mode: ToolCallIdMode }): string {
   if (params.mode === "strict9") {
     const candidate = sanitizeToolCallId(params.id, params.mode);
@@ -124,29 +129,27 @@ function makeUniqueToolId(params: { id: string; used: Set<string>; mode: ToolCal
     return sha256HexPrefixCore(`${params.id}:${Date.now()}`, STRICT9_LEN);
   }
 
-  const MAX_LEN = 40;
-
-  const base = sanitizeToolCallId(params.id, params.mode).slice(0, MAX_LEN);
+  const base = replayToolCallIdBase(params.id, params.mode);
   if (!params.used.has(base)) {
     return base;
   }
 
   const hash = sha256HexPrefixCore(params.id, 8);
-  const candidate = `${base.slice(0, MAX_LEN - hash.length)}${hash}`;
+  const candidate = `${base.slice(0, STRICT_MAX_LEN - hash.length)}${hash}`;
   if (!params.used.has(candidate)) {
     return candidate;
   }
 
   for (let i = 2; i < 1000; i += 1) {
     const suffix = `x${i}`;
-    const next = `${candidate.slice(0, MAX_LEN - suffix.length)}${suffix}`;
+    const next = `${candidate.slice(0, STRICT_MAX_LEN - suffix.length)}${suffix}`;
     if (!params.used.has(next)) {
       return next;
     }
   }
 
   const ts = `t${Date.now()}`;
-  return `${candidate.slice(0, MAX_LEN - ts.length)}${ts}`;
+  return `${candidate.slice(0, STRICT_MAX_LEN - ts.length)}${ts}`;
 }
 
 function rewriteToolResultIdsWithAdapter<Message, Block>(params: {
@@ -198,13 +201,6 @@ export type ToolCallIdRepairOptions = {
   allowedToolNames?: Iterable<string>;
 };
 
-/**
- * Sanitize tool call IDs for provider compatibility.
- *
- * @param messages - The messages to sanitize
- * @param mode - "strict" (alphanumeric only) or "strict9" (alphanumeric length 9)
- * @param options.duplicateToolCallIdStyle - Optional provider-safe style for repeated IDs
- */
 function sanitizeToolCallIdsForCloudCodeAssistWithAdapter<Message, Block>(
   messages: Message[],
   adapter: ToolReplayAdapter<Message, Block>,

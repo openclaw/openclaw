@@ -11,6 +11,7 @@ import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { expectRpcFailure } from "../rpc-frame.test-support.js";
 import { prepareSessionPatchRuntimeSelection } from "./sessions-patch-model-selection.js";
 
 const sessionKey = "agent:main:direct:cli-containment";
@@ -75,9 +76,8 @@ it("rejects a model-selected CLI without converting sandbox policy into host aut
       details: { recovery: { action: "use-native-permissions", sessionId: entry.sessionId } },
     },
   });
-  expect(await select(true, { ...entry, sandbox: "required" })).toMatchObject({
-    ok: false,
-    error: { details: { reason: "sandbox-required" } },
+  expectRpcFailure(await select(true, { ...entry, sandbox: "required" }), {
+    details: { reason: "sandbox-required" },
   });
 });
 
@@ -115,10 +115,7 @@ it.each([true, false])(
     if (bundleMcp) {
       expect(result.ok).toBe(true);
     } else {
-      expect(result).toMatchObject({
-        ok: false,
-        error: { details: { reason: "remote-execution" } },
-      });
+      expectRpcFailure(result, { details: { reason: "remote-execution" } });
     }
   },
 );
@@ -173,12 +170,9 @@ it("preserves workspace-only CLI selection and invocation only with local exact 
       );
       if (scenario.allowed) {
         expect(selected.ok).toBe(true);
-        await expect(invoked).resolves.toBe(false);
+        await expect(invoked).resolves.toMatchObject({ consented: false });
       } else {
-        expect(selected).toMatchObject({
-          ok: false,
-          error: { details: { reason: "workspace-only" } },
-        });
+        expectRpcFailure(selected, { details: { reason: "workspace-only" } });
         await expect(invoked).rejects.toThrow("workspace-only file access");
       }
     }
@@ -202,10 +196,7 @@ it.each(["auto", "node"] as const)(
     if (result.ok) {
       result.release?.();
     }
-    expect(result).toMatchObject({
-      ok: false,
-      error: { details: { reason: "workspace-only" } },
-    });
+    expectRpcFailure(result, { details: { reason: "workspace-only" } });
   },
 );
 
@@ -243,7 +234,7 @@ it("admits an explicitly consented chat and refuses a required sandbox at invoca
         permissionMode: "full",
         senderIsOwner: true,
       });
-    await expect(invoke()).resolves.toBe(true);
+    await expect(invoke()).resolves.toMatchObject({ consented: true });
     await replaceSessionEntry(scope, { ...selected, sandbox: "required" });
     await expect(invoke()).rejects.toThrow("requires a sandbox");
   });

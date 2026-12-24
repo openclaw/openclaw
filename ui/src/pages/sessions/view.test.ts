@@ -200,6 +200,12 @@ describe("sessions view", () => {
         updatedAt: now - 3,
       }),
       createRow("agent:main:idle", { label: "Idle", updatedAt: now - 2 * 60 * 60_000 }),
+      createRow("agent:main:waiting", {
+        label: "Waiting run",
+        status: "queued",
+        hasActiveRun: true,
+        updatedAt: now - 4,
+      }),
     ]);
     const row = (title: string) =>
       expectDefined(
@@ -221,6 +227,10 @@ describe("sessions view", () => {
     );
     expect(text(".session-row__time", row("Idle"))).toBe("2h");
     expect(queryAll(".session-row__state > *", row("Idle"))).toHaveLength(1);
+    expect(query(".session-row__spinner", row("Waiting run"))?.getAttribute("aria-label")).toBe(
+      "Running",
+    );
+    expect(row("Waiting run").textContent).not.toContain("Queued");
   });
 
   it("shows unread activity only for the viewer's own or participating sessions", async () => {
@@ -493,6 +503,34 @@ describe("sessions view", () => {
     expect(titles()).toEqual(["first", "second", "ordinary"]);
   });
 
+  it("keeps subagents off partial pages and follows their parent across updates", async () => {
+    const parent = createRow("agent:main:dashboard:plan", { label: "Plan", spawnedBy: "main" });
+    const child = createRow("agent:main:subagent:one", { label: "Scan", spawnedBy: parent.key });
+    const rows = [
+      child,
+      createRow("subagent:unknown"),
+      createRow("subagent:a", { spawnedBy: "subagent:b" }),
+      createRow("subagent:b", { spawnedBy: "subagent:a" }),
+      createRow("agent:main:worker", { spawnedBy: child.key }),
+    ];
+    const onShowMore = vi.fn();
+    await renderSettled(
+      { ...buildMultiResult(rows), hasMore: true, nextOffset: rows.length },
+      { onShowMore },
+    );
+    expect(titles()).toEqual([]);
+    expect(query(".sessions-empty")).toBeNull();
+    await vi.waitFor(() => expect(onShowMore).toHaveBeenCalledWith(true));
+    await renderSettled([...rows, parent], { visibleRows: 1 });
+    expect(titles()).toEqual(["Plan"]);
+    expect(text(".session-subagents-toggle")).toBe("2 subagents");
+    expect(query(".sessions-load-more")).toBeNull();
+    await renderSettled(rows, { searchQuery: "Scan", includeGlobal: true, groupBy: "agent" });
+    expect(titles()).toEqual([]);
+    expect(query(".sessions-empty button")).not.toBeNull();
+    expect(query(".session-list__group")).toBeNull();
+  });
+
   it("folds loaded subagents under their parent, collapsed by default", async () => {
     const parent = createRow("agent:main:main", { label: "Inventory", updatedAt: 30 });
     await renderSettled([
@@ -517,7 +555,7 @@ describe("sessions view", () => {
         updatedAt: 5,
       }),
     ]);
-    expect(titles()).toEqual(["Inventory", "Orphan"]);
+    expect(titles()).toEqual(["Inventory"]);
     const toggle = expectDefined(getButton(".session-subagents-toggle"), "subagent toggle");
     expect(toggle.textContent?.trim()).toBe("2 subagents");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
@@ -532,6 +570,39 @@ describe("sessions view", () => {
     expect(queryAll(".session-subagent .session-row__error")).toHaveLength(1);
   });
 
+  it.each([25, 100, 500])(
+    "updates one of %i siblings without recopying earlier children",
+    async (count) => {
+      const parent = createRow("agent:main:parent");
+      const children = Array.from({ length: count }, (_, index) =>
+        createRow("agent:main:subagent:" + index, {
+          spawnedBy: parent.key,
+          label: "Child " + index,
+        }),
+      );
+      await renderSettled([parent, ...children]);
+      const toggle = expectDefined(getButton(".session-subagents-toggle"), "subagent toggle");
+      for (const index of [count - 1, count - 2]) {
+        children[index] = { ...children[index]!, label: "Updated " + index };
+        const rows = [parent, ...children];
+        using writes = vi.spyOn(Map.prototype, "set");
+        renderView(rows);
+        const childBuckets = writes.mock.calls.filter(
+          ([key, bucket]) =>
+            key === parent.key && Array.isArray(bucket) && bucket[0] === children[0],
+        );
+        expect(childBuckets.length).toBeLessThanOrEqual(1);
+        expect(getButton(".session-subagents-toggle")).toBe(toggle);
+      }
+      toggle.click();
+      flush();
+      expectTexts(
+        ".session-subagent .session-row__title",
+        children.map((row) => row.label!),
+      );
+    },
+  );
+
   it("selects in place and acts on the selection", async () => {
     document.body.append(container);
     const props = {
@@ -542,8 +613,14 @@ describe("sessions view", () => {
       onArchiveSelected: vi.fn(async () => "completed" as const),
     };
     const rows = [
-      createRow("agent:main:one", { label: "One", updatedAt: 2 }),
-      createRow("agent:main:two", { label: "Two", updatedAt: 1 }),
+      createRow("agent:main:one", { label: "One", updatedAt: 2, parentSessionKey: "fork-source" }),
+      createRow("agent:main:two", {
+        label: "Two",
+        updatedAt: 1,
+        category: "Project",
+        spawnedBy: "main",
+      }),
+      createRow("agent:main:subagent:missing", { spawnedBy: "other" }),
     ];
     await renderSettled(rows, props);
     expect(queryAll(".session-row input[type=checkbox]")).toHaveLength(0);
@@ -578,13 +655,14 @@ describe("sessions view", () => {
     expect(query(".sessions-search")).not.toBeNull();
   });
 
-  it("filters by group and person and counts active filters on the trigger", async () => {
+  it("filters by group, person and device and counts active filters on the trigger", async () => {
     const onFiltersChange = vi.fn();
     const filters = {
       activeMinutes: "",
       limit: "50",
       includeGlobal: true,
       includeUnknown: false,
+      deviceFilter: null,
       groupFilter: null,
       ownerFilter: null,
     };
@@ -596,12 +674,22 @@ describe("sessions view", () => {
     });
     const trigger = expectDefined(getButton(".sessions-filter-popover__trigger"), "filters");
     expect(trigger.textContent?.trim()).toBe("Filters");
-    const [group, person] = [...queryAll<HTMLSelectElement>("#sessions-filter-popover select")];
+    const [group, person, device] = [
+      ...queryAll<HTMLSelectElement>("#sessions-filter-popover select"),
+    ];
     expect([...group!.options].map((option) => option.textContent)).toEqual([
       "All groups",
       "Research",
       "Release",
     ]);
+    expect(device!.labels?.[0]?.textContent).toBe("Device");
+    expect([...device!.options].map((option) => option.textContent)).toEqual([
+      "All devices",
+      "Gateway",
+      "No device",
+    ]);
+    choose(device!, "gateway");
+    expect(onFiltersChange).toHaveBeenLastCalledWith({ ...filters, deviceFilter: "gateway" });
     choose(group!, "Research");
     expect(onFiltersChange).toHaveBeenLastCalledWith({ ...filters, groupFilter: "Research" });
     choose(person!, "profile-ada");
@@ -610,11 +698,13 @@ describe("sessions view", () => {
     await renderSettled([], {
       ...filters,
       groupFilter: "Research",
+      deviceFilter: "node:removed",
       ownerFilter: "profile-ada",
       ownerOptions: [{ type: "human", id: "profile-ada", label: "Ada" }],
     });
-    expect(text(".sessions-filter-popover__count")).toBe("2");
-    expect(trigger.getAttribute("aria-label")).toBe("Filters, 2 active");
+    expect(device!.value).toBe("node:removed");
+    expect(text(".sessions-filter-popover__count")).toBe("3");
+    expect(trigger.getAttribute("aria-label")).toBe("Filters, 3 active");
     expect(query(".sessions-empty")?.textContent).toContain("No sessions match your filters.");
   });
 

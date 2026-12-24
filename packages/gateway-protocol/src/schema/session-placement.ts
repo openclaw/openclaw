@@ -367,7 +367,6 @@ export const SessionsMoveParamsSchema = Type.Object(
   },
   {
     additionalProperties: false,
-    // Keep a concrete object for generated clients while JSON Schema `allOf`
     allOf: [SessionsMoveTargetCorrelationSchema],
   },
 );

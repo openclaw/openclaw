@@ -1,6 +1,7 @@
 import AppKit
 import CoreLocation
 import Foundation
+import KeyboardShortcuts
 import Observation
 import OpenClawKit
 import ServiceManagement
@@ -587,7 +588,11 @@ final class AppState {
         self.remoteProjectRoot = AppDefaults.standard.string(forKey: remoteProjectRootKey)?.nonEmpty ?? ""
         self.remoteCliPath = AppDefaults.standard.string(forKey: remoteCliPathKey)?.nonEmpty ?? ""
         self.canvasEnabled = AppDefaults.standard.object(forKey: canvasEnabledKey) as? Bool ?? true
-        self.quickChatEnabled = AppDefaults.standard.object(forKey: quickChatEnabledKey) as? Bool ?? true
+        self.quickChatEnabled = Self.loadEnabledPreference(
+            key: quickChatEnabledKey,
+            defaultValue: AppDefaults.standard.string(forKey: lastLaunchedAppVersionKey) != nil ||
+                AppDefaults.standard.bool(forKey: onboardingSeenKey) ||
+                KeyboardShortcuts.Name.hasStoredQuickChatShortcut)
         self.cookieSyncEnabled = AppDefaults.standard.object(forKey: cookieSyncEnabledKey) as? Bool ?? false
         self.cookieSyncIntoProfile = AppDefaults.standard.string(forKey: cookieSyncIntoProfileKey) ?? "imported"
         self.cookieSyncDomains = AppDefaults.standard.stringArray(forKey: cookieSyncDomainsKey) ?? []
@@ -639,10 +644,11 @@ final class AppState {
         self.configWatcher?.stop()
     }
 
-    private static func loadEnabledPreference(key: String) -> Bool {
+    private static func loadEnabledPreference(key: String, defaultValue: @autoclosure () -> Bool = true) -> Bool {
         if let stored = AppDefaults.standard.object(forKey: key) as? Bool { return stored }
-        AppDefaults.standard.set(true, forKey: key)
-        return true
+        let enabled = defaultValue()
+        AppDefaults.standard.set(enabled, forKey: key)
+        return enabled
     }
 
     private static func loadTalkChimePreference(key: String) -> Bool {
@@ -1323,7 +1329,8 @@ extension AppState {
 
     func setPrimaryGateway(
         _ configuration: PrimaryGatewayControlConfiguration,
-        replacing snapshot: PrimaryGatewaySnapshot? = nil) throws
+        replacing snapshot: PrimaryGatewaySnapshot? = nil,
+        preservingReferences: Set<GatewayEndpointStore.Credential> = []) throws
     {
         guard self.gatewayConfigSyncIsEnabled, !self.isInitializing else {
             throw PrimaryGatewayControlError.unavailable
@@ -1344,6 +1351,7 @@ extension AppState {
         let replacement = try configuration.replacingRoot(
             currentRoot,
             effectiveLocalPort: RemotePortTunnel.localPort(root: currentRoot),
+            preservingReferences: preservingReferences,
             reservedLocalPort: self.hostsLocalGatewayWithRemotePrimary
                 ? GatewayEnvironment.gatewayPort(root: currentRoot) : nil)
         try self.persistGatewayReplacement(replacement, currentRoot: currentRoot, previousSyncState: previousSyncState)

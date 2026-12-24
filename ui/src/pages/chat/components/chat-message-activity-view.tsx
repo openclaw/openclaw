@@ -48,6 +48,7 @@ import type {
   ActivityOperationGroup,
 } from "./chat-message-bubble-options.ts";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
+import { ChatStatusNote } from "./chat-status-note.tsx";
 import { syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
 import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolReviewOutcome } from "./chat-tool-outcome-summary.solid.tsx";
@@ -91,7 +92,9 @@ function prepareActivityGroup(
   const visibleActivity = [...source.visibleActivity]
     .filter((item) => !item.hideFromChannelProgress && !item.suppressChannelProgress)
     .toSorted((left, right) => data.activityOrder.get(left)! - data.activityOrder.get(right)!);
-  const rawFallback = cardGroups.length > 0 && !visibleActivity.some((item) => !item.compaction);
+  const rawFallback =
+    cardGroups.length > 0 &&
+    !visibleActivity.some((item) => !item.compaction && item.kind !== "status");
   const activityKeys = rawFallback ? new Map(data.activityKeys) : data.activityKeys;
   const currentActivity = [
     ...new Map(
@@ -105,7 +108,6 @@ function prepareActivityGroup(
   const activityExpanded = opts.isToolMessageExpanded?.(activityDisclosureId) ?? false;
   const ownLaunches = ownSessionLaunchCalls(cards);
   const summaryByCard = rawFallback ? new Map(preparedByCard) : preparedByCard;
-  // Older/raw-only pages still have canonical call and result facts, but no prepared labels.
   const rawSummaryActivity = rawFallback
     ? cardGroups.map(({ card }) => {
         const call = unwrapToolCallForDisplay(card);
@@ -174,7 +176,10 @@ function prepareActivityGroup(
     }
   }
   const continuingExecutions = new Set<string>();
-  if (activeGroup && !visibleActivity.some((item) => item.status === "running")) {
+  if (
+    activeGroup &&
+    !visibleActivity.some((item) => item.kind !== "status" && item.status === "running")
+  ) {
     for (const group of cardGroups) {
       if (
         !group.executionCards?.some(
@@ -184,8 +189,6 @@ function prepareActivityGroup(
         continue;
       }
       const operations = [group.card, ...descendantCards(group)];
-      // A running child owns the current activity. Only bridge the gap between
-      // command children; do not revive completed reads or edits in a mixed batch.
       for (const card of operations) {
         const call = unwrapToolCallForDisplay(card);
         if (resolveToolCallInput(call.name, asNullableRecord(call.args)).kind !== "command") {
@@ -228,8 +231,6 @@ function prepareActivityGroup(
     return outcome ? [outcome] : [];
   });
   const reviewOutcome = resolveToolApprovalReviewOutcome(approvalReviews, recordedReviewOutcomes);
-  // A live container can be retired before its children join this narrative segment.
-  // Its producer's hidden receipt must not become an empty activity disclosure.
   if (
     cardGroups.length === 0 &&
     visibleActivity.length === 0 &&
@@ -239,15 +240,19 @@ function prepareActivityGroup(
   ) {
     return undefined;
   }
-  // An isolated step keeps its direct row, except for image inspections.
   const [step] = cardGroups;
   const stepActivity = step ? preparedByCard.get(step.card) : undefined;
   const stepCall = step && unwrapToolCallForDisplay(step.card);
   const stepInput =
     stepCall && resolveToolCallInput(stepCall.name, asNullableRecord(stepCall.args));
   const visibleCalls = new Set(visibleActivity.map((item) => item.toolCallId ?? item.itemId));
+  const statusOnly =
+    cardGroups.length === 0 &&
+    visibleActivity.length > 0 &&
+    visibleActivity.every((item) => item.kind === "status");
   const soleStep =
     (visibleActivity.length === 1 && visibleActivity[0]?.compaction && entries.length === 0) ||
+    statusOnly ||
     (!activeGroup &&
       !headline &&
       !reviewOutcome &&
@@ -266,8 +271,6 @@ function prepareActivityGroup(
     activityKeys,
     headline,
     resolveHeadline: (key: string) => {
-      // A displayed operation keeps its current outcome when its execution
-      // container disappears from the visual group after children arrive.
       const matches = (item: ReturnType<typeof readPreparedActivity>[number]) =>
         activeRunActivity.has(item) && (item.toolCallId ?? item.itemId) === key;
       const recorded =
@@ -291,6 +294,7 @@ function prepareActivityGroup(
     activeGroup,
     nestedOnly: cardGroups.length > 0 && cardGroups.every(({ card }) => card.parentToolCallId),
     soleStep,
+    statusOnly,
   };
 }
 
@@ -312,7 +316,7 @@ function ActivityGroupBody(props: {
   let disclosureContent: HTMLSpanElement | undefined;
   const syncOverflow = (event: Event) => syncToolDisclosureOverflow(event, disclosureContent);
   const state = () => props.state;
-  const soleStep = () => state().soleStep && !props.options.bubbleMode;
+  const soleStep = () => state().soleStep && (state().statusOnly || !props.options.bubbleMode);
   const exposed = () => soleStep() || props.inline;
   const compact = () => Boolean(props.options.bubbleMode);
   const liveBubble = () =>
@@ -394,7 +398,7 @@ function ActivityGroupBody(props: {
   );
 }
 
-export type ActivityGroupContentProps = {
+type ActivityGroupContentProps = {
   groups: readonly MessageGroupData[];
   options: NativeMessageGroupOptions;
   presentation: "standalone" | "continuation";
@@ -406,7 +410,6 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
   const segments = createMemo(() => {
     const { data, groups, options } = props;
     const source = segmentActivityGroup(groups, options, data);
-    // Segments have distinct disclosure keys; the original group owns run membership.
     const activeGroup = Boolean(
       options.runActive &&
       (options.activityGroupKey === undefined ||
@@ -446,8 +449,6 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
     });
   });
   const activeSegment = () => segments().at(-1);
-  // Inline layout can split the same work into new DOM groups. Its active
-  // headline keeps one clock; recorded standalone events establish new boundaries.
   const headlinePresentation = createActivityHeadlinePresentation({
     get scope() {
       const active = activeSegment();
@@ -498,10 +499,15 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
                             <Show
                               when={activity().compaction}
                               fallback={
-                                <PreparedActivityRow
-                                  activity={activity()}
-                                  options={props.options}
-                                />
+                                <Show
+                                  when={activity().kind !== "status"}
+                                  fallback={<ChatStatusNote item={activity()} />}
+                                >
+                                  <PreparedActivityRow
+                                    activity={activity()}
+                                    options={props.options}
+                                  />
+                                </Show>
                               }
                             >
                               {(compaction) => <ChatCompactionActivity item={compaction()} />}

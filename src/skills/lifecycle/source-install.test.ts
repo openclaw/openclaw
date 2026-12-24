@@ -4,8 +4,12 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
+import { resolveSkillCommandInvocation } from "../discovery/chat-command-invocation.js";
+import { buildWorkspaceSkillCommandSpecs } from "../discovery/command-specs.js";
 import { buildWorkspaceSkillStatus, prepareWorkspaceSkillStatus } from "../discovery/status.js";
+import { resolveExplicitSkillResource } from "../runtime/resources.js";
 import { installSkill } from "./install.js";
 import { installSkillFromSource, isSkillSourceInstallSpec } from "./source-install.js";
 
@@ -251,6 +255,66 @@ describe("installSkillFromSource", () => {
     await expect(fs.readFile(installed, "utf8")).resolves.toContain("linked-skill");
   });
 
+  function runnableSkill(name: string) {
+    return resolveSkillCommandInvocation({
+      commandBodyNormalized: `/skill ${name}`,
+      skillCommands: buildWorkspaceSkillCommandSpecs(workspaceDir, {
+        managedSkillsDir: path.join(root, "managed-skills"),
+      }),
+    })?.command;
+  }
+
+  it("runs same-named skills separately when one is installed under --as", async () => {
+    await writeSkill(sourceDir, { name: "release-notes", description: "App" });
+    await install();
+    await writeSkill(sourceDir, { name: "release-notes", description: "SDK" });
+    await install({ slug: "sdk-notes" });
+
+    expect(runnableSkill("release-notes")?.description).toBe("App");
+    const sdk = runnableSkill("sdk-notes");
+    expect(sdk).toMatchObject({
+      skillName: "sdk-notes",
+      displayName: "sdk-notes",
+      description: "SDK",
+    });
+    await expect(
+      resolveExplicitSkillResource({ name: "sdk-notes", path: sdk!.skillFile! }),
+    ).resolves.toMatchObject({ name: "sdk-notes" });
+  });
+
+  it("keeps the --as name when a later reinstall omits --as", async () => {
+    await writeSkill(sourceDir, { name: "Release Notes", description: "SDK" });
+    const { slug } = await install({ slug: path.basename(sourceDir) });
+
+    await install({ force: true });
+
+    expect(runnableSkill(slug)).toMatchObject({ skillName: slug, description: "SDK" });
+  });
+
+  it.each([
+    { sibling: false, name: "release-notes" },
+    { sibling: true, name: "sdk-notes" },
+  ])("reinstalls an older --as skill as $name when sibling=$sibling", async ({ sibling, name }) => {
+    await writeSkill(sourceDir, { name: "release-notes", description: "SDK" });
+    const { targetDir } = await install({ slug: "sdk-notes" });
+    const marker = path.join(targetDir, ".openclaw", "source-origin.json");
+    const { name: _name, ...olderOrigin } = JSON.parse(await fs.readFile(marker, "utf8"));
+    await fs.writeFile(marker, JSON.stringify(olderOrigin));
+    if (sibling) {
+      await writeSkill(path.join(workspaceDir, "skills", "team", "sdk-notes"), {
+        name: "release-notes",
+        description: "App",
+      });
+    } else {
+      expect(runnableSkill("release-notes")?.description).toBe("SDK");
+    }
+
+    await install({ slug: "sdk-notes", force: true });
+
+    expect(runnableSkill(name)?.description).toBe("SDK");
+    expect(runnableSkill("release-notes")?.description).toBe(sibling ? "App" : "SDK");
+  });
+
   it.each(["hardlink", "frontmatter"])(
     "resolves source-installed skill keys with %s metadata",
     async (kind) => {
@@ -265,7 +329,7 @@ describe("installSkillFromSource", () => {
       }
       const skillKey = kind === "frontmatter" ? "declared-key" : "custom-name";
       expect(skillStatus().skills.find((entry) => entry.skillKey === skillKey)).toMatchObject({
-        name: "frontmatter-skill",
+        name: "custom-name",
         skillKey,
       });
     },
@@ -320,9 +384,11 @@ describe("installSkillFromSource", () => {
           : undefined;
       try {
         const status = skillStatus();
-        expect(status.skills.find((entry) => entry.name === "frontmatter-skill")?.skillKey).toBe(
-          kind === "contained-parent" ? "custom-name" : "frontmatter-skill",
-        );
+        const expected = kind === "contained-parent" ? "custom-name" : "frontmatter-skill";
+        expect(status.skills.find((entry) => entry.baseDir === skillDir)).toMatchObject({
+          name: expected,
+          skillKey: expected,
+        });
         if (kind === "swapped-final-symlink") {
           expect(observation?.changed()).toBe(true);
         }
@@ -429,6 +495,31 @@ describe("installSkillFromSource", () => {
       fs.access(path.join(workspaceDir, "skills", "frontmatter-skill", ".clawhub")),
     ).rejects.toThrow();
   });
+
+  it("reports a missing path without the raw system error", async () => {
+    const spec = path.join(root, "missing-skill");
+    const error: unknown = await install({ spec }).catch((caught: unknown) => caught);
+    expect(formatErrorMessage(error)).toBe(`Skill path not found: ${spec}`);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps ENOTDIR when a parent of the skill path is a file",
+    async () => {
+      await fs.writeFile(sourceDir, "not a directory");
+      const spec = path.join(sourceDir, "child");
+      const error: unknown = await install({ spec }).catch((caught: unknown) => caught);
+      expect(formatErrorMessage(error)).toContain("ENOTDIR");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps the system error when a path cannot be read for another reason",
+    async () => {
+      const spec = path.join(root, "x".repeat(300));
+      const error: unknown = await install({ spec }).catch((caught: unknown) => caught);
+      expect(formatErrorMessage(error)).toContain("ENAMETOOLONG");
+    },
+  );
 
   it.each(["missing path", "git option injection"] as const)(
     "rejects a source spec containing %s",

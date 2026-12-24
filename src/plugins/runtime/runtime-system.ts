@@ -8,7 +8,6 @@ import {
 import { enqueueSystemEventFromSdk } from "./system-events.js";
 import type { PluginRuntime } from "./types.js";
 
-/** Creates the plugin runtime system facade with session-event and process helpers. */
 export function createRuntimeSystem(
   enqueueForHost: Parameters<typeof createSessionEventEnqueuer>[0],
 ): PluginRuntime["system"] {

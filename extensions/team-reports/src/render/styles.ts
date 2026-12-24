@@ -1,11 +1,3 @@
-/*
- * Vendored Carapace v0.6.2 (MIT) primitives from styles/tokens.css,
- * themes.css, themes/product.css, components.css, and candidate/{controls,
- * feedback,data,application,embed}.css. Uses the neutral application palette,
- * product radii, shadows, and motion with embed system font stacks.
- * Page composition follows the maintainer report site's home/report/people
- * styles, scoped here so each self-contained page works under the nonce CSP.
- */
 const LIGHT_THEME = `
   color-scheme: light;
   --oc-bg-page: oklch(0.985 0 0);

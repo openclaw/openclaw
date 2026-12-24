@@ -1,26 +1,3 @@
-/**
- * Admission-accounting burst; no database or production data is accessed.
- * Save the base request module outside the checkout, then run five serial A/A/B
- * triplets with --module pointing to base, base, and candidate respectively:
- *   node scripts/perf/state-read-request-bytes.ts --baseline /path/base.ts
- * Use --environment full150 for the counterfactual unprojected environment.
- * Use --engine unconfigured to check reads before engine selection is installed.
- * --shape session-list measures payload-free session-list prerequisites;
- * --shape shared-facts measures a cold 5,000-row selector batch (2,000 requests).
- * --shape payloads tallies individual source-derived command types at 5,000 sessions
- * and a 62,000-file prepared workspace; --iterations overrides rounds per command.
- * --group selects one payload case; --warmup adds untimed candidate calls to
- * separate steady allocation from JIT/tiering allocation in short bursts.
- * These source-derived shapes are separate controls, not a production frequency mix.
- * Actual readers capture only state directory and supervisor mode from that input.
- * Every run checks exact charges before timing the same number of fresh contexts
- * (100,000 normally, 2,000 for shared facts). CPU is main-thread CPU; allocation
- * is V8 cumulative bytes.
- * --transport-source /path/worker.ts measures its real transport constructor;
- * --transport-mode dispatch adds admission accounting and native MessagePort transfer.
- * --frozen is the already-immutable control. --producer-copy refs|keys|config
- * includes the candidate's borrowed-input capture for payload groups 5, 6, or 7.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -66,9 +43,6 @@ const candidate: typeof baseline = await import(
     ? pathToFileURL(values.module).href
     : new URL("../../src/state/openclaw-state-read-request.ts", import.meta.url).href
 );
-// Execute the actual constructor without loading unrelated database/process owners.
-// Dispatch also includes native structured serialization/deserialization via MessagePort;
-// this is command preparation throughput, not SQL or whole-Gateway reads/sec.
 let capture:
   | ((command: OpenClawStateReadRequest["command"]) => OpenClawStateReadRequest["command"])
   | undefined;

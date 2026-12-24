@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import type { ProgressCard, ProgressCardChangedEvent } from "@openclaw/gateway-protocol";
 import { createComponent, createMemo } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
@@ -36,6 +36,7 @@ import { questionPanelIn } from "./components/chat-question-card.test-support.ts
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
+  useTranscriptDom,
 } from "./components/chat-transcript.test-support.ts";
 import {
   cacheChatSessionSnapshot,
@@ -265,7 +266,6 @@ describe("chat pane assistant identity snapshots", () => {
       const nextClient = replace ? createGatewayBrowserClientFixture() : client;
       for (const phase of ["reconnecting", "connected"] as const) {
         pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, client: nextClient, phase });
-        // Only an unscoped name remains a fallback across Gateways.
         expect(state).toMatchObject({
           assistantName: expected,
           assistantAvatar: replace ? null : "⚓",
@@ -433,8 +433,7 @@ function globalProgressCard(agentId: string, revision = 1): ProgressCard {
 }
 
 describe("global chat pane feature ownership", () => {
-  beforeEach(installTranscriptDomMocks);
-  afterEach(resetTranscriptTestDom);
+  useTranscriptDom();
 
   it.each([
     ["global", "research"],
@@ -664,7 +663,10 @@ describe("chat pane message cuts", () => {
       vi.fn().mockResolvedValue({
         sessionKey: "agent:main:forked",
         editorText: "edit me",
-        editorAttachments: [{ mimeType: "image/png", data: "aW1hZ2U=" }],
+        editorAttachments: [
+          { mimeType: "image/png", data: "aW1hZ2U=" },
+          { type: "native-audio", mimeType: "audio/wav", data: "UklGRg==" },
+        ],
       }),
     );
     state.chatAttachments = [{ id: "old", mimeType: "image/jpeg", dataUrl: "data:old" }];
@@ -681,6 +683,12 @@ describe("chat pane message cuts", () => {
           id: expect.stringMatching(/^att-/),
           mimeType: "image/png",
           dataUrl: "data:image/png;base64,aW1hZ2U=",
+        },
+        {
+          id: expect.stringMatching(/^att-/),
+          mimeType: "audio/wav",
+          dataUrl: "data:audio/wav;base64,UklGRg==",
+          recordedAudio: true,
         },
       ],
       draft: "edit me",
@@ -705,7 +713,6 @@ describe("chat pane message cuts", () => {
       } else if (change === "reconnect") {
         state.connectionEpoch = ++pane.connectionGeneration;
       } else {
-        // A -> B -> A retains A's component, session key, and connection.
         pane.presented = false;
         pane.presented = true;
       }

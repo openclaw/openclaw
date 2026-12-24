@@ -196,7 +196,6 @@ describe.runIf(process.platform !== "win32")("sandbox fs bridge local backend e2
     ).resolves.toBe("created");
     await expectContents("real/note.txt", "pinned-write");
 
-    // Post-authorization alias swap: the pinned write cannot be redirected.
     await fs.unlink(path.join(workspaceDir, "alias"));
     await fs.symlink(decoyDir, path.join(workspaceDir, "alias"));
     await bridge.writeFile({

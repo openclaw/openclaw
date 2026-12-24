@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, symlinkSync } from "node:fs";
-import { copyFile, rename } from "node:fs/promises";
+import { copyFile, link, rename } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
@@ -13,14 +13,27 @@ import {
   loadSessionEntry,
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
+import { recordSessionParticipant } from "../config/sessions/session-accessor.sqlite-participants.native.js";
+import {
+  addSessionMember,
+  removeSessionMember,
+} from "../config/sessions/session-sharing-store.native.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import * as history from "../config/sessions/session-transcript-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
+import { bindGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
+import { registerRpcSource } from "../sessions/session-controller.rpc-sources.js";
 import { emitSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { readOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
+import {
+  registerOpenClawAgentDatabaseAsyncResource,
+  revokeAgentDatabaseResources,
+} from "../state/openclaw-agent-db-resources.js";
 import {
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
@@ -38,6 +51,7 @@ import {
 } from "./server-methods/sessions-read-cache.test-support.js";
 import { createTranscriptUpdateBroadcastHandler } from "./server-session-events.js";
 import { createLifecycleEventBroadcastHandler } from "./server-session-lifecycle-events.js";
+import { createBrowserStopOrder } from "./server/ws-connection/request-start.js";
 import { retainSessionListForegroundWork } from "./session-projection-work.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
@@ -47,6 +61,7 @@ import {
   waitForRead,
 } from "./session-row-projection.read-fixture.test-support.js";
 import { withSessionRowProjectionState } from "./session-row-projection.test-support.js";
+import { createRpcSourceForTest } from "./test-helpers.rpc-source.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -105,6 +120,70 @@ function holdStoreRead(afterRead = false) {
   return { entered, release };
 }
 
+it("projects cold rows without scheduling reads for missing parent stores", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const query = { agentId: "main", key: "agent:main:child" };
+    seedRow(query, {
+      sessionId: "child",
+      updatedAt: 1,
+      label: "Child",
+      parentSessionKey: "agent:retired:parent",
+    });
+    const run = vi.spyOn(sessionStoreLane.pool, "run");
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    expect(projection.snapshot(query).row?.label).toBe("Child");
+    expect(run.mock.calls.map(([, options]) => options?.diagnosticOperation)).not.toContain(
+      "session-target-prepare",
+    );
+  }));
+
+it("publishes archived membership from the entry even when its legacy category column differs", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const scope = { agentId: "main", sessionKey: "agent:main:legacy-archive" };
+    replaceSessionEntrySync(scope, {
+      sessionId: "legacy-archive",
+      updatedAt: 1,
+      archivedAt: 1,
+      category: "legacy work",
+    });
+    const database = openOpenClawAgentDatabase(scope);
+    database.db
+      .prepare("UPDATE session_nodes SET category = NULL WHERE session_key = ?")
+      .run(scope.sessionKey);
+    addSessionMember(scope, {
+      identityId: "archived-viewer",
+      addedBy: "owner",
+      addedAt: 2,
+      access: "suggest",
+    });
+    recordSessionParticipant(scope, { identity: { type: "agent", id: "main" }, promptedAt: 2 });
+    const repaired = { ...scope, sessionKey: "agent:main:repaired" };
+    replaceSessionEntrySync(repaired, { sessionId: "old", updatedAt: 1, category: "former" });
+    replaceSessionEntrySync(repaired, { sessionId: "repaired", updatedAt: 2, category: "work" });
+
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    const query = { agentId: scope.agentId, key: scope.sessionKey };
+    expect(projection.membershipPublished).toBe(true);
+    expect(projection.sessionGroupTargets().get("legacy work")).toContainEqual({
+      agentId: scope.agentId,
+      sessionKey: scope.sessionKey,
+    });
+    expect(projection.sessionGroupTargets().has("former")).toBe(false);
+    expect(projection.sessionGroupTargets().get("work")).toContainEqual({
+      agentId: repaired.agentId,
+      sessionKey: repaired.sessionKey,
+    });
+    expect(projection.readMembership(query)).toEqual(new Set(["archived-viewer"]));
+    expect(projection.memberAccess(database.path, scope.sessionKey, "archived-viewer")).toBe(
+      "suggest",
+    );
+    expect(projection.hasMembership(database.path, scope.sessionKey, "outside-viewer")).toBe(false);
+  }));
+
 it.for(["publication", "source", "dispose"] as const)(
   "fences cold store admission across a delayed worker reply: %s",
   (change, { signal }) =>
@@ -114,7 +193,13 @@ it.for(["publication", "source", "dispose"] as const)(
       const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
       const { entered, release } = holdStoreRead(true);
       const scope = { agentId: "late", sessionKey: "agent:late:admission" };
-      replaceSessionEntrySync(scope, { sessionId: "admission", updatedAt: 1, label: "Original" });
+      replaceSessionEntrySync(scope, {
+        sessionId: "admission",
+        updatedAt: 1,
+        label: "Original",
+        category: "original",
+      });
+      addSessionMember(scope, { identityId: "previous-viewer", addedBy: "owner", addedAt: 1 });
       const reading = projection.prepareMembership();
       await using _ = settleHeldRead(projection, release, reading);
 
@@ -131,6 +216,14 @@ it.for(["publication", "source", "dispose"] as const)(
           sessionId: "admission",
           updatedAt: 2,
           label: "Current",
+          category: "current",
+        });
+        removeSessionMember(scope, "previous-viewer");
+        addSessionMember(scope, {
+          identityId: "current-viewer",
+          addedBy: "owner",
+          addedAt: 2,
+          access: "suggest",
         });
         replaceSessionEntrySync(
           { ...scope, sessionKey: "agent:late:created-during-admission" },
@@ -153,6 +246,12 @@ it.for(["publication", "source", "dispose"] as const)(
         if (change === "publication") {
           await projection.ensureMaterialized();
           expect(projection.snapshot(query).row?.label).toBe("Current");
+          expect(projection.readMembership(query)).toEqual(new Set(["current-viewer"]));
+          expect(projection.sessionGroupTargets().has("original")).toBe(false);
+          expect(projection.sessionGroupTargets().get("current")).toContainEqual({
+            agentId: scope.agentId,
+            sessionKey: scope.sessionKey,
+          });
           expect(
             projection.capture({ agentId: "late", key: "agent:late:created-during-admission" }),
           ).toBeDefined();
@@ -247,7 +346,6 @@ it("publishes topology and membership reads while row publications continue", ()
     for (let index = 0; index < 30; index++) {
       seedRow(`agent:main:seed-${index}`, { sessionId: `seed-${index}`, updatedAt: 1 });
     }
-    // Topology and membership reads outlast the publication cadence below, as large stores do.
     const delay = () => sleep(25);
     const prepareStores = combinedStoreRead.prepareCombinedSessionStoreForGatewayAsync;
     vi.spyOn(combinedStoreRead, "prepareCombinedSessionStoreForGatewayAsync").mockImplementation(
@@ -318,7 +416,6 @@ it("publishes topology and membership reads while row publications continue", ()
           }),
         ]),
       );
-      // Publications kept arriving while the reads completed.
       expect(prepared.writesAfter).toBeGreaterThan(writesBefore);
       expect(listed).toHaveBeenCalledWith(true, expect.objectContaining({ count: 31 }));
     } finally {
@@ -346,7 +443,6 @@ it("serves sessions.list while every worker read is slower than one row's writes
     }
     const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
     await projection.ensureMaterialized();
-    // Row-facts, membership, and topology reads all outlast the write cadence below.
     const delay = () => sleep(25);
     const prepareStores = combinedStoreRead.prepareCombinedSessionStoreForGatewayAsync;
     vi.spyOn(combinedStoreRead, "prepareCombinedSessionStoreForGatewayAsync").mockImplementation(
@@ -399,7 +495,6 @@ it("serves sessions.list while every worker read is slower than one row's writes
       ];
     };
     try {
-      // The busy row is dirty and still changing when the list starts.
       await sleep(30);
       sessionChanges.emit({ all: true, scope: "stores" });
       const deadline = new AbortController();
@@ -417,7 +512,6 @@ it("serves sessions.list while every worker read is slower than one row's writes
       clearInterval(writer);
     }
     try {
-      // Writes made during the busy list appear on the next request.
       const [ok, result] = await list("after");
       expect(ok).toBe(true);
       expect(result.sessions.find((row) => row.key === "agent:main:seed-0")?.label).toBe(
@@ -574,7 +668,6 @@ it("admits a committed update without host SQL while a marker awaits prepared me
     const tasks = [marker];
     const settled = Promise.allSettled(tasks);
     try {
-      // Bind waits to the test signal so a stall still releases held topology work below.
       await waitForRead(entered.promise, marker, signal, "Marker membership did not prepare");
       expect(projection.needsMembershipPreparation()).toBe(false);
       sessionChanges.emit({ all: true, scope: "catalog" });
@@ -884,6 +977,57 @@ it.for(["chat.startup", "sessions.resolve"] as const)(
     }),
 );
 
+it("asks to retry while another agent's database closes, then opens both agents' chats", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg: OpenClawConfig = { agents: { entries: { main: {}, helper: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const keys = ["agent:main:notes", "agent:helper:main"];
+    seedRow(keys[0]!, { sessionId: "notes", updatedAt: 1 });
+    seedRow({ agentId: "helper", key: keys[1]! }, { sessionId: "new", updatedAt: 1 });
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    const context = bindSessionRowProjection(requestContext(cfg), () => projection);
+    const helper = {
+      agentId: "helper",
+      path: resolveOpenClawAgentSqlitePath({ agentId: "helper" }),
+    };
+    const closed = createDeferredCore();
+    const unregister = registerOpenClawAgentDatabaseAsyncResource({
+      ...helper,
+      revoke() {},
+      close: () => closed.promise,
+    });
+    const closing = Promise.all(revokeAgentDatabaseResources(helper));
+    const respond = vi.fn();
+    const resolve = async (key: string) =>
+      await sessionReadHandlers["sessions.resolve"]!({
+        req: { type: "req", id: "closing-sibling", method: "sessions.resolve" },
+        params: { key },
+        client: null,
+        context,
+        respond,
+        isWebchatConnect: () => false,
+      });
+    try {
+      sessionChanges.emit({ all: true, scope: "stores" });
+      await expect(resolve(keys[0]!)).rejects.toMatchObject({ retryable: true });
+      expect(respond).not.toHaveBeenCalled();
+      closed.resolve();
+      await closing;
+      for (const key of keys) {
+        await resolve(key);
+        expect(respond).toHaveBeenLastCalledWith(
+          true,
+          expect.objectContaining({ ok: true, key }),
+          undefined,
+        );
+      }
+    } finally {
+      closed.resolve();
+      await closing;
+      unregister();
+    }
+  }));
+
 it("keeps sentinel children in their physical store after a primary update", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const cfg = {
@@ -927,8 +1071,6 @@ it("keeps sentinel children in their physical store after a primary update", () 
 
 it("reads an agentDir row through another spelling of its database file (#201423)", () =>
   withSessionRowProjectionState(async (create, state) => {
-    // The reporter's layout: an upper-case agentDir that the lower-case default locator also
-    // reaches. Case-sensitive volumes get the second spelling through a link.
     const agentDir = state.statePath("agents", "Worker", "agent");
     mkdirSync(agentDir, { recursive: true });
     if (!existsSync(state.statePath("agents", "worker"))) {
@@ -957,3 +1099,87 @@ it("reads an agentDir row through another spelling of its database file (#201423
     await projection.ensureMaterialized();
     expect(projection.readCapabilityEntry(query)?.entry?.sessionId).toBe("child-id");
   }));
+
+it.each(["sessions.json", "history.json"])(
+  "orders custom global queues by their selected database: %s",
+  (basename) =>
+    withSessionRowProjectionState(async (create, state, cleanup) => {
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: {}, work: {} } },
+        session: { scope: "global", store: `stores/{agentId}/${basename}` },
+      };
+      const retain = (pathname: string) => {
+        const admission = retainSqliteDatabaseAdmissionForPath(pathname);
+        if (!admission) {
+          throw new Error("Expected a retained session database");
+        }
+        cleanup.defer(admission.release);
+        return admission.identity;
+      };
+      const seed = (agentId: string) => {
+        const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
+        replaceSessionEntrySync(
+          { agentId, sessionKey: "global", storePath },
+          { sessionId: agentId, updatedAt: 1 },
+        );
+        const selected = resolveSqliteTargetFromSessionStorePath(storePath, { agentId }).path;
+        return retain(selected);
+      };
+      const main = seed("main");
+      const work = seed("work");
+      expect(work.key).not.toBe(main.key);
+      expect(work.canonicalPath).toMatch(/\.work\.sqlite$/);
+      const projection = await create({ cfg, modelCatalog: [] });
+      const gateway = () => context;
+      const context = bindSessionRowProjection(requestContext(cfg), () => projection);
+      const runId = "selected-work";
+      const source = createRpcSourceForTest(
+        {},
+        {
+          runId,
+          agentId: "work",
+          sessionKey: "global",
+          storeScope: resolveSessionStorePathCore(cfg.session?.store, { agentId: "work" }),
+          storePath: work.canonicalPath,
+        },
+      );
+      bindGatewayContextResolver(source.input, gateway);
+      registerRpcSource(runId, source);
+      const waits = (
+        config: OpenClawConfig,
+        stopping: Record<string, unknown>,
+        clearing = "main",
+      ) => {
+        const order = createBrowserStopOrder();
+        const receive = (params: Record<string, unknown>) =>
+          order(100, { method: "sessions.abort", params }, true, () => config, gateway);
+        const clear = receive({ key: "global", agentId: clearing, clearQueued: true });
+        clear?.onStart?.();
+        const stop = receive(stopping);
+        expect(stop).not.toBeNull();
+        return stop?.waiting?.() ?? false;
+      };
+      const key = { key: "global", agentId: "work" };
+      expect(waits(cfg, key)).toBe(false);
+      expect(waits({ ...cfg }, key)).toBe(true);
+      expect(waits(cfg, { runId })).toBe(false);
+      expect(waits(cfg, { ...key, runId })).toBe(false);
+      expect(waits(cfg, { agentId: "work", runId })).toBe(false);
+      expect(waits(cfg, { key: "agent:work:main", runId }, "work")).toBe(true);
+      expect(waits(cfg, { agentId: "main", runId })).toBe(true);
+      expect(waits(cfg, { ...key, runId: "missing" })).toBe(true);
+      for (const shared of [false, true]) {
+        const name = shared ? "shared.sqlite" : "separate.sqlite";
+        const config = { ...cfg, session: { ...cfg.session, store: `stores/{agentId}/${name}` } };
+        for (const [agentId, owner] of [
+          ["main", main],
+          ["work", shared ? main : work],
+        ] as const) {
+          const locator = state.statePath("stores", agentId, name);
+          await link(owner.canonicalPath, locator);
+          expect(retain(locator).key).toBe(owner.key);
+        }
+        expect(waits(config, key)).toBe(shared);
+      }
+    }),
+);

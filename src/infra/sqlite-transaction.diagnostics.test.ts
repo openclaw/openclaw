@@ -178,6 +178,8 @@ it("names the admitted writer in a contending BEGIN and clears it after rollback
 });
 
 it.each([
+  "session.actor.appendTranscriptEvent",
+  "session.archive.materialize",
   "session.lifecycle.delete",
   "session.cold.batch",
   "session.cold.sweep",
@@ -261,7 +263,6 @@ it.each([
     expect(hold.statementTiming.statements).toHaveLength(5);
     const other = { id: "other", operation: "OTHER", count: 8, rows: 8, totalMs: 800, maxMs: 100 };
     expect(hold.statementTiming.statements[0]).toEqual(other);
-    // JSON punctuation is a conservative bound on the plain console metadata tail.
     expect(JSON.stringify(hold).length).toBeLessThanOrEqual(2_048);
     expect(hold.isMainThread).toBe(isMainThread);
     logger.warn.mockClear();
@@ -289,7 +290,6 @@ it.each(["success", "prepare-failure", "commit-failure"] as const)(
         }
       }
     });
-    // Logging itself must not inflate the measured db.exec call.
     logger.warn.mockImplementation(() => advance(17));
     const attempt = () =>
       run(
@@ -375,6 +375,8 @@ it.each(["callback", "commit"])("attributes a metadata relay wait during %s", (s
       prepareMs: 0,
       beginMs: 0,
       sqlMs: 7,
+      statementExecutionMs: 0,
+      callbackOtherMs: 7,
       hostAdmissionWaitMs: 0,
       databaseAdmissionWaitMs: 1_000,
       commitMs: 3,
@@ -452,6 +454,7 @@ it("separates preparation, SQL, host wait and a failed COMMIT", () => {
   expectSettledEntries(db, []);
   warning("hold", {
     operation: "state.lease.renew",
+    startedAt: new Date(300).toISOString(),
     elapsedMs: 1_250,
     phases: {
       prepareMs: 200,
@@ -499,7 +502,6 @@ it.each([
     );
     expect(readEntries(db)).toEqual(["committed"]);
     if (elapsedMs === 5) {
-      // Zero busy timeout must retain the default slow-step threshold.
       expect(logger.warn).not.toHaveBeenCalled();
       expect(location).not.toHaveBeenCalled();
       return;

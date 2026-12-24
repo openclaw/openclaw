@@ -6,7 +6,6 @@ import type { MemorySourceIndexRow } from "./manager-source-index-kernel.js";
 
 type PublicationRow = MemorySourceIndexRow | MemoryEmbeddingCacheEntry;
 
-/** Sealed rows of one staged source or cache write; an unsealed tail waits for its next fragment. */
 export type StagedPublication = {
   rows: Array<{ row: PublicationRow; vector?: Float64Array }>;
   tail: MemoryPublicationFragment[];
@@ -37,7 +36,6 @@ export function stagePublicationRows(
   const pending = [...stage.tail, ...fragments];
   const sealed = pending.findLastIndex((fragment) => fragment.last) + 1;
   for (const row of readPublicationRows<PublicationRow>(pending.slice(0, sealed))) {
-    // Vectors stay binary64, their stored encoding, not ~20 JSON characters per dimension.
     stage.rows.push(
       "embedding" in row &&
         row.embedding.length > 0 &&

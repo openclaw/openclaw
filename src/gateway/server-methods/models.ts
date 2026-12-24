@@ -8,33 +8,29 @@ import {
   errorShape,
   validateModelsListParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { gatewayStartupUnavailableDetails } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
-import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
 import { isPreparedModelRuntimeMissingOwnerError } from "../../agents/prepared-model-runtime.errors.js";
 import { applyRemoteModelCatalogUpdate } from "../../agents/prepared-model-runtime.js";
 import { roleScopesAllow } from "../../shared/operator-scope-compat.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
-import { prepareOperatorModelPresentation } from "../operator-model-presentation.js";
 import { authorizeCurrentOperatorRoleScopes } from "../operator-role-policy.js";
 import { READ_SCOPE, SESSION_READ_SCOPE } from "../operator-scopes.js";
 import { projectModelFastModeCatalog } from "../session-fast-mode-presentation.js";
-import { sessionModelRevision } from "../session-model-revision.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
 import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
+import { ChatMetadataStartingError } from "./chat-metadata-facts.js";
 import { resolveChatMetadataReadParams } from "./chat-metadata-handler.js";
-import { projectSessionModelCatalog } from "./chat-metadata-session-projection.js";
 import { UnknownModelCatalogProviderError } from "./models-list-capabilities.js";
-import { buildModelsListResult } from "./models-list-result.js";
+import { prepareSessionModelsList } from "./models-list-session.js";
 import { projectModelsProviderPresentation } from "./models-provider-presentation.js";
 import { createPreparedReadHandler } from "./prepared-read.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { preparePersonalModelAccountSelection } from "./users-model-account-access.js";
 import { assertValidParams } from "./validation.js";
 
-// Ordinary reads serve published rows while the catalog owner relists aged provider listings and
-// acquires native inventory in the background.
 export const modelsHandlers: GatewayRequestHandlers = {
   "models.list": createPreparedReadHandler(
     async (options) => {
@@ -110,7 +106,6 @@ export const modelsHandlers: GatewayRequestHandlers = {
           await import("../../agents/prepared-model-runtime.js");
         assertCurrent();
         const recovery = ensureGatewayPreparedModelRuntimeReady({ agentId: resolved.agentId });
-        // Shared and cached responses skip run, so every reader renews in the background here.
         void recovery
           .then(() => {
             if (params.refresh === true) {
@@ -141,80 +136,39 @@ export const modelsHandlers: GatewayRequestHandlers = {
               client?.connect.caps,
               GATEWAY_CLIENT_CAPS.MODEL_SELECTION_POLICY,
             );
-            const listParams = () => ({
+            const request = {
               agentId: resolved.agentId,
               params,
               includeManualSelection,
               requesterProfileId: preparedScope.requesterProfileId,
               readScope: scope,
-            });
-            // A warm picker serves validated rows while the shared recovery continues.
-            let prepared =
+            };
+            const retained =
               params.refresh !== true
-                ? await context.readPreparedModelsList?.(listParams(), { retainedOnly: true })
+                ? await context.readPreparedModelsList?.(request, { retainedOnly: true })
                 : undefined;
-            if (!prepared) {
+            if (!retained) {
               await recovery;
               assertCurrent();
-              if (params.refresh !== true) {
-                prepared = await context.readPreparedModelsList?.(listParams());
-              }
             }
-            const result =
-              prepared ??
-              (await buildModelsListResult({
-                source: { kind: "gateway", context },
-                ...listParams(),
-                publicationScope: preparedScope,
-              }));
-            const runtimeOwnership =
-              scope && params.view !== "provider-config"
-                ? await readSessionRuntimeOwnershipAsync({
-                    ...scope,
-                    config: context.getRuntimeConfig(),
-                    assertCurrent,
-                  })
-                : undefined;
+            const readModels = await prepareSessionModelsList({
+              context,
+              client,
+              request,
+              retained,
+              publicationScope: preparedScope,
+              assertCurrent,
+            });
             const publish = () => {
               assertCurrent();
               const currentConfig = context.getRuntimeConfig();
-              const projected =
-                params.view !== "provider-config"
-                  ? {
-                      ...result,
-                      ...(scope?.sessionKey
-                        ? {
-                            sessionModelRevision: sessionModelRevision(
-                              scope.sessionEntry,
-                              scope.workerInference,
-                              runtimeOwnership ?? null,
-                            ),
-                          }
-                        : {}),
-                      models: projectSessionModelCatalog(
-                        scope ?? { agentId: resolved.agentId },
-                        result.models,
-                        currentConfig,
-                        runtimeOwnership,
-                      ),
-                    }
-                  : result;
-              const policy = prepareOperatorModelPresentation({
-                cfg: currentConfig,
-                policyConfig: context.getCommittedRuntimeConfig?.() ?? currentConfig,
-                client,
-              })?.forAgent(resolved.agentId, projected.models);
+              const { catalog, restricted } = readModels(currentConfig);
               respond(
                 true,
                 projectModelsProviderPresentation(
-                  projectModelFastModeCatalog(
-                    policy ? policy.catalog(projected) : projected,
-                    client,
-                  ),
+                  projectModelFastModeCatalog(catalog, client),
                   currentConfig,
-                  // Settings reads the configured catalog; only unrestricted whole-catalog
-                  // reads may also disclose configured providers with no model rows.
-                  params.view !== "all" && !params.provider && !scope && !policy,
+                  params.view !== "all" && !params.provider && !scope && !restricted,
                 ),
                 undefined,
               );
@@ -240,7 +194,7 @@ export const modelsHandlers: GatewayRequestHandlers = {
         throw error;
       }
     },
-    (error, { respond }) => {
+    (error, { req, respond }) => {
       let failure: ErrorShape;
       if (error instanceof UnknownModelCatalogProviderError) {
         failure = errorShape(ErrorCodes.INVALID_REQUEST, error.message);
@@ -250,6 +204,9 @@ export const modelsHandlers: GatewayRequestHandlers = {
         failure = errorShape(ErrorCodes.UNAVAILABLE, error.message, {
           retryable: true,
           retryAfterMs: 0,
+          ...(error instanceof ChatMetadataStartingError
+            ? { details: { ...gatewayStartupUnavailableDetails(), method: req.method } }
+            : {}),
         });
       } else if (error instanceof ModelAccountConnectAuthorityError) {
         failure = errorShape(ErrorCodes.FORBIDDEN, error.message);

@@ -169,7 +169,6 @@ describe("loadWebMedia", () => {
           "ffe1002245786966000049492a0008000000010012010300010000000600000000000000",
           "hex",
         );
-        // The TIFF orientation value starts at byte 28 of this APP1 segment.
         exif.writeUInt16LE(orientation, 28);
         buffer = Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)]);
       }
@@ -330,7 +329,6 @@ describe("loadWebMedia", () => {
 
   it("rejects oversized local media before an unbounded file-handle read", async () => {
     const maxBytes = 1.5 * 1024 * 1024;
-    // Sparse and well past the cap, so an uncapped read would consume all of it.
     const file = await writeFile("oversized.bin", Buffer.alloc(0));
     await fs.truncate(file, maxBytes * 4);
     const unboundedRead = vi.fn(() => Promise.reject(new Error("unbounded read invoked")));
@@ -355,7 +353,6 @@ describe("loadWebMedia", () => {
     );
     expect(observedOpen).toBe(true);
     expect(unboundedRead).not.toHaveBeenCalled();
-    // fs-safe reads with FileHandle.read; a bounded read stops one byte past the cap.
     expect(bytesRead).toBeLessThanOrEqual(maxBytes + 1);
   });
 
@@ -587,43 +584,46 @@ describe("loadWebMedia", () => {
     },
   );
 
-  it("keeps invalid-path for inbound hardlinks across public routes and reads standalone neighbors", async () => {
-    const sdk = await import("openclaw/plugin-sdk/web-media");
-    const root = tempDirs.make("channel-pickup-");
-    const source = await writeFile("source.pdf", "%PDF-original", root);
-    for (const subdir of ["media/inbound", "channel"]) {
-      const allowed = path.join(root, subdir);
-      await writeFile("exported.pdf", "%PDF-export", allowed);
-      await fs.link(source, path.join(allowed, "pickup.pdf"));
-    }
-    const channel = path.join(root, "channel");
-    await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
-      for (const route of ["channel", "media://inbound", "managed path"] as const) {
-        const load = (name: string) =>
-          route === "channel"
-            ? sdk.loadWebMedia(path.join(channel, name), {
-                localRoots: [],
-                inboundRoots: [channel],
-              })
-            : sdk.loadWebMedia(
-                route === "managed path"
-                  ? path.join(root, "media/inbound", name)
-                  : `media://inbound/${name}`,
-                { localRoots: [] },
-              );
-        const denied = load("pickup.pdf");
-        await expect(denied).rejects.toBeInstanceOf(sdk.LocalMediaAccessError);
-        await expect(denied).rejects.toMatchObject({ code: "invalid-path" });
-        await expect(denied).rejects.toThrow(/export a new standalone file from the source app/i);
-        await expect(denied).rejects.toSatisfy((error: Error) =>
-          collectErrorGraphCandidates(error.cause, readErrorCauses).some(
-            (cause) => cause instanceof FsSafeError && cause.code === "hardlink",
-          ),
-        );
-        expect((await load("exported.pdf")).buffer).toEqual(Buffer.from("%PDF-export"));
+  it.each(["loadWebMedia", "loadWebMediaRaw"] as const)(
+    "%s keeps invalid-path for inbound hardlinks across public routes and reads standalone neighbors",
+    async (loader) => {
+      const sdk = await import("openclaw/plugin-sdk/web-media");
+      const root = tempDirs.make("channel-pickup-");
+      const source = await writeFile("source.pdf", "%PDF-original", root);
+      for (const subdir of ["media/inbound", "channel"]) {
+        const allowed = path.join(root, subdir);
+        await writeFile("exported.pdf", "%PDF-export", allowed);
+        await fs.link(source, path.join(allowed, "pickup.pdf"));
       }
-    });
-  });
+      const channel = path.join(root, "channel");
+      await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
+        for (const route of ["channel", "media://inbound", "managed path"] as const) {
+          const load = (name: string) =>
+            route === "channel"
+              ? sdk[loader](path.join(channel, name), {
+                  localRoots: [],
+                  inboundRoots: [channel],
+                })
+              : sdk[loader](
+                  route === "managed path"
+                    ? path.join(root, "media/inbound", name)
+                    : `media://inbound/${name}`,
+                  { localRoots: [] },
+                );
+          const denied = load("pickup.pdf");
+          await expect(denied).rejects.toBeInstanceOf(sdk.LocalMediaAccessError);
+          await expect(denied).rejects.toMatchObject({ code: "invalid-path" });
+          await expect(denied).rejects.toThrow(/export a new standalone file from the source app/i);
+          await expect(denied).rejects.toSatisfy((error: Error) =>
+            collectErrorGraphCandidates(error.cause, readErrorCauses).some(
+              (cause) => cause instanceof FsSafeError && cause.code === "hardlink",
+            ),
+          );
+          expect((await load("exported.pdf")).buffer).toEqual(Buffer.from("%PDF-export"));
+        }
+      });
+    },
+  );
 
   it.runIf(process.platform !== "win32").each([
     [2, "invalid-path"],
@@ -684,5 +684,105 @@ describe("loadWebMedia", () => {
         ),
       ),
     ).rejects.toThrow(/exceeds maxBytes/);
+  });
+
+  const tricklingRemoteFetch = (onCancel: () => void) =>
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const signal = init?.signal;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (signal?.aborted) {
+              controller.error(signal.reason);
+              return;
+            }
+            signal?.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                controller.error(signal.reason);
+              },
+              { once: true },
+            );
+            const drip = () => {
+              controller.enqueue(new Uint8Array([1]));
+              timer = setTimeout(drip, 5_000);
+            };
+            timer = setTimeout(drip, 5_000);
+          },
+          cancel() {
+            clearTimeout(timer);
+            onCancel();
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/octet-stream" } },
+      );
+    });
+  const tricklingRemoteOptions = (
+    fetchImpl: ReturnType<typeof tricklingRemoteFetch>,
+    overrides: MediaOptions = {},
+  ): MediaOptions => ({
+    fetchImpl,
+    ssrfPolicy: { allowedHostnames: ["example.test"] },
+    maxBytes: 5 * 1024 * 1024,
+    readIdleTimeoutMs: 10_000,
+    ...overrides,
+  });
+
+  it("bounds a trickling remote load when the caller passes bodyTimeoutMs", async () => {
+    vi.useFakeTimers();
+    try {
+      let canceled = false;
+      const fetchImpl = tricklingRemoteFetch(() => {
+        canceled = true;
+      });
+      const result = media
+        .loadWebMediaRaw(
+          "https://example.test/slow.jpg",
+          tricklingRemoteOptions(fetchImpl, { bodyTimeoutMs: 15 * 60_000 }),
+        )
+        .catch((error: unknown) => error);
+
+      await vi.advanceTimersByTimeAsync(15 * 60_000 + 5_000);
+
+      await expect(result).resolves.toBeInstanceOf(Error);
+      expect(canceled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a trickling remote load unbounded when the caller passes no budget", async () => {
+    vi.useFakeTimers();
+    try {
+      let canceled = false;
+      const fetchImpl = tricklingRemoteFetch(() => {
+        canceled = true;
+      });
+      const controller = new AbortController();
+      const result = media
+        .loadWebMediaRaw(
+          "https://example.test/slow.jpg",
+          tricklingRemoteOptions(fetchImpl, { requestInit: { signal: controller.signal } }),
+        )
+        .catch((error: unknown) => error);
+
+      // Well past the 15-minute interactive-tool default: the loader adds no cap of its
+      // own, so channel sends and SDK plugins keep their idle-only transfer contract.
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      let settled = false;
+      void result.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+      expect(canceled).toBe(false);
+
+      controller.abort(new Error("caller stopped"));
+      await expect(result).resolves.toBeInstanceOf(Error);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

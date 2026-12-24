@@ -40,8 +40,6 @@ async function runDoctorLintWorker(): Promise<void> {
           await runCliDisposer("plugin-registration-resources", () => resources.release());
         }
       }
-      // Let Node drain closing native handles; forced exit can crash Windows libuv.
-      // The supervisor owns the bounded fallback if disposal keeps this worker alive.
       process.exitCode = exitCode;
     }),
   );

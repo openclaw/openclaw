@@ -67,5 +67,11 @@ export function normalizeAttachmentContentBlock(
       normalized[key] = numeric;
     }
   }
-  return [{ type: "attachment", attachment: normalized }];
+  return [
+    {
+      type: "attachment",
+      attachment: normalized,
+      ...(normalized.kind === "audio" && item.nativeAudio === true ? { nativeAudio: true } : {}),
+    },
+  ];
 }

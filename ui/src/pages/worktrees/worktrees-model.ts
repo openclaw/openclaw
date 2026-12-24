@@ -48,7 +48,6 @@ export function cleanupReason(reason: string) {
   return reason;
 }
 
-/** Request admission stays synchronous while Solid projects this page's presentation. */
 export class WorktreesModel {
   records: WorktreeRecord[] = [];
   ownerSessions = new Map<string, OwnerSession>();
@@ -98,7 +97,6 @@ export class WorktreesModel {
             { signal },
           );
         } catch {
-          // Titles are optional. Keep confirmed rows, but not old metadata for failed batches.
           signal.throwIfAborted();
           break;
         }
@@ -156,7 +154,6 @@ export class WorktreesModel {
       >
     >,
   ) {
-    // Replacing the error also replaces its failed-read provenance.
     if ("error" in values) {
       this.listFailed = false;
     }
@@ -165,7 +162,6 @@ export class WorktreesModel {
   }
 
   invalidateRequests() {
-    // Gateway binding retires both reads before a replacement scope can publish.
     this.presentationLifetime.resolve();
     this.presentationLifetime = Promise.withResolvers<void>();
     this.listRequest.cancel();
@@ -300,7 +296,6 @@ export class WorktreesModel {
     ) {
       return;
     }
-    // Any retry belongs to the same Gateway epoch as the initial removal.
     this.update({ operation: "row" });
     await this.runOperation(scope, async () => {
       const result = await scope.client.request<WorktreesRemoveResult>("worktrees.remove", {

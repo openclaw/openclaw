@@ -95,9 +95,7 @@ async function settleReportOperation<T>(
     }
     try {
       log.warn(`Transcript report completed before cleanup failed: ${formatErrorMessage(error)}`);
-    } catch {
-      // Diagnostics cannot replace a committed result with a replayable failure.
-    }
+    } catch {}
   }
   if (!result.ok) {
     throw result.error;
@@ -184,7 +182,6 @@ async function withReportWorker<T>(
     }
     return err(refusal);
   }
-  // Preserve the logical target for live authority and pin the physical owner before yielding.
   const fenced = {
     ...scope,
     ...fence,
@@ -347,7 +344,6 @@ async function withReportWorker<T>(
         }
         return result;
       } catch (error) {
-        // Preserve the stored-JSON error contract across the broker serialization boundary.
         if (error instanceof Error && error.name === "SyntaxError") {
           throw new SyntaxError(error.message, { cause: error });
         }
@@ -359,12 +355,9 @@ async function withReportWorker<T>(
     try {
       return admission ? await operate() : await enqueue();
     } catch (error) {
-      // The cold writer cannot admit an arbitrary current-entry predicate.
       if (!coldSelection || error !== coldSelection || source) {
         throw error;
       }
-      // Restoration takes its own writer reservation. Release this one first, then
-      // prepare against the original physical target before calling the selector.
       return async (): Promise<Result<T, TranscriptAppendRefusal>> => {
         const { restoreSessionColdTranscript } = await import("./session-cold-storage.js");
         try {
@@ -402,7 +395,6 @@ async function withReportWorker<T>(
   return typeof result === "function" ? result() : result;
 }
 
-/** Fills a hot transcript only when its settled registered producer left no authoritative answer. */
 export async function appendAbortedSessionTranscriptPartial(
   scope: SessionTranscriptWriteScope & { sessionId: string },
   partial: AbortedSessionTranscriptPartial & {
@@ -452,7 +444,6 @@ export async function appendAbortedSessionTranscriptPartial(
   return settlement;
 }
 
-/** Reads the latest matching custom report from the active branch in one snapshot. */
 export async function readLatestSessionTranscriptReport(
   scope: SessionTranscriptWriteScope,
   customTypes: readonly string[],
@@ -479,7 +470,6 @@ export async function readLatestSessionTranscriptReport(
   );
 }
 
-/** Selects and appends one report against the same authoritative branch revision. */
 export async function appendSessionTranscriptReport(
   scope: SessionTranscriptWriteScope,
   report: TranscriptReport,
@@ -522,6 +512,7 @@ export async function appendSessionTranscriptReport(
   const selection = {
     kind: report.kind,
     customTypes: [...report.customTypes],
+    customRunId: report.customRunId,
   };
   const selectReport = report.selectReport;
   return withReportWorker(
@@ -557,7 +548,6 @@ export async function appendSessionTranscriptReport(
           publish(result.value);
           return ok(undefined);
         }
-        // Only a proven no-write revision mismatch permits another selection; errors never replay.
       }
       throw new Error("Session transcript kept changing while selecting its report");
     },

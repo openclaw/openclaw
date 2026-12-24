@@ -128,7 +128,7 @@ type GatewayOptions = {
   customBindHost?: string;
 };
 
-function createSnapshot(token: unknown = "abc", options?: GatewayOptions) {
+function createSnapshot(token: unknown, options?: GatewayOptions) {
   return { ...baseConfigSnapshot, config: { gateway: { auth: { token }, ...options } } };
 }
 
@@ -140,6 +140,8 @@ afterEach(() => vi.unstubAllEnvs());
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
   inspectPortUsage.mockReset();
   openUrlPrivately.mockReset().mockResolvedValue(true);
   resolveControlUiBrowser.mockReset().mockResolvedValue({ canOpen: true });
@@ -277,17 +279,20 @@ it.each([
 });
 
 it("recovers from clipboard rejection without claiming delivery", async () => {
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
   copyToClipboard.mockRejectedValueOnce(new Error("clipboard unavailable"));
 
   await dashboardCommand(runtime, { noOpen: true });
 
   expect(output()).toContain("Copy to clipboard unavailable.");
   expect(output()).toContain("One-time pairing URL not delivered.");
+  expect(output()).toContain("`openclaw --profile work dashboard --json --browser-only`");
   expect(output()).not.toContain("pairing included");
   expectNoLoggedToken("abc");
 });
 
 it("emits one JSON readiness failure before an exiting runtime unwinds", async () => {
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
   gatherStatus.mockResolvedValueOnce(notReady);
   const exit = new ExitError(1);
   runtime.exit.mockImplementationOnce(() => {
@@ -297,23 +302,32 @@ it("emits one JSON readiness failure before an exiting runtime unwinds", async (
   expect(runtime.log).toHaveBeenCalledTimes(1);
   expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
   expect(runtime.error).toHaveBeenCalledTimes(1);
+  expect(runtime.error).toHaveBeenCalledWith(
+    expect.stringContaining("`openclaw --profile work dashboard --json --browser-only`"),
+  );
 });
 
 it("does not copy or open when gateway readiness fails", async () => {
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
   gatherStatus.mockResolvedValueOnce(notReady);
 
   await dashboardCommand(runtime);
 
   expect(readConfigFileSnapshot).toHaveBeenCalledTimes(1);
+  for (const command of ["status --deep", "start", "run"]) {
+    expect(output()).toContain(`\`openclaw --profile work gateway ${command}\``);
+  }
   expectHandoffFailure(copyToClipboard, openUrl, issueDeviceBootstrapToken);
 });
 
 it("fails closed when a browser pairing link cannot be issued", async () => {
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", "demo");
   issueDeviceBootstrapToken.mockRejectedValue(new Error("state store unavailable"));
 
   await dashboardCommand(runtime);
 
   expectHandoffFailure(copyToClipboard, openUrl);
+  expect(output()).toContain("`openclaw --container demo dashboard`");
   expect(runtime.error).toHaveBeenCalledWith(
     "Could not create a one-time browser pairing link: state store unavailable",
   );
@@ -387,13 +401,18 @@ describe("verified custom-bind handoff", () => {
         mockBoundSnapshot({});
         waitForControlUiDocument.mockResolvedValue({ ready: false, reason, status: 503 });
       } else {
+        vi.stubEnv("OPENCLAW_PROFILE", "work");
         readConfigFileSnapshot.mockResolvedValue({ ...baseConfigSnapshot, valid: false });
       }
       await dashboardCommand(runtime);
       const untouched = missingDocument ? [copyToClipboard, openUrlPrivately] : [gatherStatus];
       expectHandoffFailure(issueDeviceBootstrapToken, ...untouched);
       expect(runtime.error).toHaveBeenCalledWith(
-        missingDocument ? reason : expect.stringContaining("openclaw doctor --fix"),
+        missingDocument
+          ? reason
+          : expect.stringContaining(
+              "`openclaw --profile work doctor --fix` or `openclaw --profile work config validate`",
+            ),
       );
     },
   );
@@ -454,7 +473,6 @@ it("delivers a newly issued pairing to the selected browser on every recovery ru
 });
 
 describe("dashboardCommand --json", () => {
-  // Assembled so secret scanners do not read the fixture as a real credential.
   const fakeToken = ["te", "st"].join("");
   const fakePassword = ["te", "st-password"].join("");
   const gatewayPasswordJsonKey = ["gateway", "Password"].join("");
@@ -544,7 +562,6 @@ describe("dashboardCommand --json", () => {
   it.each(["token", "password"] as const)(
     "omits shared credentials from browser-only JSON in %s mode",
     async (mode) => {
-      // Password mode must not leak a dormant configured token either.
       mockGateway({
         bind: "loopback",
         auth: { mode, token: fakeToken, password: fakePassword },

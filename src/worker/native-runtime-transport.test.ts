@@ -157,8 +157,6 @@ beforeAll(async () => {
           req.headers["x-goog-api-key"] === opaque),
     );
     if (p.startsWith("/success/")) {
-      // Synthetic custodian owns this provider key in the parent; only opaque auth and CA
-      // enter the compiled runtime child. This is not an OS workload-isolation claim.
       if (req.headers.authorization !== "Bearer " + opaque) {
         res.writeHead(401).end();
         return;
@@ -253,7 +251,7 @@ it("permits a directly configured literal loopback HTTP hop", async () => {
   expect((await run(trusted, "openai-completions", httpOrigin + "/direct")).stopReason).toBe(
     "error",
   );
-  expect(sinkHits).toBe(prior + 1); // fixture deliberately answers401, proving transport admission
+  expect(sinkHits).toBe(prior + 1);
 });
 it("uses canonical loopback IP classification rather than DNS-looking names", () => {
   for (const url of [

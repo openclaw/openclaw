@@ -1,4 +1,3 @@
-// Public reply adapters remove host-only event custody before entering core.
 import {
   dispatchInboundMessage as dispatchInboundMessageInternal,
   dispatchInboundMessageWithBufferedDispatcher as dispatchInboundMessageWithBufferedDispatcherInternal,

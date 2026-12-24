@@ -55,11 +55,7 @@ export async function handleEmbeddedPromptFailure(input: {
   >;
   preparedRuntime: Pick<
     PreparedRuntime,
-    | "provider"
-    | "modelId"
-    | "attemptAuthProfileStore"
-    | "maybeRefreshRuntimeAuthForAuthError"
-    | "attemptedThinking"
+    "provider" | "modelId" | "attemptAuthProfileStore" | "maybeRefreshRuntimeAuthForAuthError"
   >;
   normalizedAttempt: Pick<
     NormalizedEmbeddedRunAttempt,
@@ -71,9 +67,14 @@ export async function handleEmbeddedPromptFailure(input: {
   >;
   runtime: Pick<
     ReturnType<PreparedRuntime["snapshot"]>,
-    "lastProfileId" | "thinkLevel" | "pluginHarnessOwnsTransport"
+    "lastProfileId" | "thinkLevel" | "pluginHarnessOwnsTransport" | "attemptedThinking"
   > &
-    Partial<Pick<ReturnType<PreparedRuntime["snapshot"]>, "thinking">>;
+    Partial<
+      Pick<
+        ReturnType<PreparedRuntime["snapshot"]>,
+        "thinking" | "canRetryThinkingLevel" | "retryOnLevel" | "effectiveModel"
+      >
+    >;
   terminal: Pick<
     ReturnType<typeof projectAgentRunAttemptTerminal>,
     "promptError" | "promptErrorSource" | "aborted" | "externalAbort" | "timedOutByRunBudget"
@@ -88,7 +89,6 @@ export async function handleEmbeddedPromptFailure(input: {
     | "maybeMarkAuthProfileFailure"
     | "transientRetryCount"
   >;
-  // Profile rotation resets thinking inside the runtime; read it after advancing.
   getThinkLevel: () => ThinkLevel | undefined;
   traceAttempts: TraceAttempt[];
   previousRetryFailoverReason: FailoverReason | null;
@@ -120,6 +120,7 @@ export async function handleEmbeddedPromptFailure(input: {
         ? {
             timeoutPhase: terminalOutcome.timeoutPhase,
             providerStarted: terminalOutcome.providerStarted,
+            retryCount: input.failover.transientRetryCount,
           }
         : undefined,
   };
@@ -138,9 +139,6 @@ export async function handleEmbeddedPromptFailure(input: {
     });
   }
   const errorText = promptErrorDetails.message || formatErrorMessage(terminal.promptError);
-  // A recorded CLI terminal stop outranks every text-derived recovery below:
-  // its message repeats a backend-controlled reason, so an auth-shaped value
-  // would otherwise refresh and retry a turn whose tool effects already ran.
   const recordedTerminalStop = isCliTerminalStopCode(promptErrorDetails.code);
   if (
     !recordedTerminalStop &&
@@ -148,7 +146,7 @@ export async function handleEmbeddedPromptFailure(input: {
   ) {
     return {
       action: "retry",
-      thinkLevel: runtime.thinkLevel,
+      thinkLevel: input.getThinkLevel(),
       authRetryPending: true,
       lastRetryFailoverReason: input.previousRetryFailoverReason,
     };
@@ -260,7 +258,6 @@ export async function handleEmbeddedPromptFailure(input: {
         })
     : undefined;
   if (rotated) {
-    // A selected replacement can retry while the failed profile's record settles.
     recordFailoverDecision("rotate_profile");
     const lastRetryFailoverReason = mergeRetryFailoverReason({
       previous: input.previousRetryFailoverReason,
@@ -281,7 +278,11 @@ export async function handleEmbeddedPromptFailure(input: {
       ? undefined
       : pickFallbackThinkingLevel({
           message: errorText,
-          attempted: preparedRuntime.attemptedThinking,
+          thinkingExplicit: runInput.runParams.thinkingExplicit,
+          attempted: runtime.attemptedThinking,
+          model: runtime.effectiveModel,
+          canRetry: runtime.canRetryThinkingLevel,
+          retryOnLevel: runtime.retryOnLevel,
         });
   if (fallbackThinking) {
     log.warn(
@@ -297,7 +298,6 @@ export async function handleEmbeddedPromptFailure(input: {
       lastRetryFailoverReason: input.previousRetryFailoverReason,
     };
   }
-  // Keep provider facts and fallback policy intact; only terminal presentation changes.
   const retryExhaustionFailure =
     input.rateLimitRetriesExhausted !== undefined && promptFailoverReason === "rate_limit"
       ? coerceToFailoverError(normalizedPromptFailover ?? terminal.promptError, {

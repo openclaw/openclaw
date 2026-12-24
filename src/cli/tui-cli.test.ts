@@ -8,19 +8,19 @@ vi.mock("../runtime.js", () => ({ defaultRuntime: { error: vi.fn(), exit: vi.fn(
 // mock-isolation: the TTY-guard path passes no target, so session resolution never runs.
 vi.mock("./session-target.js", () => ({ resolveSessionTarget: vi.fn(async () => undefined) }));
 
-import { TUI_REQUIRES_TTY } from "./run-main-policy.js";
+import { formatTuiRequiresTty } from "./run-main-policy.js";
+import { createCliTtyMock } from "./test-runtime-capture.js";
 import { runTuiCliAction } from "./tui-cli.js";
 
-function setIsTTY(stream: NodeJS.ReadStream | NodeJS.WriteStream, value: boolean | undefined) {
-  const original = Object.getOwnPropertyDescriptor(stream, "isTTY");
-  Object.defineProperty(stream, "isTTY", { configurable: true, value });
-  return () => {
-    if (original) {
-      Object.defineProperty(stream, "isTTY", original);
-    } else {
-      Reflect.deleteProperty(stream, "isTTY");
-    }
-  };
+async function runChat(stdin: boolean, stdout: boolean | undefined) {
+  const tty = createCliTtyMock();
+  try {
+    Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: stdin });
+    Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: stdout });
+    await runTuiCliAction(undefined, { local: true }, "chat");
+  } finally {
+    tty.restore();
+  }
 }
 
 describe("runTuiCliAction interactive-TTY guard", () => {
@@ -44,28 +44,14 @@ describe("runTuiCliAction interactive-TTY guard", () => {
     ["stdout redirected", true, false],
     ["both redirected", false, undefined],
   ] as const)("refuses when %s, before launching the TUI", async (_label, stdinTty, stdoutTty) => {
-    const restoreStdin = setIsTTY(process.stdin, stdinTty);
-    const restoreStdout = setIsTTY(process.stdout, stdoutTty);
-    try {
-      await runTuiCliAction(undefined, { local: true }, "chat");
-    } finally {
-      restoreStdin();
-      restoreStdout();
-    }
+    await runChat(stdinTty, stdoutTty);
     expect(runTuiMock).not.toHaveBeenCalled();
-    expect(errorSpy).toHaveBeenCalledWith(TUI_REQUIRES_TTY);
+    expect(errorSpy).toHaveBeenCalledWith(formatTuiRequiresTty());
     expect(process.exitCode).toBe(1);
   });
 
   it("launches the TUI when stdin and stdout are both interactive", async () => {
-    const restoreStdin = setIsTTY(process.stdin, true);
-    const restoreStdout = setIsTTY(process.stdout, true);
-    try {
-      await runTuiCliAction(undefined, { local: true }, "chat");
-    } finally {
-      restoreStdin();
-      restoreStdout();
-    }
+    await runChat(true, true);
     expect(runTuiMock).toHaveBeenCalledOnce();
     expect(errorSpy).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(0);

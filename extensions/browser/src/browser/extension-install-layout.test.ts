@@ -78,7 +78,6 @@ describe.runIf(process.platform !== "win32")("extension install ownership policy
     const packageRoot = path.join(value.root, "package");
     const canonicalNodePath = await fs.realpath(value.deps.nodePath);
     const realLstat = fs.lstat.bind(fs);
-    // fs-safe verifies identity with bigint stats; keep the caller's options.
     vi.spyOn(fs, "lstat").mockImplementation(async (target, options) => {
       const info = await realLstat(target, options);
       const resolved = path.resolve(String(target));

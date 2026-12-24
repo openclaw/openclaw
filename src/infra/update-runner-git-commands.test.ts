@@ -1,5 +1,3 @@
-// The Git update clean check honors .gitignore; existing checkouts keep generated
-// outputs from retired build pipelines, which must not turn into "dirty" refusals.
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { describe, expect, it } from "vitest";

@@ -35,19 +35,18 @@ import type { ChatSessionStateSnapshot } from "./chat-session-state-snapshot.ts"
 import type { ChatHistoryState, ChatTranscriptMetadata } from "./chat-transcript-metadata.ts";
 import { createTranscriptMemo } from "./components/chat-transcript-memo.ts";
 import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
-import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
+import {
+  getSessionCacheValue,
+  MAX_CACHED_CHAT_SNAPSHOT_WEIGHT,
+  MAX_CACHED_CHAT_WEIGHT,
+  setSessionCacheValue,
+} from "./session-cache.ts";
 import type { ChatDetailsSnapshot } from "./session-details-snapshot-schema.ts";
 import type { SessionSnapshotInvalidationReason } from "./session-snapshot-invalidation-events.ts";
 import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 
 export { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 
-// JSON code-unit weight bounds retained payloads without allocating another
-// UTF-8 buffer on the route-switch path.
-export const MAX_CACHED_CHAT_SNAPSHOT_WEIGHT = 12 * 1024 * 1024;
-export const MAX_CACHED_CHAT_WEIGHT = 24 * 1024 * 1024;
-// History reconciliation replaces changed messages and retains unchanged
-// objects, so serialization weight can follow the same immutable identity.
 const cachedMessageWeights = new WeakMap<object, number>();
 const appendedEventClaims = new WeakMap<ChatMessageCache, WeakSet<object>>();
 
@@ -96,7 +95,6 @@ export function projectChatTranscriptMetadata(row: GatewaySessionRow): ChatTrans
   return metadata;
 }
 
-// Display only: the live catalog and session owners still admit every action.
 export type ChatComposerSnapshot = Pick<
   ModelCatalogEntry,
   "id" | "provider" | "name" | "reasoning"
@@ -121,7 +119,6 @@ export type ChatSessionSnapshot = {
   rowDisplay?: Record<string, ChatRowDisplayFacts>;
   avatarSources?: Record<string, string | null>;
   composer?: ChatComposerSnapshot | null;
-  // The board provider validates cached payloads before they can reach a view.
   board?: { snapshot: unknown; receivedAtMs: number } | null;
   widgetHeights?: Record<string, number>;
   transcriptMetadata?: ChatTranscriptMetadata;
@@ -202,7 +199,6 @@ export function createChatDisplayFacts(
           if (!row) {
             return;
           }
-          // Oversized replies recover live instead of becoming a first-paint payload.
           if (
             row.recoveredMessage &&
             new TextEncoder().encode(JSON.stringify(row.recoveredMessage)).byteLength > 64 * 1024
@@ -245,7 +241,6 @@ export function createChatWidgetLayout() {
     layouts(cache, [resolveChatSnapshotKey(host, target), host.currentSessionId], () => {
       const [rowRevision, setRowRevision] = createSignal(0);
       const cacheKey = resolveChatSnapshotKey(host, target);
-      // Reserve admitted geometry until reload without retaining replaceable message bodies.
       let admitted = captureWidgetLayoutReservation(cache.get(cacheKey)?.snapshot);
       const current = () => {
         const snapshot =
@@ -335,7 +330,6 @@ type CachedChatSessionSnapshot = {
 
 export type ChatMessageCache = Map<string, CachedChatSessionSnapshot>;
 
-/** Disk snapshots omit pairing secrets; discard only their connection-owned memory copies. */
 export function retireCachedPrivateDisplay(cache: ChatMessageCache | undefined): void {
   for (const [key, cached] of cache ?? []) {
     if (cached.snapshot.messages.some((message) => hasPrivateChatDisplay(message))) {
@@ -527,8 +521,6 @@ export function cacheChatSessionSnapshot(
   const existing = getSessionCacheValue(cache, cacheKey);
   const retained =
     existing?.snapshot.sessionId === incoming.sessionId ? existing.snapshot : undefined;
-  // History refreshes preserve independently recorded display facts. Boards belong
-  // to the scoped conversation even when its transcript incarnation changes.
   const snapshot = existing
     ? {
         ...incoming,
@@ -631,8 +623,6 @@ function boundChatSessionSnapshot(
       retainedMessageWeight += weight;
     }
   }
-  // Every trim before the row display window shares one envelope; measure it once,
-  // not once per dropped message group.
   const trimmedPagination = trimmedChatHistoryPagination(snapshot.pagination);
   const lastSharedTrim = snapshot.messages.length - CHAT_ROW_DISPLAY_WINDOW;
   let sharedEnvelope: ReturnType<typeof measureChatSnapshotEnvelope> | undefined;
@@ -748,6 +738,16 @@ function trimChatSessionSnapshotCache(cache: ChatMessageCache, updatedKey: strin
     weight -= cache.get(oldestKey)?.weight ?? 0;
     cache.delete(oldestKey);
   }
+  if (cache.get(updatedKey)?.snapshot.rowDisplay) {
+    trimChatThumbnails(cache, updatedKey);
+  }
+  const current = cache.get(updatedKey);
+  if (current) {
+    chatCacheObservers.get(cache)?.write(updatedKey, current.snapshot, current.weight);
+  }
+}
+
+function trimChatThumbnails(cache: ChatMessageCache, updatedKey: string): void {
   const budget = { count: MAX_CHAT_THUMBNAILS, bytes: MAX_CHAT_THUMBNAIL_BYTES };
   for (const [key, cached] of [...cache].toReversed()) {
     const snapshot = boundChatThumbnails(cached.snapshot, budget);
@@ -760,9 +760,5 @@ function trimChatSessionSnapshotCache(cache: ChatMessageCache, updatedKey: strin
         }
       }
     }
-  }
-  const current = cache.get(updatedKey);
-  if (current) {
-    chatCacheObservers.get(cache)?.write(updatedKey, current.snapshot, current.weight);
   }
 }

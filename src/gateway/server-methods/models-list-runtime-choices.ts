@@ -10,11 +10,6 @@ import {
   resolveCatalogDecisionRuntime,
   type createModelCatalogDecisions,
 } from "../../agents/model-catalog-decisions.js";
-import {
-  createModelCatalogView,
-  selectModelCatalogRuntimeEntry,
-} from "../../agents/model-catalog-view.js";
-import { resolveLogicalModelCatalogEntryState } from "../../agents/model-catalog-visibility.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import type { AgentRuntimePolicyScope } from "../../agents/model-runtime-policy.js";
 import { resolveCompatibleAgentRuntimeForProvider } from "../../agents/session-runtime-compat.js";
@@ -28,7 +23,11 @@ type PickerRuntimeProjectionInput = {
   variants: readonly ModelCatalogEntry[];
   decisions: Pick<
     CatalogDecisions,
-    "runtimeChoices" | "evaluateEntry" | "pluginRegistry" | "resolveOpenAIProviderRoutes"
+    | "runtimeChoices"
+    | "evaluateEntry"
+    | "prepareRuntimeVariant"
+    | "pluginRegistry"
+    | "resolveOpenAIProviderRoutes"
   >;
   evaluateNative: CatalogDecisions["evaluateNative"];
   projectPublic: (
@@ -38,7 +37,6 @@ type PickerRuntimeProjectionInput = {
   ) => ModelChoice;
 };
 
-/** Captures alternative runtime metadata while readiness stays with the prepared catalog owner. */
 function prepareModelPickerRuntimeChoices(
   params: PickerRuntimeProjectionInput &
     AgentRuntimePolicyScope & {
@@ -46,16 +44,8 @@ function prepareModelPickerRuntimeChoices(
       baseEvaluation: ModelAuthAvailabilityEvaluation;
     },
 ): () => ModelRuntimeChoice[] {
-  const {
-    cfg,
-    entry,
-    variants,
-    requestedRuntimes,
-    baseEvaluation,
-    decisions,
-    evaluateNative,
-    projectPublic,
-  } = params;
+  const { cfg, entry, variants, requestedRuntimes, baseEvaluation, decisions, projectPublic } =
+    params;
   const selected = resolveCatalogDecisionRuntime({
     cfg,
     ...(params.agentScope ? { agentScope: params.agentScope } : { agentId: params.agentId }),
@@ -73,18 +63,7 @@ function prepareModelPickerRuntimeChoices(
           runtime: runtimeId,
           cfg,
         }) === runtimeId;
-      const { entry: runtimeEntry, variants: runtimeVariants } = selectModelCatalogRuntimeEntry({
-        entry,
-        routeVariants: variants,
-        runtimeId,
-      });
-      const runtimeView = createModelCatalogView({
-        cfg,
-        catalog: [runtimeEntry],
-        routeVariants: runtimeVariants,
-      });
-      // Authorization keeps every observed route; metadata donors stay runtime-specific.
-      const runtimeHost = decisions.evaluateEntry(runtimeEntry, variants, runtimeId);
+      const readVariant = decisions.prepareRuntimeVariant(entry, runtimeId, variants);
       const runtimeRegistered =
         runtimeId === "openclaw" ||
         decisions.pluginRegistry?.agentHarnesses.some(({ harness }) => harness.id === runtimeId) ||
@@ -94,13 +73,7 @@ function prepareModelPickerRuntimeChoices(
             normalizeProviderId(binding.provider) === normalizeProviderId(entry.provider),
         );
       return (availableRuntimes: readonly string[] | undefined) => {
-        const evaluation = evaluateNative(runtimeEntry, runtimeHost, runtimeId);
-        const projected = runtimeView.readProjection(
-          runtimeEntry,
-          resolveLogicalModelCatalogEntryState({
-            evaluation,
-          }).routeProjection,
-        ).runtimeEntry;
+        const { evaluation, entry: projected } = readVariant();
         const {
           id: _id,
           name: _name,
@@ -143,7 +116,6 @@ function prepareModelPickerRuntimeChoices(
   };
 }
 
-/** Editable defaults own the harness; the requesting agent's catalog owns readiness. */
 function prepareDefaultModelPickerRuntimes(
   params: PickerRuntimeProjectionInput & {
     requestedRuntimes: readonly string[];
@@ -164,7 +136,6 @@ function prepareDefaultModelPickerRuntimes(
     resolveOpenAIProviderRoutes: decisions.resolveOpenAIProviderRoutes,
   }).runtime;
   if (!params.requestedRuntimes.length && runtime === params.matchingRuntime) {
-    // The ordinary row already evaluates this policy with the same credentials.
     return undefined;
   }
   const host =
@@ -240,7 +211,6 @@ export function prepareModelPickerRuntimeProjection(
       : undefined;
   const baseRuntime = requestedRuntimes?.length ? scopedRuntime : undefined;
   const preparedHost = decisions.evaluateEntry(entry, variants, baseRuntime);
-  // Picker alternatives never change the configured row when a session selects a sibling.
   const host = baseRuntime ? { ...preparedHost, requestedRuntimeId: undefined } : preparedHost;
   const readScoped = requestedRuntimes?.length
     ? prepareModelPickerRuntimeChoices({

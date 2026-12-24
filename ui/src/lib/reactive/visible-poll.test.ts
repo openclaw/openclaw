@@ -1,12 +1,12 @@
 import { createRoot, createSignal, flush } from "solid-js";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { mockDocumentVisibility as browserVisibility } from "../../test-helpers/mock-cleanup.ts";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  mockDocumentVisibility as browserVisibility,
+  useMockCleanup,
+} from "../../test-helpers/mock-cleanup.ts";
 import { useVisiblePoll } from "./visible-poll.ts";
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ realTimers: true });
 
 describe("Solid visible polling", () => {
   it("follows enabled state without restarting equal updates and stops on disposal", () => {

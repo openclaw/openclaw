@@ -28,10 +28,9 @@ import {
 import type { WorkerEnvironmentService } from "./service.js";
 import {
   WorkerTunnelOwnerDisconnectedError,
-  type WorkerTurnTunnelHandle,
+  type WorkerTunnelHandle,
   type WorkerWorkspaceReconcileRequest,
 } from "./tunnel-contract.js";
-import { readLaunchCapabilities } from "./worker-turn-launcher.test-support.js";
 import {
   projectWorkspaceResultConflict,
   type WorkspaceResultConflictLookup,
@@ -205,12 +204,9 @@ export async function createHarness(
     });
     return seedActivePlacement(placementStore, { environmentId, ownerEpoch, executionMode });
   };
-  const tunnelHandle = (ownerEpoch: number): WorkerTurnTunnelHandle => ({
+  const tunnelHandle = (ownerEpoch: number): WorkerTunnelHandle => ({
     environmentId: ready.environmentId,
     ownerEpoch,
-    measureLaunchTurn: vi.fn(),
-    readLaunchCapabilities,
-    launchTurn: vi.fn(),
     quiesceWorkspace: vi.fn(async () => {
       log.push("workspace:quiesce");
       return {

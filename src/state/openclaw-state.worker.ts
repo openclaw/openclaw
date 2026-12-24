@@ -51,7 +51,6 @@ import {
   type WorkerWriteOperationContext,
 } from "./worker-operation-registry.js";
 
-// Restart handoff must stay cheap when shutdown has already retired every actor.
 const commandRegistry = createWorkerOperationRegistry<
   WorktreeTemplateWorkerOperations &
     Pick<
@@ -62,7 +61,6 @@ const commandRegistry = createWorkerOperationRegistry<
     >,
   WorkerWriteOperationContext
 >({
-  // SIGTERM reads restart intent here after an update may have replaced the chunks on disk.
   restartLifecycle: async () => restartLifecycleOperations,
   worktrees: async () => {
     const [templates, reserveCapacity, recoverPending] = await Promise.all([
@@ -139,7 +137,6 @@ function createSharedStateWorkerBackend(
     | ReturnType<NonNullable<typeof publicationSource>["createGitHubPublicationSourceWorker"]>
     | undefined;
   const retainCachedDatabase = () => {
-    // Existing-only operations can acquire their first writable handle through a native owner.
     if (!nativeDatabase) {
       const database = openClawStateDatabaseCache.getCachedOpenClawStateDatabase(
         context.databasePath,
@@ -160,7 +157,6 @@ function createSharedStateWorkerBackend(
       borrow = retainOpenClawStateDatabase(opened);
       nativeDatabase = opened;
     }
-    // The cache lookup also enforces current schema and terminal-failure admission.
     if (
       !nativeDatabase.db.isOpen ||
       openClawStateDatabaseCache.getCachedOpenClawStateDatabase(nativeDatabase.path) !==
@@ -176,7 +172,6 @@ function createSharedStateWorkerBackend(
       path: context.databasePath,
       env: getSqliteWorkerStateContext().environment,
     });
-  // The transaction owner validates schema and write authority after BEGIN.
   const write = <T>(
     operation: (database: OpenClawStateDatabase) => T,
     transactionOptions?: Parameters<WorkerWriteOperationContext["write"]>[1],
@@ -198,8 +193,6 @@ function createSharedStateWorkerBackend(
   ) => {
     const { receipt, transactionEnvironment, ...options } = transactionOptions;
     const openedDatabase = open();
-    // Waiting for the host must not hold the writer lock. The commit grant still
-    // revalidates authority after the transaction's current-row checks.
     requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
     return write(
       (database) => {
@@ -278,7 +271,6 @@ function createSharedStateWorkerBackend(
     },
     [SQLITE_WORKER_PREPARE_COMMAND](commandType, command) {
       if (command?.type === "stateLease.acquire" && command.input.prepareCommand) {
-        // A writer must be able to finish after an in-place update replaces its files.
         return stateWorkerRegistry.prepare(command.input.prepareCommand);
       }
       if (commandType.startsWith("cron.")) {
@@ -320,7 +312,6 @@ function createSharedStateWorkerBackend(
           commandType === "githubPublication.sourceFacts"
             ? undefined
             : stateWorkerRegistry.prepare(commandType);
-        // A Promise marks newly loaded modules for the transport's compile-cache flush.
         return sourcePreparation || commandPreparation
           ? Promise.all([sourcePreparation, commandPreparation]).then(() => undefined)
           : undefined;
@@ -400,7 +391,6 @@ function createSharedStateWorkerBackend(
         return capture.executeCaptureCommand(command, open());
       }
       if (command.type === "agentDatabases.releaseExitedLease") {
-        // Lease cleanup can run during shutdown after an in-place update replaced chunks.
         return executeAgentDatabaseCleanupCommand(
           command,
           open(),
@@ -409,7 +399,6 @@ function createSharedStateWorkerBackend(
       }
       if (command.type === "stateLease.acquire") {
         if (command.input.schemaPolicy === "existing" && existingIdentity) {
-          // Existing-schema leases open a separate native connection outside open().
           assertExistingDatabaseIdentity(context.databasePath, existingIdentity);
         }
         return acquireOpenClawStateLeaseInWorker(command.input, context.databasePath, open);

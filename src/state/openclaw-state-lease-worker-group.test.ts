@@ -256,7 +256,6 @@ describe("state lease group admission", () => {
     await run(
       async (scope) => {
         expectReleasable(false);
-        // Schema and domain commands share their retained actor, not a grant port or stage.
         for (let index = 0; index < 2; index += 1) {
           const current = job(scope.createAdmission);
           if (index === 0) {

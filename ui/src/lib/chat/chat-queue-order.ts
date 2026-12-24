@@ -2,17 +2,14 @@ import type { ChatQueueItem } from "./chat-types.ts";
 
 type ChatQueuePosition = Pick<ChatQueueItem, "createdAt" | "orderKey">;
 
-// Reorders change orderKey while createdAt remains the arrival timestamp.
 export function chatQueueOrderKey(item: ChatQueuePosition): number {
   return item.orderKey ?? item.createdAt;
 }
 
-// Display, drain, and alias merge share this order; stable sorting preserves tied arrivals.
 export function compareChatQueueOrder(left: ChatQueuePosition, right: ChatQueuePosition): number {
   return chatQueueOrderKey(left) - chatQueueOrderKey(right);
 }
 
-// Submitted work and structured admissions retain their positions as delivery barriers.
 export function isMovableChatQueueItem(item: ChatQueueItem): boolean {
   return (
     !item.pendingRunId &&
@@ -25,7 +22,6 @@ export function isMovableChatQueueItem(item: ChatQueueItem): boolean {
   );
 }
 
-// Moves cannot cross a locked row; callers may supply additional reasons to hold one.
 export function chatQueueMovableSegments(
   queue: readonly ChatQueueItem[],
   isMovable: (item: ChatQueueItem) => boolean = isMovableChatQueueItem,
@@ -48,7 +44,6 @@ export function chatQueueMovableSegments(
   return segments;
 }
 
-// Permute existing positions so later arrivals still sort behind the moved rows.
 export function reorderChatQueueItems(
   queue: readonly ChatQueueItem[],
   id: string,
@@ -62,7 +57,6 @@ export function reorderChatQueueItems(
   }
   const keys = ordered.map(chatQueueOrderKey);
   for (let index = 1; index < keys.length; index += 1) {
-    // Same-millisecond arrivals would otherwise share a key and swallow the move.
     keys[index] = Math.max(keys[index]!, keys[index - 1]! + 1);
   }
   const moved = ordered.splice(from, 1)[0]!;

@@ -10,10 +10,6 @@ import type {
 } from "@openclaw/workboard-contract";
 import type { SessionReferenceEdits } from "./sessions-board-references.js";
 
-/**
- * Guard the first accepted write (including CAS retries), then allow its settlement.
- * Independently authorized effects need separate scopes; settled scopes cannot be reused.
- */
 export type WorkboardWriteAuthority = <T>(
   assertCurrent: () => void,
   run: () => Promise<T>,
@@ -49,7 +45,6 @@ export type WorkboardKeyedStore<T = PersistedWorkboardCard> = {
 
 export type WorkboardSessionPlacementWrite = WorkboardSessionPlacement & {
   source: "operator";
-  /** Undefined requires an absent row; otherwise compare the last observed revision. */
   expectedUpdatedAt?: number;
 };
 
@@ -96,7 +91,6 @@ export type WorkboardCardStatsAggregate = {
   oldestReadyAt: number | undefined;
 };
 
-/** Claim succeeds only while `ownerId` holds fewer than `limit` running or claimed cards. */
 export type WorkboardOwnerSlot = { ownerId: string; now: number; limit: number };
 
 export type WorkboardOwnerClaimResult = "updated" | "conflict" | "owner_busy";
@@ -112,6 +106,8 @@ export type WorkboardCardReadScope =
   | { kind: "board"; boardId: string }
   | { kind: "session"; sessionKey: string }
   | { kind: "session-links"; sessionKey: string; boardId?: string }
+  | { kind: "lifecycle"; boardId?: string }
+  | { kind: "lifecycle-event"; sessionKey?: string; runId?: string; boardId?: string }
   | {
       kind: "worker-context";
       cardId: string;

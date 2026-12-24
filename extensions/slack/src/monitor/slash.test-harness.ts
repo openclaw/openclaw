@@ -1,4 +1,3 @@
-// Slack plugin module implements slash harness behavior.
 import type * as SessionTranscriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
 import { expect, vi } from "vitest";
 import { installSlackTestRuntime } from "../test-runtime.test-support.js";
@@ -58,8 +57,6 @@ vi.mock("./slash-dispatch.runtime.js", async (importOriginal) => {
               finalization?: Promise<unknown>;
             } | void>
           )(...args);
-          // Routed core observes deferred rejection immediately, then awaits the same
-          // finalization during settlement. Mirror that ownership in this legacy-shaped shim.
           void result?.finalization?.catch(() => undefined);
           return result;
         };

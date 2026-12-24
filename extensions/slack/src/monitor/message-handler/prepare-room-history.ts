@@ -78,7 +78,6 @@ export async function resolveSlackRoomHistory(params: {
     const userIds = [
       ...new Set(history.flatMap((message) => (message.userId ? [message.userId] : []))),
     ];
-    // Keep the thread-history lookup bound and drain admitted readers before omission.
     const users = await runTasksWithConcurrency({
       tasks: userIds.map((userId) => async () => {
         params.assertCurrent();
@@ -121,7 +120,6 @@ export async function resolveSlackRoomHistory(params: {
     const entries: HistoryEntry[] = [];
     const resolveHistoryMedia = createSlackHistoryMediaResolver(params);
     for (const { message, sender } of permitted.slice(-params.ctx.historyLimit)) {
-      // Keep media on the same native snapshot as text, including edits and deletions.
       const media = await toInboundMediaFactsWithMetadata(await resolveHistoryMedia(message), {
         kind: "image",
         messageId: message.ts,

@@ -451,7 +451,6 @@ it.for(["absent", "null", "explicit"] as const)(
       appliedConfigHash: "fixture-hash",
     });
     const nextRaw = raw.replace("info", "debug");
-    // Acks carry the persisted hash, mirroring the real gateway contract.
     await writeConfig("config.set", 1, nextRaw, "debug", "fixture-hash");
     await writeConfig("config.apply", 2, nextRaw, "debug", "mock-config-hash-2");
     const json5Raw = '{\n  // Keep this comment.\n  logging: { level: "warn", },\n}\n';
@@ -478,7 +477,6 @@ it.for(["absent", "null", "explicit"] as const)(
     expect(frames.find((frame) => frame.id === "pending-replacement")).toMatchObject({
       ok: true,
     });
-    // Reload before any read can materialize the acknowledged replacement fixture.
     execute(script);
     const reconnected = gatewayPage.connect();
     await flushMockTimers();

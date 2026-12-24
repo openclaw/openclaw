@@ -53,7 +53,10 @@ export function PickerContent<Option extends PickerOption>(props: {
   params: PickerParams<Option>;
   host: HTMLElement;
   renderers?: {
-    trigger?: (attributes: Accessor<JSX.ButtonHTMLAttributes<HTMLButtonElement>>) => JSX.Element;
+    trigger?: (
+      attributes: Accessor<JSX.ButtonHTMLAttributes<HTMLButtonElement>>,
+      triggerRef: (element: HTMLButtonElement) => void,
+    ) => JSX.Element;
     option?: (
       attributes: Accessor<JSX.HTMLAttributes<HTMLDivElement>>,
       option: Accessor<Option>,
@@ -94,10 +97,7 @@ export function PickerContent<Option extends PickerOption>(props: {
   let sheetScroll: { root: Element; top: number } | undefined;
   let hoverTimer: ReturnType<typeof setTimeout> | undefined;
   let hoverOpened = false;
-  // A row the pointer highlights is already where the user is looking. Revealing
-  // it would scroll a clipped edge row against an in-progress wheel or trackpad scroll.
   let pointerHighlight = false;
-  // The menu's pointer handler can publish selection before the following mouse event.
   const markPointerHighlight = () => (pointerHighlight = true);
   const pointerHighlightRef = nativeListener("pointermove", markPointerHighlight, true);
   const [searching, setSearching] = createSignal(false);
@@ -170,11 +170,14 @@ export function PickerContent<Option extends PickerOption>(props: {
     { lazy: true },
   );
   const rows = createMemo(
-    () => sections().flatMap((section) => (section.expanded ? section.options : [])),
+    () => {
+      const visibleSections = sections();
+      return visibleSections.length === 1 && visibleSections[0]?.expanded
+        ? visibleSections[0].options
+        : visibleSections.flatMap((section) => (section.expanded ? section.options : []));
+    },
     {
       lazy: true,
-      // A search edit that keeps the same choices must not restart row measurement.
-      // A revived lazy memo can have no previous value after reconnect.
       equals: (a, b) => a?.length === b.length && a.every((option, index) => option === b[index]),
     },
   );
@@ -189,7 +192,6 @@ export function PickerContent<Option extends PickerOption>(props: {
     props.params.variant !== "submenu" &&
     (props.params.phoneSheet ?? options().length > 8);
   const phoneSheet = () => opened() && wantsPhoneSheet();
-  // Native presentation mode belongs to this mounted overlay lifetime.
   const initialSheet = untrack(() => props.params.sheet);
   const overlay = createOverlay(id, undefined, {
     native: initialSheet ? sheetAdapter : undefined,
@@ -197,7 +199,6 @@ export function PickerContent<Option extends PickerOption>(props: {
     isValid: () => !props.params.disabled,
     acquireOcclusion: acquireNativeOverlaySurface,
     onInitialFocus(intent) {
-      // Touch sheets leave the on-screen keyboard down until the field is tapped.
       const target =
         props.params.sheet && !keyboard()
           ? back
@@ -214,7 +215,6 @@ export function PickerContent<Option extends PickerOption>(props: {
     },
   });
   const acceptedOpen = projectOwner(overlay, (owner) => owner.open, Object.is).read;
-  // Native admission must paint even while an unrelated settings action is pending.
   const opened = () => latest(acceptedOpen);
   const renderWindowSizer = createMemo(() => props.params.windowed);
   const canWindow = createMemo(
@@ -243,8 +243,6 @@ export function PickerContent<Option extends PickerOption>(props: {
     },
     { anchored: !initialSheet, paused: () => !overlay.open },
   );
-  onSettled(() => overlay.bindSurface(surface));
-  // The menu refreshes direction on accepted open; closed pickers need no style read.
   const menuDirection: typeof direction = () => (overlay.open ? direction() : "ltr");
   const menu = useMenuMachine(overlay, menuDirection, commit, undefined, {
     ids: { content: contentId, trigger: triggerId },
@@ -254,7 +252,6 @@ export function PickerContent<Option extends PickerOption>(props: {
     virtualized: canWindow,
     items: () => {
       opened();
-      // Native opening asks for its initial highlight before Solid publishes open.
       return overlay.open ? rows() : [];
     },
     value: () => props.params.value,
@@ -450,6 +447,7 @@ export function PickerContent<Option extends PickerOption>(props: {
     }
   }
   onSettled(() => {
+    overlay.bindSurface(surface);
     const disconnectAnchor = anchor.connect();
     const stop = control.connect(() => {}, onOpenChange);
     const interactionRef = props.params.interactionRef;
@@ -479,7 +477,6 @@ export function PickerContent<Option extends PickerOption>(props: {
     const itemRef = menu.itemRef();
     let element: HTMLDivElement;
     onSettled(() => {
-      // The parent For keeps this registration's value for the row's lifetime.
       const value = row.option().value;
       optionElements.set(value, element);
       row.measure?.(element);
@@ -514,7 +511,6 @@ export function PickerContent<Option extends PickerOption>(props: {
         }
       },
       onClick: (event) => {
-        // A value choice must not also activate an enclosing label's trigger.
         event.preventDefault();
         commit(row.option().value);
       },
@@ -528,15 +524,16 @@ export function PickerContent<Option extends PickerOption>(props: {
       </Show>
     );
   };
+  // Keep this out of the spread attributes: a pending save can delay a spread ref past onSettled.
+  const triggerRef = (element: HTMLButtonElement) => (trigger = element);
   const triggerAttributes = (): JSX.ButtonHTMLAttributes<HTMLButtonElement> => ({
-    ref: (element) => (trigger = element),
     onKeyDown: handleKeydown,
     "data-menu-trigger": id,
     id: triggerId(),
     class: "picker-select__trigger",
     type: "button",
     "aria-label": selected()
-      ? `${props.params.label}: ${[selected()?.label, props.params.showSelectedDescription && selected()?.description].filter(Boolean).join(" · ")}`
+      ? `${props.params.label}: ${[selected()?.label, selected()?.badgeText, props.params.showSelectedDescription && selected()?.description].filter(Boolean).join(" · ")}`
       : props.params.label,
     "aria-haspopup": "listbox",
     "aria-expanded": opened() ? "true" : "false",
@@ -553,13 +550,14 @@ export function PickerContent<Option extends PickerOption>(props: {
         when={props.renderers?.trigger}
         fallback={
           <PickerTriggerContent
+            triggerRef={triggerRef}
             attributes={triggerAttributes}
             selected={selected}
             params={props.params}
           />
         }
       >
-        {(render) => <>{render()(triggerAttributes)}</>}
+        {(render) => <>{render()(triggerAttributes, triggerRef)}</>}
       </Show>
       <div
         {...menu.content()}
@@ -624,7 +622,6 @@ export function PickerContent<Option extends PickerOption>(props: {
         <div
           ref={[(element) => (list = element), scrollRef, pointerHighlightRef]}
           class="picker-select__options"
-          // A late initial highlight must not undo scrolling while navigation loads.
           onScroll={markPointerHighlight}
           role={props.params.groupBy ? undefined : "listbox"}
           id={props.params.groupBy ? undefined : id}

@@ -8,7 +8,9 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { holdReconnectReply } from "../../test-helpers/reconnect-reply.ts";
 import { createAgentIdentityCapability, fetchAgentIdentity } from "./identity.ts";
 
 function identityFixture(request: GatewayRequestHandler) {
@@ -23,6 +25,22 @@ function identityFixture(request: GatewayRequestHandler) {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+it("revalidates only live identities after a reconnect reply without holding explicit demand", async () => {
+  const request = vi.fn(async (_method: string, params: unknown) => params);
+  const { capability, client, update } = identityFixture(request);
+  await capability.ensure(["main", "removed", "selected"]);
+  request.mockClear();
+  update({ phase: "reconnecting" });
+  const release = holdReconnectReply(client);
+  update({ phase: "connected" });
+  capability.invalidate(["removed"]);
+  await capability.ensure(["selected"]);
+  expect(request.mock.calls).toEqual([["agent.identity.get", { agentId: "selected" }]]);
+  release();
+  await Promise.resolve();
+  expect(request.mock.calls.slice(1)).toEqual([["agent.identity.get", { agentId: "main" }]]);
 });
 
 it.each(["account", "recovery scope", "read access"])(
@@ -123,7 +141,6 @@ it.each([undefined, 7_000])(
     request.mockResolvedValueOnce(recovered);
     await capability.ensure(["main"]);
     expect(capability.get("main")).toBe(recovered);
-    // Another agent owns a separate retry window.
     await capability.ensure(["other"]);
     expect(request).toHaveBeenCalledTimes(8);
 
@@ -208,11 +225,7 @@ it.each(["local", "Gateway", "reconnect"])(
       update({ phase: "reconnecting" });
       update({ phase: "connected" });
     } else if (source === "Gateway") {
-      publishEvent({
-        type: "event",
-        event: "agent.identity.changed",
-        payload: { agentId: "main" },
-      });
+      publishEvent(gatewayEventFrame("agent.identity.changed", { agentId: "main" }));
     } else {
       capability.invalidate(["main"]);
     }
@@ -288,7 +301,6 @@ it.each(["sidebar", "chat"])(
     capability.invalidate(["main"]);
     const firstRefresh =
       first === "sidebar" ? capability.ensure(["main"]) : fetchAssistantIdentity(client, "main");
-    // A slow refresh stays shared regardless of elapsed time.
     clock.mockReturnValue(1_200_000);
     const waitingChat = fetchAssistantIdentity(client, "main");
     expect(request).toHaveBeenCalledTimes(2);
@@ -296,7 +308,6 @@ it.each(["sidebar", "chat"])(
     refresh.resolve(replacement);
     await firstRefresh;
     expect((await waitingChat)?.avatar).toBe(replacement.avatar);
-    // A chat-first completion must update the sidebar's older projection too.
     await capability.ensure(["main"]);
     expect(capability.get("main")?.avatar).toBe(replacement.avatar);
     expect(request).toHaveBeenCalledTimes(2);

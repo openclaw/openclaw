@@ -66,6 +66,17 @@ it.each<[string, Partial<Video.VideoGenerationRequest>, unknown]>([
     ),
   ],
   [
+    "Publisher/Clip-t2v",
+    { inputImages: [remote("frame.png")] },
+    { ...hailuoBody, image: "https://example.com/frame.png" },
+  ],
+  ["Publisher/Clip-i2v", {}, hailuoBody],
+  [
+    "wan-custom-t2v",
+    { inputImages: [png] },
+    wanBody({ img_url: "data:image/png;base64,cG5n" }, { resolution: "720P", duration: 5 }),
+  ],
+  [
     "minimax-hailuo-2.3-i2v",
     { model: hailuoModel, inputImages: [png] },
     { ...hailuoBody, image: "data:image/png;base64,cG5n" },
@@ -133,6 +144,10 @@ it.each<[Partial<Video.VideoGenerationRequest>, string]>([
   [
     { model: hailuoModel, durationSeconds: 10, resolution: "1080P" },
     "1080P requires a 6-second duration",
+  ],
+  [
+    { model: "Publisher/Clip-t2v", inputImages: [{ ...png, role: "last_frame" }] },
+    "ordinary or first_frame",
   ],
   [{ inputImages: [remote("one.png"), remote("two.png")] }, "at most one input image"],
   [{ inputVideos: [remote("clip.mp4")] }, "does not support video reference inputs"],

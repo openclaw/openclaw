@@ -3,7 +3,6 @@ import type { ClawPin } from "./pin.js";
 import type { ClawUnlinkBody, ServerBindingBody, SignedStatement } from "./types.js";
 import { failure, type VerifyFailure } from "./verify.js";
 
-/** Result of {@link verifyClawUnlink} and {@link verifyClawUnlinkForPin}. */
 export type ClawUnlinkCheck = { ok: true; unlink: ClawUnlinkBody } | VerifyFailure;
 
 export async function verifyClawUnlink(

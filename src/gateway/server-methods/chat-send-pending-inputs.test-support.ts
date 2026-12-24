@@ -59,7 +59,6 @@ export function useBrowserFollowupFixture() {
   const temporaryDirs = useAutoCleanupTempDirTracker((cleanup) => {
     afterEach(async () => {
       await disposeSessionReadContexts();
-      // Agent leases retain the per-case Gateway home; release them before its cleanup.
       for (const dir of temporaryDirs.dirs) {
         await releaseGatewaySessionStoreFixture(dir);
       }
@@ -167,7 +166,6 @@ export function useBrowserFollowupFixture() {
           resetTriggered: false,
         })
       : undefined;
-    // Cloud workers expose a running owner but explicitly reject message injection.
     activeRun?.attachBackend({
       kind: "embedded",
       supportsTranscriptCommitWait: true,
@@ -178,7 +176,6 @@ export function useBrowserFollowupFixture() {
     const approvedContent = "Review the follow-up after the current task.";
     const beforeApprove = vi.fn<(message: PluginHookBeforeMessageWriteEvent["message"]) => void>();
     const registry = getTestPluginRegistry();
-    // Hooks disable restart-safe admission, so the idle sibling needs an unhooked fixture.
     if (active) {
       registry.typedHooks.push({
         pluginId: "approved-input-fixture",
@@ -198,7 +195,6 @@ export function useBrowserFollowupFixture() {
     initializeGlobalHookRunner(registry);
     const dispatchRelease = createDeferred();
     const dispatchedRecorder = createDeferred<UserTurnTranscriptRecorder>();
-    // Admission, approval, and SQLite remain real; pause only execution after ACK.
     let dispatchAttempts = 0;
     dispatchInboundMessageMock.mockImplementation(async (dispatchParams: unknown) => {
       const { replyOptions } = dispatchParams as Parameters<typeof dispatchInboundMessage>[0];
@@ -218,7 +214,6 @@ export function useBrowserFollowupFixture() {
       }
       return {};
     });
-    // Use a fresh placement store for each fixture's Gateway home.
     const context = createDirectChatContext({
       getRuntimeConfig,
       workerSessionPlacementService: createWorkerSessionPlacementStore(),
@@ -241,6 +236,7 @@ export function useBrowserFollowupFixture() {
         expectedProfileId?: string;
         signal?: AbortSignal;
         sessionMutationCommitGuard?: () => void;
+        takeSessionInterventionDecision?: () => (() => void) | undefined;
       },
       p = params,
       handler = handleChatSend,
@@ -261,6 +257,7 @@ export function useBrowserFollowupFixture() {
               req: { ...request.req, expectedProfileId: binding.expectedProfileId },
               signal: binding.signal,
               sessionMutationCommitGuard: binding.sessionMutationCommitGuard,
+              takeSessionInterventionDecision: binding.takeSessionInterventionDecision,
               extraHandlers: { "chat.send": handler },
             },
             undefined,

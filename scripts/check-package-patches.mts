@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Guards pnpm package patches against unapproved additions.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,11 +15,10 @@ const ALLOWED_PATCHED_DEPENDENCIES = new Map([
   ["proper-lockfile@4.1.2", "patches/proper-lockfile@4.1.2.patch"],
   ["@clawdbot/lobster@2026.10.1", "patches/@clawdbot__lobster@2026.10.1.patch"],
   ["@shinyoshiaki/binary-data@0.6.1", "patches/@shinyoshiaki__binary-data@0.6.1.patch"],
-  ["@openclaw/crabline@0.2.0", "patches/@openclaw__crabline@0.2.0.patch"],
-  ["playwright-core@1.64.1", "patches/playwright-core@1.64.1.patch"],
+  ["playwright-core@1.66.0", "patches/playwright-core@1.66.0.patch"],
   ["chrome-devtools-mcp@1.12.0", "patches/chrome-devtools-mcp@1.12.0.patch"],
   ["@novnc/novnc@1.7.0", "patches/@novnc__novnc@1.7.0.patch"],
-  ["vitest@5.0.5", "patches/vitest@5.0.5.patch"],
+  ["vitest@5.1.2", "patches/vitest@5.1.2.patch"],
   ["tinyglobby@0.2.17", "patches/tinyglobby@0.2.17.patch"],
   ["baileys@7.0.0-rc14", "patches/baileys@7.0.0-rc14.patch"],
   ["matrix-js-sdk@44.0.0", "patches/matrix-js-sdk@44.0.0.patch"],

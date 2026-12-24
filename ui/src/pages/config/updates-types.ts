@@ -14,7 +14,6 @@ export type UpdatesViewProps = {
   update: ApplicationUpdateOverlaySnapshot;
   statusRead: Promise<boolean> | null;
   commandScope?: object;
-  /** Present when this operator may read update history. */
   historyClient?: GatewayBrowserClient | null;
   captureCommandPresentation: () => UpdatesCommandPresentation;
   nativeDeviceSettings?: NativeDeviceSettingsCapability | null;

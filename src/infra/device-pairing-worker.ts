@@ -48,7 +48,6 @@ const setupChanges = resolveGlobalSingleton(
 export const onDevicePairSetupChange = (listener: (databasePath: string) => void) =>
   registerListener(setupChanges, listener);
 
-// The broker owns this private channel; domain kernels supply the discriminated facts.
 function admissionFacts(value: unknown): DevicePairingAdmissionFacts[] {
   if (
     !Array.isArray(value) ||
@@ -94,7 +93,6 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
     onTokensReplaced?: (deviceId: string, roles: readonly string[]) => void;
     onTokensRetired?: (tokens: NonNullable<DevicePairingCommitReceipt["retiredTokens"]>) => void;
     onNodeApproved?: (approval: NonNullable<DevicePairingCommitReceipt["nodeApproval"]>) => void;
-    /** Map a refused operation only after its admission and publication have settled. */
     onAuthorityRefused?: () => DevicePairingWorkerOperations[Key]["output"];
   } = {},
 ): Promise<DevicePairingWorkerOperations[Key]["output"]> {
@@ -108,8 +106,6 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
   const operation = withDevicePairingLock(async () => {
     context.admission.assertCurrent();
     options.assertCurrent?.();
-    // Join codes, browser requests before a decision, and retained setup cleanup
-    // cannot change paired-device authority.
     const publication =
       captured.type === "devicePairing.registerJoinCode" ||
       captured.type === "devicePairing.redeemJoinCode" ||
@@ -122,6 +118,7 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
         : captureDevicePairingPublication(context.admission);
     const mutation = publication?.beginMutation();
     let admission: SqliteWorkerOperationAdmission | undefined;
+    let nativeStopped: Promise<void> | undefined;
     let published = false;
     let cacheCleanup: Promise<boolean> | undefined;
     let publishEnvironment: ReturnType<typeof reserveWorkerEnvironmentNativePublication>;
@@ -138,7 +135,6 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
             role: "node",
             env: credentialEnvironment,
           }).catch((error: unknown) => {
-            // Server revocation is committed. A failed cache cleanup cannot restore authority.
             pairingLog.warn(`Local retired node token cleanup failed: ${String(error)}`);
             return false;
           });
@@ -152,7 +148,6 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
             updatedAtMs: environment.updatedAtMs,
           });
         }
-        // A callback can throw or read publication recursively; the commit is already installed.
         published = true;
         mutation.publish(receipt);
         if (receipt.retiredTokens?.length) {
@@ -183,7 +178,8 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
         },
         {
           assertCurrent: options.assertCurrent,
-          createAdmission: () => {
+          createAdmission: (retained) => {
+            nativeStopped = retained.nativeStopped;
             let committed = false;
             admission = createSqliteWorkerOperationAdmission((request, grant) => {
               if (committed || (request.stage !== "transaction" && request.stage !== "commit")) {
@@ -214,9 +210,8 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
       try {
         install();
       } finally {
-        mutation?.finish(!admission || admission.settlement?.kind === "completed");
+        mutation?.finish(!admission || admission.settlement?.kind === "completed", nativeStopped);
         removeService?.();
-        // Unknown outcomes can have committed; retry discovery without reviving authority.
         if (
           captured.type === "bootstrap.consume" ||
           captured.type === "bootstrap.confirm" ||
@@ -239,7 +234,6 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
     : operation;
 }
 
-/** Start the privileged effect in the same interval that publishes its pairing facts. */
 export async function withCurrentDevicePairingSnapshot<T>(
   baseDir: string | undefined,
   prepare: (paired: readonly PairedDevice[]) => { start: () => T | Promise<T> } | undefined,

@@ -98,7 +98,6 @@ async function prepareResourceRootIdentity(skill: Skill): Promise<Skill["resourc
     return skill.resourceRootIdentity;
   }
   try {
-    // Follow the permitted root link; descendants remain confined by Root.read.
     const identity = await readDirectoryIdentity(`${path.dirname(skill.filePath)}${path.sep}.`);
     return {
       realPath: identity.realPath,
@@ -110,12 +109,11 @@ async function prepareResourceRootIdentity(skill: Skill): Promise<Skill["resourc
   }
 }
 
-/**
- * Mirrors `copySkillTree` selection: an unchanged digest proves a sandbox copy is still current.
- * Any read failure yields no digest, which the owner treats as a change.
- */
+const SCAN_PROGRESS_INTERVAL_MS = 250;
+
 async function digestSyncedSkillTree(
   root: string,
+  reportProgress: () => void,
 ): Promise<{ digest: string; stamp: string } | undefined> {
   const hash = createHash("sha256");
   const stamp = createHash("sha256");
@@ -123,6 +121,7 @@ async function digestSyncedSkillTree(
     if (!shouldSyncSkillPath(file)) {
       return;
     }
+    reportProgress();
     const stat = await fs.lstat(file, { bigint: true });
     stamp.update(`${stat.dev}\0${stat.ino}\0${stat.ctimeNs}\0`);
     if (stat.isDirectory()) {
@@ -154,7 +153,6 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
   if (request.kind === "companion") {
     return (async () => {
       const resource = await openSkillReadRoot(request);
-      // This same Root rejects replacement between its identity check and the read.
       const { buffer } = await resource.read(request.relativePath, {
         maxBytes: request.maxBytes,
         symlinks: "reject",
@@ -245,7 +243,6 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
     const { resolvedSkills, discoverySkills, ...snapshot } = buildSkillSnapshotProjection(
       request.input,
     );
-    // Return selection, not another resident copy of the caller's parsed catalog.
     const indices = new Map(request.input.eligible.map((entry, index) => [entry.skill, index]));
     const discoverable = new Set(discoverySkills);
     return Promise.all(
@@ -272,7 +269,6 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
   } else {
     process.env.PATH = request.path;
   }
-  // Share physical inventory facts across workspaces, then discard them for the next pass.
   const pluginCache = createPluginCache();
   const sourceReads = new Map<string, SkillSourceReadBatch>();
   const syncedTreeDigests = new Map<string, ReturnType<typeof digestSyncedSkillTree>>();
@@ -285,8 +281,16 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
   };
   return (async () => {
     const results: SkillsDiscoveryResult[] = [];
-    // Each read must finish before the next workspace replaces process.env.
-    for (const { key, environment, selection } of request.requests) {
+    let reportedAt = 0;
+    const report = (key: string) => {
+      reportedAt = performance.now();
+      channel?.notify(key);
+    };
+    for (const [index, { key, environment, selection }] of request.requests.entries()) {
+      if (Atomics.load(request.released, index)) {
+        continue;
+      }
+      report(key);
       applyEnvironment(environment);
       const { plan: resolvedPlan, agentSkillContainers } =
         selection.kind === "planned"
@@ -313,16 +317,13 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
           skill.resourceRootIdentity = await prepareResourceRootIdentity(skill);
         }),
       );
-      // Fingerprints need precedence winners, not collision diagnostics.
       const entries = mergeSkillRecords(sources.entries, key, false);
       appendLowerPrecedenceSkillRecords(
         entries,
         mergeSkillRecords(sources.executionEntries, key, false),
         () => {},
       );
-      // Generated plugin links are shared outputs; watch their canonical sources instead.
       const watchDirectories = new Set([
-        // A bundle's admitted container covers existing children and future siblings.
         ...(agentSkillContainers ?? []),
         ...sourceRequest.sourcePlan.roots.flatMap(
           ({ dir, terminal }: Pick<ResolvedPluginSkillRoot, "dir" | "terminal">) =>
@@ -335,7 +336,6 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
           : []),
       ]);
       const physicalRoots = [...watchDirectories].map((directory) => tryRealpath(directory));
-      // Workspace entries retain configured paths; watch their admitted physical targets.
       for (const { skill } of [...sources.entries, ...sources.executionEntries]) {
         const target = tryRealpath(skill.baseDir);
         if (
@@ -355,7 +355,11 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
       for (const root of [...syncedRoots].toSorted()) {
         let digest = syncedTreeDigests.get(root);
         if (!digest) {
-          digest = digestSyncedSkillTree(root);
+          digest = digestSyncedSkillTree(root, () => {
+            if (performance.now() - reportedAt >= SCAN_PROGRESS_INTERVAL_MS) {
+              report(key);
+            }
+          });
           syncedTreeDigests.set(root, digest);
         }
         const observed = await digest;

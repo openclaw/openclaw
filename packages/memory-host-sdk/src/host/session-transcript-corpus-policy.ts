@@ -57,7 +57,6 @@ function readParentSessionKeys(entry: SessionEntry | undefined): string[] {
 export function collectCronGeneratedSessionKeys(
   summaries: readonly SessionEntrySummary[],
 ): ReadonlySet<string> {
-  // Build the cron-generated closure once so active entries and archive
   const entriesByKey = new Map(summaries.map((summary) => [summary.sessionKey, summary.entry]));
   const cronGeneratedKeys = new Set<string>();
   const visited = new Set<string>();

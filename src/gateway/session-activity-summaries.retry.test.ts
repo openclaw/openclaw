@@ -26,6 +26,7 @@ import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { PluginStateStoreError } from "../plugin-state/plugin-state-error.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
@@ -227,7 +228,6 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
       });
       let armed = 0;
       const time = await restartWithClock(() => (armed += 1));
-      // Operator-owned recap deferrals log at info: the production signal of the old loop.
       const deferrals = createDiagnosticLogRecordCapture();
       setLoggerOverride({ level: "info", consoleLevel: "silent" });
       const refresh = async () => {
@@ -245,7 +245,6 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
         await refresh();
       };
       try {
-        // Each round outlives the old 120 s retry, which re-ran the refusal on main.
         for (let index = 0; index < 4; index += 1) {
           await round(index);
           expect(view(target)).toMatchObject({ state: "unavailable" });
@@ -265,7 +264,6 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
         resetLogger();
       }
       if (refusal === "role cannot access this agent" || refusal === "main model only") {
-        // A committed config publication lifts the refusal on the next activity.
         member.agents = "*";
         member.modelPolicy = undefined;
         setRuntimeConfigSnapshot(cfg);
@@ -274,7 +272,6 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
         expect(complete).toHaveBeenCalledTimes(1);
       }
       if (refusal === "main model only") {
-        // Updating metadata for existing text requires session access but no inference.
         await patchSummary(target, { formatRevision: 2 });
         await service.dispose();
         member.modelPolicy = { allow: ["test/main"] };
@@ -773,6 +770,42 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     }
   });
 
+  const busyRegistration = () =>
+    new PluginStateStoreError("Failed to register plugin state entry.", {
+      code: "PLUGIN_STATE_WRITE_FAILED",
+      operation: "register",
+      cause: Object.assign(new Error("database is locked"), {
+        code: "ERR_SQLITE_ERROR",
+        errcode: 5,
+      }),
+    });
+
+  it("retries a busy plugin registration before the recap call without pausing other sessions", async () => {
+    const time = await restartWithClock(() => {});
+    const target = await addSession(1);
+    const other = await addSession(2);
+    fakeTime();
+    prepare.mockRejectedValueOnce(busyRegistration());
+    const refresh = async (session: ActivitySummaryTarget) => {
+      const work = new AsyncWorkScope();
+      await work.track(() => ensureRecap(session));
+      await work.drain();
+    };
+    await refresh(target);
+    expect(view(target)?.state).toBe("updating");
+    expect(complete).not.toHaveBeenCalled();
+    await refresh(other);
+    expect(view(other)?.state).toBe("current");
+    await time.advanceBy(119_999);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    await time.advanceBy(1);
+    expect(view(target)?.state).toBe("current");
+    expect(complete.mock.calls.map(([request]) => request.sessionKey)).toEqual([
+      other.key,
+      target.key,
+    ]);
+  });
+
   it.for([
     {
       name: "overload",
@@ -832,6 +865,8 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
   it("pauses the overloaded model while serving another model, then retries at the queue tail", async ({
     signal,
   }) => {
+    const retryArmed = createDeferred();
+    const time = await restartWithClock(() => retryArmed.resolve());
     const first = await addSession(1);
     const next = await addSession(2);
     const blocker = await addSession(3, "healthy");
@@ -840,7 +875,6 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     const failure = createDeferred<typeof result>();
     const release = createDeferred<typeof result>();
     const started = createDeferred();
-    // Initial parallel reads can reach the model callbacks in either order.
     const initialCalls = new Map([
       ["utility", failure],
       ["other", release],
@@ -885,9 +919,11 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
       expect(complete).toHaveBeenCalledTimes(3);
       expect(view(first)?.state).toBe("updating");
       expect(view(next)?.state).toBe("updating");
-      release.resolve(result);
-      await vi.advanceTimersByTimeAsync(30_000);
+      await withinTest(retryArmed.promise, signal);
+      const retry = time.advanceBy(30_000);
       await withinTest(retried.promise, signal);
+      release.resolve(result);
+      await retry;
       expect(view(first)?.state).toBe("current");
       expect(view(next)?.state).toBe("current");
       const requests = complete.mock.calls.map(
@@ -917,7 +953,6 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     await withinTest(retryArmed.promise, signal);
     for (let attempt = 1; attempt <= 4; attempt += 1) {
       expect(complete).toHaveBeenCalledTimes(attempt);
-      // Join each scheduled attempt through retry admission before moving the clock.
       await time.advanceBy(attempt < 4 ? 30_000 * 2 ** (attempt - 1) : 0);
     }
     expect(view(target)?.state).toBe("unavailable");
@@ -937,6 +972,7 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
   });
 
   it.each([
+    busyRegistration(),
     Object.assign(new Error("Invalid API key"), { status: 401 }),
     Object.assign(new Error("Insufficient quota; check your billing plan"), { status: 429 }),
     new Error("Isolated completion failed with stop reason error.", {

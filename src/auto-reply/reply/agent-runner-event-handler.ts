@@ -16,9 +16,15 @@ import {
   formatCompactionModelRef,
   deliverCompactionNoticePayload as deliverNotice,
 } from "./compaction-notice.js";
+import { resolveSessionReplyMessageId } from "./reply-message-id.js";
 
 const agentCompactionLog = createSubsystemLogger("auto-reply/compaction");
 const CODEX_APP_SERVER_COMPACTION_BACKEND = "codex-app-server";
+
+export type CompactionNoticeState = {
+  enabled: boolean;
+  boundedContextSent?: true;
+};
 
 export type MessageToolDeliveryState = {
   toolCallIds: Set<string>;
@@ -34,7 +40,7 @@ export function createAgentRunEventHandler(params: {
   provider: string;
   model: string;
   effectiveSessionId?: string;
-  notifyUserAboutCompaction: boolean;
+  compactionNotices: CompactionNoticeState;
   onCompactionCompleted: () => number;
   messageToolDeliveryState: MessageToolDeliveryState;
 }): NonNullable<RunEmbeddedAgentParams["onAgentEvent"]> {
@@ -44,8 +50,7 @@ export function createAgentRunEventHandler(params: {
     params.turn.opts?.allowProgressCallbacksWhenSourceDeliverySuppressed !== true;
 
   let modelWaitText: string | undefined;
-  const currentMessageId =
-    params.turn.sessionCtx.MessageSidFull ?? params.turn.sessionCtx.MessageSid;
+  const currentMessageId = resolveSessionReplyMessageId(params.turn.sessionCtx);
   const deliverCompactionNoticePayload = async (noticePayload: ReplyPayload, label: string) => {
     await deliverNotice(
       noticePayload,
@@ -69,7 +74,6 @@ export function createAgentRunEventHandler(params: {
     if (!shouldSuppressProgressAfterMessageToolDelivery()) {
       const status = evt.stream === "run_status";
       const { phase, reason } = evt.data;
-      // Fixed copy: retry messages carry countdowns that go stale on a channel card.
       const progressText = !status
         ? undefined
         : phase === "retrying"
@@ -83,7 +87,6 @@ export function createAgentRunEventHandler(params: {
               ? "Waiting for a free model slot"
               : "Waiting for the local model to respond"
             : undefined;
-      // A retried request sends no start status; its first output ends the wait.
       const modelResumed = status
         ? phase === "starting_model"
         : evt.stream === "assistant" ||
@@ -266,24 +269,25 @@ export function createAgentRunEventHandler(params: {
       if (noticePayload) {
         await deliverCompactionNoticePayload(noticePayload, "hook");
       }
-      if (!noticePhase) {
+      if (!noticePhase || !params.compactionNotices.enabled) {
         return;
       }
-      if (
-        noticePhase === "degraded" ||
-        noticePhase === "context_bounded" ||
-        params.notifyUserAboutCompaction
-      ) {
-        await deliverCompactionNoticePayload(
-          createCompactionNoticePayload({
-            phase: noticePhase,
-            summaryRefused: evt.data.summaryRefused === true,
-            currentMessageId,
-            applyReplyToMode: params.turn.applyReplyToMode,
-          }),
-          noticePhase,
-        );
+      if (noticePhase === "context_bounded") {
+        if (params.compactionNotices.boundedContextSent) {
+          return;
+        }
+        params.compactionNotices.boundedContextSent = true;
       }
+      await deliverCompactionNoticePayload(
+        createCompactionNoticePayload({
+          phase: noticePhase,
+          summaryRefused: evt.data.summaryRefused === true,
+          historyDropped: evt.data.historyDropped === true,
+          currentMessageId,
+          applyReplyToMode: params.turn.applyReplyToMode,
+        }),
+        noticePhase,
+      );
     };
     if (phase === "notice") {
       await sendCompactionUserNotices();

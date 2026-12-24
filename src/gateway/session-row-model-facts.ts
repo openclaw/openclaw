@@ -55,6 +55,8 @@ type ModelSearchRow = Pick<
   };
 };
 
+type ModelSearchRuns = SessionListRowContext["subagentRuns"]["inputs"];
+
 type ModelSearchFields = {
   ref: (provider?: string, model?: string) => boolean;
   runtime: (id?: string) => boolean;
@@ -112,7 +114,17 @@ function visitModelSearchRow(row: ModelSearchRow, fields: ModelSearchFields): bo
   );
 }
 
-/** A conservative vocabulary of admitted identities; never reconstruct thinking facts to reject a query. */
+function visitModelSearchRuns(inputs: ModelSearchRuns, fields: ModelSearchFields): boolean {
+  for (const runs of [inputs.runs.values(), inputs.inMemoryRuns]) {
+    for (const run of runs) {
+      if (!fields.ref(undefined, run.model)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export function prepareSessionRowModelSearch(
   params: Pick<
     Parameters<typeof readSessionRowModelFacts>[0],
@@ -232,14 +244,7 @@ export function prepareSessionRowModelSearch(
       catalogModel(model);
     }
   }
-  for (const runs of [
-    params.rowContext.subagentRuns.inputs.runs.values(),
-    params.rowContext.subagentRuns.inputs.inMemoryRuns,
-  ]) {
-    for (const run of runs) {
-      ref(undefined, run.model);
-    }
-  }
+  visitModelSearchRuns(params.rowContext.subagentRuns.inputs, collect);
   const inputRefs = refs;
   refs = new Map(Array.from(inputRefs, ([provider, ids]) => [provider, new Set(ids)]));
   for (const snapshot of metadata) {
@@ -255,7 +260,6 @@ export function prepareSessionRowModelSearch(
       })),
       ...[...bare].flatMap((model) => [...defaults].map((provider) => ({ raw: model, provider }))),
     ];
-    // Prepared provider hooks can define aliases absent from catalogs; normalize distinct inputs once.
     for (const input of inputs) {
       for (const allowPluginNormalization of [false, true]) {
         const normalized = parseModelRef(input.raw, input.provider, {
@@ -265,7 +269,6 @@ export function prepareSessionRowModelSearch(
         ref(normalized?.provider, normalized?.model);
       }
     }
-    // Snapshot before adding normalized display refs.
     const displayIdentities = [...identities()];
     for (const identity of displayIdentities) {
       const display = resolveSessionDisplayModelIdentityRefCached({
@@ -295,7 +298,6 @@ export function prepareSessionRowModelSearch(
         return true;
       }
     }
-    // Direct runtime registration is live within a retained registry generation.
     const matchesRuntime = (id: string) =>
       normalizeSessionSearchLiteral(id).includes(search) ||
       normalizeSessionSearchLiteral(normalizeOptionalAgentRuntimeId(id)).includes(search);
@@ -305,7 +307,6 @@ export function prepareSessionRowModelSearch(
     ) {
       return true;
     }
-    // Bare historical models can infer a provider; rejection covers every possible pairing.
     if (search.includes("/")) {
       for (const provider of providers) {
         for (const model of models) {
@@ -330,6 +331,7 @@ export function prepareSessionRowModelSearch(
   return Object.assign(match, {
     coversRow: (row: ModelSearchRow) =>
       agents.has(row.agentId) && visitModelSearchRow(row, covered),
+    coversRuns: (inputs: ModelSearchRuns) => visitModelSearchRuns(inputs, covered),
   });
 }
 
@@ -342,7 +344,6 @@ type SessionRowModelInputs = {
   entry?: SessionEntry;
   preparedAcpMeta?: SessionEntry["acp"] | null;
   preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;
-  /** Null records an admitted absence; only standalone readers may discover metadata. */
   preparedModelMetadata?: PluginMetadataSnapshot | null;
   source: GatewaySessionModelSource;
   rowContext: SessionListRowContext;
@@ -365,7 +366,6 @@ export type SessionRowSearchModelFacts = Pick<
   thinkingProjection: Pick<SessionRowModelFacts["thinkingProjection"], "acpMeta" | "agentRuntime">;
 };
 
-/** Search needs selected/display model identities and the runtime, without thinking or capacity. */
 export function readSessionRowModelFacts(
   params: SessionRowModelInputs,
   purpose: "search",
@@ -433,10 +433,8 @@ export function readSessionRowModelFacts(
       thinkingProjection: resolveGatewaySessionRuntimeProjection(projection),
     };
   }
-  // Entries and provider policy stay bound to the same prepared agent owner.
   const rowModelCatalog =
     params.modelCatalog instanceof Map ? preparedCatalog?.entries : params.modelCatalog;
-  // Prepared and lightweight projections never discover missing provider policy.
   const thinkingProjection = resolveGatewaySessionThinkingProjectionInternal({
     ...projection,
     modelCatalog:

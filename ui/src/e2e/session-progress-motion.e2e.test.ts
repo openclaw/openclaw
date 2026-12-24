@@ -71,7 +71,6 @@ suite.define(() => {
           const body = panel.locator(".chat-details-desktop-body");
           await waitForControlUiProofSurface(body, [card]);
           await waitForProgressThreadIdle(thread);
-          // Transcript input cannot collapse the adjacent desktop disclosure.
           const bounds = expectDefined(await thread.boundingBox(), "transcript bounds");
           await page.mouse.move(bounds.x + bounds.width / 4, bounds.y + bounds.height / 2);
           await page.mouse.wheel(0, -640);
@@ -113,7 +112,6 @@ suite.define(() => {
             await page.mouse.up();
           }
           expect(await card.getAttribute("data-reveal")).not.toBe("partial");
-          // Normalize via the public summary if a native release produced a click.
           if ((await card.getAttribute("open")) !== null) {
             await card.locator("summary").click();
           }

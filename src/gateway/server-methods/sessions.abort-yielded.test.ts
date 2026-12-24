@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { writeFile } from "node:fs/promises";
@@ -12,6 +11,7 @@ import {
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { resolveAgentRunAbortLifecycleFields } from "../../agents/run-termination.js";
+import { captureSubagentRetainedWork } from "../../agents/subagents/registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../../agents/subagents/registry/subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "../../agents/subagents/registry/subagent-registry-publication.js";
@@ -33,7 +33,9 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { emitAgentEvent, getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import { createExecRequestOwner, withExecRequestOwners } from "../../infra/exec-request-context.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import * as systemEvents from "../../infra/system-events.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { listRpcSourceEntries } from "../../sessions/session-controller.rpc-sources.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db.js";
@@ -137,7 +139,6 @@ it.each([
   const replacement = { ...captured, lifecycleRevision: "new-incarnation" };
   let replacementPersistence: Promise<void> | undefined;
   const childAbort = vi.fn(() => {
-    // The child signal follows the parent snapshot; replace it before Stop can persist.
     if (race === "new turn") {
       replacementPersistence = persistGatewaySessionLifecycleEvent({
         ...target,
@@ -177,7 +178,6 @@ it.each([
           .mockImplementation(async (...args) => {
             if (args[0].runId === childRunId && !metadataPublished) {
               metadataPublished = true;
-              // A same-owner publication must not revoke the captured retirement.
               await mutateSubagentRuns([childRunId], (rows) => {
                 const current = expectDefined(rows.get(childRunId), "retiring child");
                 return {
@@ -299,8 +299,6 @@ it.each([
     );
     const before = structuredClone(subagentRuns.get(childRunId));
     const respond = vi.fn();
-    // Esc stops the runs that are running; a yielded turn already ended. sessions.abort
-    // (above) is the Stop that also ends paused work.
     await handleChatAbortRequest({
       req: { type: "req", id: "esc", method: "chat.abort" },
       params: { sessionKey },
@@ -336,7 +334,6 @@ it.each([false, true])(
     let followup: ReturnType<typeof createQueueTestRun> | undefined;
     try {
       if (!pendingWake) {
-        // Isolate queue clearing from a still-pending child continuation.
         await retireSubagentObligations(completedChild, () => {}, { requesterNotified: true });
         expect(
           (await getSubagentRunByChildSessionKey(childKey))?.requesterSettleWake,
@@ -410,7 +407,6 @@ async function seedFinishedChild(runId: string, childSessionKey: string, childAg
 it.each(["replaced", "unreadable"] as const)(
   "session Stop leaves finished history alone when its child session is %s",
   async (storage) => {
-    // A deleted agent leaves its children's rows behind with unreadable storage.
     const agentId = storage === "unreadable" ? "deleted" : "main";
     const historyKey = `agent:${agentId}:subagent:finished-history`;
     await fixture.writeSession(parentKey, parentId);
@@ -447,6 +443,48 @@ it.each(["replaced", "unreadable"] as const)(
   },
 );
 
+it("session Stop finds routed commands without scanning all queues for each finished child", async () => {
+  await fixture.writeSession(parentKey, parentId);
+  const { finished } = await seedFinishedChild(childRunId, childKey);
+  const historySize = 24;
+  for (let i = 0; i < historySize; i++) {
+    const runId = `history-${i}`;
+    subagentRuns.set(runId, {
+      ...finished,
+      runId,
+      childSessionKey: `agent:main:subagent:${runId}`,
+      childSessionIdentity: { sessionId: `${runId}-session`, lifecycleRevision: "original" },
+    });
+  }
+  const sessionKey = "agent:main:other";
+  const command = createExecRequestOwner({
+    runId: childRunId,
+    sessionKey: childKey,
+    sessionId: finished.childSessionIdentity?.sessionId,
+    agentId: "main",
+  });
+  const other = createExecRequestOwner({ runId: "other", sessionKey, agentId: "main" });
+  const scans = vi.spyOn(systemEvents, "peekExecRequestSystemEventEntries");
+  try {
+    systemEvents.enqueueSystemEvent("routed", withExecRequestOwners({ sessionKey }, [command]));
+    systemEvents.enqueueSystemEvent("unrelated", withExecRequestOwners({ sessionKey }, [other]));
+    const hasWork = captureSubagentRetainedWork();
+    expect(hasWork(finished)).toBe(true);
+    expect(scans).toHaveBeenCalledTimes(1);
+    expect(hasWork({ ...finished, childSessionKey: sessionKey })).toBe(false);
+    scans.mockClear();
+    const respond = vi.fn();
+    await stopSession(parentKey, respond, abortContext(), { clearQueued: true });
+    expect(command.signal.aborted).toBe(true);
+    expect(systemEvents.peekSystemEvents(sessionKey)).toEqual(["unrelated"]);
+    expectStopResult(respond, "no-active-run");
+    expect(scans.mock.calls.length).toBeLessThan(historySize);
+  } finally {
+    scans.mockRestore();
+    systemEvents.drainSystemEvents(sessionKey);
+  }
+});
+
 it("session Stop still stops work spawned beneath finished history during a sibling drain", async () => {
   const finishedKey = "agent:main:subagent:finished";
   const drainingKey = "agent:main:subagent:draining";
@@ -470,7 +508,6 @@ it("session Stop still stops work spawned beneath finished history during a sibl
   try {
     const stopping = Promise.resolve(stopSession(parentKey, respond));
     await awaitGateBeforeSettlement(entered.promise, stopping, "Stop skipped the sibling drain");
-    // A fresh turn of the finished child spawns while Stop is still draining.
     await fixture.seedRun({
       runId: "late",
       childSessionKey: "agent:main:subagent:late",

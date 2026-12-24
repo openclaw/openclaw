@@ -77,11 +77,8 @@ function AdvancedFilterFields(props: TranscriptsViewProps & { hint: string }) {
 }
 
 export function Filters(props: TranscriptsViewProps & { phone: boolean; queryTooLong: boolean }) {
-  // Search plus one filter button at every width. The sheet stays inside the form, so its fields
-  // submit with the search field.
   let popover: PopoverHandle | undefined;
   const phoneSheet = createPhoneSheetLayout();
-  // A memo, so route updates that leave the filters alone don't rewrite a toggled disclosure.
   const advancedActive = createMemo(() =>
     TRANSCRIPT_ADVANCED_FILTER_KEYS.some((key) => new URLSearchParams(props.search).get(key)),
   );
@@ -150,7 +147,6 @@ export function Filters(props: TranscriptsViewProps & { phone: boolean; queryToo
             class="transcripts-filter-popover oc-date-fields"
             placement="bottom-end"
             onOpenChange={(open) => {
-              // Focus the surface, not the first field, so a tap doesn't raise the keyboard.
               if (open) {
                 popover?.overlay.surface.focus({ preventScroll: true });
               }

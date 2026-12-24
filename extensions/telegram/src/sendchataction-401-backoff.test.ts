@@ -117,9 +117,7 @@ describe("createTelegramSendChatActionHandler", () => {
         `sendChatAction transient error (1). Cooling down ${cooldown}ms before retry.`,
       ]);
       now += cooldown - 1;
-      await expect(send(chatId, sameChat ? undefined : 2)).rejects.toThrow(
-        "transient cooldown active",
-      );
+      await expect(send(chatId, sameChat ? undefined : 2)).resolves.toBeUndefined();
       expect(fn).toHaveBeenCalledTimes(1);
       now += 1;
       await send(chatId);
@@ -185,7 +183,7 @@ describe("createTelegramSendChatActionHandler", () => {
       .mockReturnValueOnce(older.promise)
       .mockRejectedValueOnce(make401Error())
       .mockResolvedValue(true);
-    const { send } = setup(fn);
+    const { send, logger } = setup(fn);
     const inFlight = send(-100, 1);
     await expect(send(-100, 2)).rejects.toThrow("401");
     mocks.sleepWithAbort.mockImplementationOnce(() => {
@@ -197,10 +195,19 @@ describe("createTelegramSendChatActionHandler", () => {
     const floodFailure = expect(inFlight).rejects.toThrow("Too Many Requests");
     older.reject(makeTelegramError("Too Many Requests", 429, { retry_after: 20 }));
     await floodFailure;
-    const rejection = expect(waiting).rejects.toThrow("transient cooldown active");
+    const skipped = expect(waiting).resolves.toBeUndefined();
     backoff.resolve();
-    await rejection;
+    await skipped;
     expect(fn).toHaveBeenCalledTimes(2);
+    now += 19_999;
+    await send(-100, 4);
+    expect(fn).toHaveBeenCalledTimes(2);
+    now += 1;
+    fn.mockRejectedValueOnce(make401Error());
+    await expect(send(-100, 4)).rejects.toThrow("401");
+    expect(logger).toHaveBeenLastCalledWith(
+      "sendChatAction 401 error (2/10). Retrying with exponential backoff.",
+    );
   });
 
   it("resets transient counters on non-transient errors", async () => {
@@ -256,11 +263,51 @@ describe("createTelegramSendChatActionHandler", () => {
 
     for (let attempt = 0; attempt < 10; attempt += 1) {
       await expect(send(123)).rejects.toThrow("429");
-      now += 402_000; // Advance past Telegram's 401-second transient cooldown.
+      now += 402_000;
     }
 
     expect(handler.isSuspended()).toBe(false);
 
     expect(logger.mock.calls.filter(([msg]) => String(msg).includes("CRITICAL"))).toEqual([]);
+  });
+
+  it("reports remaining coalescing and transient cooldown delays per scope", async () => {
+    const pending = createDeferred<true>();
+    const fn = vi
+      .fn()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(makeTelegramError("Too Many Requests", 429, { retry_after: 10 }));
+    const { handler, send } = setup(fn);
+
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 7 })).toBeUndefined();
+
+    const first = send(-100, 7);
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 7 })).toBeUndefined();
+    pending.resolve(true);
+    await first;
+
+    now = 1_150;
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 7 })).toBe(3_850);
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 8 })).toBeUndefined();
+
+    now = 4_999;
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 7 })).toBe(1);
+
+    now = 5_000;
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 7 })).toBeUndefined();
+
+    await send(-100, 7);
+    now = 5_100;
+    handler.noteMessageDelivered(-100, 7);
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 7 })).toBeUndefined();
+
+    now = 10_000;
+    await expect(send(-100, 8)).rejects.toThrow("Too Many Requests");
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 7 })).toBe(4_000);
+    now = 18_500;
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 7 })).toBe(1_500);
+    now = 20_000;
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 7 })).toBeUndefined();
   });
 });

@@ -153,7 +153,6 @@ suite.define(() => {
                 },
               );
             });
-          // Transcript persistence is debounced separately from the sidebar write.
           const waitForSnapshot = (revision: number) =>
             expect.poll(readSnapshots).toEqual({
               boot: true,
@@ -189,7 +188,6 @@ suite.define(() => {
             expect(isChatHistoryState(record(saved?.snapshot).historyState)).toBe(true);
           }
           await page.addInitScript(() => {
-            // CSS animations use the document timeline, not Playwright's JavaScript clock.
             let graceTime = 0;
             const settleGrace = () => {
               for (const animation of document.getAnimations()) {

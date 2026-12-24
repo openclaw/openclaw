@@ -19,8 +19,6 @@ import {
 import type { InternalSessionEntry } from "./types.js";
 
 export function assertNonMessageTranscriptEvent(event: TranscriptEvent): void {
-  // Message records require parent-link, idempotency, and redaction handling
-  // from appendTranscriptMessage; raw event writes would bypass those invariants.
   if (isRecord(event) && "type" in event && event.type === "message") {
     throw new Error(
       "appendTranscriptEvent cannot write message transcript records; use appendTranscriptMessage instead.",
@@ -55,7 +53,7 @@ export function assertLockedTranscriptWriteAllowed(
   database: OpenClawAgentDatabase,
   resolved: ResolvedTranscriptScope,
   scope: SessionTranscriptWriteScope,
-): InternalSessionEntry | undefined {
+): Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision"> | undefined {
   assertSessionTranscriptHot(database.db, resolved.sessionId);
   const fencedScope = {
     ...scope,
@@ -70,7 +68,7 @@ export function assertLockedTranscriptWriteAllowed(
   ) {
     return undefined;
   }
-  const fresh = readSessionEntryRow(database, resolved.sessionKey);
+  const fresh = readSessionEntryRow(database, resolved.sessionKey, "list");
   const refusal = resolveTranscriptAppendRefusal(fresh?.entry, resolved, fencedScope);
   if (refusal) {
     throw new SessionTranscriptWriterClaimReboundError(refusal);

@@ -44,7 +44,6 @@ type ToolUseResultPairingAdapterOptions<Message> = {
   erroredAssistantResultPolicy?: ErroredAssistantResultPolicy;
   missingToolResultText?: string;
   missingToolResultTimestamp?: "assistant";
-  // Only the Responses replay owner may retain unframed results across checkpoints.
   preserveUnframedToolResults?: boolean;
 };
 
@@ -115,7 +114,6 @@ export function collectFollowingToolResults(
   );
 }
 
-/** One filtering owner for payload arrays and row-local metadata inventories. */
 function sanitizeToolCallInputsWithAdapter<Message, Block>(
   messages: Message[],
   adapter: ToolReplayAdapter<Message, Block>,
@@ -175,7 +173,6 @@ function sanitizeToolCallInputsWithAdapter<Message, Block>(
         seen.add(id);
         return true;
       });
-      // Provider-owned thinking content is immutable. Reject an unsafe turn as a unit.
       if (
         replaySafe &&
         toolCalls.every(

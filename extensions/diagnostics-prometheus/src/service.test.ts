@@ -96,6 +96,36 @@ openclaw_models_list_requests_total{scope="agent",source="internal",view="config
 openclaw_tool_catalog_tools_total{mode="code-mode",source="client"} 22`);
   });
 
+  it("distinguishes failed harness results from thrown errors and successful runs", () => {
+    using metrics = createMetricsHarness();
+    const run = {
+      runId: "harness-test",
+      provider: "test",
+      model: "test-model",
+      harnessId: "test",
+      durationMs: 7,
+    };
+    const result = { ...run, type: "harness.run.completed" } as const;
+    metrics.record({ ...result, outcome: "error", errorCategory: "TypeError" });
+    metrics.record({ ...result, outcome: "error" });
+    metrics.record({ ...result, outcome: "error", errorCategory: "private detail" });
+    metrics.record({ ...result, outcome: "completed", errorCategory: "TypeError" });
+    metrics.record({ ...run, type: "harness.run.error", phase: "send", errorCategory: "Error" });
+    const rendered = metrics.render();
+    for (const metric of [
+      "openclaw_harness_run_total",
+      "openclaw_harness_run_duration_seconds_count",
+    ]) {
+      const sample = (category: string, outcome: string, phase: string, count: number) =>
+        `${metric}{channel="unknown",error_category="${category}",harness="test",model="test-model",outcome="${outcome}",phase="${phase}",plugin="unknown",provider="test"} ${count}`;
+      expectMetrics(rendered)(sample("TypeError", "error", "none", 1));
+      expectMetrics(rendered)(sample("other", "error", "none", 2));
+      expectMetrics(rendered)(sample("none", "completed", "none", 1));
+      expectMetrics(rendered)(sample("Error", "error", "send", 1));
+    }
+    expectExcludes(rendered, "private detail");
+  });
+
   it("distinguishes long runs through one hour without changing shorter-duration histograms", () => {
     using metrics = createMetricsHarness();
     for (const durationMs of [30_000, 120_000, 900_000, 1_800_000, 3_600_000, 3_600_001]) {
@@ -730,7 +760,6 @@ describe("metrics HTTP handler", () => {
     expect(before).toContain('openclaw_queue_lane_size{lane="main"} 2\n');
     complete(error);
     expect(body.toString()).toBe(error ? before : "");
-    // Releasing a response must leave the store's prepared prefixes intact.
     metrics.record({ type: "queue.lane.enqueue", lane: "main", queueSize: 3 });
     expect(metrics.render()).toContain('openclaw_queue_lane_size{lane="main"} 3\n');
   });
@@ -851,6 +880,13 @@ describe("RPC attribution", () => {
     using metrics = createMetricsHarness();
     for (const query of [
       { shape: "cursor", limitBucket: "<=20", outcome: "delta", source: "wire" },
+      {
+        shape: "receipt",
+        limitBucket: "<=200",
+        outcome: "reset",
+        resetReason: "transcript-edit",
+        source: "wire",
+      },
     ] as const) {
       const event = {
         type: "gateway.rpc",
@@ -871,7 +907,10 @@ describe("RPC attribution", () => {
       );
     }
     expect(metrics.render()).toContain(
-      'openclaw_gateway_rpc_response_bytes_sum{method="chat.history"} 1276\n',
+      'openclaw_gateway_rpc_response_bytes_sum{method="chat.history"} 2552\n',
+    );
+    expect(metrics.render()).toContain(
+      'openclaw_chat_history_resets_total{reason="transcript-edit",shape="receipt"} 1\n',
     );
   });
 });

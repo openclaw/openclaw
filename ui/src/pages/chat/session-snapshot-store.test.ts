@@ -12,6 +12,7 @@ import {
 import { chatThumbnailWeight } from "../../lib/chat/row-display-facts.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
 import { prewarmChatSnapshot } from "./chat-snapshot-prewarm.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import {
   cacheChatSessionSnapshot,
   readChatSessionSnapshot,
@@ -147,7 +148,6 @@ async function readRawRecord(
 
 describe("persistent chat session snapshots", () => {
   it("restores conversation display facts and bytes within their account scope", async () => {
-    // fake-indexeddb uses Node structured clone; jsdom's Blob is not cloneable there.
     vi.stubGlobal("Blob", NodeBlob);
     const thumbnail = new Blob([new Uint8Array([1, 2, 3])], { type: "image/webp" });
     const saved = {
@@ -182,11 +182,9 @@ describe("persistent chat session snapshots", () => {
     const thumbnail = new Blob([new Uint8Array(256 * 1024)], { type: "image/webp" });
     const make = (prefix: string, count: number): ChatSessionSnapshot => ({
       ...snapshot(),
-      messages: Array.from({ length: count }, (_, index) => ({
-        role: "assistant",
-        content: "Synthetic image",
-        __openclaw: { id: `${prefix}-${index}` },
-      })),
+      messages: Array.from({ length: count }, (_, index) =>
+        untimedMessage("assistant", "Synthetic image", { id: `${prefix}-${index}` }),
+      ),
       rowDisplay: Object.fromEntries(
         Array.from({ length: count }, (_, index) => [
           `${prefix}-${index}`,
@@ -324,7 +322,10 @@ describe("persistent chat session snapshots", () => {
         speed: { active: false, currentOverride: "off", label: "Standard", supported: true },
         thinkingLevel: "high",
         thinkingDefault: "medium",
-        thinkingLevels: [{ id: "high", label: "High" }],
+        thinkingLevels: [
+          { id: "medium", label: "Medium", fallback: true },
+          { id: "high", label: "High" },
+        ],
         permissionMode: "full",
         defaultPermissionMode: "workspace",
       },
@@ -362,6 +363,22 @@ describe("persistent chat session snapshots", () => {
     const reading = reader.read(sessionKey);
     reader.forget(sessionKey);
     expect(await reading).toBeNull();
+  });
+
+  it("warms a record another tab saved and shares one read with a slow open's hydration", async () => {
+    const reader = new SessionSnapshotStore();
+    await reader.loadSavedAtIndex();
+    // Saved after this store seeded its index, as another tab would.
+    await seed(snapshot("saved elsewhere"));
+    const reads = vi.spyOn(snapshotDatabase, "readStoredChatSnapshotRecord");
+    const warming = reader.warm(sessionKey);
+    // The open stopped waiting before the read finished; the pane hydrates asynchronously.
+    expect(reader.readReady(sessionKey)).toBeUndefined();
+    const hydrated = await reader.read(sessionKey);
+    expect(hydrated).toBe(await warming);
+    expect(JSON.stringify(hydrated?.messages)).toContain("saved elsewhere");
+    expect(reads).toHaveBeenCalledOnce();
+    reads.mockRestore();
   });
 
   it("persists board removal before any transcript is in memory", async () => {
@@ -476,7 +493,6 @@ describe("persistent chat session snapshots", () => {
 
   it("refuses Incognito records through direct reads and routed prewarm", async () => {
     const privateKey = key("agent:main:dashboard:incognito-existing");
-    // A foreign/older writer must not make private records readable by this UI.
     await putRawRecord(privateKey, snapshot("private"));
     expect(await readStoredChatSnapshotRecord(privateKey)).toBeUndefined();
     void prewarmChatSnapshot(privateKey);
@@ -484,8 +500,6 @@ describe("persistent chat session snapshots", () => {
   });
 
   it.each(["direct", "prewarmed"])("retires a v16 display-trimmed snapshot (%s)", async (mode) => {
-    // v16 cut [m1, m8, m2, …, m7, m9, …, m82] at display index two.
-    // Paging before its first held row (m2) can only return m1.
     const messages = Array.from({ length: 82 }, (_, index) => index + 1)
       .filter((seq) => seq !== 1 && seq !== 8)
       .map((seq) => ({ role: "assistant", __openclaw: { id: `m${seq}`, seq } }));
@@ -507,6 +521,19 @@ describe("persistent chat session snapshots", () => {
     expect(await readRawRecord(sessionKey, METADATA)).toBeUndefined();
   });
 
+  it.each(["direct", "prewarmed"])("retires a v19 folded Matrix snapshot (%s)", async (mode) => {
+    const foldedKey = key("agent:main:main:thread:$ab");
+    await putRawRecord(foldedKey, boardSnapshot(foldedKey, "Ambiguous thread reply"), {
+      projectionVersion: 19,
+    });
+    if (mode === "prewarmed") {
+      void prewarmChatSnapshot(foldedKey);
+    }
+    expect(await new SessionSnapshotStore().read(foldedKey)).toBeNull();
+    expect(await readRawRecord(foldedKey)).toBeUndefined();
+    expect(await readRawRecord(foldedKey, METADATA)).toBeUndefined();
+  });
+
   it("purges all legacy unscoped history rather than adopting an unknown account", async () => {
     const privateKey = "agent:main:dashboard:incognito-old";
     const orphanedKey = "agent:main:subagent:incognito-metadata-only";
@@ -526,7 +553,6 @@ describe("persistent chat session snapshots", () => {
       })),
     });
     database.close();
-    // A direct routed prewarm must not expose previously persisted private history.
     void prewarmChatSnapshot(privateKey);
     const reader = new SessionSnapshotStore();
     expect(await reader.read(privateKey)).toBeNull();

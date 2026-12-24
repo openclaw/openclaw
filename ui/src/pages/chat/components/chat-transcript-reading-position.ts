@@ -1,4 +1,5 @@
 import type { Range, Virtualizer } from "@tanstack/virtual-core";
+import { resolveScrollBehavior } from "../../../lib/scroll-behavior.ts";
 import {
   maxTranscriptScrollOffset,
   transcriptRowLayoutHeight,
@@ -156,6 +157,17 @@ export class TranscriptReadingPosition {
       const rangeSize = range.endIndex - range.startIndex + 1;
       if (endIndex - startIndex + 1 <= 2 * rangeSize) {
         readerRange = { ...range, startIndex, endIndex };
+      } else if (
+        range.startIndex === 0 &&
+        anchor.index === 0 &&
+        anchor.logical === 0 &&
+        element.scrollTop === 0
+      ) {
+        readerRange = {
+          ...range,
+          startIndex: index,
+          endIndex: Math.min(range.count - 1, index + rangeSize - 1),
+        };
       } else {
         retainAnchor = anchor.rowKey;
       }
@@ -187,20 +199,86 @@ export class TranscriptReadingPosition {
     if (!element?.clientHeight) {
       return;
     }
-    if (!this.host.initialRange.pending) {
-      this.host.offsetState.syncNativeOffset?.(true);
+    const { virtualizer, offsetState, layout, initialRange } = this.host;
+    if (!initialRange.pending) {
+      offsetState.syncNativeOffset?.(true);
     }
+    const command = offsetState.scrollCommand;
+    const automaticEnd = command?.target === "end" && command.behavior === "auto";
+    const following =
+      !initialRange.pending &&
+      !offsetState.pendingScrollOffset &&
+      !offsetState.touchActive &&
+      element.scrollTop > 0 &&
+      (command ? automaticEnd : this.host.followsEnd);
+    let resized = false;
+    let streaming = false;
     for (const entry of entries) {
+      const row = entry.target;
       const box = entry.borderBoxSize?.[0];
+      if (!(row instanceof HTMLElement) || !(box ? box.inlineSize : row.offsetWidth)) {
+        continue;
+      }
+      const height = box?.blockSize ?? row.offsetHeight;
+      const previous = layout.rowHeights.get(row);
+      layout.rowHeights.set(row, height);
       if (
-        entry.target instanceof HTMLElement &&
-        (box ? box.inlineSize : entry.target.offsetWidth)
+        !following ||
+        previous === height ||
+        (previous === undefined && !automaticEnd) ||
+        !inFlow(row)
       ) {
-        this.host.layout.rowHeights.set(entry.target, box?.blockSize ?? entry.target.offsetHeight);
+        continue;
+      }
+      const key = row.dataset.virtualRowKey ?? "";
+      const index = initialRange.rowIndexes.get(key);
+      if (index === undefined || virtualizer.elementsCache.get(key) !== row) {
+        continue;
+      }
+      offsetState.measuringOffset = true;
+      try {
+        virtualizer.resizeItem(index, Math.max(height, layout.rowMinimum(index)));
+      } finally {
+        offsetState.measuringOffset = false;
+      }
+      resized = true;
+      streaming ||= row.dataset.streamingRow === "true";
+    }
+    if (resized) {
+      this.commitRange();
+      if (!automaticEnd || command.offset !== undefined) {
+        const before = element.scrollTop;
+        this.scrollTo("end");
+        if (streaming) {
+          this.easeGrowth(element.scrollTop - before);
+        }
       }
     }
     this.reconcile();
   };
+
+  private growth?: Animation;
+
+  private easeGrowth(delta: number): void {
+    const column = this.host.renderer.columnElement;
+    if (
+      !column ||
+      delta < 8 ||
+      resolveScrollBehavior() !== "smooth" ||
+      !document.getSelection()?.isCollapsed
+    ) {
+      return;
+    }
+    const remaining =
+      this.growth?.playState === "running"
+        ? Number.parseFloat(getComputedStyle(column).top) || 0
+        : 0;
+    this.growth?.cancel();
+    this.growth = column.animate(
+      [{ top: `${Math.min(120, remaining + delta * 0.85)}px` }, { top: "0px" }],
+      { duration: 116, easing: "cubic-bezier(0.24, 0.48, 0.36, 1)" },
+    );
+  }
 
   private overscrolled(): boolean {
     const element = this.host.scrollElement;
@@ -255,7 +333,6 @@ export class TranscriptReadingPosition {
       .toSorted((left, right) => Number(left.dataset.index) - Number(right.dataset.index));
     for (const line of [top + element.clientHeight / 3, top]) {
       for (const row of rows) {
-        // A fast upward scroll can leave only rows below the reading line painted.
         const rect = row.getBoundingClientRect();
         if (rect.top > line + 0.5 || rect.bottom <= line + 0.5) {
           continue;
@@ -329,7 +406,10 @@ export class TranscriptReadingPosition {
     }
   }
 
-  release(): void {
+  release(preserveEnd = false): void {
+    if (!preserveEnd) {
+      this.growth?.cancel();
+    }
     if (this.anchor) {
       this.anchor.pinned = false;
     }
@@ -487,8 +567,9 @@ export class TranscriptReadingPosition {
       this.syncColumn();
       this.syncVirtual();
     } else {
+      const target = element.scrollTop + drift;
       this.syncVirtual();
-      this.scrollBy(drift);
+      this.scrollTo(target);
     }
     const applied = this.logicalOffset(element) - logical;
     anchor.logical += applied;
@@ -530,7 +611,9 @@ export class TranscriptReadingPosition {
   }
 
   onScroll(): void {
-    const own = this.host.scrollElement?.scrollTop === this.writtenOffset;
+    const offset = this.host.scrollElement?.scrollTop;
+    const own =
+      offset === this.writtenOffset || offset === this.host.offsetState.maintenanceScrollOffset;
     this.writtenOffset = null;
     this.reconcile();
     this.settle();
@@ -564,11 +647,13 @@ export class TranscriptReadingPosition {
     this.syncColumn();
     this.syncVirtual(true);
     if (shift < 0 || offset > 0 || !this.host.offsetState.inputTargetsStart) {
-      this.scrollBy(shift);
+      this.scrollTo(offset + shift);
     }
   }
 
   reset(): void {
+    this.growth?.cancel();
+    this.growth = undefined;
     this.settle(true);
     this.shiftVirtual(-this.host.layout.rowShift);
     if (this.settleFrame !== null) {
@@ -609,19 +694,21 @@ export class TranscriptReadingPosition {
     }
   }
 
-  private scrollBy(delta: number): void {
+  private scrollTo(target: number | "end"): void {
     const element = this.host.scrollElement;
     if (!element) {
       return;
     }
     const before = element.scrollTop;
-    const target = before + delta;
-    if (target > (maxTranscriptScrollOffset(element) ?? 0)) {
+    if (target !== "end" && target > (maxTranscriptScrollOffset(element) ?? 0)) {
       this.commitRange(target + element.clientHeight + this.host.layout.rowShift);
     }
-    writeTranscriptScroll(element, target, "instant");
+    writeTranscriptScroll(element, target === "end" ? Number.MAX_SAFE_INTEGER : target, "instant");
+    if (target === "end" && element.scrollTop === before) {
+      return;
+    }
     this.writtenOffset = element.scrollTop;
     this.host.offsetState.recordProgrammaticScroll?.(before, element.scrollTop, true);
-    this.host.offsetState.syncNativeOffset?.();
+    this.host.offsetState.syncNativeOffset?.(target === "end");
   }
 }

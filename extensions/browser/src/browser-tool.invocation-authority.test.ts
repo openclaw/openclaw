@@ -10,7 +10,6 @@ const { browserActionsMocks: actions, resetBrowserToolMocks } =
 beforeEach(resetBrowserToolMocks);
 afterEach(resetBrowserToolMocks);
 
-// Mirrors the host guards: each context-level check resolves its caller when it runs.
 type Call = { name: string; current: boolean };
 const calls = new AsyncLocalStorage<Call>();
 const checked: string[] = [];
@@ -28,7 +27,6 @@ it("checks request authority against the invoking call from another call's event
     assertInvocationCurrent,
     assertLocalLoopbackCurrent: assertInvocationCurrent,
   });
-  // A shared connection created during an earlier call delivers events in that call's context.
   const earlier: Call = { name: "earlier", current: true };
   const deliverEvent = calls.run(earlier, () => AsyncLocalStorage.snapshot());
   const invoking: Call = { name: "invoking", current: true };
@@ -47,10 +45,8 @@ it("checks request authority against the invoking call from another call's event
         }
       }
     };
-    // Ended earlier caller, current invoking caller: allowed.
     earlier.current = false;
     check();
-    // Current earlier caller, ended invoking caller: refused, never borrowed.
     earlier.current = true;
     invoking.current = false;
     check();

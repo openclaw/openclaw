@@ -1,4 +1,3 @@
-// Tests inbound metadata normalization before prompt injection.
 import { describe, expect, it, vi } from "vitest";
 import { buildCurrentInboundPrompt } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import type { SessionEntry, SessionGoalStatus } from "../../config/sessions/types.js";
@@ -20,7 +19,6 @@ import { prepareReplyConversation } from "./prompt-session-context.js";
 
 const EMPTY_CFG = {} as OpenClawConfig;
 
-// Delivery formatting has its own reply-turn coverage; keep these tests on the metadata block.
 vi.mock("../../infra/outbound/delivery-format-prompt.js", () => ({
   buildDeliveryFormatPrompt: () => undefined,
 }));
@@ -757,6 +755,33 @@ describe("buildInboundUserContext", () => {
     expect(text).not.toContain("transcript-only-id");
     expect(text).not.toContain("card-4!");
     expect(historyLines[0]).toContain("card-5!");
+  });
+
+  it("drops the media marker when a pending history row is withdrawn", () => {
+    const entry = {
+      sender: "Sam",
+      body: "see image",
+      messageId: "removed",
+      media: [{ contentType: "image/png", kind: "image" as const, path: "/tmp/sample.png" }],
+    };
+    const { pendingGroupHistory } = buildInboundUserContext(
+      { ChatType: "group", InboundHistory: [entry] },
+      undefined,
+      undefined,
+      {
+        owner: Symbol("queued history"),
+        key: "group",
+        limit: 1,
+        rowCount: 1,
+        senders: new WeakMap([[entry, ["sam"]]]),
+        includesSender: () => true,
+        retainQueuedRows: () => (row) => row.body,
+      },
+    );
+    const line = pendingGroupHistory!.own[0]!.editable!;
+    expect(line.format(entry.body)).toContain("image/png");
+    delete line.entry.media;
+    expect(line.format("")).toBeUndefined();
   });
 
   it("preserves every media content type for a history message with multiple attachments", () => {

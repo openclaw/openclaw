@@ -1,6 +1,10 @@
 import { normalizeUniqueSingleOrTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import {
+  formatCliCommand,
+  formatNonDevRecoveryCommand,
+  formatRecoveryCommand,
+} from "../cli/command-format.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -75,10 +79,7 @@ async function loadDoctorPairingSnapshot(params: {
         pending: payload.pending,
         paired: payload.paired.map(normalizeGatewayPairedDevice),
       };
-    } catch {
-      // Gateway health already reported separately. Fall back to local pairing
-      // state when doctor is running against a local gateway.
-    }
+    } catch {}
   }
   if (params.cfg.gateway?.mode === "remote") {
     return null;
@@ -101,7 +102,7 @@ function formatValues(values: string[]): string {
 }
 
 function formatCliArgs(args: string[]): string {
-  return formatCliCommand(args.map(quoteCliArg).join(" "));
+  return formatRecoveryCommand(args.map(quoteCliArg).join(" "));
 }
 
 function formatRotateCommand(deviceId: string, role: string): string {
@@ -260,7 +261,6 @@ function collectPairedRecordFindings(snapshot: DoctorPairingSnapshot): HealthFin
   return findings;
 }
 
-/** An unreadable local store is a skipped check, not a clean device. */
 function describeLocalDeviceAuthReadFailure(subject: string, error: unknown): HealthFinding {
   const inspectCommand = formatCliArgs(["openclaw", "devices", "list"]);
   return {
@@ -271,7 +271,7 @@ function describeLocalDeviceAuthReadFailure(subject: string, error: unknown): He
     path: "identity.device-auth",
     requirement: "local-device-auth-unreadable",
     message: `Could not read ${subject}, so local device token scopes were not checked: ${sanitizeTerminalText(shortenHomeInString(formatErrorMessage(error)))}`,
-    fixHint: `Keep the client credential store and correct the reported access or corruption error, then rerun openclaw doctor and inspect the device with ${inspectCommand}.`,
+    fixHint: `Keep the client credential store and correct the reported access or corruption error, then rerun ${formatNonDevRecoveryCommand("openclaw doctor")} and inspect the device with ${inspectCommand}.`,
   };
 }
 
@@ -331,7 +331,6 @@ async function collectLocalDeviceAuthFindings(
     }
     const rotateCommand = formatRotateCommand(paired.deviceId, role);
     const gatewayIssuedAtMs = pairedToken.rotatedAtMs ?? pairedToken.createdAtMs;
-    // Local device auth survives gateway restarts; compare timestamps to catch stale cached tokens.
     if (entry.updatedAtMs < gatewayIssuedAtMs) {
       findings.push({
         ...finding,
@@ -380,13 +379,9 @@ export async function collectDevicePairingHealthFindings(params: {
 }): Promise<HealthFinding[]> {
   const legacyStoreFindings = await collectLegacyPairingStoreFindings(params.cfg);
   const { detectLegacyDeviceAuth } = await import("../infra/state-migrations.device-auth.js");
-  // Retired device auth uses the source env. Lint runs this check in the source state view, so
-  // identity, token and pairing reads see the same stores as a direct check.
-  // Report this debt even without a reachable remote Gateway or local identity.
   const deviceAuth = detectLegacyDeviceAuth({ stateDir: resolveStateDir(params.env) });
   if (deviceAuth.sourcePresent) {
     try {
-      // A consumed import remains on disk; local owner admission proves its durable claim.
       await loadDeviceIdentityIfPresentAsync({ env: params.env ?? process.env });
     } catch {
       const fixCommand = formatCliCommand("openclaw doctor --fix", params.env);

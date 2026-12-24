@@ -77,6 +77,71 @@ const replyButton = (root: Page | Locator, name: string) =>
   root.getByRole("button", { name, exact: true });
 
 suite.define(() => {
+  it("keeps a Talk parent label after reloading without opening a transcript target", async () => {
+    const messages = sequence([
+      message("41", "user", "Should we use the blue cover?", self),
+      message("42", "user", "Yes, use the blue one.", {
+        ...peer,
+        externalReply: { channelLabel: "Nextcloud", messageId: "41" },
+      }),
+    ]);
+    await suite.withPage(
+      { viewport: { width: 1000, height: 720 }, reducedMotion: "reduce" },
+      async ({ page }) => {
+        await preparePage(page, sessionKey, messages, "light", true);
+        const reply = page.locator('.chat-bubble[data-entry-id="42"]');
+        await reply.getByText("Yes, use the blue one.").waitFor();
+        if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+          await page
+            .locator(".chat-thread")
+            .first()
+            .screenshot({ path: path.join(suite.artifactDir, "talk-reply.png") });
+        }
+        const line = page
+          .locator(".chat-group.user")
+          .filter({ has: reply })
+          .locator(".chat-reply-attribution");
+        expect(await line.count()).toBe(1);
+        expect(await line.textContent()).toContain("Reply to Nextcloud message #41");
+        expect(await line.locator("a, button").count()).toBe(0);
+        await page.reload();
+        await line.getByText("Reply to Nextcloud message #41", { exact: true }).waitFor();
+      },
+    );
+  });
+
+  it("wraps a long external reply ID inside a narrow pane", async () => {
+    const messageId = "W".repeat(256);
+    const messages = sequence([
+      message("42", "user", "A short response.", {
+        ...peer,
+        externalReply: { channelLabel: "Nextcloud", messageId },
+      }),
+    ]);
+    await suite.withPage(
+      { viewport: { width: 390, height: 900 }, hasTouch: true, reducedMotion: "reduce" },
+      async ({ page }) => {
+        await preparePage(page, sessionKey, messages, "light", true);
+        const text = page.getByText(`Reply to Nextcloud message #${messageId}`, { exact: true });
+        await text.waitFor();
+        const line = page.locator(".chat-reply-attribution").filter({ has: text });
+        if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+          await page.screenshot({ path: path.join(suite.artifactDir, "talk-narrow.png") });
+        }
+        const size = await line.evaluate((row) => ({
+          overflow: row.scrollWidth - row.clientWidth,
+          right: row.getBoundingClientRect().right,
+          height: row.clientHeight,
+          lineHeight: Number.parseFloat(getComputedStyle(row).lineHeight),
+        }));
+        expect(size.overflow, "external reply horizontal overflow").toBeLessThanOrEqual(1);
+        expect(size.right).toBeLessThanOrEqual(390);
+        expect(size.height).toBeGreaterThan(size.lineHeight);
+        expect(await line.locator("a, button").count()).toBe(0);
+      },
+    );
+  });
+
   it("reclaims avatar space only in the Home sidebar transcript", async () => {
     await suite.withPage(
       { viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" },
@@ -149,7 +214,6 @@ suite.define(() => {
           const reply = thread.locator('[data-entry-id="note-77"] .chat-reply-attribution__target');
           const returnToLatest = async () => {
             await latest.click();
-            // The transcript can be idle while the smooth return is still queued.
             await expect.poll(() => chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(1);
             await waitForChatScrollIdle(page);
             expect(await chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(1);
@@ -390,8 +454,6 @@ suite.define(() => {
           if (shared) {
             await replyButton(group, "Replying to Alice Chen").waitFor();
           }
-          // Compare rendered text bounds, not line boxes: the answer's taller
-          // line height would otherwise hide the visible difference.
           const [above, below, offset] = await group.evaluate((element) => {
             const text = (selector: string) => {
               const node = element.querySelector(selector);
@@ -499,14 +561,11 @@ suite.define(() => {
             ["peer-reply", reply, "The checklist is ready."],
             ["peer-last", last, "I checked the mobile controls too."],
           ] as const;
-          // Focus must reveal every native owner without a preceding hover/tap.
           for (const [id, bubble, content] of messages) {
             const action = await actionFor(bubble);
             const key = await bubble.getAttribute("data-message-id");
             await action.focus();
             await expectRevealed(action, key);
-            // Earlier message rows align to their bubble; the final group footer
-            // keeps its native metadata/action layout.
             if (!touch && id !== "peer-last") {
               const actionBounds = await action.boundingBox();
               const bubbleBounds = await bubble.boundingBox();
@@ -518,7 +577,6 @@ suite.define(() => {
               expect(
                 await action.evaluate((button) => {
                   const bounds = button.getBoundingClientRect();
-                  // The 44px tap area grows up from the button's bottom edge.
                   return [1, 43].map((offset) =>
                     button.contains(
                       document.elementFromPoint(
@@ -541,8 +599,6 @@ suite.define(() => {
             await page.mouse.move(0, 0);
           }
           await expect.poll(interactiveOwners).toEqual([]);
-          // Transfer directly between ordinary, reply-wrapped, and final bubbles.
-          // No intervening dismiss or action may reset the previous reveal.
           for (const [, bubble] of messages) {
             const action = await actionFor(bubble);
             const key = await bubble.getAttribute("data-message-id");

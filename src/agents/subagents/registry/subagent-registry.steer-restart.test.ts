@@ -1,6 +1,3 @@
-// Subagent registry steer-restart tests cover replacing child runs after steer
-// commands while preserving lifecycle hooks and completion delivery.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import {
@@ -114,7 +111,6 @@ vi.mock("../../../config/sessions/session-accessor.js", async (importOriginal) =
   patchSessionEntryCore: async () => null,
 }));
 
-// Controller reservation reads use the same synthetic requester as lifecycle reads.
 vi.mock("../../../config/sessions/session-entry-read-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("../../../config/sessions/session-entry-read-runtime.js")
@@ -540,7 +536,6 @@ describe("subagent registry steer restarts", () => {
   });
 
   it("updates task to the dispatched steer message when provided", async () => {
-    // Restart recovery must redispatch the steer instruction, not the original task.
     await registerRun({
       runId: "run-steer-task-old",
       childSessionKey: "agent:main:subagent:steer-task",
@@ -609,6 +604,23 @@ describe("subagent registry steer restarts", () => {
     expect(run.completion?.fallbackCapturedAt).toBe(1234);
   });
 
+  it("carries a held reply when a restart replaces the running continuation", async () => {
+    await registerRun({
+      runId: "run-held-old",
+      childSessionKey: "agent:main:subagent:held",
+      task: "held reply",
+    });
+    await updateRun("run-held-old", (draft) => {
+      draft.completion = { required: true, resultText: "early answer", capturedAt: 1234 };
+    });
+
+    const run = await replaceRunAfterSteer({
+      previousRunId: "run-held-old",
+      nextRunId: "run-held-new",
+    });
+    expect(run.completion).toMatchObject({ resultText: "early answer", capturedAt: 1234 });
+  });
+
   it("retries deferred parent cleanup after a descendant announces", async () => {
     let parentAttempts = 0;
     announceSpy.mockImplementation(async (params: unknown) => {
@@ -656,7 +668,6 @@ describe("subagent registry steer restarts", () => {
     const childSessionKey = "agent:main:subagent:restart-resume";
     const keepForRestartResume = async (attachmentId?: string) => {
       await registerCompletionModeRun("run-interrupted", childSessionKey, "resumable task");
-      // Graceful shutdown wrote this child's own resume marker with its saved requester.
       Object.assign(sessionStore[childSessionKey]!, {
         resumeAfterRestart: {
           sourceRunId: "run-interrupted",
@@ -666,12 +677,10 @@ describe("subagent registry steer restarts", () => {
           },
         },
       });
-      // Shutdown aborts the child for the restart; restart resume owns its row.
       emitLifecycleEnd("run-interrupted", { aborted: true, stopReason: "restart" });
       await settleSubagentRegistryPersistenceWork();
       expect(announceSpy).not.toHaveBeenCalled();
       expect(mod.getSubagentRunByRunId("run-interrupted")?.execution.endedAt).toBeUndefined();
-      // The next Gateway lifetime starts.
       await updateRun("run-interrupted", (draft) => {
         draft.execution.lifecycleGeneration = "previous-gateway";
         draft.attachmentId = attachmentId;
@@ -691,7 +700,6 @@ describe("subagent registry steer restarts", () => {
       error: unknown,
       settleRootWork: ReturnType<typeof observeRootWork>,
     ) => {
-      // Startup cleared the marker after the refused admission.
       Object.assign(sessionStore[childSessionKey]!, { resumeAfterRestart: undefined });
       await mod.settleRestartRetainedSubagentRun(childSessionKey);
       await mod.settleRestartRetainedSubagentRun(childSessionKey);

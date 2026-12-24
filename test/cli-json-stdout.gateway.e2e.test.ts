@@ -106,7 +106,6 @@ it.each([
       },
     });
 
-    // Concurrent Sparkplug can deadlock process.exit, so the child times out with status null.
     expect(result.stderr).not.toContain(concurrentSparkplug);
     expect(result.status, result.stderr).toBe(1);
     expectCleanOutput(result.stdout, result.stderr);
@@ -122,7 +121,7 @@ it.each([
           type: "gateway_credentials_required",
           message: [
             "gateway url override requires explicit credentials",
-            "Fix: pass --token or --password with --url (or gatewayToken in tools).",
+            "Fix: with --url, also pass --token or --password. In tools, pass gatewayToken.",
             "For the default local or SSH-tunneled Gateway, remove --url to use the configured target.",
             `Config: ${configPath}`,
           ].join("\n"),
@@ -211,7 +210,6 @@ it.each([
       tempHome,
       testCase.args,
       {
-        // Startup probes SQLite in a worker; filesystem writes remain denied in the CLI.
         NODE_OPTIONS: "--permission --allow-fs-read=* --allow-worker",
         NODE_DISABLE_COMPILE_CACHE: "1",
         OPENCLAW_NO_RESPAWN: "1",

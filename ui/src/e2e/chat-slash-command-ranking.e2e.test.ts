@@ -200,7 +200,6 @@ suite.define(() => {
         const active = picker.locator("[role='option'][aria-selected='true']");
         const first = options.first();
         await polledText(first.locator(".slash-menu-name")).toBe("choice-00");
-        // Pointer selection may activate the option under the cursor after the viewport changes.
         if (selection !== "pointer") {
           await polledText(active.locator(".slash-menu-name")).toBe("choice-00");
         }
@@ -314,7 +313,6 @@ suite.define(() => {
 
       await polledAttribute(options.first(), "aria-selected").toBe("true");
       await composer.evaluate((textarea: HTMLTextAreaElement) => {
-        // Native selection events queue behind the keydown that opens the next option.
         textarea.addEventListener(
           "keydown",
           () => {

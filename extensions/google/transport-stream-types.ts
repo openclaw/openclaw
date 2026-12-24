@@ -12,7 +12,6 @@ import type {
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 import type { GoogleThinkingLevel } from "./thinking-api.js";
 
-/** Explicit replay of a completed ClawRouter Google response; never starts a hop itself. */
 export type GoogleContinuationOptions = {
   googleContinuation?: AssistantMessage["providerReplay"];
   authProfileId?: string;
@@ -69,11 +68,14 @@ export type GoogleSseAttempt =
   | { type: "timeout" };
 
 export type GoogleSseAttemptParams = {
+  kind: CanonicalGoogleTransportApi;
   guardedFetch: ReturnType<typeof buildGuardedModelFetch>;
   url: string;
   headers: Record<string, string>;
   request: GoogleGenerateContentRequest;
   videoSlots: Record<string, unknown>[];
+  historicalAudio?: WeakSet<object>;
+  originalContents?: GoogleGenerateContentRequest["contents"];
   finalJson?: ReturnType<typeof prepareFinalModelRequestJson>;
   parentSignal?: AbortSignal;
   firstResponseTimeoutMs: number;

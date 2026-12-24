@@ -64,7 +64,6 @@ export function withSessionControllerClaim<T>(
   }
   return runWithAsyncStore(ownerContext, store, run);
 }
-/** True when the input is claimed by the turn executing in this async context. */
 export function isCurrentSessionControllerTurnInput(input: SessionControllerInput): boolean {
   const current = ownerContext.getStore();
   if (current?.sourceInput === input) {
@@ -79,7 +78,6 @@ export function isCurrentSessionControllerTurnInput(input: SessionControllerInpu
   );
 }
 
-/** Identify raw cleanup without granting a turn, effect admission, or execution authority. */
 export function withSessionControllerSource<T>(input: SessionControllerInput, run: () => T): T {
   const current = ownerContext.getStore();
   return runWithAsyncStore(
@@ -135,7 +133,6 @@ function hasQueuedInput(
   });
 }
 
-/** Includes direct producers and accepted unbound sources, not only reply payloads. */
 export function hasSessionControllerQueuedWork(
   scope: string,
   identities: Iterable<string | undefined>,
@@ -144,22 +141,18 @@ export function hasSessionControllerQueuedWork(
   return hasQueuedInput(scope, identities, agentId, () => true);
 }
 
-/**
- * Queued work that becomes a reply turn: a bound reply source or a reserved one still preparing.
- * A native task with no reply source (for example post-turn session maintenance) is not a turn.
- */
 export function hasSessionControllerQueuedTurn(
   scope: string,
   identities: Iterable<string | undefined>,
   agentId?: string,
   isTurn?: (input: SessionControllerInput) => boolean,
 ): boolean {
-  return hasQueuedInput(
-    scope,
-    identities,
-    agentId,
-    (input) => input.source !== undefined || input.task === undefined || isTurn?.(input) === true,
-  );
+  return hasQueuedInput(scope, identities, agentId, (input) => {
+    if (input.source || isTurn?.(input)) {
+      return true;
+    }
+    return input.phase !== "replying" && !input.resolvingControl && input.taskTurnKind !== "direct";
+  });
 }
 export function isCompetingSessionControllerWorkActive(
   scope: string,

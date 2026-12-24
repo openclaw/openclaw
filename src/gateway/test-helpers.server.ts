@@ -1,5 +1,3 @@
-// Gateway server test helpers create isolated config/state dirs, start gateway
-// servers/clients, and provide common RPC/session fixtures.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -93,7 +91,6 @@ import {
 } from "./test-helpers.server-storage.js";
 
 const getServerModule = createLazyRuntimeModule(() => import("./server.js"));
-// Startup module evaluation belongs to fixture setup, before behavior budgets begin.
 const prepareGatewayServerImplementationForTest = createLazyRuntimeModule(
   () => import("./server-start.js"),
 );
@@ -107,12 +104,9 @@ let lastSyncedSessionStorePath: string | undefined;
 let lastSyncedSessionConfigJson: string | undefined;
 let gatewayReplyRuntimePrepared = false;
 let activeSuiteHookScopeCount = 0;
-// Gateway tests exercise RPC/server behavior, not production bind auto-detection by default.
-// Keep suite fixtures loopback-stable inside containers; bind-specific tests opt in explicitly.
 const DEFAULT_GATEWAY_TEST_BIND = "loopback" as const;
 
 function resolveGatewayTestMainSessionKeys(): string[] {
-  // Use the fixture's config seam; transitive runtime readers can retain real IO bindings.
   const { sessionKey: resolved, agentId } = resolveSystemMainSessionTarget(getRuntimeConfig());
   const keys = new Set([resolveSystemEventQueueKey(resolved, agentId)]);
   if (resolved !== "global") {
@@ -135,8 +129,6 @@ function hasUnsyncedGatewayTestSessionConfig(): boolean {
 function publishGatewayTestConfig(
   config: OpenClawConfig = loadGatewayTestConfig(),
 ): OpenClawConfig {
-  // Publish the caller's complete snapshot or the current fixture composition.
-  // Keep overrides runtime-only; real and mocked IO must agree before an await.
   setRuntimeConfigSnapshot(config);
   return config;
 }
@@ -165,9 +157,7 @@ async function persistTestSessionConfig(): Promise<void> {
       if (parsed.ok) {
         config = configObject(parsed.parsed) ?? {};
       }
-    } catch {
-      // Fixture setup accepts absent or malformed files.
-    }
+    } catch {}
     parsedConfigs.set(configPath, config);
     const session = configObject(config.session);
     const existingStore = typeof session?.store === "string" ? session.store.trim() : "";
@@ -195,7 +185,6 @@ async function persistTestSessionConfig(): Promise<void> {
     } else {
       delete config.session;
     }
-    // Suite servers may still read config from pending session-change callbacks.
     await writeGatewayTestConfig(configPath, config);
   }
   publishGatewayTestConfig();
@@ -319,17 +308,20 @@ async function setupGatewayTestHome() {
 }
 
 function applyGatewaySkipEnv() {
-  process.env.OPENCLAW_SKIP_BROWSER_CONTROL_SERVER = "1";
-  process.env.OPENCLAW_SKIP_GMAIL_WATCHER = "1";
-  process.env.OPENCLAW_SKIP_CANVAS_HOST = "1";
-  process.env.OPENCLAW_SKIP_CHANNELS = "1";
-  process.env.OPENCLAW_SKIP_PROVIDERS = "1";
-  process.env.OPENCLAW_SKIP_CRON = "1";
-  process.env.OPENCLAW_TEST_MINIMAL_GATEWAY = "1";
-  process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS = "1";
-  process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = tempHome
-    ? path.join(tempHome, "openclaw-test-no-bundled-extensions")
-    : "openclaw-test-no-bundled-extensions";
+  vi.stubEnv("OPENCLAW_SKIP_BROWSER_CONTROL_SERVER", "1");
+  vi.stubEnv("OPENCLAW_SKIP_GMAIL_WATCHER", "1");
+  vi.stubEnv("OPENCLAW_SKIP_CANVAS_HOST", "1");
+  vi.stubEnv("OPENCLAW_SKIP_CHANNELS", "1");
+  vi.stubEnv("OPENCLAW_SKIP_PROVIDERS", "1");
+  vi.stubEnv("OPENCLAW_SKIP_CRON", "1");
+  vi.stubEnv("OPENCLAW_TEST_MINIMAL_GATEWAY", "1");
+  vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
+  vi.stubEnv(
+    "OPENCLAW_BUNDLED_PLUGINS_DIR",
+    tempHome
+      ? path.join(tempHome, "openclaw-test-no-bundled-extensions")
+      : "openclaw-test-no-bundled-extensions",
+  );
 }
 
 function resetGatewayMutableTestFixtures(sessionStorePath?: string): void {
@@ -372,7 +364,6 @@ async function removeGatewayTestDir(dir: string) {
 
 async function resetGatewayTestState(options: { uniqueConfigRoot: boolean }) {
   gatewayFixtureLifetime.assertReleased();
-  // Some tests intentionally use fake timers; ensure they don't leak into gateway suites.
   vi.useRealTimers();
   await resetGatewayLifecycleTestState("prepare");
   setLoggerOverride({ level: "silent", consoleLevel: "silent" });
@@ -403,7 +394,6 @@ async function resetGatewayTestState(options: { uniqueConfigRoot: boolean }) {
   resetTestPluginRegistry();
   resetGatewayMutableTestFixtures();
   resetSystemEventsForTest();
-  // Module-owned observers survive fixture resets; the runner retires them between files.
   resetAgentEventsForTest({ preserveListeners: true });
   await resetPreparedModelCatalogStateForTest();
   gatewayReplyRuntimePrepared = false;
@@ -412,18 +402,15 @@ async function resetGatewayTestState(options: { uniqueConfigRoot: boolean }) {
 async function cleanupGatewayTestHome(options: { restoreEnv: boolean }) {
   gatewayFixtureLifetime.assertReleased();
   vi.useRealTimers();
-  // Direct handler projections outlive replies and must release reads before database closure.
   await disposeSessionReadContexts();
   await resetGatewayLifecycleTestState("cleanup");
   resetLogger();
   if (tempHome) {
-    // Join native borrowers before closing the fixture databases.
     await closeGatewayTestHomeDatabases(tempHome);
   }
   if (options.restoreEnv) {
     gatewayEnvSnapshot?.restore();
     gatewayEnvSnapshot = undefined;
-    // A suite snapshot can hold the helper's import-time stubs, which Vitest no longer tracks.
     gatewayEnvBeforeHelperStubs.restore();
   }
   if (options.restoreEnv && tempHome) {
@@ -446,8 +433,6 @@ async function resetGatewayTestRuntimeOnly() {
   delete process.env.OPENCLAW_GATEWAY_TOKEN;
   resetConfigRuntimeState();
   resetTestPluginRegistry();
-  // A suite fixture owns this physical store until its explicit disposal.
-  // Publishing a temporary default would revoke its retained execution owner.
   resetGatewayMutableTestFixtures(testState.sessionStorePath);
   clearSessionStoreCacheForTest();
   await persistTestSessionConfig();
@@ -571,16 +556,11 @@ export function installGatewayTestHooks(
       }
       await (suiteCleanup ??= runQaGatewayFixture(
         async () => {
-          // Vitest times out hooks without cancelling them. Keep late acquisition
-          // and fixture cleanup inside the environment's lifetime; setup errors
-          // are already reported by beforeAll, not duplicated by this join.
           await homeSetup?.catch(() => {});
           await fixtureSetup?.catch(() => {});
           await options.cleanup?.();
         },
         async () => {
-          // Inner scopes may finish around a live shared server; the final scope
-          // keeps its home and selectors until every Gateway owner has closed.
           if (activeSuiteHookScopeCount === 1) {
             await gatewayFixtureLifetime.settlePendingWork();
             const leaked = gatewayFixtureLifetime.hasActiveServers();
@@ -653,9 +633,7 @@ export function trackConnectChallengeNonce(ws: WebSocket): void {
       if (typeof nonce === "string" && nonce.trim().length > 0) {
         trackedWs[CONNECT_CHALLENGE_NONCE_KEY] = nonce.trim();
       }
-    } catch {
-      // ignore parse errors in nonce tracker
-    }
+    } catch {}
   });
 }
 
@@ -667,8 +645,6 @@ export async function startTestGatewayServer(
   return await gatewayFixtureLifetime.ownServer(
     () =>
       startClaimedGateway(port, async () => {
-        // Tests mutate testState-backed config before server startup; discard earlier
-        // helper reads so startup observes the current fixture state.
         resetConfigRuntimeState();
         clearSessionStoreCacheForTest();
         const mod = await getServerModule();
@@ -838,7 +814,6 @@ async function acquireGatewayServerClient(
         throw error;
       },
       async () => {
-        // A failed server close still owns its startup environment.
         await started.server.close();
         started.envSnapshot.restore();
       },
@@ -1117,7 +1092,6 @@ export async function rpcReq<T extends Record<string, unknown>>(
   params?: unknown,
   timeout?: number | AbortSignal,
 ) {
-  // Config publication leaves in-flight session writers owned by the Gateway.
   publishGatewayTestConfig();
   if (hasUnsyncedGatewayTestSessionConfig()) {
     await persistTestSessionConfig();

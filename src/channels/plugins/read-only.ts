@@ -27,6 +27,10 @@ import {
   normalizeAccountId,
   normalizeOptionalAccountId,
 } from "../../routing/session-key.js";
+import {
+  hasMeaningfulChannelConfig,
+  listExplicitlyDisabledChannelIdsForConfig,
+} from "../config-presence.js";
 import { resolveListedDefaultAccountId } from "./account-helpers.js";
 import { getBundledChannelSetupPlugin } from "./bundled.js";
 import type { ManifestChannelPlugin } from "./manifest-channel-plugin.types.js";
@@ -47,8 +51,8 @@ type ReadOnlyChannelPluginOptions = {
   activationSourceConfig?: OpenClawConfig;
   includePersistedAuthState?: boolean;
   includeSetupFallbackPlugins?: boolean;
+  includeDisabledConfiguredChannels?: boolean;
   metadataSnapshot?: PluginMetadataSnapshot;
-  /** Exact caller-selected inventory; an empty selection must not discover other owners. */
   manifestRecords?: readonly PluginManifestRecord[];
 };
 
@@ -137,8 +141,6 @@ function buildManifestChannelPlugin(params: {
   record: PluginManifestRecord;
   channelId: string;
 }): ChannelPlugin | undefined {
-  // Only the adapter is static; its methods receive current account config and
-  // channel selection still reevaluates policy, environment, and persisted auth.
   const adapters = getPluginCache().metadata.channelAdapters;
   let channels = adapters.get(params.record);
   if (!channels) {
@@ -158,7 +160,6 @@ function createManifestChannelPlugin(params: {
   if (!isSafeManifestChannelId(params.channelId)) {
     return undefined;
   }
-  // Package presentation describes one channel, even when the plugin owns several.
   const packageChannel =
     params.record.packageChannel?.id === params.channelId
       ? params.record.packageChannel
@@ -424,8 +425,6 @@ function addManifestChannelPlugins(
       if (!channelIds.has(channelId)) {
         continue;
       }
-      // Inventory can describe accounts without executing setup. Setup-backed callers
-      // must still see missing capabilities when a runtime-dependent setup fails.
       if (options.includeSetupFallbackPlugins && !canUseManifestChannelPlugin(record, channelId)) {
         continue;
       }
@@ -468,7 +467,6 @@ export async function resolveReadOnlyChannelPluginsForConfigAsync(
     const context = resolveReadOnlyChannelContext(cfg, options);
     const loadedChannelPlugins = listChannelPlugins();
     const loadedChannelIds = new Set(loadedChannelPlugins.map((plugin) => plugin.id));
-    // Registered channels are already included; saved auth cannot add them to this inventory.
     const discoveryRecords = context.manifestRecords.filter((record) =>
       record.channels.some((channelId) => !loadedChannelIds.has(channelId)),
     );
@@ -585,6 +583,19 @@ function* resolveReadOnlyChannelPluginsFromIdsSteps(
   const loadFailures: ChannelSetupPluginLoadFailure[] = [];
 
   addChannelPlugins(byId, loadedChannelPlugins);
+  if (options.includeDisabledConfiguredChannels) {
+    const disabledChannelIds = listExplicitlyDisabledChannelIdsForConfig(cfg);
+    for (const channelId of disabledChannelIds) {
+      byId.delete(channelId);
+    }
+    addManifestChannelPlugins(byId, manifestRecords, {
+      pluginIds: new Set(manifestRecords.map((record) => record.id)),
+      channelIds: disabledChannelIds.filter((channelId) =>
+        hasMeaningfulChannelConfig(getChannelConfigRecord(cfg, channelId), channelId),
+      ),
+      includeSetupFallbackPlugins: false,
+    });
+  }
 
   if (includeSetupFallbackPlugins) {
     for (const channelId of configuredChannelIds) {

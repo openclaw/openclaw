@@ -10,7 +10,6 @@ export type ProtocolValidator<T = unknown> = ((data: unknown) => data is T) & {
 
 type ValidationDiagnostics = (data: unknown) => ValidationError[] | undefined;
 
-// Checks are generated from this schema; only invalid input needs the diagnostic walker.
 /* @__NO_SIDE_EFFECTS__ */
 export function createProtocolValidator<T>(
   schema: TSchema,

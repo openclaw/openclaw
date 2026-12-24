@@ -25,6 +25,7 @@ describe("buildControlUiCspHeader", () => {
       "data:",
       "blob:",
       "https://api.openai.com",
+      "https://generativelanguage.googleapis.com/v1beta/interactions/",
       "https://tweakcn.com",
     ]);
   });

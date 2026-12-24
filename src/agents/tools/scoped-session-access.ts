@@ -1,5 +1,6 @@
 import { resolveSessionStorePathCore } from "../../config/sessions.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { sessionEntryMatchesScopedAccess } from "../../config/sessions/session-entry-view.js";
 import { isPerAgentSessionStoreConfig } from "../../config/sessions/session-store-config.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -10,7 +11,6 @@ import {
 } from "../../sessions/session-controller.lifecycle.js";
 import { resolveSessionAgentIds } from "../agent-scope.js";
 
-/** Resolves a target key without letting requester scope override a durable fixed-store owner. */
 export function resolveSessionToolTargetAgentId(params: {
   cfg: OpenClawConfig;
   targetSessionKey: string;
@@ -33,7 +33,6 @@ export function resolveSessionToolTargetAgentId(params: {
   }).sessionAgentId;
 }
 
-/** Linearizes a host-scoped grant against reset/delete of its expected incarnation. */
 export async function runWithScopedSessionAccess<T>(params: {
   cfg: OpenClawConfig;
   agentId?: string;
@@ -62,7 +61,13 @@ export async function runWithScopedSessionAccess<T>(params: {
         if (!read.ok) {
           throw read.error;
         }
-        if (read.value?.sessionId !== expectedSessionId || read.value.archivedAt !== undefined) {
+        if (
+          !read.value ||
+          !sessionEntryMatchesScopedAccess(
+            { sessionId: read.value.sessionId, archived: read.value.archivedAt !== undefined },
+            { expectedSessionId },
+          )
+        ) {
           throw new Error(`Session "${params.targetSessionKey}" changed after access was granted.`);
         }
       },

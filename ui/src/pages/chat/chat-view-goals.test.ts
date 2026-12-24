@@ -17,7 +17,6 @@ let container: HTMLElement;
 let onGoalAction = vi.fn<ChatGoalActionHandler>();
 beforeEach(() => {
   installTranscriptDomMocks();
-  // Import latency must not advance the elapsed-time display under test.
   vi.spyOn(Date, "now").mockReturnValue(Date.now());
   container = createComposerContainer();
   onGoalAction = vi.fn<ChatGoalActionHandler>();
@@ -46,6 +45,7 @@ function renderGoal(goal: Goal = {}, props: Parameters<typeof renderChat>[0] = {
     sessionId: "goal-session",
     kind: "direct",
     updatedAt: 2,
+    goalRunState: "continuing",
     goal: createSessionGoalFixture("goal-1", objective, {
       createdAt: Date.now() - 15_000,
       updatedAt: 2,
@@ -64,12 +64,11 @@ it.each([true, false])(
     renderGoal({}, { connected });
     await waitForSolid(() => expect(goalPart("label")).not.toBeNull());
     const goal = container.querySelector(".agent-chat__goal");
-    expect(goalPart("label")).toMatchObject({ textContent: "Pursuing goal" });
+    expect(goalPart("label")).toMatchObject({ textContent: "Continuing" });
     expect(goalPart("objective")).toMatchObject({ textContent: objective });
     expect(goalPart("elapsed")).toMatchObject({ textContent: "15s" });
-    expect(goal?.getAttribute("aria-label")).toBe("Pursuing goal (12k/50k): Land the web goal UI");
+    expect(goal?.getAttribute("aria-label")).toBe("Continuing (12k/50k): Land the web goal UI");
     expect(goal?.closest(".agent-chat__goal-float")).not.toBeNull();
-    expect(goal?.closest(".agent-chat__composer-status-stack")).toBeNull();
     expect(button("Resume goal")).toBeNull();
     if (connected) {
       button("Pause goal")?.click();

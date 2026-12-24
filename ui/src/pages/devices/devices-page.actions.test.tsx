@@ -9,6 +9,7 @@ import { t } from "../../i18n/index.ts";
 import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { getDeviceSettingsRow, openDeviceDisclosures } from "../../test-helpers/devices-view.tsx";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   gatewaySnapshot,
@@ -164,11 +165,9 @@ describe("DevicesPage policy saves", () => {
     await waitForSolid(() => expect(value()).toBe("Full"));
 
     const changed = () =>
-      owner.handleGatewayEvent({
-        type: "event",
-        event: "config.changed",
-        payload: { changedPaths: ["tools.exec.security"] },
-      });
+      owner.handleGatewayEvent(
+        gatewayEventFrame("config.changed", { changedPaths: ["tools.exec.security"] }),
+      );
     get.mockRejectedValueOnce(new Error("Config read interrupted"));
     changed();
     await waitForSolid(() => expect(runtimeConfig.state.lastError).toBe("Config read interrupted"));

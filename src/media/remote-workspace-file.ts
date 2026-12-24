@@ -1,7 +1,6 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { SaveMediaSourceError } from "./store.shared.js";
 
-// Pin each chunk to the opened file and reject parent aliases outside the workspace.
 const REMOTE_FILE_READER = String.raw`
 try {
   const fs = require("node:fs"), path = require("node:path");
@@ -47,7 +46,6 @@ export type RemoteWorkspaceFileReader = (request: {
   timeoutMs?: number;
 }) => Promise<Buffer>;
 
-/** Transport owns dispatch and its environment; this reader owns bounded file transfer. */
 export function createBoundedRemoteFileReader(binding: {
   outputBytesCap: number;
   assertCurrent: () => void;
@@ -59,7 +57,6 @@ export function createBoundedRemoteFileReader(binding: {
   if (!Number.isSafeInteger(binding.outputBytesCap) || binding.outputBytesCap < 1_024) {
     throw new Error("Remote file command output cap must be at least 1024 bytes.");
   }
-  // Half the command cap leaves room for base64 expansion and filesystem metadata.
   const chunkBytes = Math.floor(binding.outputBytesCap / 2);
   return async (params) => {
     const check = () => {

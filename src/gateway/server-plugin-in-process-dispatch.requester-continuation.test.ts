@@ -21,6 +21,7 @@ import {
 } from "../plugins/runtime/gateway-request-scope.js";
 import { createReplyTurnParticipants } from "../sessions/session-controller.tool-authority.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { expectCollected } from "../test-utils/retention.js";
 import {
   captureGatewayDeviceRevocation,
   invalidateGatewayDeviceRevocation,
@@ -161,7 +162,6 @@ describe("retained requester continuation", () => {
           connected = false;
           source.release();
           device.release();
-          // Ordinary cleanup never reacquires a tool caller.
           expect(captured.run(() => getGatewayToolCallerIdentity())).toBeUndefined();
           await captured.runWithRequester(async () => {
             const caller = getGatewayToolCallerIdentity();
@@ -334,7 +334,6 @@ describe("retained requester continuation", () => {
           if (!captured) {
             throw new Error("Selected participant source was not captured");
           }
-          // Participant/turn membership and both sockets end; the accepted owner holds Bob's source.
           participants.close();
           receiptCurrent = false;
           aliceConnected = false;
@@ -343,7 +342,6 @@ describe("retained requester continuation", () => {
           bobSource.release();
           aliceDevice.release();
           bobDevice.release();
-          // Write implies read; approvals belong only to Bob and must not survive Alice's ceiling.
           expect(captured.scopes).toEqual(["operator.read", "operator.write"]);
           expect(captured.operatorAuthority?.scopes).toEqual(["operator.read", "operator.write"]);
           expect(captured.operatorAuthority?.profileId).toBe(bobSource.authority.profileId);
@@ -389,5 +387,53 @@ describe("retained requester continuation", () => {
         }
       },
     );
+  });
+
+  it("does not retain the ended caller's tools or stop signal", async () => {
+    const context = createContext();
+    const resolveGatewayContext = () => context;
+    context.resolveGatewayContext = resolveGatewayContext;
+    const sessionKey = "agent:main:ended-requester";
+    // Declared outside `capture`: the request scope outlives the turn and must not close over it.
+    const requestScope = { context, resolveGatewayContext, isWebchatConnect: () => false };
+    const capture = async (stop: AbortController) => {
+      const session = { messages: ["last model request"] };
+      const captured = await withPluginRuntimeGatewayRequestScope(requestScope, () =>
+        withGatewayToolCallerIdentity(
+          {
+            agentId: "main",
+            sessionKey,
+            runtimePolicySessionKey: "agent:main:policy",
+            requesterOrigin: captureRequesterOrigin({ sessionKey }),
+            approvalSignals: [stop.signal],
+            assertToolAllowed: () => expect(session.messages).toHaveLength(1),
+          },
+          async () =>
+            await captureOperatorToolGatewayContinuationContext(undefined, {
+              retainRequester: true,
+            }),
+        ),
+      );
+      return {
+        captured: expectDefined(captured, "retained requester continuation"),
+        session: new WeakRef(session),
+        signal: new WeakRef(stop.signal),
+      };
+    };
+
+    const stopped = new AbortController();
+    stopped.abort(new Error("stopped before capture"));
+    await expect(capture(stopped)).rejects.toThrow("stopped before capture");
+
+    const { captured, session, signal } = await capture(new AbortController());
+    try {
+      await expectCollected(session, signal);
+      expect(captured.runtimePolicySessionKey).toBe("agent:main:policy");
+      await captured.runWithRequester(async () => {
+        expect(getGatewayToolCallerIdentity()?.sessionKey).toBe(sessionKey);
+      });
+    } finally {
+      captured.release();
+    }
   });
 });

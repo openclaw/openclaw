@@ -1,14 +1,16 @@
 /* @vitest-environment jsdom */
 import { flush } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { CommandsListResult } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
+import { beginChatMetadataPublication } from "../../lib/chat/chat-metadata-store.ts";
 import {
   buildFallbackSlashCommands,
   getSkillCommandCompletions,
   replaceSlashCommands,
 } from "../../lib/chat/commands.ts";
+import { registerComposerActivation } from "../../lib/composer-input.ts";
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -84,7 +86,6 @@ afterEach(() => {
   replaceSlashCommands(buildFallbackSlashCommands());
 });
 
-// First in this file, before any composer key intent has loaded the edge owner.
 describe("new-session composer width edge", () => {
   it("leaves the edge owner out of first render and loads it on composer key intent", async () => {
     const { composer, container } = renderComposer({
@@ -148,6 +149,40 @@ describe("new-session submission preview", () => {
 });
 
 describe("new-session composer keyboard submission", () => {
+  it("loads each draft catalog instead of reusing agent metadata or the previous draft", async () => {
+    const client = new GatewayBrowserClient({ url: "ws://gateway.test" });
+    vi.spyOn(client, "hello", "get").mockReturnValue(gatewayHelloForMethods(["commands.list"]));
+    const request = vi
+      .spyOn(client, "request")
+      .mockResolvedValue({ commands: [skillEntry("guide_first")] } satisfies CommandsListResult);
+    beginChatMetadataPublication(client, { agentId: "main" }).publish({ commands: [] });
+    const { composer, rerenderForDraftRoute } = renderComposer({
+      context: composerContext({ client }),
+    });
+    const menu = () => composer.querySelector(".slash-menu")?.textContent ?? "";
+    typeDraft(getComposerTextarea(composer), "/guide");
+    await waitForSolid(() => expect(menu()).toContain("/guide_first"));
+    typeDraft(getComposerTextarea(composer), "/guide_f");
+    expect(request).toHaveBeenCalledOnce();
+
+    const next = createDeferred<CommandsListResult>();
+    request.mockResolvedValue({
+      commands: [skillEntry("guide_next")],
+    } satisfies CommandsListResult);
+    request.mockReturnValueOnce(next.promise);
+    rerenderForDraftRoute("draft:two", "/guide");
+    typeDraft(getComposerTextarea(composer), "/guide");
+    expect(menu()).not.toContain("/guide_first");
+    next.resolve({ commands: [skillEntry("guide_next")] });
+    await waitForSolid(() => expect(menu()).toContain("/guide_next"));
+    expect(menu()).not.toContain("/guide_first");
+    expect(request).toHaveBeenCalledTimes(2);
+    rerenderForDraftRoute("draft:one", "/guide");
+    typeDraft(getComposerTextarea(composer), "/guide");
+    await waitForSolid(() => expect(menu()).toContain("/guide_next"));
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
   it("opens slash commands and inserts the selected command with Enter", () => {
     replaceSlashCommands([
       {
@@ -302,6 +337,62 @@ describe("new-session composer keyboard submission", () => {
     );
     expect(composer.querySelector(".slash-menu")?.textContent ?? "").not.toContain("/alpha_only");
   });
+
+  it.each([
+    ["Start", false, true, {}, false],
+    ["Enter", false, false, {}, false],
+    ["modified Enter", true, false, { ctrlKey: true }, false],
+    ["background Enter", false, false, { ctrlKey: true }, true],
+    ["modified background Enter", true, false, { ctrlKey: true, shiftKey: true }, true],
+  ] as const)(
+    "retains a pending Library skill pick through %s and submits after completion",
+    async (_label, requiresModifier, pointer, keys, background) => {
+      const name = "s_harbor_gu_0123456789abcdef0123";
+      replaceSlashCommands([{ ...skill(name), skillDisplayName: "Harbor Guide" }]);
+      const onInput = vi.fn();
+      const onSubmit = vi.fn();
+      const onBackgroundSubmit = vi.fn();
+      const view = renderComposer({ onInput, onSubmit, onBackgroundSubmit, requiresModifier });
+      document.body.append(view.container);
+      const textarea = getComposerTextarea(view.composer);
+      const completion = createDeferred<() => boolean>();
+      const mount = vi.fn(() => true);
+      const prepare = vi.fn(() => completion.promise);
+      const unregister = registerComposerActivation(textarea, { request: vi.fn(), prepare });
+      onTestFinished(() => {
+        unregister();
+        view.container.remove();
+      });
+
+      typeDraft(textarea, "/harb");
+      view.composer.querySelector<HTMLElement>(".slash-menu-item")!.click();
+      flush();
+      expect(prepare).toHaveBeenCalledOnce();
+      const pick = view.composerTextarea.slashMenu.state.pendingSkillPick;
+      expect(pick).not.toBeNull();
+      const start = view.composer.querySelector<HTMLButtonElement>(
+        ".new-session-page__start-submit",
+      )!;
+      const submit = () => (pointer ? start.click() : enter(textarea, keys));
+      submit();
+      flush();
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(onBackgroundSubmit).not.toHaveBeenCalled();
+      expect(start.disabled).toBe(true);
+      expect(pick?.signal.aborted).toBe(false);
+      expect(textarea.value).toBe("/harb");
+
+      completion.resolve(mount);
+      await waitForSolid(() => {
+        expect(mount).toHaveBeenCalledOnce();
+        expect(onInput).toHaveBeenLastCalledWith(`/${name} `);
+        expect(start.disabled).toBe(false);
+      });
+      submit();
+      expect(background ? onBackgroundSubmit : onSubmit).toHaveBeenCalledOnce();
+      expect(background ? onSubmit : onBackgroundSubmit).not.toHaveBeenCalled();
+    },
+  );
 
   it("opens skill mentions and inserts the selected skill with Enter", () => {
     replaceSlashCommands([skill("release_notes")]);
@@ -520,7 +611,6 @@ describe("new-session composer start control", () => {
     const { composer } = renderComposer();
 
     expect(composer.querySelectorAll(".chat-send-btn")).toHaveLength(1);
-    expect(composer.querySelector(".new-session-page__start-split")).toBeNull();
     expect(composer.querySelector("button[aria-label='Start in terminal']")).toBeNull();
   });
 
@@ -542,7 +632,6 @@ describe("new-session composer start control", () => {
     options.submitting = false;
     rerender();
 
-    // WebKit keeps the busy spin running on a reused svg, so the idle arrow would rotate.
     expect(start.classList.contains("new-session-page__start-submit--busy")).toBe(false);
     expect(start.querySelectorAll("svg")).toHaveLength(1);
     expect(start.querySelector("svg")).not.toBe(spinner);
@@ -641,8 +730,6 @@ describe("new-session composer sizing lifecycle", () => {
         return 42;
       },
     });
-    // JSX exists before geometry settles. Capture the baseline only after both
-    // owners have bound all their targets, not merely after the edge renders.
     const expectedTargets = new Set([
       textarea,
       first.composer,

@@ -117,6 +117,7 @@ type Trace = {
   hadOutput: boolean;
 };
 type Options = {
+  now?: string;
   eventName?: string;
   event?: Record<string, unknown>;
   run?: Record<string, unknown>;
@@ -166,7 +167,7 @@ function evaluate(options: Options = {}) {
     preload,
     `import { appendFileSync, existsSync } from "node:fs";
 import { installGuardClock } from ${JSON.stringify(resolve("test/fixtures/github-guard-clock.mjs"))};
-installGuardClock(${JSON.stringify(traceFile)});
+installGuardClock(${JSON.stringify(traceFile)}, ${Date.parse(options.now ?? "2026-01-02T00:00:00Z")});
 const responses = ${JSON.stringify(responses)};
 globalThis.fetch = async (url, options = {}) => {
   const parsed = new URL(url);
@@ -450,7 +451,6 @@ describe("automatic security review event resolution", () => {
         },
         responses: { [permissionPath]: reply({ role_name }) },
       });
-      // Keep the head-only matrix: frozen native admission names this exact job.
       expect(result.matrix).toEqual({ include: [{ pr: 42, head }] });
       expect(result.requests).toEqual([
         get(pullPath()),
@@ -651,6 +651,40 @@ describe("automatic security review event resolution", () => {
 });
 
 describe("scheduled reconciliation", () => {
+  it("reselects pending completion after failed passes retain the successful-pass anchor until settlement", () => {
+    let statuses = [gateStatus("pending", at("23:30"))];
+    for (const [time, settled] of [
+      ["00:00", false],
+      ["00:10", false],
+      ["00:20", true],
+    ] as const) {
+      const now = `2026-01-02T${time}:00Z`;
+      const listingPath = ciRunsPath
+        .replace("20%3A00", "20%3A40")
+        .replace("2026-01-02T00%3A00", `2026-01-02T${time.replace(":", "%3A")}`);
+      const result = evaluate({
+        eventName: "schedule",
+        now,
+        responses: {
+          [scheduledRunsPath]: reply({ workflow_runs: [{ created_at: at("23:45") }] }),
+          [listingPath]: runListing([completed({ updated_at: at("23:43") })]),
+          [statusesPath()]: reply(settled ? [settledGate("2026-01-02T00:15:00Z")] : statuses),
+        },
+        expected: { include: settled ? [] : [completionEntry()] },
+      });
+      expect(result.listingRequests).toEqual([get(listingPath)]);
+      expect(result.requests[0]).toEqual(get(scheduledRunsPath));
+      if (!settled) {
+        statuses = result.published.map(({ body }) => ({
+          ...gateStatus("pending", now),
+          ...body,
+        }));
+      } else {
+        expect(result.requests.some(({ path }) => path.includes("/pulls/"))).toBe(false);
+      }
+    }
+  });
+
   it.each<[string, NonNullable<Options["responses"]>, boolean?, Selection?]>([
     [
       "covers the previous pass's grace period",
@@ -723,7 +757,7 @@ describe("scheduled reconciliation", () => {
     );
   });
 
-  it("bisects a 1500-run creation range and fully pages both inclusive slices", () => {
+  it("retries only an incomplete slice with fresh pages and candidates", () => {
     const firstSlice = ciRunsPath.replace("2026-01-02T00%3A00", "2026-01-01T22%3A00");
     const secondSlice = ciRunsPath.replace("2026-01-01T20%3A00%3A00", "2026-01-01T22%3A00%3A01");
     const responses: Record<string, Reply> = {
@@ -740,18 +774,32 @@ describe("scheduled reconciliation", () => {
         ),
       );
     }
-    const result = scheduled(responses, { include: [completionEntry(42, head, 1500, 1, 1500)] });
-    expect(result.listingRequests).toEqual(Object.keys(responses).map(get));
+    const shiftedPage = Array.from({ length: 100 }, (_, index) => {
+      const id = index === 0 ? 1600 : 802 + index;
+      return completed({ id, run_number: id });
+    });
+    const result = scheduled(
+      {
+        ...responses,
+        [secondSlice]: [runListing(shiftedPage, 700), responses[secondSlice]!],
+      },
+      { include: [completionEntry(42, head, 1500, 1, 1500)] },
+    );
+    const listingPaths = Object.keys(responses);
+    const retryPaths = listingPaths.slice(listingPaths.indexOf(secondSlice));
+    expect(result.listingRequests).toEqual([...listingPaths, ...retryPaths].map(get));
   });
 
-  it.each<[number, number[], boolean]>([
-    [0, [0], true],
-    [201, [100, 100, 0], false],
-    [150, Array.from({ length: 10 }, () => 100), false],
-  ])("pages total %i until a short page", (total, sizes, complete) => {
+  it.each<[number, number[], boolean, number]>([
+    [0, [0], true, 1],
+    [201, [100, 100, 0], false, 2],
+    [150, Array.from({ length: 10 }, () => 100), false, 1],
+  ])("pages total %i until a short page", (total, sizes, complete, attempts) => {
     const responses = listingPages(sizes, total);
     const result = scheduled(responses, { status: complete ? 0 : 1, include: [] });
-    expect(result.listingRequests).toEqual(Object.keys(responses).map(get));
+    expect(result.listingRequests).toEqual(
+      Array.from({ length: attempts }, () => Object.keys(responses).map(get)).flat(),
+    );
     if (!complete) {
       expect(result.error).toContain("covered window does not advance");
       return;
@@ -789,6 +837,7 @@ describe("scheduled reconciliation", () => {
       expect(result.error).toContain(
         total_count === 2 ? "covered window does not advance" : "invalid total_count",
       );
+      expect(result.listingRequests).toHaveLength(total_count === 2 ? 2 : 1);
     },
   );
 
