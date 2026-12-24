@@ -568,6 +568,51 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  "overlaps publisher metadata with a slow saved icon and waits before loading the avatar (missing file: %s)",
+  async (missingFile) => {
+    const saved = "https://cdn.example.test/saved.png";
+    const image = Promise.withResolvers<typeof imageResult>();
+    const started = Promise.withResolvers<void>();
+    mocks.resolveIconSource.mockResolvedValue([
+      {
+        kind: "clawhub-release",
+        installRecordHash: "saved",
+        iconUrl: saved,
+        file: missingFile
+          ? { ...localSource, path: path.join(iconFixtureDir, "missing.png") }
+          : undefined,
+      },
+      { ...source, verifiedVersion: "1.0.0" },
+    ]);
+    mocks.readRemoteMediaBuffer.mockImplementationOnce(() => image.promise);
+    mocks.fetchMetadata.mockImplementation(async () => {
+      started.resolve();
+      return Response.json({
+        package: {
+          name: packageName,
+          latestVersion: missingFile ? "1.0.0" : "2.0.0",
+          icon: missingFile ? saved : packageUrl,
+        },
+        owner: { image: publisherUrl },
+      });
+    });
+    const response = request();
+    try {
+      await started.promise;
+      expect(mocks.readRemoteMediaBuffer).toHaveBeenCalledTimes(1);
+    } finally {
+      image.reject(new Error("saved image timed out"));
+    }
+    expect((await response).status).toBe(200);
+    expectPublicMetadataRequest();
+    expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual([
+      saved,
+      publisherUrl,
+    ]);
+  },
+);
+
 it("starts publisher metadata before a slow pin settles without fetching unverified artwork", async () => {
   const pin = Promise.withResolvers<Response>();
   const started = Promise.withResolvers<void>();

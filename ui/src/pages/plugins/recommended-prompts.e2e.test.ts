@@ -498,6 +498,97 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       }
     },
   );
+  it.each(["settings", "desktop"])(
+    "keeps a listed npm installation's catalog example in %s",
+    async (surface) => {
+      const context = await newContext({ width: 400, height: 1040 });
+      const page = await context.newPage();
+      const npm = { ...installed, recommendedPrompts: undefined };
+      const gateway = await installMockGateway(page, {
+        featureMethods: methods,
+        methodResponses: {
+          ...responses(npm),
+          "plugins.list": inventory([npm]),
+          "plugins.inspect": {
+            ...calendarInspection,
+            plugin: npm,
+            source: { kind: "npm", packageName: npm.packageName },
+          },
+          "plugins.catalog.get": publishedRelease(npm.version, [prompts[1]]),
+        },
+      });
+      try {
+        await page.goto(
+          new URL(
+            surface === "desktop" ? tryPath(prompts[1]) : "/settings/plugins/calendar-plus",
+            server.baseUrl,
+          ).href,
+        );
+        await gateway.waitForRequest("plugins.catalog.get");
+        const tool = page.getByText("calendar_create", { exact: true });
+        await tool.or(composer(page)).first().waitFor({ timeout: 7000 });
+        await settleLaunch(page);
+        if (capture) {
+          const dir = createControlUiE2eArtifactDir(`listed-npm-${surface}`);
+          const shot = await takeControlUiScreenshotFrame(
+            page,
+            page.locator("#control-ui-main"),
+            [tool.or(composer(page)).first()],
+            { animations: "disabled" },
+          );
+          writeFileSync(`${dir}/result.png`, shot.png);
+        }
+        if (surface === "settings") {
+          const button = recommendation(page);
+          expect(await button.allTextContents()).toEqual([expect.stringContaining(prompts[1])]);
+          await button.click();
+        }
+        await expectUnsent(page, gateway, prompts[1]);
+        expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
+        expect(await gateway.getRequests("plugins.setEnabled")).toHaveLength(0);
+      } finally {
+        await context.close();
+      }
+    },
+  );
+  it.each(["unknown source", "different npm package", "different installed version"])(
+    "does not authorize a listed bundle link after inspection reports a %s",
+    async (reason) => {
+      const context = await newContext();
+      const page = await context.newPage();
+      const owner = { ...installed, recommendedPrompts: [prompts[0]] };
+      const gateway = await installMockGateway(page, {
+        featureMethods: methods,
+        methodResponses: {
+          ...responses(owner),
+          "plugins.list": inventory([owner]),
+          "plugins.inspect": {
+            ...calendarInspection,
+            plugin:
+              reason === "different installed version" ? { ...owner, version: "9.0.0" } : owner,
+            source:
+              reason === "unknown source"
+                ? undefined
+                : {
+                    kind: "npm",
+                    packageName: reason === "different npm package" ? "other" : owner.packageName,
+                  },
+          },
+          "plugins.catalog.get": publishedRelease(owner.version, [prompts[1]]),
+        },
+      });
+      try {
+        await page.goto(new URL(tryPath(prompts[1]), server.baseUrl).href);
+        await gateway.waitForRequest("plugins.inspect");
+        await recommendation(page).or(composer(page)).first().waitFor();
+        await settleLaunch(page);
+        expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      } finally {
+        await context.close();
+      }
+    },
+  );
   it("preserves native published links even when their catalog and local examples differ", async () => {
     const context = await newContext();
     const page = await context.newPage();

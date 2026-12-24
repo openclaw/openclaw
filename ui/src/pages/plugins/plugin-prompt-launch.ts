@@ -10,6 +10,7 @@ import {
   type PluginCatalogItem,
   type PluginDiscoveryDetailResult,
   type PluginMutationResult,
+  type PluginsInspectResult,
 } from "../../lib/plugins/index.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
@@ -25,6 +26,24 @@ import {
   presentedInstalledPlugin,
   type createPluginsPageState,
 } from "./plugins-page-model.ts";
+
+function requiresBundleRelease(
+  owner: PluginCatalogItem,
+  catalog: PluginDiscoveryDetailResult | null | undefined,
+  inspection?: PluginsInspectResult | null,
+) {
+  // An npm install can have a public bundle listing. Only a matching installed
+  // receipt may disambiguate it; missing source data is not evidence of npm.
+  const npm =
+    inspection?.source?.kind === "npm" &&
+    inspection.plugin.installed &&
+    inspection.plugin.id === owner.id &&
+    inspection.plugin.version === owner.version &&
+    owner.packageName &&
+    inspection.source.packageName === owner.packageName &&
+    !inspection.plugin.clawhubRelease;
+  return installedClawHubFamily(owner, catalog, npm ? inspection : undefined) === "bundle-plugin";
+}
 
 export function createPluginPromptLaunch(host: {
   context: ApplicationContext;
@@ -89,7 +108,7 @@ export function createPluginPromptLaunch(host: {
       ? (matchingClawHubRelease(installed, installed.clawhubPackage)?.recommendedPrompts ??
         installed.recommendedPrompts ??
         localPrompts ??
-        (installedClawHubFamily(installed, catalog) === "bundle-plugin"
+        (requiresBundleRelease(installed, catalog, inspection)
           ? undefined
           : catalog?.detail.recommendedPrompts))
       : host.state.result && !host.state.detail && !catalog?.plugin.local.installed
@@ -342,12 +361,12 @@ export function createPluginPromptLaunch(host: {
         if (owner?.catalogId && owner.catalogId !== catalogId) {
           return;
         }
-        const installedBundle = owner && installedClawHubFamily(owner, catalog) === "bundle-plugin";
+        let installedBundle = owner && requiresBundleRelease(owner, catalog);
         let verified: PluginCatalogItem["clawhubRelease"];
         installed = owner;
         if (
           installedBundle &&
-          owner.clawhubPackage &&
+          owner?.clawhubPackage &&
           owner.clawhubPackage === catalog.detail.packageName
         ) {
           verified = matchingClawHubRelease(owner, owner.clawhubPackage);
@@ -356,8 +375,14 @@ export function createPluginPromptLaunch(host: {
             if (!isCurrent() || findInstalled(catalog) !== owner) {
               return;
             }
-            installed = inspectedClawHubRelease(owner, read)?.plugin;
-            verified = installed && matchingClawHubRelease(installed, owner.clawhubPackage);
+            if (read.plugin.id !== owner.id || !read.plugin.installed) {
+              return;
+            }
+            installedBundle = requiresBundleRelease(owner, catalog, read);
+            if (installedBundle) {
+              installed = inspectedClawHubRelease(owner, read)?.plugin;
+              verified = installed && matchingClawHubRelease(installed, owner.clawhubPackage);
+            }
           }
         }
         if (catalog.detail.remoteError) {
