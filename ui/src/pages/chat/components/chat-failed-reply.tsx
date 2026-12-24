@@ -12,10 +12,8 @@ import {
   type RunFailureNotice,
   type RunFailureRecovery,
 } from "../../../../../src/shared/run-failure-notice.js";
-import { formatWebUiIconErrorText } from "../../../components/error-presentation.ts";
 import { registerChatSystemNoticeEnglish } from "../../../i18n/locales/en-chat-system-notice.ts";
 import type { ChatRunError } from "../../../lib/chat/chat-types.ts";
-import { formatUiErrorDetails } from "../../../lib/format-error.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
@@ -24,6 +22,7 @@ import type { ChatNoticeProps } from "./chat-divider.tsx";
 import { readChatFailurePresentation } from "./chat-failure-presentation.ts";
 import {
   isSingleFailure,
+  readChatFallbackFailureText,
   readChatFailureTitle,
   readRetiredChatFailureTitle,
   usesProviderModelRecovery,
@@ -72,11 +71,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
 
 function FallbackRunFailure(props: ChatNoticeProps & { error: ChatRunError }) {
   const app = useOptionalApplication();
-  const message = createMemo(() =>
-    formatUiErrorDetails(formatWebUiIconErrorText(props.error.summary)).trim(),
-  );
-  const title = () => message().split(/\r?\n/u, 1)[0] ?? "";
-  const details = () => message().slice(title().length).trim() || undefined;
+  const text = createMemo(() => readChatFallbackFailureText(props.error.summary));
   const stop = () => props.error.kind === "stop";
   const busy = () => props.error.kind === "state_contention";
   const actions = createMemo((): ChatRunFailureAction[] => {
@@ -103,11 +98,11 @@ function FallbackRunFailure(props: ChatNoticeProps & { error: ChatRunError }) {
       data-ts={String(props.item.timestamp)}
     >
       <ChatRunFailureNotice
-        title={title() || props.error.summary}
-        card={actions().length > 0 || (stop() && Boolean(details()))}
+        title={text().title}
+        card={actions().length > 0 || (stop() && Boolean(text().details))}
         alert={!busy()}
-        details={stop() ? undefined : details()}
-        files={stop() && details() ? message() : undefined}
+        details={stop() ? undefined : text().details}
+        files={stop() && text().details ? text().message : undefined}
         actions={actions()}
         usageDetails={props.recovery?.readUsageLimitDetails?.(props.error.runId)}
       />

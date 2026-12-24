@@ -412,16 +412,9 @@ export function ChatConversationNoticesContent(props: ChatConversationNoticesCon
         )}
       </Show>
       <Show when={policyError()}>{(notice) => <ChatProviderPolicyNotice notice={notice()} />}</Show>
-      <Show when={props.pendingInputError}>
-        {(error) => (
-          <div class="chat-pending-inputs" role="status">
-            <span>{error()}</span>
-          </div>
-        )}
-      </Show>
       <Show
         when={
-          props.disabledBanner?.kind === "above-composer" &&
+          props.disabledBanner?.kind === "conversation" &&
           props.disabledBanner.presentation !== "hidden" &&
           props.disabledBanner
         }

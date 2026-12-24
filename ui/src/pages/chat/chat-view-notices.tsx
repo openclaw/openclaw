@@ -55,7 +55,6 @@ export type ChatComposerNoticesProps = ChatPlacementStartupNoticeProps & {
 
 export type ChatConversationNoticesContentProps = Partial<ChatComposerNoticesProps> & {
   disabledBanner?: import("./components/chat-composer-types.ts").ChatComposerDisabledBanner;
-  pendingInputError?: string | null;
   runError?: ChatRunError | null;
 };
 
@@ -71,24 +70,31 @@ export function chatGptUsageLimitKind(error: ChatRunError | null | undefined) {
 }
 
 export function renderChatConversationNotices(
-  props: ChatComposerNoticesProps & ChatConversationNoticesContentProps,
+  props: ChatComposerNoticesProps &
+    ChatConversationNoticesContentProps & { pendingInputError?: string | null },
 ) {
+  const hasDeferredNotice = () =>
+    props.readProviderReview?.() ||
+    isProviderPolicyError(props.providerPolicyNotice) ||
+    props.workspaceConflict ||
+    props.placementStartup?.phase === "failed" ||
+    (props.disabledBanner?.kind === "conversation" &&
+      props.disabledBanner.presentation !== "hidden");
   return (
-    <Show
-      when={
-        props.readProviderReview?.() ||
-        isProviderPolicyError(props.providerPolicyNotice) ||
-        props.workspaceConflict ||
-        props.placementStartup?.phase === "failed" ||
-        props.pendingInputError ||
-        (props.disabledBanner?.kind === "above-composer" &&
-          props.disabledBanner.presentation !== "hidden")
-      }
-    >
+    <Show when={props.pendingInputError || hasDeferredNotice()}>
       <div class="chat-conversation-notices">
-        <ChatLazyBoundary>
-          <ChatConversationNoticesContent {...props} />
-        </ChatLazyBoundary>
+        <Show when={props.pendingInputError}>
+          {(error) => (
+            <div class="chat-pending-inputs" role="status">
+              {error()}
+            </div>
+          )}
+        </Show>
+        <Show when={hasDeferredNotice()}>
+          <ChatLazyBoundary>
+            <ChatConversationNoticesContent {...props} />
+          </ChatLazyBoundary>
+        </Show>
       </div>
     </Show>
   );

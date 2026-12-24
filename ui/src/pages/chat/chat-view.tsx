@@ -41,6 +41,7 @@ import {
 import type { ChatActivityPillsProps } from "./components/chat-activity-pills-types.ts";
 import { publicationOutsidePills } from "./components/chat-activity-pills-visibility.ts";
 import { ChatCommentController } from "./components/chat-comment-controller.tsx";
+import { ChatComposerGuidance } from "./components/chat-composer-disabled-banner.tsx";
 import { ChatComposerPluginContributions } from "./components/chat-composer-plugin-contributions.tsx";
 import {
   ComposerQuestionDock,
@@ -263,6 +264,7 @@ function ChatComposerCompanion(input: ChatViewInput) {
         <ChatComposerNoticesView {...input.props} />
       </div>
       <ComposerQuestionDock panel={questionPanel()} />
+      <ChatComposerGuidance banner={input.props.disabledBanner} />
       <ComposerQueue
         composer={composer()}
         showAbortableUi={

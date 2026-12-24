@@ -76,7 +76,7 @@ type ChatMobileActivities = {
 };
 
 export type ChatComposerDisabledBanner = {
-  kind: "above-composer" | "composer-replacement";
+  kind: "above-composer" | "conversation" | "composer-replacement";
   presentation?: "compact" | "hidden";
   title?: string;
   text: string;
