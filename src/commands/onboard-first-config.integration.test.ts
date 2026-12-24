@@ -4,7 +4,6 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { replaceConfigFile } from "../config/config.js";
 import { createConfigIO } from "../config/io.factory.js";
-import * as channelSetup from "../flows/channel-setup.js";
 import { tryAcquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { createInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
@@ -69,10 +68,12 @@ it("records a fresh local configure write when the selected channel stages a sto
       .mockResolvedValueOnce("channels")
       .mockResolvedValueOnce("configure")
       .mockResolvedValueOnce("__continue");
-    const setup = vi.spyOn(channelSetup, "setupChannels").mockImplementation(async (cfg) => ({
-      ...cfg,
-      channels: { telegram: { enabled: true, botToken: "fixture-first-channel-value" } },
-    }));
+    const setup = vi
+      .spyOn(await import("../flows/channel-setup.js"), "setupChannels")
+      .mockImplementation(async (cfg) => ({
+        ...cfg,
+        channels: { telegram: { enabled: true, botToken: "fixture-first-channel-value" } },
+      }));
     const network = vi.spyOn(probe, "probeGatewayReachable").mockResolvedValue({ ok: false });
     try {
       await runConfigureWizard({});
