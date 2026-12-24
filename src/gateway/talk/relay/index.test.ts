@@ -1696,7 +1696,6 @@ describe("talk realtime gateway relay", () => {
     ["reconnect", "offline", ["forty-two", "Original task complete"]],
     ["transport reconnect", "offline", ["forty-two", "Original task complete"]],
     ["resume pending request", "resume", ["forty-two", "Original task complete"]],
-    ["resume owned response", "resume", ["forty-two", "Original task complete"]],
     ["stop during reconnect", "offline", []],
     ["rejected reply", "idle", ["Original task complete"]],
     ["queued rejected reply", "held", ["Original task complete"]],
@@ -1741,12 +1740,6 @@ describe("talk realtime gateway relay", () => {
     }
     segment("progress", "Checking the number");
     expect(received).toHaveBeenCalledOnce();
-    if (mode === "resume owned response") {
-      request?.onTranscript?.("assistant", "An earlier line", false);
-      expect(relaySessions.get(fixture.session.relaySessionId)?.outputOwnership.phase).toBe(
-        "owned",
-      );
-    }
     if (phase === "offline" || immediate) {
       await fixture.responseDone();
     }

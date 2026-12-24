@@ -131,8 +131,8 @@ export class TalkRealtimeRelayOutputOwnership {
   }
 
   providerReady(): void {
-    if (this.phase === "unowned" || this.phase === "owned") {
-      this.finish(this.responseId);
+    if (this.phase === "unowned") {
+      this.resolveDrain();
     }
   }
 
