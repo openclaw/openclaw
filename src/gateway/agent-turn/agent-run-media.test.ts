@@ -6,6 +6,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { observeParentSqlite } from "../../../test/helpers/sqlite-parent-observer.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { makeRunAgentAttemptParams } from "../../agents/command/attempt-execution.cli.test-support.js";
 import { runAgentAttempt } from "../../agents/command/attempt-execution.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
@@ -42,6 +43,7 @@ import { resolveManagedOutgoingMediaArtifactDownload } from "../managed-image-at
 import { listManagedImageRecordEntries } from "../managed-image-record-store.js";
 import * as replyMedia from "../server-methods/chat-reply-media.js";
 import * as transcriptMedia from "../server-methods/chat-transcript-persistence.js";
+import { createSessionMutationTestClient } from "../server-methods/sessions-mutations.owner.test-support.js";
 import { loadSessionEntryAsync } from "../session-entry-load.test-support.js";
 import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
 import { createTrackedDispatch } from "./agent-run-dispatch.test-support.js";
@@ -110,6 +112,8 @@ type MediaFinal = {
   changeAfterPreparation?: "abort" | "permission" | "placement" | "route";
   abortAfterCommit?: boolean;
   retargetBeforeNormalization?: boolean;
+  client?: ReturnType<typeof createSessionMutationTestClient>;
+  toolsBySenderDenyRead?: boolean;
 };
 const runFinalTurn = (state: OpenClawTestState, imagePath: string, final: MediaFinal) =>
   runMediaTurn(state, assistantText(), {
@@ -137,6 +141,9 @@ async function runMediaTurn(
     agents,
     plugins: { enabled: false },
   };
+  if (final.toolsBySenderDenyRead) {
+    cfg.tools = { toolsBySender: { "*": { deny: ["read"] } } };
+  }
   if (logicalStore) {
     cfg.session = { store: logicalStore };
     agents.defaults = {
@@ -310,7 +317,7 @@ async function runMediaTurn(
     },
     {
       cfg,
-      client: null,
+      client: final.client ?? null,
       activeSessionAgentId: "main",
       prepared: {
         lifecycleStorePath: scope.storePath,
@@ -405,6 +412,44 @@ it("preserves agent-run commentary attachments after their source files are remo
       sizeBytes: png.length,
     });
     await storedImage(sessionKey, png);
+  }));
+
+it("keeps the sender policy for a narrowed operator continuation's commentary media", () =>
+  withOpenClawTestState({ label: "agent-run-media-narrowed" }, async (state) => {
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(path.join(state.workspaceDir, "probe.txt"), "probe.txt content");
+    const client = createSessionMutationTestClient();
+    client.connect.scopes = ["operator.admin"];
+    const turn = await runMediaTurn(
+      state,
+      makeAgentAssistantMessage({
+        content: [
+          {
+            type: "text",
+            text: "Before\nMEDIA:./probe.txt",
+            textSignature: JSON.stringify({ v: 1, id: "progress", phase: "commentary" }),
+          },
+          { type: "toolCall", id: "next", name: "read", arguments: { path: "next.ts" } },
+        ],
+        stopReason: "toolUse",
+      }),
+      {
+        client,
+        toolsBySenderDenyRead: true,
+        // Re-admitted continuation: connect.scopes still carry operator.admin, but the
+        // admitted grant is no longer owner, so the media read must not waive the policy.
+        options: {
+          operatorAuthority: createTestOperatorAuthority({ profileId: "narrowed", scopes: [] }),
+        },
+      },
+    );
+    const { sessionKey, message } = turn;
+    expectSuccess(turn);
+    expect(await listManagedImageRecordEntries({ sessionKey })).toEqual([]);
+    assert(Array.isArray(message?.openclawDisplayContent));
+    expect(message.openclawDisplayContent).toContainEqual(
+      expect.objectContaining({ type: "attachment_error" }),
+    );
   }));
 
 it.each(["structured attachment", "store alias"] as const)(

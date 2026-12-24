@@ -80,6 +80,12 @@ export function dispatchAgentRunWithMedia(
       },
       requesterContext: {
         ...caller,
+        // The media resolver must consume the same admission as the run. A narrowed
+        // continuation can keep operator.admin in connect.scopes while its admitted
+        // grant is no longer owner.
+        ...(ingressOpts.operatorAuthority?.grant
+          ? { TurnGrant: ingressOpts.operatorAuthority.grant }
+          : {}),
         SenderId: runContext?.senderId ?? caller?.SenderId,
         SenderName: runContext?.senderName ?? caller?.SenderName,
         SenderUsername: runContext?.senderUsername ?? caller?.SenderUsername,
