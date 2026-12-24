@@ -21,6 +21,7 @@ export function createRpcSourceForTest(
   const sessionId = options.sessionId ?? "fixture-session";
   const target = lifecycle.captureSessionTarget({
     storeScope: options.storeScope ?? `/synthetic/rpc-source-fixture/${randomUUID()}/sessions`,
+    physicalStorePath: options.storePath,
     sessionKey: options.sessionKey ?? "agent:main:fixture",
     agentId: options.agentId,
     incarnation: sessionId,

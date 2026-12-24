@@ -35,6 +35,7 @@ import {
   resolveChatSendSessionKey,
   selectRequestedSessionAgentId,
 } from "../../session-request-agent.js";
+import { getSessionRowProjection } from "../../session-row-projection-access.js";
 import { resolveSessionStoreKey } from "../../session-store-key.js";
 import { resolveSessionSubscriptionKey } from "../../session-subscription-keys.js";
 
@@ -335,6 +336,7 @@ function browserQueueTarget(
   cfg: OpenClawConfig,
   key: string | undefined,
   agentId: string | undefined,
+  resolveGatewayContext: GatewayContextResolver | undefined,
   chatSend = false,
   sourceStore?: string,
 ): BrowserQueueTarget | undefined {
@@ -359,14 +361,21 @@ function browserQueueTarget(
   };
   if (canonicalKey === "global") {
     const configured = resolveSessionStorePathCore(cfg.session?.store, selected);
-    const store = resolveUnsuffixedSqliteTargetFromSessionStorePath(sourceStore ?? configured);
-    if (store.agentId || store.shared) {
-      const fixed =
-        !isPerAgentSessionStoreConfig(cfg.session?.store) &&
-        (!sourceStore || sourceStore === configured);
+    const locator = sourceStore ?? configured;
+    const store = resolveUnsuffixedSqliteTargetFromSessionStorePath(locator);
+    const path =
+      store.agentId || store.shared
+        ? store.path
+        : getSessionRowProjection(resolveGatewayContext?.())?.selectedGlobalStore(
+            cfg,
+            locator,
+            selected.agentId,
+          );
+    if (path) {
+      const fixed = !isPerAgentSessionStoreConfig(cfg.session?.store) && locator === configured;
       target.globalStore =
-        getSqliteDatabaseAdmissionSourceForPath(store.path)?.canonicalPath ??
-        (store.agentId || fixed ? store.path : undefined);
+        getSqliteDatabaseAdmissionSourceForPath(path)?.canonicalPath ??
+        (store.agentId || (store.shared && fixed) ? path : undefined);
     }
   }
   return target;
@@ -397,6 +406,7 @@ function browserQueueReceipt(
             cfg,
             sessionAbort ? resolveScopedAbortKey({ cfg, key: rawKey, agentId }) : rawKey,
             agentId,
+            resolveGatewayContext,
             method === "chat.send",
           );
     if (!exactRun) {
@@ -419,12 +429,18 @@ function browserQueueReceipt(
             cfg,
             identity.sessionKey,
             identity.agentId,
+            resolveGatewayContext,
             false,
             identity.storePath,
           );
           if (runTarget) {
             if (!rawKey && agentId) {
-              const explicit = browserQueueTarget(cfg, identity.sessionKey, agentId);
+              const explicit = browserQueueTarget(
+                cfg,
+                identity.sessionKey,
+                agentId,
+                resolveGatewayContext,
+              );
               if (!explicit || !sameBrowserTarget(explicit, runTarget)) {
                 return enqueued;
               }
