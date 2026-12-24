@@ -119,6 +119,9 @@ export function transcriptContextDependencies(
     | "onStartNewSession"
     | "runFailureModelsAction"
     | "onRefreshRunFailure"
+    | "readUsageLimitDetails"
+    | "onRefresh"
+    | "connected"
     | "failureActionsRunId"
     | "failureRetirement"
     | "modelCatalog"
@@ -137,11 +140,13 @@ export function transcriptContextDependencies(
         : []),
       props.onRetryRun,
       item.runError?.cause?.rateLimitResetAt !== undefined ? props.retryTimer : undefined,
-      item.runError ? props.onChooseRunFailureModel : undefined,
+      item.runError || item.fallbackRunError ? props.onChooseRunFailureModel : undefined,
       item.runError ? props.providerFailureContinue : undefined,
       props.onStartNewSession,
-      item.runError ? props.runFailureModelsAction : undefined,
+      item.runError || item.fallbackRunError ? props.runFailureModelsAction : undefined,
       item.runError ? props.onRefreshRunFailure : undefined,
+      item.runError || item.fallbackRunError ? props.readUsageLimitDetails : undefined,
+      ...(item.fallbackRunError ? [props.onRefresh, props.connected, props.runActive] : []),
       ...(item.runError && item.runError.runId === props.failureActionsRunId
         ? [props.runActive, props.sessionKey]
         : []),

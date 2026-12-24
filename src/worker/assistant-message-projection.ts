@@ -61,6 +61,7 @@ export function projectWorkerTokenUsage(usage: HistoryUsage) {
             cacheRead: usage.cost.cacheRead,
             cacheWrite: usage.cost.cacheWrite,
             total: usage.cost.total,
+            ...(usage.cost.status ? { status: usage.cost.status } : {}),
             ...(usage.cost.totalOrigin ? { totalOrigin: usage.cost.totalOrigin } : {}),
           },
         }

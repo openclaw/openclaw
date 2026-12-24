@@ -2246,6 +2246,7 @@ src/shared/sandbox-workspace-paths.ts
 src/shared/sandbox-workspace-preparation.ts
 src/shared/search-case.ts
 src/shared/settle-within.ts
+src/shared/shell-quote.ts
 src/shared/store-writer-acquisitions.ts
 src/shared/store-writer-queue.ts
 src/shared/subagent-completion.ts
@@ -3067,6 +3068,7 @@ src/config/sessions/session-transcript-report-policy.ts
 src/config/sessions/session-transcript-replay.types.ts
 src/config/sessions/session-transcript-rewrite-effects.ts
 src/config/sessions/session-transcript-search-policy.ts
+src/config/sessions/session-transcript-search-sqlite.ts
 src/config/sessions/session-transcript-search-tokens.ts
 src/config/sessions/session-transcript-turn-state.ts
 src/config/sessions/session-window-created-at.ts
@@ -3106,6 +3108,7 @@ src/shared/automation-creation.ts
 src/shared/automation-saved-definition.ts
 src/shared/chat-content.ts
 src/shared/chat-envelope.ts
+src/shared/claude-cli-usage-limit.ts
 src/shared/failure-causes.ts
 src/shared/keyboard-shortcuts.generated.ts
 src/shared/keyboard-shortcuts.ts

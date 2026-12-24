@@ -161,7 +161,7 @@ export function resolveAttemptThinkLevel(
   return embedded ? policy.select(initial).level : initial;
 }
 
-export function resolveInitialThinkLevel(params: InitialThinkLevelParams): ThinkLevel {
+function resolveInitialThinkLevel(params: InitialThinkLevelParams): ThinkLevel {
   if (params.requested) {
     return params.requested;
   }

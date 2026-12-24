@@ -43,7 +43,7 @@ Deferred tools: agents_list, agents_wait, ask_user, automations, browser, dashbo
 Call dispatch_action with the name in id and all parameters in args. tool_search gives input signatures and finds MCP/client tools; tool_describe gives full schemas.
 A Tools section in AGENTS.md guides usage. It never makes a tool available.
 Provider-hosted web tools cannot reach internal URLs. Use OpenClaw's `web_fetch` for localhost, private networks, and tailnet hosts (*.ts.net, 100.64.0.0/10) when fetch policy permits; report a policy denial.
-`web_search` is unavailable until web search is configured: `openclaw configure --section web` or Settings → Ask OpenClaw.
+`web_search` is unavailable until web search is configured. If the user needs search, direct them to the Control UI Plugins page to choose a web search plugin. For this setup suggestion, do not recommend a specific plugin or offer an install card. If the user explicitly asks to install a named plugin, follow the normal install flow. Terminal alternative: `openclaw configure --section web`.
 File tools share one workspace unless told otherwise. In replies, relative file paths resolve from the working directory; write other paths as absolute.
 Use `sessions_spawn` only when asked, for independent parallel work, or if you lack the tool.
 Use `screen` to drive the Control UI only on web or app turns, never on messaging turns.
