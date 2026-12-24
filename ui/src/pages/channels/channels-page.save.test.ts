@@ -321,11 +321,11 @@ describe("ChannelsPage channel links", () => {
     }
   });
 
-  async function openReview(message?: string) {
+  async function openReview(message?: string, status = "pending") {
     const gateway = createGateway(["operator.admin"], {
       "channels.pairing.list": () => Promise.reject(new Error("Pairing unavailable")),
       "reef.reviews.list": () => [{ id: "hold", direction: "outbound", peer: "mira" }],
-      "reef.reviews.get": () => ({ status: "pending", text: message }),
+      "reef.reviews.get": () => ({ status, text: message }),
       "reef.reviews.decide": vi
         .fn()
         .mockRejectedValueOnce(new Error("request timed out"))
@@ -341,7 +341,9 @@ describe("ChannelsPage channel links", () => {
     );
     const page = mountPage(context);
     await waitForSolid(() =>
-      expect(page.textContent).toContain(message ?? "no longer available to send"),
+      expect(page.textContent).toContain(
+        status === "pending" ? (message ?? "no longer available to send") : "already reviewed",
+      ),
     );
     return page.querySelector<HTMLElement>('[id="channelsPage.reefReviews.hold"]')!;
   }
@@ -362,6 +364,11 @@ describe("ChannelsPage channel links", () => {
     const card = await openReview();
     expect(profileButton(card, "Approve").disabled).toBe(true);
     expect(profileButton(card, "Deny").disabled).toBe(false);
+  });
+
+  it("does not offer Deny for a message approved elsewhere before opening", async () => {
+    const card = await openReview(undefined, "approved");
+    expect(card.querySelector("button")).toBeNull();
   });
 
   it("keeps the next invite when the previous approval finishes", async () => {

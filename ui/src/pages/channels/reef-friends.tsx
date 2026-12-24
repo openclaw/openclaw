@@ -147,12 +147,16 @@ export function ReefFriends(props: {
               return undefined;
             }
             return props.client
-              .request<{ text?: string }>("reef.reviews.get", {
+              .request<{ status: string; text?: string }>("reef.reviews.get", {
                 id: id(),
                 preview: true,
               })
               .catch(() => null);
           });
+          const closed = () => {
+            const result = preview();
+            return result && result.status !== "pending";
+          };
           async function decide(approved: boolean) {
             const channels = app.acquireChannels(createChannelCapability);
             if (channels.state.client !== props.client) {
@@ -173,74 +177,81 @@ export function ReefFriends(props: {
           return (
             <div id={target()}>
               <Loading fallback={<SettingsLoadingSkeleton rows={1} />}>
-                <SettingsRow
-                  info
-                  stackedOnNarrow
-                  title={t(
-                    review().direction === "inbound"
-                      ? "attention.reefInbound"
-                      : "attention.reefOutbound",
-                    { peer: review().peer },
-                  )}
-                  description={
-                    selected() && (
-                      <>
-                        {preview()?.text ? (
-                          <span class="reef-review-text" dir="auto">
-                            {preview()?.text}
-                          </span>
-                        ) : preview() && review().direction === "outbound" ? (
-                          <span class="reef-review-text">{t("channels.reef.unavailable")}</span>
-                        ) : (
+                <Show
+                  when={!closed()}
+                  fallback={
+                    <InlineAlert tone="info">{t("channels.reef.alreadyHandled")}</InlineAlert>
+                  }
+                >
+                  <SettingsRow
+                    info
+                    stackedOnNarrow
+                    title={t(
+                      review().direction === "inbound"
+                        ? "attention.reefInbound"
+                        : "attention.reefOutbound",
+                      { peer: review().peer },
+                    )}
+                    description={
+                      selected() && (
+                        <>
+                          {preview()?.text ? (
+                            <span class="reef-review-text" dir="auto">
+                              {preview()?.text}
+                            </span>
+                          ) : preview() && review().direction === "outbound" ? (
+                            <span class="reef-review-text">{t("channels.reef.unavailable")}</span>
+                          ) : (
+                            <button
+                              type="button"
+                              class="btn btn--sm"
+                              onClick={() => void refresh(preview)}
+                            >
+                              {t("channels.reef.reloadMessage")}
+                            </button>
+                          )}
+                          <span>{review().reason}</span>
+                          <Show when={reviewError()}>
+                            <span class="reef-review-error" role="alert">
+                              {reviewError()}
+                            </span>
+                          </Show>
+                        </>
+                      )
+                    }
+                    control={
+                      <Show
+                        when={selected()}
+                        fallback={
                           <button
                             type="button"
                             class="btn btn--sm"
-                            onClick={() => void refresh(preview)}
+                            onClick={() => app.navigate("channels", { hash: "#" + target() })}
                           >
-                            {t("channels.reef.reloadMessage")}
+                            {t("channels.reef.viewMessage")}
                           </button>
-                        )}
-                        <span>{review().reason}</span>
-                        <Show when={reviewError()}>
-                          <span class="reef-review-error" role="alert">
-                            {reviewError()}
-                          </span>
-                        </Show>
-                      </>
-                    )
-                  }
-                  control={
-                    <Show
-                      when={selected()}
-                      fallback={
+                        }
+                      >
                         <button
                           type="button"
                           class="btn btn--sm"
-                          onClick={() => app.navigate("channels", { hash: "#" + target() })}
+                          disabled={busy()}
+                          onClick={() => void perform(() => decide(false))}
                         >
-                          {t("channels.reef.viewMessage")}
+                          {t("channels.reef.deny")}
                         </button>
-                      }
-                    >
-                      <button
-                        type="button"
-                        class="btn btn--sm"
-                        disabled={busy()}
-                        onClick={() => void perform(() => decide(false))}
-                      >
-                        {t("channels.reef.deny")}
-                      </button>
-                      <button
-                        type="button"
-                        class="btn btn--sm primary"
-                        disabled={busy() || !preview()?.text}
-                        onClick={() => void perform(() => decide(true))}
-                      >
-                        {t("channels.pairing.approve")}
-                      </button>
-                    </Show>
-                  }
-                />
+                        <button
+                          type="button"
+                          class="btn btn--sm primary"
+                          disabled={busy() || !preview()?.text}
+                          onClick={() => void perform(() => decide(true))}
+                        >
+                          {t("channels.pairing.approve")}
+                        </button>
+                      </Show>
+                    }
+                  />
+                </Show>
               </Loading>
             </div>
           );

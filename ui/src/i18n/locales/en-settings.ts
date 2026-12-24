@@ -320,7 +320,7 @@ const enSettings = {
       reloadMessage: "Try loading the message again",
       unavailable: "This message is no longer available to send. Choose Deny to close the review.",
       unconfirmed: "Couldn’t confirm your choice. Reload the page to check the review.",
-      alreadyHandled: "Someone already reviewed this message. Your choice wasn’t applied.",
+      alreadyHandled: "Someone already reviewed this message.",
       handle: "Enter a friend’s Reef handle or a full invite link.",
       recipient: "This invite is for a different Reef account.",
       relay: "Ask your friend for a link on your Reef relay.",
