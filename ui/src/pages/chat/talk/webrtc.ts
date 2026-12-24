@@ -13,6 +13,7 @@ import {
   steerRealtimeTalkActiveConsult,
   shouldAutoControlRealtimeVoiceAgentText,
   shouldInterruptRealtimeTalkControlResponse,
+  subscribeTalkGatewayEvent,
   submitRealtimeTalkAgentControl,
   submitRealtimeTalkConsult,
   type RealtimeTalkTranscript,
@@ -86,8 +87,10 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.session.provider === "openai" &&
       this.session.model?.toLowerCase().startsWith("gpt-live-")
     ) {
-      this.stopDelegationDeliveryEvents = this.ctx.client.subscribeEvent("talk.event", (payload) =>
-        this.recordDelegationDelivery(payload),
+      this.stopDelegationDeliveryEvents = subscribeTalkGatewayEvent(
+        this.ctx.client,
+        "talk.event",
+        (payload) => this.recordDelegationDelivery(payload),
       );
     }
     const peer = new RTCPeerConnection();
