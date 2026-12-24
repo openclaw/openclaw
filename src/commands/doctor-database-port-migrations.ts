@@ -51,7 +51,6 @@ function assertDatabasePortReservedIncognitoKeysRepaired(params: {
   includeAgents: boolean;
   isFormerDirectoryDatabase: (sqlitePath: string) => boolean;
 }): void {
-  const currentSessions = new Set<string>();
   const formerSessions = new Map<string, string>();
   let agentKeysPending = false;
   const sharedKeys = new Set<string>();
@@ -80,18 +79,15 @@ function assertDatabasePortReservedIncognitoKeysRepaired(params: {
         continue;
       }
       agentKeysPending = true;
-      const former = params.isFormerDirectoryDatabase(pathname);
-      for (const key of listStoredIncognitoKeys(db)) {
-        if (former) {
+      if (params.isFormerDirectoryDatabase(pathname)) {
+        for (const key of listStoredIncognitoKeys(db)) {
           formerSessions.set(key, pathname);
-        } else {
-          currentSessions.add(key);
         }
       }
     }
   }
   for (const [key, pathname] of formerSessions) {
-    if (params.includeAgents || (sharedKeys.has(key) && !currentSessions.has(key))) {
+    if (params.includeAgents || sharedKeys.has(key)) {
       throw new DatabasePortReservedIncognitoKeysError(pathname);
     }
   }

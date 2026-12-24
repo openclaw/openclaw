@@ -295,9 +295,7 @@ describe("database port legacy import preflight", () => {
         writeConfigMachineState("tui.lastSession.main", former.key, { env: state.env });
         await close();
         await fs.rename(state.path("former-backup"), state.agentDir("former"));
-        expect(await port()).toContain(
-          family === "agent" ? await fs.realpath(former.databasePath) : "found unrepaired",
-        );
+        expect(await port()).toContain(await fs.realpath(former.databasePath));
 
         const configured = await port({ ...config, session: { store: former.databasePath } });
         expect(configured).toContain("found unrepaired");
