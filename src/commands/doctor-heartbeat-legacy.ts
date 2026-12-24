@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
@@ -292,12 +291,4 @@ export function tryProjectRetiredHeartbeatConfig(
   } catch {
     return undefined;
   }
-}
-
-/** Use the same retirement decision in release admission and activation. */
-export function projectPendingHeartbeatRetirement(
-  cfg: OpenClawConfigWithLegacyRoster,
-): OpenClawConfig | undefined {
-  const projected = tryProjectRetiredHeartbeatConfig(cfg);
-  return projected && !isDeepStrictEqual(projected, cfg) ? projected : undefined;
 }

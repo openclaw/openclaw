@@ -1,7 +1,6 @@
 // Offline check: inspect candidate metadata without booting or migrating live state.
 import path from "node:path";
 import { quietPluginJsonLogger } from "../cli/plugins-json-logger.js";
-import { projectPendingHeartbeatRetirement } from "../commands/doctor-heartbeat-legacy.js";
 import { planLegacyConfigWithPluginContracts } from "../commands/doctor/legacy-config-repair.js";
 import { createConfigIO } from "../config/io.factory.js";
 import {
@@ -76,10 +75,8 @@ export async function checkRelease(
     const { resolvedConfigRaw } = resolveConfigForRead(included, env);
     const validated = validateConfigObjectRaw(resolvedConfigRaw, { env });
     let config: OpenClawConfig;
-    let heartbeatSourceConfig: OpenClawConfig | undefined;
     if (validated.ok) {
       config = validated.config;
-      heartbeatSourceConfig = projectPendingHeartbeatRetirement(config) ? config : undefined;
     } else {
       const { snapshot, writeOptions } = await createConfigIO({
         env,
@@ -88,10 +85,10 @@ export async function checkRelease(
         pluginValidation: "core-only",
       }).readConfigFileSnapshotForWrite();
       const projected = await withArtifactPreservingStateReads(async () => {
-        const { inspectLegacyConfigForUpdateAdmission, normalizeHeartbeatRepairSource } =
-          await import("../commands/doctor-automatic-heartbeat-repair.js");
         if (!snapshot.includedPaths?.length) {
-          return inspectLegacyConfigForUpdateAdmission(snapshot, env, false);
+          const { projectLegacyConfigForUpdateAdmission } =
+            await import("../commands/doctor-automatic-heartbeat-repair.js");
+          return projectLegacyConfigForUpdateAdmission(snapshot, env, false);
         }
         const plan = planLegacyConfigWithPluginContracts(
           await readPluginDoctorContracts({
@@ -119,13 +116,7 @@ export async function checkRelease(
             `The release trial cannot restore changed included config ${includeTarget}. Run openclaw doctor --fix before retrying the update. Nothing live was changed.`,
           );
         }
-        const { sourceConfig } = normalizeHeartbeatRepairSource(snapshot);
-        return {
-          config: plan.config,
-          heartbeatSourceConfig: projectPendingHeartbeatRetirement(sourceConfig)
-            ? sourceConfig
-            : undefined,
-        };
+        return plan.config;
       });
       if (!projected) {
         return refuse(
@@ -136,12 +127,9 @@ export async function checkRelease(
       if (mountRefusal) {
         return refuse(mountRefusal);
       }
-      ({ config, heartbeatSourceConfig } = projected);
+      config = projected;
     }
-    const { metadataRows } = await preflightStateUpgrade(env, config, {
-      retireLegacyHeartbeat: heartbeatSourceConfig !== undefined,
-      heartbeatSourceConfig,
-    });
+    const { metadataRows } = await preflightStateUpgrade(env, config);
     return await withPluginCache(createPluginCache(), async () => {
       const activateDiscovery = await prepareBundledDiscoveryMode(env, async () =>
         metadataRows.find((row) => row.state_key === "plugins.bundledDiscovery"),

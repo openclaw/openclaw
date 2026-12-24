@@ -53,10 +53,6 @@ export async function retireHeartbeatWithDoctor(
   sourceConfig: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
   onWarnings?: (warnings: readonly string[]) => void,
-  options?: {
-    releaseTrial?: boolean;
-    onAssertRetainedScratchSource?: (assertCurrent: () => void) => void;
-  },
 ) {
   const cfg = inheritLegacyDefaultAgentId(sourceConfig, structuredClone(sourceConfig));
   migrateHeartbeatVisibility(cfg, []);
@@ -71,7 +67,7 @@ export async function retireHeartbeatWithDoctor(
     collectHeartbeatScratchMigrationFindings(cfg, env),
   ]);
   if (isDeepStrictEqual(next, cfg) && !cadenceFindings.length && !scratchFindings.length) {
-    await migrateHeartbeatOutcomes(cfg, env, options);
+    await migrateHeartbeatOutcomes(cfg, env);
     return next;
   }
   const storePath = resolveCronJobsStorePathFromConfig(cfg, env);
@@ -81,12 +77,7 @@ export async function retireHeartbeatWithDoctor(
     env,
     scratchFindings.flatMap((finding) => (finding.target ? [finding.target] : [])),
   );
-  const scratch = await maybeMigrateHeartbeatFilesToScratch({
-    cfg,
-    env,
-    shouldRepair: true,
-    preserveScratchSource: options?.releaseTrial,
-  });
+  const scratch = await maybeMigrateHeartbeatFilesToScratch({ cfg, env, shouldRepair: true });
   if (scratch.warnings.length) {
     throw new Error(scratch.warnings.join("\n"));
   }
@@ -95,18 +86,13 @@ export async function retireHeartbeatWithDoctor(
     throw new Error(tasks.warnings.join("\n"));
   }
   await migrateStoredHeartbeatTaskJobs(cfg, env);
-  await migrateHeartbeatOutcomes(cfg, env, options);
+  await migrateHeartbeatOutcomes(cfg, env);
   const modelFallbacks = new Map(
     listAgentIds(cfg).map((agentId) => [
       agentId,
       resolveHeartbeatAutomationModel(cfg, agentId).fallback,
     ]),
   );
-  const assertRetainedScratchSource = scratch.assertRetainedScratchSource;
-  if (assertRetainedScratchSource) {
-    assertRetainedScratchSource();
-    options?.onAssertRetainedScratchSource?.(assertRetainedScratchSource);
-  }
   const {
     completedCutover,
     repairedPrompts: repairedTaskPrompts,

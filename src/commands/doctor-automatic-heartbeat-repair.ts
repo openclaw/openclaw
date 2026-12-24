@@ -13,7 +13,6 @@ import {
 import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
-  projectPendingHeartbeatRetirement,
   projectRetiredHeartbeatConfig,
   tryProjectRetiredHeartbeatConfig,
 } from "./doctor-heartbeat-legacy.js";
@@ -68,14 +67,6 @@ export async function projectLegacyConfigForUpdateAdmission(
   env: NodeJS.ProcessEnv,
   pluginContracts: boolean,
 ): Promise<OpenClawConfig | undefined> {
-  return (await inspectLegacyConfigForUpdateAdmission(snapshot, env, pluginContracts))?.config;
-}
-
-export async function inspectLegacyConfigForUpdateAdmission(
-  snapshot: ConfigFileSnapshot,
-  env: NodeJS.ProcessEnv,
-  pluginContracts: boolean,
-): Promise<{ config: OpenClawConfig; heartbeatSourceConfig?: OpenClawConfig } | undefined> {
   if (snapshot.readError) {
     return undefined;
   }
@@ -83,13 +74,7 @@ export async function inspectLegacyConfigForUpdateAdmission(
     ? validateConfigObjectRawWithPlugins(snapshot.sourceConfig)
     : validateConfigObjectRaw(snapshot.sourceConfig);
   if (snapshot.valid && validated.ok) {
-    const migrated = normalizeHeartbeatRepairSource(snapshot);
-    return {
-      config: snapshot.sourceConfig,
-      heartbeatSourceConfig: projectPendingHeartbeatRetirement(migrated.sourceConfig)
-        ? migrated.sourceConfig
-        : undefined,
-    };
+    return snapshot.sourceConfig;
   }
   if (
     resolveIsConfigReadOnly(env) ||
@@ -103,20 +88,11 @@ export async function inspectLegacyConfigForUpdateAdmission(
   if (!config || isDeepStrictEqual(config, snapshot.sourceConfig)) {
     return undefined;
   }
-  const projected = await projectAutomaticConfigRepair(
+  return projectAutomaticConfigRepair(
     snapshot,
     { config, changes: migrated.changes, pendingStateMigration: true },
     { pluginContracts },
   );
-  if (!projected) {
-    return undefined;
-  }
-  return {
-    config: projected,
-    heartbeatSourceConfig: isDeepStrictEqual(config, migrated.sourceConfig)
-      ? undefined
-      : migrated.sourceConfig,
-  };
 }
 
 /** Published updater fallback invocations omit --fix but advertise config-write support. */
