@@ -272,14 +272,15 @@ export const cronHandlers: GatewayRequestHandlers = {
       acceptingOwner ||
       (assigningSelf && (assigningSharedOwner ? !currentJob.enabled : currentJob.enabled)),
     );
-    const applyingSuggestedPrompt =
+    const takeoverPrompt =
       takingOwnership &&
       currentJob.ownerProfileId === GATEWAY_OWNER_PROFILE_ID &&
       candidate.expectedConfigRevision !== undefined &&
       fieldCount === 2 &&
       patch.payload?.kind === "agentTurn" &&
-      patch.payload.message !== undefined &&
-      Object.keys(patch.payload).length === 2;
+      Object.keys(patch.payload).length === 2
+        ? patch.payload.message
+        : undefined;
     if (transferTo) {
       definitionPatch.ownerProfileId = transferTo;
       if (transferTo === GATEWAY_OWNER_PROFILE_ID) {
@@ -377,7 +378,14 @@ export const cronHandlers: GatewayRequestHandlers = {
     let deliveryPreview: CronDeliveryPreview | undefined;
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
       assertHumanCronJobAccess(human, jobToUpdate, acceptingOwner);
-      if (applyingSuggestedPrompt && jobToUpdate.pendingOwnerProfileId) {
+      const review = jobToUpdate.state.review;
+      if (
+        takeoverPrompt !== undefined &&
+        jobToUpdate.pendingOwnerProfileId &&
+        review?.offer?.kind === "prompt" &&
+        review.configRevision === candidate.expectedConfigRevision &&
+        review.offer.message === takeoverPrompt
+      ) {
         throw new AutomationEditError("pendingTransfer");
       }
       if (changingOwner && !acceptingOwner && transferTo === GATEWAY_OWNER_PROFILE_ID) {

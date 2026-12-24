@@ -2331,10 +2331,23 @@ it("keeps an active handoff when a personal admin confirms an earlier suggestion
       "editor",
     ).profileId;
     const recipient = expectDefined(profileWriter("alice").authenticatedUserProfile, "recipient");
-    const job = await cron.add({ ...jobInput, enabled: true }, ownedBy("gateway-owner", source));
-    const id = job.id;
-    const expectedConfigRevision = resolveCronJobConfigRevision(job);
-    await rpc(admin, { id, patch: { ownerProfileId: recipient.profileId } });
+    const offerHandoff = async (suggestion?: string) => {
+      const job = await cron.add({ ...jobInput, enabled: true }, ownedBy("gateway-owner", source));
+      const expectedConfigRevision = resolveCronJobConfigRevision(job);
+      if (suggestion) {
+        await cron.recordReview(job.id, {
+          configRevision: expectedConfigRevision,
+          reviewedAtMs: Date.now(),
+          offer: { kind: "prompt", message: suggestion, reason: "Skip repeats" },
+        });
+      }
+      const reviewed = expectDefined(await cron.readJob(job.id), "reviewed job");
+      await rpc(admin, { id: job.id, patch: { ownerProfileId: recipient.profileId } });
+      return { reviewed, request: { id: job.id, expectedConfigRevision } };
+    };
+    const matching = await offerHandoff("New instructions");
+    const unreviewed = await offerHandoff();
+    const different = await offerHandoff("Other suggestion");
     const { client: editor } = await recoveryFixture(stateDir, ownerProfileId, {
       context,
       trustedProxyUser: "alex@example.test",
@@ -2345,33 +2358,37 @@ it("keeps an active handoff when a personal admin confirms an earlier suggestion
       operatorAccessAuthority: null,
     };
     const offered = await readJobs();
-    expect(offered.jobs[0]).toMatchObject({
+    expect(offered.jobs.find((job) => job.id === matching.request.id)).toMatchObject({
       enabled: true,
       ownerProfileId: "gateway-owner",
       pendingOwnerProfileId: recipient.profileId,
-      state: { nextRunAtMs: job.state.nextRunAtMs },
+      state: {
+        nextRunAtMs: matching.reviewed.state.nextRunAtMs,
+        review: { offer: { kind: "prompt", message: "New instructions" } },
+      },
     });
-    await expect(
-      rpc(editor, {
-        id,
-        expectedConfigRevision,
-        patch: { ownerProfileId, payload: { kind: "agentTurn", message: "New instructions" } },
-      }),
-    ).rejects.toThrow("transfer offer is pending");
+    const patch = { ownerProfileId, payload: { kind: "agentTurn", message: "New instructions" } };
+    const confirm = () => rpc(editor, { ...matching.request, patch });
+    vi.spyOn(cron, "readJob").mockResolvedValueOnce(matching.reviewed);
+    await expect(confirm()).rejects.toThrow("transfer offer is pending");
+    await expect(confirm()).rejects.toThrow("transfer offer is pending");
     expect(await readJobs()).toEqual(offered);
-    await rpc(editor, {
-      id,
-      expectedConfigRevision,
-      patch: { ...jobInput, enabled: true, ownerProfileId },
-    });
-    const saved = (await readJobs()).jobs[0];
-    expect(saved).toMatchObject({
-      ownerProfileId,
-      enabled: true,
-      operatorSource: { source: { snapshot: { profileId: ownerProfileId } } },
-      state: { nextRunAtMs: job.state.nextRunAtMs },
-    });
-    expect(saved?.pendingOwnerProfileId).toBeUndefined();
+    for (const [{ request, reviewed }, edit] of [
+      [unreviewed, patch],
+      [different, patch],
+      [matching, { ...jobInput, enabled: true, ...patch }],
+    ] as const) {
+      await rpc(editor, { ...request, patch: edit });
+      const saved = (await readJobs()).jobs.find((job) => job.id === request.id);
+      expect(saved).toMatchObject({
+        ownerProfileId,
+        enabled: true,
+        payload: { message: "New instructions" },
+        operatorSource: { source: { snapshot: { profileId: ownerProfileId } } },
+        state: { nextRunAtMs: reviewed.state.nextRunAtMs },
+      });
+      expect(saved?.pendingOwnerProfileId).toBeUndefined();
+    }
   });
 });
 
