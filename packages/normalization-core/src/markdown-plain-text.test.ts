@@ -36,6 +36,42 @@ describe("flattenMarkdownToPlainText", () => {
     ["a blank line with whitespace", "`one\r\n \t\r\ntwo`", "`one two`"],
     ["a soft break inside code", "``one\n[docs](guide.md)``", "one [docs](guide.md)"],
     [
+      "separate list items with unmatched backticks",
+      "- First ``\n- [docs](guide.md)\n- Last ``",
+      "First `` docs Last ``",
+    ],
+    [
+      "numbered and nested items",
+      "1. First ``\n   + [docs](guide.md)\n2) Last ``",
+      "First `` docs Last ``",
+    ],
+    [
+      "a heading ending before a link",
+      "## First ``\n[docs](guide.md)\nLast ``",
+      "First `` docs Last ``",
+    ],
+    ["a new quote between runs", "First ``\n> [docs](guide.md)\nLast ``", "First `` docs Last ``"],
+    [
+      "a list in a quote",
+      "> - First ``\r\n> - [docs](guide.md)\r\n> - Last ``",
+      "First `` docs Last ``",
+    ],
+    [
+      "a soft break inside the same quote",
+      "> Use ``one\n> [docs](guide.md)``.",
+      "Use one [docs](guide.md).",
+    ],
+    [
+      "separate table cells with unmatched backticks",
+      "| First `` | [docs](guide.md) | Last `` |\n|---|---|---|\n| a | b | c |",
+      "First `` docs Last `` a b c",
+    ],
+    [
+      "a soft break inside the same list item",
+      "- Use ``one\n  [docs](guide.md)``.\n- See [next](next.md).",
+      "Use one [docs](guide.md). See next.",
+    ],
+    [
       "nested link label brackets",
       "Read the [Report [Q3 [draft]]](https://example.com/r) and then deploy.",
       "Read the Report [Q3 [draft]] and then deploy.",
@@ -195,6 +231,11 @@ describe("flattenMarkdownToPlainText", () => {
 
 describe("stripInlineLinks", () => {
   it.each([
+    [
+      "- First ``\n- ![plot](plot.png)\n- Last ``",
+      "- First ``\n- plot\n- Last ``",
+      "- First ``\n- \n- Last ``",
+    ],
     [
       String.raw`[![build](https://example.com/badge[.svg)](https://ci.example.com)\![important](note.md)\\![diagram](image.png)[](https://example.com)`,
       String.raw`build\!important\\diagram[](https://example.com)`,

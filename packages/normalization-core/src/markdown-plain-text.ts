@@ -62,11 +62,10 @@ function splitTableRow(line: string): string[] | undefined {
   return cells.length > 0 ? cells : undefined;
 }
 
-function stripTables(text: string): string {
-  if (!text.includes("|")) {
-    return text;
-  }
-  const lines = text.split("\n");
+function visitTableRows(
+  lines: string[],
+  visit: (index: number, cells: string[], columns: number) => void,
+): void {
   const rows = lines.map(splitTableRow);
   for (let index = 0; index < lines.length - 1; index += 1) {
     const header = rows[index];
@@ -79,16 +78,26 @@ function stripTables(text: string): string {
     ) {
       continue;
     }
-    lines[index] = header.join(" ").replace(/\\\|/g, "|");
-    lines[++index] = "";
+    visit(index, header, header.length);
+    visit(++index, [], header.length);
     for (let row = rows[index + 1]; row; row = rows[index + 1]) {
-      lines[++index] = row.join(" ").replace(/\\\|/g, "|");
+      visit(++index, row, header.length);
     }
   }
+}
+
+function stripTables(text: string): string {
+  if (!text.includes("|")) {
+    return text;
+  }
+  const lines = text.split("\n");
+  visitTableRows(lines, (index, cells) => {
+    lines[index] = cells.join(" ").replace(/\\\|/g, "|");
+  });
   return lines.join("\n");
 }
 
-const INLINE_CODE = /(`+)(?!`)((?:[^\r\n]|(?:\r\n?|\n)(?![ \t]*[\r\n]))*?[^`])\1(?!`)/;
+const INLINE_CODE = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/;
 const INLINE_CODE_OR_NUL = new RegExp("\\0|(?<!`)" + INLINE_CODE.source, "g");
 
 export function flattenMarkdownToPlainText(text: string): string {
@@ -100,14 +109,18 @@ export function flattenMarkdownToPlainText(text: string): string {
     transformText: (part) =>
       part.replace(
         INLINE_CODE_OR_NUL,
-        (_match, _run: string | undefined, literal: string | undefined) =>
-          literal === undefined ? "\0\0" : `\0${code.push(literal) - 1}\0`,
+        (_match, _run: string | undefined, literal: string | undefined) => {
+          if (literal === undefined) {
+            return "\0\0";
+          }
+          const unquoted = literal.replace(/([\r\n])(?:[ \t]*>)+[ \t]?/g, "$1");
+          return `\0${code.push(unquoted) - 1}\0`;
+        },
       ),
   });
-  let flattened = stripTables(withoutCode).replace(
-    /^[\t ]{0,3}(?:(?:>[\t ]*)+|(?:#{1,6}|[-+*]|\d+[.)])\s+)/gm,
-    "",
-  );
+  let flattened = stripTables(withoutCode)
+    .replace(/^[\t ]{0,3}(?:>[\t ]*)+/gm, "")
+    .replace(/^[\t ]{0,3}(?:#{1,6}|[-+*]|\d+[.)])\s+/gm, "");
   for (const marker of ["*", "_", "~"] as const) {
     flattened = stripEmphasis(flattened, marker);
   }
@@ -250,10 +263,52 @@ function findDestinationEnd(
   return text.charAt(index) === ")" ? index : undefined;
 }
 
-export function stripInlineLinks(
-  text: string,
-  options: { images?: "label" | "omit"; transformText?: (text: string) => string } = {},
-): string {
+type LinkOptions = { images?: "label" | "omit"; transformText?: (text: string) => string };
+
+const LIST_ITEM = /^(?:[-+*]|\d+[.)])(?:[ \t]|$)/;
+const HEADING = /^#{1,6}(?:[ \t]|$)/;
+const BLOCK_DIVIDER = /^(?:=+|-+|([-*_])(?:[ \t]*\1){2,})[ \t]*$/;
+
+export function stripInlineLinks(text: string, options: LinkOptions = {}): string {
+  if (!text.includes("`") || !/[\r\n]/.test(text)) {
+    return stripLinksInBlock(text, options);
+  }
+
+  const lines = text.split(/(?<=\n)|(?<=\r)(?!\n)/);
+  const tableRows = new Set<number>();
+  if (text.includes("|")) {
+    visitTableRows(lines, (index, row, columns) => {
+      if (row.length === columns) {
+        tableRows.add(index);
+      }
+    });
+  }
+  let output = "";
+  let block = "";
+  let quoteDepth = 0;
+  for (const [index, line] of lines.entries()) {
+    const quote = /^(?:[ \t]*>)+/.exec(line)?.[0] ?? "";
+    const depth = quote.replace(/[ \t]/g, "").length;
+    const body = line.slice(quote.length).trim();
+    const table = tableRows.has(index);
+    const separate = table || !body || HEADING.test(body) || BLOCK_DIVIDER.test(body);
+    if (block && (separate || depth !== quoteDepth || LIST_ITEM.test(body))) {
+      output += stripLinksInBlock(block, options);
+      block = "";
+    }
+    if (separate) {
+      output += table
+        ? line.replace(/(?:\\.|[^\\|])+/g, (part) => stripLinksInBlock(part, options))
+        : stripLinksInBlock(line, options);
+    } else {
+      block += line;
+    }
+    quoteDepth = depth;
+  }
+  return output + (block ? stripLinksInBlock(block, options) : "");
+}
+
+function stripLinksInBlock(text: string, options: LinkOptions): string {
   const skips = new Map<number, number>();
   const parenClosers = matchParens(text);
   const brackets: number[] = [];
