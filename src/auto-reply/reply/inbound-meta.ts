@@ -501,8 +501,10 @@ export function buildInboundUserContext(
     }
   }
   const replyToId = normalizePromptMetadataString(ctx.ReplyToId);
-  const chatWindowCoversReplyContext =
-    replyChainPayload.length > 0
+  const replyToIsExternal = ctx.ReplyToIsExternal === true;
+  const chatWindowCoversReplyContext = replyToIsExternal
+    ? false
+    : replyChainPayload.length > 0
       ? replyChainPayload.every((entry) => {
           const messageIdLocal = normalizePromptMetadataString(entry["message_id"]);
           return messageIdLocal ? chatWindowMessageIds.has(messageIdLocal) : false;
@@ -610,9 +612,11 @@ export function buildInboundUserContext(
   const hasReplyTargetMetadata = Boolean(replyToId || replyToSender || replyToBody);
   let replyTarget: QueuedGroupHistory["replyTarget"];
   let initialReplyEdit: ReturnType<NonNullable<QueuedGroupHistory["replyTarget"]>["renderEdit"]>;
-  const uncoveredReplyChainPayload = replyChainPayload.filter(
-    (entry) => !entry.message_id || !chatWindowMessageIds.has(entry.message_id),
-  );
+  const uncoveredReplyChainPayload = replyToIsExternal
+    ? replyChainPayload
+    : replyChainPayload.filter(
+        (entry) => !entry.message_id || !chatWindowMessageIds.has(entry.message_id),
+      );
   if (uncoveredReplyChainPayload.length > 0 && !chatWindowCoversReplyContext) {
     appendJsonContext(
       "Reply chain of current user message (nearest first):",

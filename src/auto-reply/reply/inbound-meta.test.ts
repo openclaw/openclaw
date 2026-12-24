@@ -938,4 +938,52 @@ describe("buildInboundUserContext", () => {
     });
     expect(text).toContain('Current message:\n[Replying to: "Disk usage at 92%"]\n#34981:');
   });
+
+  it("preserves external reply chain entries when local chat window reuses the same message_id", () => {
+    const text = buildInboundUserContext(
+      createChatWindowContext({
+        chatType: "direct",
+        label: "Conversation context",
+        context: {
+          Provider: "telegram",
+          Surface: "telegram",
+          OriginatingChannel: "telegram",
+          MessageSid: "34982",
+          ReplyToId: "9",
+          ReplyToIsExternal: true,
+          ReplyToSender: "Other Chat",
+          ReplyToBody: "External quote",
+          ReplyToQuoteText: "External quote",
+          ReplyChain: [
+            {
+              messageId: "9",
+              sender: "Other Chat",
+              body: "External quote",
+            },
+          ],
+        },
+        payload: {
+          order: "chronological",
+          relation: "selected_for_current_message",
+          messages: [
+            {
+              message_id: "9",
+              sender: "Local User",
+              timestamp_ms: 1_736_380_700_000,
+              body: "Local message 9",
+            },
+          ],
+        },
+      }),
+    ).text;
+
+    const replyChain = parseReplyChainPayload(text);
+    expect(replyChain).toHaveLength(1);
+    expect(replyChain[0]).toMatchObject({
+      message_id: "9",
+      sender: "Other Chat",
+      body: "External quote",
+    });
+    expect(text).toContain('Current message:\n[Replying to: "External quote"]\n#34982:');
+  });
 });
