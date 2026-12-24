@@ -49,7 +49,7 @@ describe("agentCommand embedded maintenance", () => {
         .spyOn(embeddedAgent, "runEmbeddedAgent")
         .mockImplementationOnce(async (run) => {
           await buildAttemptMemoryCheckpoint(
-            { ...run, provider: "openai", modelId: "gpt-5.5" },
+            { ...run, provider: "openai", modelId: "gpt-5.5", toolsAllow: ["read"] },
             64_000,
           )?.(true);
           run.onSuccessfulAuthProfile?.("openai:successful");
@@ -72,7 +72,9 @@ describe("agentCommand embedded maintenance", () => {
       });
       expect(state.runMemoryFlushIfNeededMock.mock.calls[0]?.[0]).toMatchObject({
         reusePrompt: true,
-        followupRun: { run: { sessionUserProfileId: profile } },
+        followupRun: {
+          run: { sessionUserProfileId: profile, toolOverrides: { webSearch: false } },
+        },
       });
       expect(schedule.mock.calls[0]?.[0].followupRun.run).toMatchObject({
         authProfileId: "openai:successful",

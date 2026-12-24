@@ -65,6 +65,7 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
     authProfileIdSource: "auto" | "user";
     contextTokenBudget: number;
     sessionUserProfileId?: string;
+    toolOverrides?: RunEmbeddedAgentParams["toolOverrides"];
     reusePrompt?: boolean;
     signal?: AbortSignal;
   }) => Promise<string>;

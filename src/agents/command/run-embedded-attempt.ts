@@ -287,24 +287,26 @@ async function runCommandAttempts(
       return "skipped: source session changed";
     }
     assertTrajectoryCurrent();
+    const followupRun = createCommandMaintenanceFollowup({
+      prepared: params.prepared,
+      sessionEntry: entry,
+      embeddedSessionState: params.embeddedSessionState,
+      provider: recovery.provider,
+      model: recovery.model,
+      thinkLevel: effectiveTurnThinkLevel,
+      thinkingCatalog: effectiveTurnThinkingCatalog,
+      profiles: {
+        authProfileId: recovery.authProfileId,
+        authProfileIdSource: recovery.authProfileIdSource,
+        sessionUserProfileId: recovery.sessionUserProfileId,
+      },
+      senderIsOwner: params.opts.senderIsOwner,
+      operatorAuthority: params.opts.operatorAuthority,
+    });
+    followupRun.run.toolOverrides = recovery.toolOverrides;
     const flushed = await memory.runMemoryFlushIfNeeded({
       cfg,
-      followupRun: createCommandMaintenanceFollowup({
-        prepared: params.prepared,
-        sessionEntry: entry,
-        embeddedSessionState: params.embeddedSessionState,
-        provider: recovery.provider,
-        model: recovery.model,
-        thinkLevel: effectiveTurnThinkLevel,
-        thinkingCatalog: effectiveTurnThinkingCatalog,
-        profiles: {
-          authProfileId: recovery.authProfileId,
-          authProfileIdSource: recovery.authProfileIdSource,
-          sessionUserProfileId: recovery.sessionUserProfileId,
-        },
-        senderIsOwner: params.opts.senderIsOwner,
-        operatorAuthority: params.opts.operatorAuthority,
-      }),
+      followupRun,
       recoveryContextTokenBudget: recovery.contextTokenBudget,
       reusePrompt: recovery.reusePrompt,
       defaultModel: recovery.model,

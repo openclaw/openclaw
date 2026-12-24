@@ -144,6 +144,7 @@ describe("executeAgentTurn: compaction events", () => {
         authProfileIdSource: "auto",
         contextTokenBudget: 64_000,
         sessionUserProfileId: "selected-human",
+        toolOverrides: { webSearch: false },
         reusePrompt: true,
       });
       return { payloads: [{ text: "final" }], meta: {} };
@@ -153,7 +154,9 @@ describe("executeAgentTurn: compaction events", () => {
     });
     expect(flush.mock.calls[0]?.[0]).toMatchObject({
       reusePrompt: true,
-      followupRun: { run: { sessionUserProfileId: "selected-human" } },
+      followupRun: {
+        run: { sessionUserProfileId: "selected-human", toolOverrides: { webSearch: false } },
+      },
     });
   });
 
