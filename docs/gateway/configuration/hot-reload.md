@@ -14,7 +14,7 @@ The Gateway watches `~/.openclaw/openclaw.json` and its `$include` files and aut
 
 - An invalid edit is skipped. The running config stays in use.
 - Running work finishes with the config it started with. The next turn uses the new config.
-- Removing a person or deleting an agent ends their running work right away.
+- Deleting an agent ends its running work right away. Reducing someone's access here does not; [lowering their role](/concepts/multi-user#lowering-someones-role) does.
 
 ### Reload modes
 
