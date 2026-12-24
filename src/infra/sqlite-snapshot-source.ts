@@ -99,23 +99,51 @@ function findArtifactSnapshot(
   if (
     snapshot ||
     !pending ||
-    pending.identity.canonicalPath !== sourceIdentity.canonicalPath ||
+    (pending.identity.canonicalPath !== sourceIdentity.canonicalPath &&
+      pending.pathname !== pathname) ||
     !canPrepareArtifactSnapshot(pathname)
   ) {
     return snapshot;
   }
   resolveSqliteInspectionSignal(signal)?.throwIfAborted();
   if (
+    pending.identity.canonicalPath !== sourceIdentity.canonicalPath ||
     pending.identity.key !== sourceIdentity.key ||
     pending.identity.birthtime !== sourceIdentity.birthtime ||
     captureReusableSqliteSource(pathname)?.fingerprint !== pending.fingerprint ||
     !fs.existsSync(pending.prepared.location)
   ) {
-    return undefined;
+    return { stale: pending };
   }
   const retained = retainArtifactSnapshot(scope, pending.prepared, sourceIdentity);
   scope.pendingAgentImage = undefined;
   return retained;
+}
+
+function finishArtifactRetirement(
+  scope: ArtifactReadScope,
+  pending: NonNullable<ArtifactReadScope["pendingAgentImage"]>,
+  removed: boolean,
+) {
+  if (!removed) {
+    throw new SqliteSnapshotCleanupError("SQLite inspection snapshot cleanup failed.");
+  }
+  if (scope.pendingAgentImage === pending) {
+    scope.pendingAgentImage = undefined;
+  }
+}
+
+function findArtifactSnapshotSync(
+  scope: ArtifactReadScope,
+  pathname: string,
+  sourceIdentity: DatabasePathIdentity,
+) {
+  const snapshot = findArtifactSnapshot(scope, pathname, sourceIdentity);
+  if (snapshot && "stale" in snapshot) {
+    finishArtifactRetirement(scope, snapshot.stale, snapshot.stale.prepared.cleanup());
+    return undefined;
+  }
+  return snapshot;
 }
 
 function retainArtifactSnapshot(
@@ -151,7 +179,7 @@ export function getArtifactPreservingSqliteRead(
     return undefined;
   }
   const sourceIdentity = readDatabasePathIdentitySync(pathname);
-  const snapshot = findArtifactSnapshot(scope, pathname, sourceIdentity);
+  const snapshot = findArtifactSnapshotSync(scope, pathname, sourceIdentity);
   if (!snapshot) {
     return isUpdateRehearsalPrivateDatabase(pathname, process.env) ? sourceIdentity : undefined;
   }
@@ -161,26 +189,22 @@ export function getArtifactPreservingSqliteRead(
 export async function prepareArtifactPreservingSqliteRead(
   pathname: string,
   signal?: AbortSignal,
+  mode: "always" | "pending" = "always",
 ): Promise<void> {
   const scope = artifactPreservingReads.getStore();
-  if (!scope || !canPrepareArtifactSnapshot(pathname)) {
+  if (
+    !scope ||
+    (mode === "pending" && !scope.pendingAgentImage) ||
+    !canPrepareArtifactSnapshot(pathname)
+  ) {
     return;
   }
   const sourceIdentity = readDatabasePathIdentitySync(pathname);
-  if (findArtifactSnapshot(scope, pathname, sourceIdentity, signal)) {
+  const snapshot = findArtifactSnapshot(scope, pathname, sourceIdentity, signal);
+  if (snapshot && "stale" in snapshot) {
+    finishArtifactRetirement(scope, snapshot.stale, await snapshot.stale.prepared.cleanupAsync());
+  } else if (snapshot || mode === "pending") {
     return;
-  }
-  const pending = scope.pendingAgentImage;
-  if (
-    pending &&
-    (pending.identity.canonicalPath === sourceIdentity.canonicalPath ||
-      pending.pathname === pathname)
-  ) {
-    resolveSqliteInspectionSignal(signal)?.throwIfAborted();
-    if (!(await pending.prepared.cleanupAsync())) {
-      throw new SqliteSnapshotCleanupError("SQLite inspection snapshot cleanup failed.");
-    }
-    scope.pendingAgentImage = undefined;
   }
   const prepared = await prepareSqliteReadOnlyLocation(pathname, {
     preserveSourceArtifacts: true,
@@ -217,7 +241,7 @@ export function openSqliteReadOnlyDatabase(
     return openNodeSqliteDatabase(pathname, { ...options, readOnly: true });
   }
   const sourceIdentity = readDatabasePathIdentitySync(pathname);
-  let snapshot = findArtifactSnapshot(scope, pathname, sourceIdentity);
+  let snapshot = findArtifactSnapshotSync(scope, pathname, sourceIdentity);
   const drained = snapshot
     ? undefined
     : readCustodiedDrainedSqliteSource(sourceIdentity.canonicalPath);

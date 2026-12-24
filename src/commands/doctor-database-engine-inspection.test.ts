@@ -90,7 +90,7 @@ describe("Doctor physical engine inspection", () => {
     expect(fs.readdirSync(path.join(root, "voice-calls", "state"))).toEqual(["openclaw.sqlite"]);
   });
 
-  it.each(["unchanged", "linked", "stale", "unused", "auth-first"])(
+  it.each(["unchanged", "linked", "stale", "unused", "auth-first", "stale-auth"])(
     "hands off the %s agent image and awaits retirement",
     (scenario) =>
       withOpenClawTestState(
@@ -125,6 +125,34 @@ describe("Doctor physical engine inspection", () => {
                   expect(fs.existsSync(image)).toBe(true);
                   if (scenario === "unused") {
                     return image;
+                  }
+                  if (scenario === "stale-auth") {
+                    {
+                      using db = openNodeSqliteDatabase(source);
+                      db.exec(
+                        `INSERT INTO auth_profile_store (store_key, store_json, updated_at) VALUES ('primary', '{"version":1,"profiles":{}}', 1)`,
+                      );
+                    }
+                    const create = staging.createSqliteSnapshotStagingDirectory;
+                    const stage = vi
+                      .spyOn(staging, "createSqliteSnapshotStagingDirectory")
+                      .mockImplementation((...args) => {
+                        expect(fs.existsSync(image)).toBe(false);
+                        return create(...args);
+                      });
+                    try {
+                      expect(await hasLocalAuthProfileStoreSourceAsync(path.dirname(source))).toBe(
+                        true,
+                      );
+                      expect(stage).toHaveBeenCalledOnce();
+                    } finally {
+                      stage.mockRestore();
+                    }
+                    expect(removeSync.mock.calls.map(([file]) => file)).not.toContain(image);
+                    const replacement = getArtifactPreservingSqliteRead(source)?.canonicalPath;
+                    expect(replacement).toBeDefined();
+                    expect(replacement).not.toBe(image);
+                    return replacement!;
                   }
                   if (scenario === "auth-first") {
                     const read = vi.spyOn(sqliteWorker, "runSqliteReadOnlyWorker");

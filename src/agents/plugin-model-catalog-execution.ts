@@ -4,12 +4,16 @@ import { createSessionWorkerExecutionSource } from "../config/sessions/session-w
 import { resolveStateDir } from "../config/state-dir.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
-import { getArtifactPreservingSqliteRead } from "../infra/sqlite-snapshot-source.js";
+import {
+  getArtifactPreservingSqliteRead,
+  prepareArtifactPreservingSqliteRead,
+} from "../infra/sqlite-snapshot-source.js";
 import {
   assertDatabaseFileIdentity,
   readDatabasePathIdentity,
 } from "../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerStore } from "../infra/sqlite-worker-store.js";
+import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-contract.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../state/openclaw-agent-db-resources.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../state/openclaw-agent-execution.js";
@@ -100,6 +104,9 @@ export async function loadPersistedPluginModelCatalogs(
       assertCurrent();
       if (!identity.key.startsWith("file:")) {
         return [];
+      }
+      if (isArtifactPreservingStateRead("agent")) {
+        await prepareArtifactPreservingSqliteRead(options.path, controller.signal, "pending");
       }
       const inspection = getArtifactPreservingSqliteRead(options.path);
       const catalogs = await readPluginModelCatalogsInWorker(
