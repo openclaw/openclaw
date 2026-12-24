@@ -1,8 +1,8 @@
-// Build a disposable successor from the same source as the packed PR head.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { writeReleaseChangelog } from "../../../lib/release-changelog.mjs";
 
 const [repo, sourceTarball, directory] = process.argv.slice(2);
 const readPacked = (file) =>
@@ -42,6 +42,12 @@ const agentSchema = previous.agentSchema + 1;
 const version = /^(\d+)\.(\d+)\.(\d+)(?:-[\w.-]+)?$/u.exec(manifest.version);
 assert(version, "T must have a release version");
 manifest.version = `${version[1]}.${version[2]}.${Number(version[3]) + 1}-beta.1`;
+// The archived release has no Unreleased entry for this synthetic successor.
+writeReleaseChangelog({
+  rootDir: tree,
+  version: manifest.version,
+  section: `## ${manifest.version}\n\n- Exercise state and agent migrations in the synthetic upgrade survivor fixture.\n`,
+});
 sourceManifest.version = manifest.version;
 sourceManifest.openclaw.schemaVersions.state = schema;
 sourceManifest.openclaw.schemaVersions.agent = agentSchema;
@@ -109,7 +115,6 @@ patch(
   `, ${previous.schema - 1}].includes(`,
   `, ${previous.schema - 1}, ${previous.schema}].includes(`,
 );
-// The agent migration adds only a feature-local table and keeps its reader floor.
 patch(
   "src/state/openclaw-schema-versions.ts",
   `export const OPENCLAW_AGENT_SCHEMA_VERSION = ${previous.agentSchema};`,
@@ -135,7 +140,6 @@ patch(
 
 function migrateSessionArchiveUndoMarker(`,
 );
-// State preparation has committed; the candidate has not opened its listener.
 patch(
   "src/gateway/server-start.ts",
   "    const transport = await createGatewayHttpTransport({",

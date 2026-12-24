@@ -1,12 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, it } from "vitest";
-import { createMemoryCoreTestHarness } from "../test-helpers.js";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { afterAll, expect, it } from "vitest";
 import { applyTemporalDecayToHybridResults } from "./temporal-decay.js";
 
 const DAY_MS = 86_400_000;
 const NOW_MS = Date.UTC(2026, 1, 10);
-const { createTempWorkspace } = createMemoryCoreTestHarness();
+const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 const selective = { path: "notes", pattern: "stable/**/*.md", evergreen: true };
 const notePaths = ["notes/stable/topic.md", "notes/dated/topic.md"];
 const dated = ["memory/2026-01-11.md"];
@@ -25,7 +25,7 @@ it.each([
 ] as const)(
   "ranks %j with filesystem age %s and expected scores %j",
   async (files, age, expected, extraPath, source, indexedAge, absolute) => {
-    const workspaceDir = await createTempWorkspace("openclaw-temporal-decay-");
+    const workspaceDir = tempDirs.make("openclaw-temporal-decay-");
     for (const file of files) {
       const filename = path.join(workspaceDir, file);
       await fs.mkdir(path.dirname(filename), { recursive: true });

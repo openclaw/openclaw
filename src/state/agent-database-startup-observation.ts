@@ -1,5 +1,9 @@
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import {
+  isPendingChatRecovery,
+  markPendingChatRecovery,
+} from "../infra/operator-authority-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
@@ -14,23 +18,24 @@ import type {
 } from "./agent-database-preparation-context.js";
 import type { PendingAgentDatabaseRecovery } from "./agent-database-startup.types.js";
 
-/** Observe the startup owner's current work without exposing its lifecycle or write borrow. */
 export function createAgentDatabaseStartupObservation(
   pendingAgents: ReadonlyMap<string, PendingAgentDatabaseRecovery>,
   lifetime: AbortSignal,
-  observePreparedIntegrity?: AgentDatabasePreparation["observePreparedIntegrity"],
 ): AgentDatabasePreparation {
   const inputs = new Map<string, AgentInputRecoveryAdmission>();
   const retireWhenComplete = (key: string, recovery: AgentInputRecoveryAdmission) => {
-    const retire = () => {
-      if (!recovery.deferred?.size && inputs.get(key) === recovery) {
+    const retire = async () => {
+      const deferred = recovery.deferred;
+      if (deferred?.pending?.size) {
+        await Promise.allSettled(deferred.pending);
+      }
+      if (!deferred?.size && !deferred?.pending?.size && inputs.get(key) === recovery) {
         inputs.delete(key);
       }
     };
     void recovery.completion.then(retire, retire);
   };
   return {
-    observePreparedIntegrity,
     get hasPendingAgents() {
       return pendingAgents.size > 0 || inputs.size > 0;
     },
@@ -42,7 +47,6 @@ export function createAgentDatabaseStartupObservation(
     isAgentInputRecoveryPending(agentId) {
       return inputs.has(normalizeAgentId(agentId));
     },
-    /** Join only the current agent preparation, without holding channel startup or healthy agents. */
     waitForAgentPreparation(agentId, options = {}) {
       const key = normalizeAgentId(agentId);
       const pending = pendingAgents.get(key);
@@ -50,12 +54,15 @@ export function createAgentDatabaseStartupObservation(
         return undefined;
       }
       const signal = options.signal ? AbortSignal.any([lifetime, options.signal]) : lifetime;
-      const waitForInputs = () => {
+      const waitForInputs = (): Promise<void> | undefined => {
         const recovery = options.forInput ? inputs.get(key) : undefined;
         const sessionKey = options.sessionKey
           ? normalizeSessionKeyPreservingOpaquePeerIds(options.sessionKey)
           : undefined;
         const selected = sessionKey ? recovery?.sessions.get(sessionKey) : recovery?.completion;
+        if (selected && sessionKey && !signal.aborted) {
+          recovery?.prioritize?.(sessionKey);
+        }
         return selected && recovery
           ? racePromiseWithAbortSignal(
               selected === recovery.completion
@@ -64,9 +71,25 @@ export function createAgentDatabaseStartupObservation(
               signal,
             ).then(async () => {
               const resume = sessionKey ? recovery.deferred?.get(sessionKey) : undefined;
-              if (resume) {
-                await racePromiseWithAbortSignal(resume(), signal);
-                retireWhenComplete(key, recovery);
+              if (sessionKey && resume) {
+                const replay = resume().then(
+                  () => retireWhenComplete(key, recovery),
+                  (error: unknown) => {
+                    if (resume.settled && recovery.deferred?.get(sessionKey) === resume) {
+                      markPendingChatRecovery(error);
+                    }
+                    throw error;
+                  },
+                );
+                try {
+                  await racePromiseWithAbortSignal(replay, signal);
+                } catch (error) {
+                  if (!resume.settled || !options.waitForAccess || !isPendingChatRecovery(error)) {
+                    throw error;
+                  }
+                  await racePromiseWithAbortSignal(resume.settled, signal);
+                  await waitForInputs();
+                }
               }
             })
           : undefined;
@@ -79,7 +102,6 @@ export function createAgentDatabaseStartupObservation(
           options.forWrite === false && !options.forInput ? pending.readReady : pending.completion;
         return readiness && racePromiseWithAbortSignal(readiness, signal).then(waitForInputs);
       }
-      // Bound the caller's wait without cancelling the Gateway's preparation or native authority.
       return raceWithTimeout(
         pending.completion,
         1_000,

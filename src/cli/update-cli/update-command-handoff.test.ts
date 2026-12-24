@@ -70,7 +70,6 @@ it
       JSON.stringify({ name: "openclaw", version: "1.0.0", type: "module" }),
     );
     await fs.writeFile(path.join(root, "dist/index.mjs"), "throw new Error('unexpected updater');");
-    // The task-owned manager rejects every service command; host launchd is never invoked.
     await fs.writeFile(
       path.join(root, "launchctl"),
       `#!${process.execPath}\nimport fs from 'node:fs';fs.appendFileSync(${JSON.stringify(managerPath)}, 'called\\n');process.exit(61);`,
@@ -128,7 +127,6 @@ process.stdin.once('end',()=>{if(child.exitCode===null&&child.signalCode===null)
       return db.prepare("SELECT owner FROM managed_update_handoffs WHERE install_root=?").get(root);
     };
     try {
-      // Transfer releases the CLI before its detached helper finishes owning the lease.
       await expect
         .poll(
           async () => {

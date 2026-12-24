@@ -23,7 +23,7 @@ import {
 } from "./github-publication-git-transport.js";
 import {
   captureGitHubPublicationActionAuthority,
-  prepareGitHubPublicationRequesterV2,
+  admitGitHubPublicationRequester,
 } from "./github-publication-requester.js";
 import { SESSION_WRITE_SCOPE } from "./operator-scopes.js";
 import { canRequesterUseProject, projectRequesterForProfile } from "./project-access.js";
@@ -43,7 +43,6 @@ export const GitHubToolCommentParamsSchema = Type.Object(
 );
 export type GitHubToolCommentParams = Static<typeof GitHubToolCommentParamsSchema>;
 
-/** Project posts use the registered repository, never a checkout remote or a tool-supplied URL. */
 export async function postSessionGitHubProjectItem(
   options: HandlerOptions & {
     params:
@@ -79,17 +78,25 @@ export async function postSessionGitHubProjectItem(
     assertCurrent: () => options.sessionMutationAuthorization?.assertCurrent(),
   });
   const { entry, agentId, canonicalKey } = selected.readCurrent();
-  if (!entry?.projectId || entry.archivedAt !== undefined) {
+  if (entry?.projectId && entry.archivedAt !== undefined) {
     throw new Error(
-      isComment
-        ? "Comment from an active conversation in the intended registered GitHub project. No worktree is needed."
-        : "File the issue from an active conversation in the intended registered GitHub project. No worktree is needed.",
+      "Unarchive this conversation or use another active conversation in the same GitHub project. No worktree is needed.",
     );
   }
-  const admitted = await prepareGitHubPublicationRequesterV2(options, {
-    agentId,
-    sessionKey: canonicalKey,
-  });
+  if (!entry?.projectId) {
+    const action = isComment ? "Comment" : "File the issue";
+    throw new Error(
+      `${action} from an active conversation in the intended registered GitHub project. No worktree is needed. ` +
+        'If the repository is not registered, ask an administrator (operator.admin) to use Control UI → Sessions → Projects → Register project or run `openclaw gateway call projects.register --params \'{"path":"/absolute/path/on/gateway"}\'`.',
+    );
+  }
+  const admitted = await admitGitHubPublicationRequester(
+    {
+      agentId,
+      sessionKey: canonicalKey,
+    },
+    { request: options },
+  );
   using _ = { [Symbol.dispose]: admitted.release };
   const authority = captureGitHubPublicationActionAuthority(admitted.requester);
   if (
@@ -154,11 +161,8 @@ export async function postSessionGitHubProjectItem(
         issueNumber: params.issueNumber,
         ...(url ? { url } : {}),
       });
-    } catch {
-      // A diagnostic sink cannot change the comment outcome.
-    }
+    } catch {}
   }
-  // No browser/native fallback and no retry: a lost POST response may hide a created item.
   const unconfirmed = () => {
     recordComment("unconfirmed");
     return new Error(

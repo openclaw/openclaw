@@ -33,7 +33,7 @@ import {
 
 registerEnglishCatalog(registerSettingsEnglish);
 
-export type NotificationsSectionProps = Pick<
+type NotificationsSectionProps = Pick<
   ConfigProps,
   | "connected"
   | "presentationRetired"
@@ -105,8 +105,14 @@ function NativeNotificationSection(props: {
         return { kind: "muted", label: t("configView.notifications.checking") };
     }
   };
-  const testAnnouncement = () =>
-    props.native.test?.state === "sent" ? t("configView.notifications.testQueued") : "";
+  const testAnnouncement = () => {
+    if (props.native.test?.state === "sent") {
+      return t("configView.notifications.testQueued");
+    }
+    return props.native.test?.state === "error" && props.native.permission === "denied"
+      ? t("configView.notifications.nativeBlockedHint")
+      : "";
+  };
   const [sending, setSending] = createOptimistic(false);
   const testPending = () => sending() || props.native.test?.state === "pending";
   const presentTest = action(function* (completion: Promise<unknown>, retired: Promise<void>) {
@@ -119,26 +125,21 @@ function NativeNotificationSection(props: {
   const sendTest = async () => {
     const retired = props.actions.presentationRetired();
     const pending = props.actions.onNativeNotificationsSendTest?.();
-    // The native owner can return the same in-flight receipt to multiple callers.
     if (!pending || pending === presentedTest) {
       return;
     }
     presentedTest = pending;
     const completion = Promise.race([pending, retired]);
-    // Let the synchronous owner's pending outcome publish before joining its transition.
     await Promise.resolve();
-    const [outcome] = await Promise.all([completion, presentTest(completion, retired)]);
-    if (outcome?.state === "error" && retired === props.actions.presentationRetired()) {
-      // TestNotificationAction.send() in the Mac app emits this fixed recovery
-      // message, not the underlying system error. No other bridge text is shown.
-      const fallback = errorText("notificationErrors.testFailed");
+    const [snapshot] = await Promise.all([completion, presentTest(completion, retired)]);
+    if (
+      snapshot?.test?.state === "error" &&
+      snapshot.permission !== "denied" &&
+      retired === props.actions.presentationRetired()
+    ) {
       showToast({
         severity: "error",
-        message:
-          outcome.message ===
-          "Notification could not be sent. Check System Settings → Notifications and try again."
-            ? formatUiExternalText(outcome.message, fallback)
-            : fallback,
+        message: errorText("notificationErrors.testFailed"),
       });
     }
   };
@@ -227,7 +228,6 @@ function WebPushSection(props: {
       | { scope: "user"; value: WebPushNotificationPreferences }
       | { scope: "device"; value: WebPushDevicePreferences },
   ) => {
-    // Admission, including a browser permission prompt, stays in the event tick.
     if (completion) {
       onSettled(() => {
         void present(completion, edit).catch(() => {});

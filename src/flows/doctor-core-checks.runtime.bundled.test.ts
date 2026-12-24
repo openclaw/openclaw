@@ -1,4 +1,3 @@
-// Validate authored catalog rows and complete static provider configurations.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,7 +40,6 @@ describe("doctor bundled provider catalog validation", () => {
             throw new Error("Manifest catalog normalization dropped a provider or model row");
           }
           const normalizedProvider = normalized?.providers?.[providerId];
-          // The normalizer intentionally omits providers with no models or credential ownership.
           if (
             !normalizedProvider &&
             rawModels.length === 0 &&
@@ -53,11 +51,7 @@ describe("doctor bundled provider catalog validation", () => {
           if (!Array.isArray(models) || models.length !== rawModels.length) {
             throw new Error("Manifest catalog normalization dropped a provider or model row");
           }
-          // Decision-only rows have no conversational provider config. Still validate
-          // every row above, and chat rows in mixed catalogs below.
           const chatModels = models.filter((model) => model.inference?.chat !== false);
-          // Runtime catalogs supply endpoints; empty catalogs only declare credential
-          // ownership. Discovery converts only populated static catalogs into configs.
           const discovery = normalized?.discovery?.[providerId];
           if (chatModels.length > 0 && discovery !== "runtime" && discovery !== "refreshable") {
             buildManifestModelProviderConfig({

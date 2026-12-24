@@ -1,8 +1,3 @@
-// Show how a candidate model-catalog bundle changes behavior for released OpenClaw installs.
-// The report always exits 0 once every release was compared. `--check` is the publish
-// gate instead: each release that reads the candidate's wire version must accept it
-// and keep every published row, or the command exits 1.
-// See the "Model Listing" rules in src/plugins/AGENTS.md.
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -70,7 +65,6 @@ async function releaseVersions(): Promise<Array<{ version: string; label: string
       .split(",")
       .map((version) => ({ version: version.trim(), label: "requested" }));
   }
-  // Under pnpm, npm runs in workspace mode and wraps the answer in a one-entry array.
   const parsed = JSON.parse(await npm(["view", "openclaw", "dist-tags", "--json"])) as
     | Record<string, string>
     | Array<Record<string, string>>;
@@ -117,8 +111,6 @@ function installedVersion(dir: string, name: string): string | undefined {
   return (JSON.parse(fs.readFileSync(manifest, "utf8")) as { version?: string }).version;
 }
 
-// A cached install is trusted only when openclaw and every installed plugin are at the
-// release version and its marker accounts for every provider the release lists.
 function cachedInstall(dir: string, version: string): Install | undefined {
   try {
     const marker = JSON.parse(fs.readFileSync(path.join(dir, ".installed"), "utf8")) as Marker;
@@ -133,8 +125,6 @@ function cachedInstall(dir: string, version: string): Install | undefined {
   }
 }
 
-// Only npm's E404 means "not published at this version"; any other lookup failure
-// (timeout, auth, registry 5xx) fails setup instead of silently dropping the provider.
 async function isPublished(name: string, version: string): Promise<boolean> {
   try {
     return (await npm(["view", `${name}@${version}`, "version"])).trim() !== "";
@@ -146,8 +136,6 @@ async function isPublished(name: string, version: string): Promise<boolean> {
   }
 }
 
-// openclaw@<v> plus every official external provider plugin at the same version,
-// as the release itself lists them. Cached across runs; scripts never run.
 async function installRelease(version: string): Promise<Install> {
   const dir = path.join(CACHE_ROOT, version);
   const cached = cachedInstall(dir, version);
@@ -157,10 +145,6 @@ async function installRelease(version: string): Promise<Install> {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "package.json"), '{ "private": true }\n');
-  // Plugins name openclaw as a peer. npm would otherwise move the root openclaw to any
-  // version that satisfies both ranges, as it did when the 2026.10.33 plugins shipped
-  // `openclaw >=2026.11.4` and the 2026.10.33 install became 2026.11.5. OpenClaw's own
-  // plugin installs also pass --legacy-peer-deps (src/infra/safe-package-install.ts).
   const install = ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--legacy-peer-deps"];
   await npm([...install, `openclaw@${version}`], dir);
   const names = officialProviders(dir, version);
@@ -198,9 +182,6 @@ async function selfSignedCert(dir: string): Promise<{ cert: string; key: string 
   return { cert, key };
 }
 
-// Each reader process gets its own HOME, state and working directory: released code
-// must never open the user's ~/.openclaw state, reach a running Gateway, or load
-// workspace plugins from this checkout.
 async function readRelease(
   label: "baseline" | "candidate",
   releaseDir: string,
@@ -259,12 +240,8 @@ async function readRelease(
   return observed;
 }
 
-// Every release that ships a reader for the candidate's wire version reads the candidate
-// and, when given, the last published file of the same feed. Releases without that reader
-// are skipped by name, so a feed nobody reads yet passes and is gated from its first reader.
 async function checkReleases(candidate: string, runDir: string): Promise<number> {
   const baselinePath = values.baseline ? path.resolve(values.baseline) : undefined;
-  // A missing or identical baseline (first publish of a feed) explains no loss.
   const baseline =
     baselinePath &&
     fs.existsSync(baselinePath) &&
@@ -353,6 +330,7 @@ async function reportReleases(candidate: string, runDir: string): Promise<void> 
         label,
         changes,
         omittedProviders: omitted,
+        unavailable: [...new Set([...(before.unavailable ?? []), ...(after.unavailable ?? [])])],
         rows: Math.max(before.rows.length, after.rows.length),
       };
     }),
@@ -383,10 +361,6 @@ const runDir = fs.realpathSync(
   fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-catalog-compare-run-")),
 );
 try {
-  // Released code finds bundled plugins relative to its entry script; a worker
-  // inside this checkout would make it load the checkout's extensions/. Copy once:
-  // readers spawn together, and a copy per spawn truncates the file a sibling is
-  // loading, which then runs an empty module and exits 0 without a result.
   fs.copyFileSync(WORKER, path.join(runDir, path.basename(WORKER)));
   const candidate = path.resolve(values.candidate);
   if (values.check) {

@@ -175,11 +175,9 @@ suite.define(() => {
       expect(await text(xaiCard, ".model-providers__profile-copy strong")).toBe(
         "Signed-in account",
       );
-      // The row already reads Ready, so the healthy account does not repeat it.
       expect((await text(xaiCard, ".model-providers__profile-status"))?.trim()).toBe("");
       expect(await statusText(minimaxCard)).toContain("Models unavailable");
       expect(await text(minimaxCard, ".model-providers__profile-copy strong")).toBe("Work account");
-      // The profile id stays reachable as the identity's title, not a separate disclosure.
       expect(await xaiCard.locator("details").count()).toBe(0);
       expect(
         await xaiCard.locator(".model-providers__profile-copy strong").getAttribute("title"),
@@ -212,7 +210,6 @@ suite.define(() => {
           await writeFile(path.join(suite.artifactDir, stage + "-context.png"), frame.png);
         };
         await expect.poll(() => names.count()).toBe(4);
-        // The first painted comparison includes names, two reserved quota tracks, and credits.
         await expect
           .poll(() =>
             page.evaluate(
@@ -330,8 +327,6 @@ suite.define(() => {
       const dest = await layoutBox(segments.first());
       await page.mouse.move(src.x + src.width / 2, src.y + src.height / 2);
       await page.mouse.down();
-      // Stop between slots: the grabbed header and both allowance cells follow the
-      // pointer, while the original first column moves into the vacated slot.
       const distance = (src.x - dest.x) * 0.72;
       const midX = src.x + src.width / 2 - distance;
       const midY = src.y + src.height / 2;
@@ -354,7 +349,6 @@ suite.define(() => {
       await page.mouse.up();
       await expect.poll(() => positions(secondColumn)).toEqual(columnAt(src.x));
       expect(await gateway.getRequests("models.authOrderSet")).toHaveLength(0);
-      // Move the emulated mouse away before switching to touch input.
       await page.mouse.move(0, 0);
       const touch = await page.context().newCDPSession(page);
       await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true });
@@ -377,7 +371,6 @@ suite.define(() => {
       await expect.poll(order).toEqual(preferred);
       expect(await workName.getAttribute("aria-description")).toBe("Plus");
       expect(await card.locator('[data-account-segment][aria-pressed="true"]').count()).toBe(0);
-      // Reordering the display must not duplicate reads before the normal post-save refresh.
       expect(await gateway.getRequests("codex.accountUsage")).toHaveLength(4);
       const saved = { ...provider, profileOrder: preferred, profileOrderStored: true };
       await gateway.setMethodResponse("models.authStatus", { ts: NOW, providers: [saved] });
@@ -392,7 +385,6 @@ suite.define(() => {
         .poll(async () => (await gateway.getRequests("models.authOrderSet")).at(-1)?.params)
         .toEqual({ provider: "openai", agentId: "main", profileIds: ids });
       await page.setViewportSize({ width: 400, height: 840 });
-      // The shell changes its sidebar geometry on resize; assert the settled mobile layout.
       await expect
         .poll(() =>
           segments.evaluateAll((nodes) => {
@@ -448,7 +440,6 @@ suite.define(() => {
       const secondRow = card.locator(`[data-profile-id="${ids[1]}"]`);
       const grip = firstRow.locator(".model-providers__profile-grip");
       await expect.poll(() => grip.isEnabled()).toBe(true);
-      // The drag ends over the lower account, so keep both rows inside the viewport.
       await secondRow.scrollIntoViewIfNeeded();
       const start = await layoutBox(grip);
       const first = await layoutBox(firstRow);

@@ -34,7 +34,7 @@ function seedSession(
   key: string,
   cwd: string,
   payloads: string[],
-  gap = 1,
+  gap: number,
   understated = false,
 ) {
   const events = payloads.map((json, index) => {
@@ -217,7 +217,6 @@ describe("ACP replay worker", () => {
       "b",
       ...Array.from({ length: 199 }, (_, index) => "c" + String(index).padStart(3, "0")),
     ];
-    // Seed actual retained rows in one transaction, not thousands of worker round trips.
     runOpenClawStateWriteTransaction(() => {
       for (const sessionId of sessionIds) {
         const payloads = Array.from(
@@ -227,7 +226,6 @@ describe("ACP replay worker", () => {
         seedSession(db, sessionId, "key-" + sessionId, "/work", payloads, 10);
       }
     }, options);
-    // Tied timestamps and gapped sequences must not turn next_seq into an event count.
     await second.startSession({
       sessionId: "a",
       sessionKey: "key-a",

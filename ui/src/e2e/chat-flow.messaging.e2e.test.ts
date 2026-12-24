@@ -169,13 +169,11 @@ suite.define(() => {
     const links = user.getByRole("button", { name: "Send now", exact: true });
     const link = links.first();
     await link.waitFor({ state: "visible" });
-    // Steers waiting together drain together: one Send now, on the newest sendable steer.
     await expectCount(links, 1);
     await expectCount(user, 1);
     const bubble = await user.locator(".chat-bubble").first().elementHandle();
     const banner = page.locator(".chat-pending-inputs");
     const historyReads = async () => (await gateway.getRequests("chat.history")).length;
-    // A refused Send now refreshes the row instead of raising a composer banner.
     await gateway.setMethodResponse("chat.steerNow", {
       __mockError: {
         code: "FORBIDDEN",
@@ -189,7 +187,6 @@ suite.define(() => {
     await gateway.waitForRequest("chat.history", { after: reads });
     await expectCount(banner, 0);
     await expectCount(links, 1);
-    // Steers waiting on the same run share one quiet label on the newest message.
     const blocked = (input: (typeof history.pendingInputs.items)[number]) => ({
       ...input,
       steerNow: { status: "blocked", tools: ["upload"] },
@@ -203,17 +200,18 @@ suite.define(() => {
     await link.click();
     await gateway.waitForRequest("chat.steerNow", { after: 1 });
     await gateway.waitForRequest("chat.history", { after: reads });
-    const steering = page.locator(".chat-steer-now [role=status]");
-    await expectCount(steering, 1);
-    expect(await steering.getAttribute("aria-label")).toBe(
-      "Steering — sends when the current step finishes.",
-    );
-    expect(await steering.textContent()).toBe("Steering…");
+    const pending = user.locator('.chat-bubble[aria-busy="true"]');
+    await expectCount(pending, 2);
+    await expectCount(user.locator(".chat-pending-description.sr-only"), 2);
+    expect(await user.locator(".chat-steer-now").allTextContents()).toEqual([
+      "Steering…",
+      "Steering…",
+    ]);
+    await expectCount(user.locator('.chat-group-footer [role="status"]'), 0);
     await expectCount(links, 0);
     await expectCount(banner, 0);
     await expectCount(user, 1);
     expect(await bubble?.evaluate((element) => element.isConnected)).toBe(true);
-    // When only the earlier steer can interrupt, it carries Send now and the newest stays bare.
     const [firstInput] = history.pendingInputs.items;
     const remaining = {
       ...history,
@@ -224,17 +222,17 @@ suite.define(() => {
     await gateway.setMethodResponse("chat.steerNow", { status: "interrupted", tools: [] });
     await page.reload();
     await expectCount(links, 1);
-    await expectCount(steering, 0);
+    await expectCount(pending, 2);
     await gateway.setMethodResponse("chat.history", {
       ...history,
       pendingInputs: { items: [], total: 0 },
     });
     await links.click();
-    // Request history is per page load.
     const second = await gateway.waitForRequest("chat.steerNow");
     expect(second.params).toMatchObject({ runId });
     await expectCount(links, 0);
-    await expectCount(steering, 0);
+    await expectCount(pending, 0);
+    await expectCount(user.locator(".chat-bubble"), 2);
   });
 
   it.each([
@@ -272,12 +270,30 @@ suite.define(() => {
     });
     const prompt = "Keep my browser-local prompt synchronized.";
     await page.goto(`${suite.server.baseUrl}chat`);
+    const region = page.locator('.chat-delivery-announcement[role="status"]');
+    await region.waitFor({ state: "attached" });
+    const live = await region.elementHandle();
+    expect(await live?.textContent()).toBe("");
     await sendMessage(page, prompt);
 
     const runId = await runIdFrom(gateway);
-    await gateway.resolveDeferred("chat.send", { runId, status: "started" });
     const userRow = page.locator(".chat-group.user", { hasText: prompt });
-    await userRow.waitFor({ timeout: 10_000 });
+    const submitted = userRow.locator(".chat-bubble");
+    await submitted.waitFor();
+    const original = await submitted.elementHandle();
+    const opacities = await submitted.evaluate(async (bubble) => {
+      const samples: string[] = [];
+      const start = performance.now();
+      do {
+        samples.push(getComputedStyle(bubble).opacity);
+        await new Promise(requestAnimationFrame);
+      } while (performance.now() - start < 500);
+      return [...new Set(samples)];
+    });
+    expect(opacities).toEqual(["1"]);
+    expect(await live?.textContent()).toBe("");
+    await gateway.resolveDeferred("chat.send", { runId, status: "started" });
+    expect(await submitted.getAttribute("aria-busy")).toBeNull();
 
     await emitSession(
       gateway,
@@ -289,6 +305,10 @@ suite.define(() => {
     );
 
     await expectCount(userRow, 1);
+    await expectCount(submitted, 1);
+    await expect.poll(() => live?.textContent()).toBe("");
+    expect(await live?.evaluate((node) => node.isConnected)).toBe(true);
+    expect(await original?.evaluate((node) => node.isConnected)).toBe(true);
     const finalText = "Browser prompt stayed synchronized.";
     await gateway.setHistoryMessages([
       persistedText("user", prompt, {
@@ -330,7 +350,6 @@ suite.define(() => {
       };
       await page.goto(`${suite.server.baseUrl}chat`);
       await gateway.waitForRequest("sessions.messages.subscribe");
-      // Even an envelope-only event reads back with its canonical transcript identity.
       await gateway.setHistoryMessages([persistedUserMessage]);
       await emitDelta(gateway, runId, partial);
       await streamingText(page, partial).waitFor({ timeout: 10_000 });

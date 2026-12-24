@@ -1,8 +1,10 @@
 import { readLatestAssistantReply, waitForAgentRunsToDrain } from "../../agents/run-wait.js";
 import { readSubagentRunFinalAnswer } from "../../agents/subagents/announce/subagent-announce-output.js";
+import { readJoinedSubagentReplyText } from "../../agents/subagents/completion/subagent-completion-result.js";
 import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { isRetainedUnendedSubagentRun } from "../../agents/subagents/registry/subagent-run-liveness.js";
 import { bindAgentToolGatewayRequest } from "../../agents/tools/in-process-gateway.js";
+import { isSilentReplyText } from "../../auto-reply/tokens.js";
 import { sleepWithAbort } from "../../infra/backoff.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { hasUnsettledCronDescendants } from "./delivery-subagent-registry.runtime.js";
@@ -23,18 +25,25 @@ export async function readDescendantSubagentFallbackReply(params: {
   }
 
   const replies: string[] = [];
-  // Limit fallback synthesis to the latest few children so a noisy run does not
-  // flood the cron announce with stale descendant output.
   const latestRuns = descendants
     .toSorted((a, b) => (a.execution.endedAt ?? 0) - (b.execution.endedAt ?? 0))
     .slice(-4);
   for (const entry of latestRuns) {
-    // Retained result text cannot establish a terminal reply for cron settlement.
     const terminalReply = entry.completion?.terminalReply;
+    const joinedReply =
+      readJoinedSubagentReplyText(entry.completion) ??
+      (!terminalReply &&
+      entry.expectsCompletionMessage === true &&
+      entry.execution.outcome?.status === "ok"
+        ? entry.completion?.resultText?.trim()
+        : undefined);
+    if (joinedReply && !isSilentReplyText(joinedReply)) {
+      replies.push(joinedReply);
+      continue;
+    }
     if (terminalReply?.disposition !== "visible" || !terminalReply.text) {
       continue;
     }
-    // The lifecycle preview is capped at 4,096 characters; deliver the run's complete answer.
     const answer =
       terminalReply.text.endsWith("…") && entry.execution.outcome?.status === "ok"
         ? await readSubagentRunFinalAnswer(entry).catch(() => undefined)
@@ -44,12 +53,6 @@ export async function readDescendantSubagentFallbackReply(params: {
   return replies.length ? replies.join("\n\n") : undefined;
 }
 
-/**
- * Settles a spawn-only handoff on its descendants' own results. Nothing resumes a cron
- * parent that only handed off, so there is no parent synthesis to wait for.
- * Undefined when descendants did not settle in time; explicit child silence is
- * returned as a disposition, never encoded in reply text.
- */
 export async function waitForDescendantSubagentResult(params: {
   sessionKey: string;
   runStartedAt: number;
@@ -82,18 +85,11 @@ export async function waitForDescendantSubagentResult(params: {
   return { disposition: silent ? "silent" : "empty" };
 }
 
-/**
- * Waits for descendant subagents to complete using a push-based approach:
- * running descendants use `agent.wait`; registry settlement spans yielded
- * tasks, successor admission, and completion delivery between executions.
- * Only after settlement does the synthesis grace period begin.
- */
 export async function waitForDescendantSubagentSummary(params: {
   sessionKey: string;
   initialReply?: string;
   timeoutMs: number;
   observedActiveDescendants?: boolean;
-  /** False when nothing will resume the parent, so settlement is final. */
   awaitParentSynthesis?: boolean;
   abortSignal?: AbortSignal;
 }): Promise<string | undefined> {
@@ -149,8 +145,6 @@ export async function waitForDescendantSubagentSummary(params: {
   }
 
   try {
-    // Delivery text has already lost MEDIA directives. Compare history against
-    // its own text so the unchanged parent cannot masquerade as new synthesis.
     const initialParentReply = await readLatestAssistantReply({
       sessionKey: params.sessionKey,
       callGateway,
@@ -166,8 +160,6 @@ export async function waitForDescendantSubagentSummary(params: {
       if (!(await hasUnsettledCronDescendants(params.sessionKey))) {
         break;
       }
-      // A yielded task still owns completion while no execution can be waited
-      // on. Observe the registry's handoff without waking a competing parent.
       await sleepWithAbort(
         Math.min(timings.gracePollMs, Math.max(0, deadline - performance.now())),
         params.abortSignal,
@@ -182,7 +174,6 @@ export async function waitForDescendantSubagentSummary(params: {
       return undefined;
     }
 
-    // Give the parent a bounded window to synthesize the settled descendants.
     const gracePeriodDeadline = Math.min(performance.now() + timings.finalReplyGraceMs, deadline);
 
     const resolveUsableLatestReply = async () => {

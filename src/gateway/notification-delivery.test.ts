@@ -48,7 +48,6 @@ const namedRoles: OpenClawConfig = { gateway: { roles: { default: "viewer" } } }
 
 const reply = { role: "assistant", content: [{ type: "text", text: "Done." }] };
 
-/** Registers a run as the runner does. */
 function registered(
   runId: string,
   context: Partial<Parameters<typeof registerAgentRunContext>[1]> = {},
@@ -57,12 +56,15 @@ function registered(
   onTestFinished(() => clearAgentRunContext(runId));
 }
 
-/** The facts a broadcaster captures from the run's registry record and carries with the final. */
 const run = (runId: string) => ({ notificationRun: captureNotificationRunFacts(runId) });
 
 function recordingDestination() {
   const intents: NotificationIntent[] = [];
-  const destination: NotificationDestination = { deliver: (intent) => intents.push(intent) };
+  const destination: NotificationDestination = {
+    deliver: (intent) => {
+      intents.push(intent);
+    },
+  };
   return { intents, destination };
 }
 
@@ -78,6 +80,13 @@ describe("notification intents", () => {
     const delivery = createNotificationDelivery([first.destination, second.destination]);
 
     delivery.handleEvent("chat", { state: "delta" });
+    delivery.handleEvent("cron", {
+      action: "finished",
+      status: "ok",
+      completionStatus: "failed",
+      deliveryStatus: "not-delivered",
+      jobId: "delivery-only",
+    });
     delivery.handleEvent(
       "cron",
       {
@@ -101,14 +110,13 @@ describe("notification intents", () => {
       requiredScopes: ["operator.read"],
     });
     expect(renderNotificationCopy(first.intents[0]!, "private")).toEqual({
-      title: "Scheduled task failed",
-      body: "A scheduled task needs attention.",
+      title: "Automation failed",
+      body: "Check Automations in OpenClaw.",
     });
     expect(renderNotificationCopy(first.intents[0]!, "detailed", { agentName: "Ops" })).toEqual({
       title: "Ops",
-      body: "Nightly failed and needs attention.",
+      body: "Nightly failed. Check Automations in OpenClaw.",
     });
-    // Without an agent, the automation titles itself.
     delivery.handleEvent("cron", {
       action: "finished",
       status: "error",
@@ -117,7 +125,7 @@ describe("notification intents", () => {
     });
     expect(renderNotificationCopy(first.intents[1]!, "identified")).toEqual({
       title: "Nightly",
-      body: "Failed and needs attention.",
+      body: "An automation run failed. Check Automations in OpenClaw.",
     });
   });
 
@@ -181,9 +189,12 @@ describe("notification intents", () => {
     });
     expect(renderNotificationCopy(approval, "identified", labels)).toEqual({
       title: "Launch",
-      body: "Needs your approval.",
+      body: "Review this request in OpenClaw.",
     });
-    expect(renderNotificationCopy(approval, "private", labels).title).toBe("Approval requested");
+    expect(renderNotificationCopy(approval, "private", labels)).toEqual({
+      title: "Approval requested",
+      body: "Review this request in OpenClaw.",
+    });
     expect(
       renderNotificationCopy(
         approvalNotificationIntent({ approvalId: "a/1", terminal: true, canReceive: () => true }),
@@ -220,12 +231,10 @@ describe("notification intents", () => {
     );
     expect(intents).toHaveLength(0);
 
-    // A person's message taking over the run makes its reply an ordinary one.
     registered("run-taken-over", {
       sessionKey: "agent:main:main",
       cronRunsByJobId: new Map([["cleanup", { nextCheckEnabled: false }]]),
     });
-    // The reply operation records the person's input that took the run over.
     const { replyOperation: takenOver } = createMockReplyOperation();
     markReplyOperationUserReplyAccepted(takenOver, "required");
     mocks.operationByRunId.mockImplementation((runId: string) =>
@@ -236,7 +245,6 @@ describe("notification intents", () => {
       { state: "final", runId: "run-taken-over", sessionKey: "agent:main:main", message: reply },
       { agentId: "main", sessionKeys: ["agent:main:main"], ...run("run-taken-over") },
     );
-    // The same holds for a person writing into the automation's own session.
     registered("run-cron-taken-over", { sessionKey: "agent:main:cron:cleanup:run:r1" });
     delivery.handleEvent(
       "chat",
@@ -264,13 +272,11 @@ describe("notification intents", () => {
     });
     registered("run-addressed");
 
-    // A post addressed to people finalizes without an agent reply.
     delivery.handleEvent(
       "chat",
       { state: "final", runId: "run-addressed" },
       { ...scope, ...run("run-addressed") },
     );
-    // A queued reply whose text the session-message stream already delivered.
     registered("run-queued");
     delivery.handleEvent(
       "chat",
@@ -282,7 +288,6 @@ describe("notification intents", () => {
     );
     expect(intents.map((intent) => intent.category)).toEqual(["agent-finished"]);
     intents.length = 0;
-    // No registered run at all, such as an injected message.
     delivery.handleEvent("chat", { state: "final", runId: "inject-1", message: reply }, scope);
     expect(intents).toHaveLength(0);
 
@@ -477,7 +482,6 @@ describe("detailed notification content", () => {
       title: "Login fix",
       body: summary,
     });
-    // Without a summary, detailed falls back to the identified copy.
     expect(renderNotificationCopy(intent, "detailed", labels).body).toBe("Finished its response.");
 
     const { intents, destination } = recordingDestination();
@@ -498,20 +502,36 @@ describe("detailed notification content", () => {
     );
   });
 
-  it("uses a short question as its own gist and summarizes long ones", () => {
+  it("describes an ordinary pending question without exposing its details by default", () => {
     const question = (text: string) =>
-      resolveEventNotificationIntent("question.requested", {
-        id: "q1",
-        sessionKey: "agent:research:main",
-        questions: [{ questionId: "target", header: "Target", question: text, options: [] }],
-      })!;
+      resolveEventNotificationIntent(
+        "question.requested",
+        {
+          id: "q1",
+          sessionKey: "agent:research:main",
+          questions: [{ questionId: "target", header: "Target", question: text, options: [] }],
+        },
+        { ordinaryQuestionNotice: true },
+      )!;
     const short = question("Deploy to staging or production?");
-    expect(short.detail).toBe("Deploy to staging or production?");
+    const labels = { sessionLabel: "Launch" };
+    const body = "Waiting for your answer.";
+    expect(renderNotificationCopy(short, "private", labels)).toEqual({
+      title: "Agent question",
+      body,
+    });
+    expect(renderNotificationCopy(short, "identified", labels)).toEqual({ title: "Launch", body });
+    expect(renderNotificationCopy(short, "detailed", labels).body).toBe(
+      `${body}\nDeploy to staging or production?`,
+    );
     expect(short.summarySource).toBeUndefined();
 
     const long = question(`Which of these should I do first? ${"context ".repeat(40)}`);
     expect(long.summarySource).toMatchObject({ kind: "agent-question" });
-    expect(long.detail?.endsWith("…")).toBe(true);
+    expect(renderNotificationCopy(long, "detailed", labels)).toEqual({ title: "Launch", body });
+    expect(renderNotificationCopy(long, "detailed", labels, "Choose the rollout order.").body).toBe(
+      "Choose the rollout order.",
+    );
   });
 
   it("shows an approval's request text at the detailed level only", () => {
@@ -523,15 +543,15 @@ describe("detailed notification content", () => {
       canReceive: () => true,
       ...(detail ? { detail } : {}),
     });
-    expect(renderNotificationCopy(intent, "identified").body).toBe("Needs your approval.");
-    expect(renderNotificationCopy(intent, "detailed").body).toBe(
-      "Needs your approval.\nCommand: pnpm test --filter gateway",
+    expect(renderNotificationCopy(intent, "identified").body).toBe(
+      "Review this request in OpenClaw.",
     );
-    // Commands keep their shell syntax; they are not read as Markdown.
+    expect(renderNotificationCopy(intent, "detailed").body).toBe(
+      "Review this request in OpenClaw.\nCommand: pnpm test --filter gateway",
+    );
     expect(approvalRequestDetail({ command: "echo `date` *.log" })).toBe(
       "Command: echo `date` *.log",
     );
-    // Chat apps read Markdown, so there the command sits in a code fence.
     expect(approvalRequestDetail({ command: "echo `date` *.log" }, { fenceCommand: true })).toBe(
       "Command:\n```\necho `date` *.log\n```",
     );

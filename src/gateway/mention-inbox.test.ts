@@ -36,6 +36,7 @@ import {
 } from "./mention-inbox.test-support.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-principal.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
+import { expectRpcSuccess } from "./rpc-frame.test-support.js";
 import { identifiedClient, soloClient } from "./server-methods/sessions-sharing.test-support.js";
 import type { GatewayClient } from "./server-methods/types.js";
 
@@ -73,10 +74,7 @@ it("recovers the same authenticated reader after the profile catalog becomes rea
     async (f) => {
       expectMentionError(await f.call("mentions.list", {}), "UNAVAILABLE");
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-      expect(await f.call("mentions.list", {})).toMatchObject({
-        ok: true,
-        payload: { items: [] },
-      });
+      expectRpcSuccess(await f.call("mentions.list", {}), { items: [] });
       await f.post();
       expect(await f.items()).toHaveLength(1);
     },
@@ -119,9 +117,8 @@ it("dismisses an absent mention while an unrelated session is published", () =>
       return commit(...args);
     });
 
-    expect(await f.call("mentions.dismiss", { ids: ["synthetic-absent-mention"] })).toMatchObject({
-      ok: true,
-      payload: { items: before },
+    expectRpcSuccess(await f.call("mentions.dismiss", { ids: ["synthetic-absent-mention"] }), {
+      items: before,
     });
     expect((await read(f.openInbox("after-no-op"), f.bobClient)).items).toEqual(before);
   }));
@@ -190,7 +187,6 @@ it.each([false, true])(
         .mockImplementation((databasePath) => staleHead ?? readHead(databasePath));
       const held = pauseOperation(mentionWorker.commitMentionChanges, (_result, [, mutation]) => {
         if (lost) {
-          // Native commit can outlive its worker's last head publication.
           staleHead = { ...mutation.expectedHead };
           throw new SqliteWorkerError("synthetic lost Mention Inbox reply", "outcome-unknown");
         }
@@ -341,7 +337,6 @@ it("backs off background failures without delaying foreground reads or recovery"
         /phase=maintenance error=SqliteWorkerError code=unavailable elapsedMs=\d+ retryAfterMs=60000/,
       );
       expect(warning).toContain("synthetic snapshot unavailable at /synthetic/state.sqlite");
-      // Publication storms must not bypass the owner's pending retry.
       const attempts = reads.mock.calls.length;
       await Promise.all(Array.from({ length: 10 }, () => f.inbox.invalidateAsync()));
       expect(reads.mock.calls).toHaveLength(attempts);
@@ -367,7 +362,6 @@ it("backs off background failures without delaying foreground reads or recovery"
         new Set([f.bobClient.connId]),
       );
       expect(await f.items()).toEqual([]);
-      // Success resets the next failure to the initial one-minute delay.
       fail();
       await f.inbox.invalidateAsync();
       expect(f.clock.armedAtMs).toBe(f.clock.clock.now() + 60_000);
@@ -756,7 +750,6 @@ it("keeps mention views and dismissal within the canonical profile role", () =>
         ok: true,
         value: { items: [] },
       });
-      // A member still receives mentions in its own conversations.
       const ownKey = "agent:main:dashboard:member-mention";
       const ownId = "member-mention-session";
       await f.setSession(
@@ -824,7 +817,6 @@ it("enforces the global bound and keeps evicted sources consumed", () =>
       expect(stored.sources).toHaveLength(1);
       const template = stored.sources[0]!;
       const message = template.message!;
-      // Populate retained state directly; real deliveries still own overflow and replay.
       const sources = new Map<string, MentionStoreSource>();
       for (let index = 1; index < 1_000; index++) {
         const key = index.toString(16).padStart(64, "0");

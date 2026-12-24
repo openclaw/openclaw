@@ -140,6 +140,5 @@ it("has structured repair work only while a plugin check that can repair has a f
   expect(repaired).toBe(false);
   await runStructuredHealthRepairs(ctx, async () => []);
   expect(repaired).toBe(true);
-  // The diagnostic still reports, but nothing is left to repair.
   await expect(pending()).resolves.toBe("none");
 });

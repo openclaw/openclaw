@@ -1,6 +1,3 @@
-/**
- * Tests shared provider model helpers.
- */
 import { describe, expect, it } from "vitest";
 import { expectObjectFields as expectFields } from "../test-utils/mock-call-assertions.js";
 import {
@@ -70,17 +67,15 @@ describe("Claude model contracts", () => {
 
   it("recognizes native fast-mode Claude models", () => {
     expect(supportsClaudeFastMode({ id: "claude-opus-5" })).toBe(true);
-    expect(supportsClaudeFastMode({ id: "opus" })).toBe(true);
+    expect(supportsClaudeFastMode({ id: "opus" })).toBe(false);
     expect(supportsClaudeFastMode({ id: "opus-5" })).toBe(true);
     expect(supportsClaudeFastMode({ id: "global.anthropic.claude-opus-5" })).toBe(true);
     expect(supportsClaudeFastMode({ id: "claude-opus-4.8" })).toBe(true);
     expect(supportsClaudeFastMode({ id: "claude-opus-4-7" })).toBe(false);
-    // Unknown Claude ids are offered fast mode; a rejection falls back to standard speed.
     expect(supportsClaudeFastMode({ id: "claude-opus-50" })).toBe(true);
   });
 
   it("does not classify later numeric model versions as supported aliases", () => {
-    // Unknown Claude ids take the strict contract instead of matching a released alias.
     for (const id of ["claude-sonnet-50", "claude-mythos-50", "claude-opus-50"]) {
       expect(isReleasedAdaptiveClaudeGeneration({ id })).toBe(false);
       expect(supportsClaudeAdaptiveThinking({ id })).toBe(true);

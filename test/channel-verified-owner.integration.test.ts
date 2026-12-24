@@ -1,7 +1,3 @@
-// A channel whose transport authenticates the sender declares it `verified`; then a sender listed in
-// `commands.ownerAllowFrom` is the Gateway owner, with the same grant as the owner's Control UI turn.
-// Each cell runs the channel's real identity declaration through the real host ingress and context
-// builder, with the real plugin registered so owner entries use its allowlist normalizer.
 import { describe, expect, it } from "vitest";
 import { buzzPlugin } from "../extensions/buzz/api.js";
 import { buzzIngressIdentity } from "../extensions/buzz/test-api.js";
@@ -70,15 +66,11 @@ type Resolve = (params: {
 }) => Promise<ResolvedChannelMessageIngress>;
 type Cell = {
   plugin: AnyChannelPlugin;
-  /** The `commands.ownerAllowFrom` entry an owner writes for this channel. */
   owner: string;
-  /** The native sender id the channel puts on the inbound context. */
   senderId: string;
-  /** Resolves one owner message through the channel's ingress code or its exported declaration. */
   resolve: Resolve;
 };
 
-// For channels whose ingress call sits inside a transport loop, run their exported declaration.
 const declared =
   (
     identity: StableChannelIngressIdentityParams | ChannelIngressIdentityDescriptor,
@@ -106,7 +98,6 @@ const declared =
 async function admitOwner(cell: Cell) {
   const channelId = cell.plugin.id;
   const previous = captureActivePluginRegistrySnapshot();
-  // The real plugin owns its allowlist normalizer, which owner matching uses.
   const registry = createTestRegistry([
     { pluginId: channelId, plugin: cell.plugin, source: "test" },
   ]);
@@ -115,7 +106,6 @@ async function admitOwner(cell: Cell) {
     return await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg: OpenClawConfig = { commands: { ownerAllowFrom: [cell.owner] } };
       setRuntimeConfigSnapshot(cfg);
-      // The Gateway publishes the configured owner policy at startup; ingress reads it.
       await publishCanonicalUserChannelPolicy(cfg.gateway, cfg.commands?.ownerAllowFrom);
       const host = createHostIngressFixture(channelId, cfg);
       const runtime = createPluginRuntimeMock();
@@ -194,7 +184,7 @@ const cells: Record<string, Cell> = {
         senderId: "@owner:example.org",
         isRoom: false,
         conversationId: "@owner:example.org",
-        storeAllowFrom: [],
+        readStoreAllowFrom: async () => [],
         groupAllowFrom: [],
         roomUsers: [],
         ...open,

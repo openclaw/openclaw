@@ -141,7 +141,6 @@ function matchesRuntimePatchInput(
   ) {
     return false;
   }
-  // Update hunks may use a contextual @@ marker or omit the first marker entirely.
   return operation === "add"
     ? lines.includes("+runtime patch")
     : lines.includes(`-${RUNTIME_PATCH_DENIED_CONTENTS.trimEnd()}`) &&
@@ -540,7 +539,6 @@ export async function runRuntimeToolFixture(
       return nativeDetails;
     }
   }
-  // Effective tool discovery may advertise the native name. The cell runtime and scenario owner identify the native executor.
   const dynamicExposureIntentionallyExcluded = codexNativeWorkspace && !tools.has(toolName);
   const requireCodexNativePatchCoverage =
     codexNativeWorkspace && metadata.required && toolName === "apply_patch";
@@ -578,8 +576,6 @@ export async function runRuntimeToolFixture(
   const failurePromptSnippet =
     normalizeOptionalString(config.failurePromptSnippet) ?? `failure target=${toolName}`;
   const happyPathOutputRequired = asBoolean(config.happyPathOutputRequired) ?? true;
-  // Private QA can expose an actual dynamic patch tool. Real Codex instead
-  // mirrors native file changes into linked apply_patch transcript evidence.
   const requireNativePatchTranscriptEvidence = !env.mock && requireCodexNativePatchCoverage;
   const requireTranscriptEvidence =
     metadata.required &&
@@ -639,8 +635,6 @@ export async function runRuntimeToolFixture(
       "..",
       RUNTIME_PATCH_DENIED_FILENAME,
     );
-    // Matching outside context makes failure evidence prove containment, not
-    // merely that apply_patch could not find a file or match a hunk.
     await fs.writeFile(deniedPatchPath, RUNTIME_PATCH_DENIED_CONTENTS, {
       encoding: "utf8",
       flag: "wx",
@@ -742,6 +736,22 @@ export async function runRuntimeToolFixture(
       failFixture(
         `expected ${provider} failure-path tool failure output for ${toolName}${diagnostics}`,
       );
+    }
+    if (toolName === "ls" && metadata.required) {
+      const args = request.executedRequest?.args;
+      const target = happy ? "." : "runtime-tool-fixture-missing-directory";
+      const requestedPath = isRecord(args) ? args.path : undefined;
+      const output = request.outputRequest?.text ?? "";
+      if (
+        typeof requestedPath !== "string" ||
+        path.resolve(env.gateway.workspaceDir, requestedPath) !==
+          path.resolve(env.gateway.workspaceDir, target) ||
+        (happy
+          ? !output.includes("runtime-tool-fixture-edit.txt")
+          : !/\bENOENT\b|no such file or directory/iu.test(output))
+      ) {
+        failFixture(`expected linked ${provider} ls ${phase} evidence for ${target}`);
+      }
     }
     assertPatchArguments(request.executedRequest?.args, happy ? "add" : "update", provider);
     if (

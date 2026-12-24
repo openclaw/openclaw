@@ -75,7 +75,6 @@ describe("session sharing sandbox requirements", () => {
         for (const [sessionId, id, sandbox] of [
           ["maintainer-host-session", maintainerId, undefined],
           ["guest-sandbox-session", guestId, "required"],
-          // The agent's existing main session runs on the host.
           ["main", maintainerId, undefined],
         ] as const) {
           await upsertSessionEntryCore(
@@ -133,7 +132,6 @@ describe("session sharing sandbox requirements", () => {
             message: expect.stringMatching(/sandbox/i),
           });
         }
-        // A keyless wake runs in the agent's main session and gets the same admission.
         for (const [client, refused] of [
           [guest, true],
           [maintainer, false],
@@ -173,7 +171,6 @@ describe("session sharing sandbox requirements", () => {
           getRuntimeConfig: () => ({}),
         } as GatewayRequestContext);
         if (member) {
-          // Without a profile role policy, the member cannot discover or run this session.
           expect(unscoped.error).toEqual({
             code: "INVALID_REQUEST",
             message: `Session "${hostSessionKey}" was not found.`,

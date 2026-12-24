@@ -1,4 +1,3 @@
-// Compares direct-run paths and module URLs across POSIX and Windows path rules.
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

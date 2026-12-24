@@ -13,8 +13,6 @@ export async function inspectNativeModelCatalog(
   normalizeLevel: OpenClawPluginApi["runtime"]["agent"]["normalizeThinkingLevel"],
 ): Promise<ModelCatalogEntry[]> {
   const provider = `acp-${agent}`;
-  // One private connection reads the model menu and the agent's prompt capabilities,
-  // without opening the chat runtime, persisting a record or sending a prompt.
   const { agentCommand, signal: generation, timeoutMs = 120_000, ...environment } = options;
   const signal = AbortSignal.any([generation, AbortSignal.timeout(timeoutMs)]);
   signal.throwIfAborted();
@@ -66,7 +64,6 @@ export async function inspectNativeModelCatalog(
           });
           configOptions = accepted.configOptions;
         } catch {
-          // A listed model may not be selectable. Its name is still authoritative.
           continue;
         }
         if (readAcpSelectOption(configOptions, "model")?.currentValue !== entry.id) {
@@ -78,7 +75,6 @@ export async function inspectNativeModelCatalog(
         entry.reasoning = false;
         continue;
       }
-      // Only advertise IDs the chat can send back verbatim, never a normalized alias.
       const thinkingLevels = [
         ...new Set(effort.values.filter((value) => normalizeLevel(value) === value)),
       ];

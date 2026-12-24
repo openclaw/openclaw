@@ -240,7 +240,6 @@ function requireMediaPath(value: unknown): string {
   return value;
 }
 
-// The async file transport's flush promise is not exposed through the plugin SDK.
 async function waitForLogLine(messageId: string, signal: AbortSignal): Promise<string> {
   for (;;) {
     signal.throwIfAborted();
@@ -565,7 +564,6 @@ describe("web inbound media saves with extension", () => {
 
   it.for([
     { urlHost: "a.whatsapp.net", fetchHost: "media-conn.example" },
-    // Recorded WhatsApp Web stickers carry the bare host as url (WhiskeySockets/Baileys#1085, #1557).
     { urlHost: "web.whatsapp.net", fetchHost: "media-conn.example", bareUrl: true },
     { urlHost: "mmg.whatsapp.net", fetchHost: "mmg.whatsapp.net" },
     { urlHost: "custom-cdn.example", fetchHost: "custom-cdn.example" },
@@ -576,7 +574,6 @@ describe("web inbound media saves with extension", () => {
         await vi.importActual<typeof import("baileys")>("baileys");
       downloadMediaMessageMock.mockImplementationOnce(downloadMediaMessage);
 
-      // 1x1 lossless WebP.
       const sticker = Buffer.from("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", "base64");
       const mediaKey = crypto.randomBytes(32);
       const { cipherKey, iv } = await getMediaKeys(mediaKey, "sticker");
@@ -584,7 +581,6 @@ describe("web inbound media saves with extension", () => {
       const encrypted = Buffer.concat([cipher.update(sticker), cipher.final()]);
       const directPath = "/v/t62.15575-24/sticker.enc?ccb=11-4";
       const fetchUrl = `https://${fetchHost}${directPath}`;
-      // Any other host fails the way undici fails a host with no DNS record.
       const fetchSpy = vi
         .spyOn(globalThis, "fetch")
         .mockImplementation(async (input) =>

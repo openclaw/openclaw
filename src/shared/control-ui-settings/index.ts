@@ -30,12 +30,6 @@ import { SKILLS_SETTINGS } from "./pages/skills.js";
 import { TALK_SETTINGS } from "./pages/talk.js";
 import { UPDATES_SETTINGS } from "./pages/updates.js";
 
-/**
- * Every setting on the hand-built Settings pages, by page. Settings the generic config form
- * draws need no entry: their ID is their config path and their page follows from the
- * config section. `scripts/check-control-ui-setting-ids.mts` keeps this list, the rows and
- * `config/control-ui-setting-ids.txt` in step.
- */
 export const CONTROL_UI_SETTINGS_PAGES = [
   MODELS_SETTINGS,
   AGENT_OVERVIEW_SETTINGS,
@@ -72,13 +66,8 @@ export const CONTROL_UI_SETTINGS_PAGES = [
 type PageIds<Page> = Page extends ControlUiSettingsPage<infer Ids> ? Ids : never;
 type ItemId<Id> = Id extends `${infer Prefix}.*` ? `${Prefix}.${string}` : Id;
 
-/** A setting ID a hand-built row can carry, with `.*` keys filled in by the row. */
 export type ControlUiSettingId = ItemId<PageIds<(typeof CONTROL_UI_SETTINGS_PAGES)[number]>>;
 
-/**
- * Former IDs and the setting each one now names, so links written before a rename still
- * land. Removing an ID from the list without an alias fails the setting ID check.
- */
 export const CONTROL_UI_SETTING_ID_ALIASES: Readonly<Record<string, ControlUiSettingId>> = {};
 
 export type ControlUiSettingPlace = {
@@ -87,12 +76,10 @@ export type ControlUiSettingPlace = {
   readonly entry: ControlUiSettingEntry;
 };
 
-/** The page and entry that own a setting ID or a former one; undefined for other anchors. */
 export function findControlUiSetting(id: string): ControlUiSettingPlace | undefined {
   const current = Object.hasOwn(CONTROL_UI_SETTING_ID_ALIASES, id)
     ? CONTROL_UI_SETTING_ID_ALIASES[id]!
     : id;
-  // Prefer the exact ID, then the most specific item family (including fields of an item).
   let key = current;
   for (let end = key.length; ;) {
     for (const page of CONTROL_UI_SETTINGS_PAGES) {

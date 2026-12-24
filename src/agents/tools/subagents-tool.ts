@@ -127,7 +127,6 @@ export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTo
         }
         signal?.throwIfAborted();
         assertSubagentRegistryWriteSourceCurrent(source);
-        // A missing live row may still be hydrating. Only the native owner can establish it.
         const entry = subagentRuns.get(requestedRunId);
         if (!selection && entry) {
           selection = {

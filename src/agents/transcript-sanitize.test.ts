@@ -6,7 +6,6 @@ const image =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAARcnVOZAAAAKIDABCDEFGHIJKLMNOP8JJRuAAAAABJRU5ErkJggg==";
 const ciphertext =
   "gAAAAABpQnQrXzzZqcAfo3unbAY-ku84xgsvB0fpLkbDvSh3WS5qzfSCmcgwr8_abcdefghijvK2RyV2GQ4ohzcfYwhRwTvY76TvR7Tvr_";
-// Gemini through OpenRouter joins a base64 ciphertext and a base64url segment with a dot.
 const geminiToken = "c3ludGhldGlj+Y2lwaGVy/dGV4dA.eyJmaXh0dXJlIjp0cnVlfQ";
 const route = { provider: "openai", api: "openai-responses", model: "test-model" };
 const anthropicRoute = { provider: "anthropic", api: "anthropic-messages" };
@@ -115,7 +114,6 @@ it.each([ciphertext, geminiToken])(
 );
 
 it("keeps the stored bytes of tool reasoning with nothing to drop", () => {
-  // Provider key order, as the stream tracker stores the record.
   const thoughtSignature = JSON.stringify({
     type: "reasoning.encrypted",
     data: geminiToken,
@@ -127,6 +125,48 @@ it("keeps the stored bytes of tool reasoning with nothing to drop", () => {
     api: "openai-completions",
   });
   expect(result).toHaveProperty("content.0.thoughtSignature", thoughtSignature);
+});
+
+it("retains Anthropic hosted search replay only on the recorded Messages route", () => {
+  const recordedRoute = { ...anthropicRoute, model: "claude-fixture" };
+  const state = {
+    ...recordedRoute,
+    v: 1,
+    type: "anthropic-web-search",
+    baseUrlHash: "abc123",
+    data: JSON.stringify([
+      {
+        index: 0,
+        block: {
+          type: "server_tool_use",
+          name: "web_search",
+          id: "srvtoolu_1",
+          input: { query: "docs" },
+        },
+      },
+    ]),
+  };
+  const source = {
+    role: "assistant",
+    ...recordedRoute,
+    content: [text("Answer.")],
+    providerReplay: state,
+  };
+  expect(sanitize(source)).toEqual(source);
+  for (const candidate of [
+    { ...source, provider: "other" },
+    {
+      ...source,
+      providerReplay: {
+        ...state,
+        data: JSON.stringify([
+          { index: 0, block: { type: "tool_use", id: "unsafe", name: "local", input: {} } },
+        ]),
+      },
+    },
+  ]) {
+    expect(sanitize(candidate)).not.toHaveProperty("providerReplay");
+  }
 });
 
 it.each([

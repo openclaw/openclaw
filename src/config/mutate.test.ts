@@ -435,8 +435,6 @@ describe("config mutate helpers", () => {
   it("preserves a permission failure raised outside the config directory", async () => {
     const configDir = await suiteRootTracker.make("lock-unrelated-permission");
     const configPath = path.join(configDir, "openclaw.json");
-    // The caller's mutation runs inside the lock scope, so its own EACCES must not be
-    // relabelled as a config-directory permission problem.
     const failure = Object.assign(
       new Error("EACCES: permission denied, open '/elsewhere/secret'"),
       {

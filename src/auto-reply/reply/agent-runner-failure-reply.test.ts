@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { AgentRunTerminalNoticeError } from "../../agents/agent-run-terminal-notice-error.js";
 import { createCliExitFailoverError } from "../../agents/cli-runner/exit-error.js";
 import { coerceToFailoverError, FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
@@ -6,7 +7,11 @@ import { ContextPreparationTimeoutError } from "../../agents/failover/local-prep
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
-import { throwFallbackFailureSummary } from "../../agents/model-fallback-attempt.js";
+import {
+  appendFailedCandidateAttempt,
+  throwFallbackFailureSummary,
+} from "../../agents/model-fallback-attempt.js";
+import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
 import {
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
@@ -43,6 +48,19 @@ const externalReply = (error: Error) =>
   buildExternalRunFailureReply({ message: error.message, error });
 const knownReply = (err: unknown, sessionCtx: TemplateContext = directContext) =>
   buildKnownAgentRunFailureReplyPayload({ err, sessionCtx, resolvedVerboseLevel: "off" });
+
+it.each(["rate_limit", "billing"] as const)(
+  "explains %s when the backup cannot resume",
+  (reason) => {
+    const error = new TranscriptContinuationUnsupportedError("CLI");
+    error.cause = new FailoverError("private diagnostic", { reason });
+    for (const reply of [externalReply(error), knownReply(error, { ChatType: "group" })]) {
+      expect(reply?.text).toContain(reason.replace("_", " "));
+      expect(reply?.text).toContain("repeat");
+      expect(reply?.text).not.toContain("private diagnostic");
+    }
+  },
+);
 
 it("offers private login recovery in a Telegram group after Claude Code reports revoked OAuth", () => {
   const error = createCliExitFailoverError({
@@ -83,6 +101,20 @@ it("keeps wrapped skill delivery-limit guidance visible without diagnostics", ()
   expect(
     knownReply(error, { Provider: "webchat", Surface: "webchat", ChatType: "direct" }),
   ).toMatchObject({ text: reply.text, isError: true });
+});
+
+it("shows a trusted terminal notice in Control UI and chat without diagnostics", () => {
+  const notice = "⚠️ Exec failed: invalid arguments";
+  const error = new Error(notice, { cause: new AgentRunTerminalNoticeError(notice) });
+  for (const options of [{}, { shouldSurfaceToControlUi: true }]) {
+    expect(buildExternalRunFailureReply({ message: notice, error }, options)).toEqual({
+      text: notice,
+      isGenericRunnerFailure: false,
+    });
+  }
+  expect(
+    externalReply(Object.assign(new Error(notice), { name: "AgentRunTerminalNoticeError" })),
+  ).toEqual(genericFailure);
 });
 
 it.each([
@@ -153,6 +185,25 @@ it("uses preserved format diagnostics without exposing raw details", () => {
   expect(reply.text).not.toContain("PRIVATE_CANARY");
 });
 
+it.each([true, undefined] as const)(
+  "promotes curated preflight guidance only with an explicit title opt-in: %s",
+  (summaryAsTitle) => {
+    const userMessage =
+      "The previous conversation process did not confirm shutdown; the conversation was preserved. Wait a moment, then try again in this conversation.";
+    const error = new AgentHarnessPreflightError("PRIVATE_PREFLIGHT_CANARY", {
+      userMessage,
+      summaryAsTitle,
+    });
+    const reply = externalReply(error);
+    expect(reply).toEqual({
+      text: userMessage,
+      isGenericRunnerFailure: false,
+      ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
+    });
+    expect(JSON.stringify(reply)).not.toContain("PRIVATE_PREFLIGHT_CANARY");
+  },
+);
+
 it("keeps overloaded preflight diagnostics verbose-gated", () => {
   const message = `529 overloaded; reconnect before continuing. diagnostic-canary ${"x".repeat(1500)}`;
   const input = {
@@ -212,6 +263,52 @@ it("preserves transport guidance in a terminal timeout-bucket reply", () => {
 });
 
 const groupCtx = { ...directContext, ChatType: "group" } as TemplateContext;
+it.each([
+  ["no_service", "gateway_credential_missing", "credential gateway or vault"],
+  [
+    "not_in_session",
+    "gateway_provider_not_in_session",
+    "existing provider to this credential gateway session",
+  ],
+])(
+  "keeps requested gateway recovery for %s through fallback without exposing it to members",
+  (label, code, action) => {
+    const requested = { provider: "fixture", model: "primary" };
+    const other = { provider: "backup", model: "secondary" };
+    const err = new FailoverError("All models failed", {
+      ...other,
+      requested,
+      reason: "auth",
+      attempts: [
+        {
+          ...requested,
+          reason: "auth",
+          status: 401,
+          errorIsProviderDiagnostic: true,
+          error: `401 ${JSON.stringify({ error: label, message: "synthetic private instructions" })}`,
+        },
+        { ...other, reason: "auth", error: "401 Unauthorized" },
+      ],
+    });
+    expect(resolveReplyFailoverFacts(err, err.message).requestedAttemptObservation).toMatchObject({
+      ...requested,
+      failoverReason: "auth",
+      providerErrorCode: code,
+    });
+    const shared = (audience: "owner" | "member") =>
+      buildKnownAgentRunFailureReplyPayload({
+        err,
+        sessionCtx: groupCtx,
+        resolvedVerboseLevel: "off",
+        audience,
+      })?.text;
+    expect(knownReply(err)?.text).toContain("credential gateway");
+    expect(shared("owner")).toContain(action);
+    expect(shared("owner")).not.toMatch(/Models|private instructions/);
+    expect(shared("member")).toBe("⚠️ This assistant couldn’t sign in to the AI service.");
+  },
+);
+
 const diagnostic = (provider: string, model: string) =>
   `Auth profile "${provider}:alice-team-plan" is temporarily unavailable for ${provider}/${model}.`;
 const cooldownFacts = (provider: string, model: string) => ({
@@ -287,7 +384,10 @@ it("puts sanitized HTTP 400 prompt-size guidance in the terminal reply payload",
 
   const payload = knownReply(error);
 
-  expect(payload).toMatchObject({ isError: true, text: promptSizeGuidance });
+  expect(payload).toMatchObject({
+    isError: true,
+    text: `${promptSizeGuidance}\n\nError details: This prompt is longer than the free tier allows for a single request. Shorten it, or add credits to use this model without the free-tier cap.`,
+  });
 });
 
 it("preserves local capacity guidance through provider-looking wrappers without leaking detail", () => {
@@ -316,7 +416,6 @@ const missingFallback: FallbackAttempt = {
   reason: "model_not_found",
   error: "ClawRouter catalog does not offer anthropic/claude-opus-5-5 to this key",
 };
-// Rate-limit and auth ordering can run the requested route after its fallbacks.
 const fallbackSummary = (requested: FallbackAttempt, order: "requested-first" | "reordered") => {
   const route = (attempt: FallbackAttempt, routeOrigin: ModelFallbackRouteOrigin) => ({
     provider: attempt.provider,
@@ -339,7 +438,6 @@ const fallbackSummary = (requested: FallbackAttempt, order: "requested-first" | 
       lastError: new FailoverError(last.error, {
         ...last,
         reason: last.reason ?? "unknown",
-        // The fallback leg's own public copy must not label the requested route's failure.
         userMessage: last === missingFallback ? "⚠️ fallback-authored copy" : undefined,
       }),
       label: "models",
@@ -352,6 +450,145 @@ const fallbackSummary = (requested: FallbackAttempt, order: "requested-first" | 
   throw new Error("expected a fallback summary");
 };
 const modelNotFound = expect.stringContaining("This model was not found");
+
+const weeklyReset = Date.parse("2026-12-23T20:00:00Z");
+const shortResetCopy = "Try again at 8:00 PM UTC";
+const noResetCopy = "Choose another model or try again later";
+it.each([
+  ["short", { rateLimitResetAt: weeklyReset }, {}, shortResetCopy],
+  ["no prose", { rateLimitResetAt: weeklyReset, error: "Limited" }, {}, shortResetCopy],
+  ["long", { rateLimitResetAt: weeklyReset + 150_000 }, {}, "in 3 minutes"],
+  ["unknown", {}, { reason: "rate_limit" }, noResetCopy],
+  [
+    "expired",
+    {
+      rateLimitResetAt: weeklyReset - 60_000,
+      error: "You've hit your weekly limit · resets 1pm (America[path]",
+    },
+    {},
+    noResetCopy,
+  ],
+  ["billing", { rateLimitResetAt: weeklyReset }, { reason: "billing" }, "billing"],
+  [
+    "requested exhaustion",
+    { rateLimitResetAt: weeklyReset, rateLimitRetriesExhausted: 0 },
+    {},
+    "Automatic rate-limit recovery is disabled for this session",
+  ],
+  [
+    "backup exhaustion",
+    { rateLimitResetAt: weeklyReset },
+    { rateLimitRetriesExhausted: 2 },
+    "Rate-limit recovery stopped on the final model after 2 automatic retries",
+  ],
+  [
+    "backup code",
+    { rateLimitResetAt: weeklyReset },
+    { code: "selected_auth_profile_unavailable" },
+    shortResetCopy,
+  ],
+] as const)(
+  "renders only the requested periodic limit's recorded reset after fallbacks: %s",
+  (scenario, limit, backupFields, expected) => {
+    const now = weeklyReset - 30_000;
+    using clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(now);
+    const requested = { provider: "anthropic", model: "fixture" };
+    const selected = {
+      ...requested,
+      rateLimitProvider: "claude-cli",
+      reason: "rate_limit" as const,
+      error: "You've hit your weekly limit · resets 1pm (America/Los_Angeles)",
+      ...limit,
+    };
+    const backup = {
+      provider: "backup",
+      model: "another",
+      reason: "overloaded" as const,
+      rateLimitResetAt: now + 7_200_000,
+      ...backupFields,
+    };
+    const error = new FailoverError("All models failed", {
+      ...backup,
+      requested,
+      attempts: [
+        ...(scenario === "unknown" || scenario === "long"
+          ? [{ ...selected, rateLimitResetAt: now + 3_600_000 }]
+          : []),
+        selected,
+        backup,
+      ],
+    });
+    const payload = buildKnownAgentRunFailureReplyPayload({
+      err: error,
+      sessionCtx: directContext,
+      resolvedVerboseLevel: "off",
+      config: { ui: { prefs: { locale: "en-US" } }, agents: { defaults: { userTimezone: "UTC" } } },
+    });
+    expect(payload?.text).toContain(expected);
+    expect(payload?.text).not.toMatch(/America|\[path\]|1pm|in 1 hour|in 2 hours/u);
+    if (scenario === "unknown") {
+      expect(
+        resolveReplyFailoverFacts(error, error.message).requestedAttemptObservation
+          ?.rateLimitResetAt,
+      ).toBeUndefined();
+    }
+  },
+);
+
+it("anchors a non-Claude CLI retry hint before a slower fallback fails", () => {
+  const start = Date.UTC(2026, 11, 23, 20);
+  using clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(start);
+  const requested = { provider: "fixture-cli", model: "fixture-model" };
+  const error = createCliExitFailoverError({
+    context: requested,
+    candidates: ["429 Rate limit reached. Retry after 120 seconds."],
+    retryEmptyFailure: false,
+  });
+  const attempts: FallbackAttempt[] = [];
+  appendFailedCandidateAttempt({ attempts, candidate: requested, error });
+  clock.mockReturnValue(start + 30_000);
+  const summary = fallbackSummary(attempts[0]!, "requested-first");
+  const facts = resolveReplyFailoverFacts(summary, "All models failed");
+  expect(facts.requestedAttemptObservation).toMatchObject({
+    provider: requested.provider,
+    failoverReason: "rate_limit",
+    rateLimitResetAt: start + 120_000,
+  });
+});
+
+it.each(["claude-cli", "anthropic"])(
+  "attributes the requested limit to the executing %s route after fallbacks fail",
+  (provider) => {
+    const requested = { provider: "anthropic", model: "fixture-model" };
+    const reset = Date.UTC(2026, 11, 23, 20);
+    const attempts: FallbackAttempt[] = [];
+    appendFailedCandidateAttempt({
+      attempts,
+      candidate: requested,
+      error: new FailoverError("Rate limited", {
+        provider,
+        model: requested.model,
+        reason: "rate_limit",
+        ...(provider === "claude-cli" && { code: "claude_five_hour_limit" }),
+        rateLimitResetAt: reset,
+      }),
+    });
+    const attempt = attempts[0]!;
+    expect(attempt.provider).toBe(requested.provider);
+    const error = fallbackSummary(attempt, "requested-first");
+    const facts = resolveReplyFailoverFacts(error, "All models failed");
+    expect(facts.provider).toBe(provider);
+    expect(facts.requestedAttemptObservation).toMatchObject({
+      provider,
+      model: requested.model,
+      failoverReason: "rate_limit",
+      rateLimitResetAt: reset,
+      providerErrorCode: provider === "claude-cli" ? "claude_five_hour_limit" : undefined,
+    });
+  },
+);
 
 it.each([
   ["rate limit", { reason: "rate_limit", error: "429 Rate limit reached for gpt-5.4-mini" }],
@@ -483,7 +720,6 @@ it.each(["billing route requested", "provider-authored route requested"] as cons
     }
 
     expect(knownReply(err)?.text).toContain("billing");
-    // The chat error handler resolves the same facts and passes them in.
     const message = err instanceof Error ? err.message : String(err);
     const failoverFacts = resolveReplyFailoverFacts(err, message);
     const failureSummary = resolveReplyFailureSummary({
@@ -497,6 +733,42 @@ it.each(["billing route requested", "provider-authored route requested"] as cons
     ).toContain("billing");
   },
 );
+
+it.each([
+  { diagnostic: "finished summary", status: 401, hasRawError: false, subtype: undefined },
+  { diagnostic: "contradictory HTTP status", status: 500, hasRawError: true, subtype: undefined },
+  { diagnostic: "provider response", status: 401, hasRawError: true, subtype: "api_key_rejected" },
+])("requires provider evidence for an access subtype: $diagnostic", (fixture) => {
+  const requested = { provider: "fixture", model: "requested" };
+  const rawError = '401 {"error":{"code":"invalid_api_key","message":"Incorrect API key"}}';
+  const error = new FailoverError(fixture.hasRawError ? "Provider request failed" : rawError, {
+    ...requested,
+    reason: "auth",
+    status: fixture.status,
+    rawError: fixture.hasRawError ? rawError : undefined,
+  });
+  const attempts: FallbackAttempt[] = [];
+  appendFailedCandidateAttempt({ attempts, candidate: requested, error });
+  const [attempt] = attempts;
+  expect(attempt).toBeDefined();
+  if (!attempt) {
+    throw new Error("Expected the requested route attempt");
+  }
+  const fallback = { provider: "other", model: "fallback", reason: "overloaded" } as const;
+  const aggregate = new FailoverError("All models failed", {
+    ...fallback,
+    requested,
+    attempts: [
+      { ...attempt, reason: "auth" },
+      { ...fallback, error: "Service overloaded" },
+    ],
+  });
+  for (const terminal of [error, aggregate]) {
+    expect(
+      resolveReplyFailoverFacts(terminal, terminal.message).specificProviderAccessFailure,
+    ).toBe(fixture.subtype);
+  }
+});
 
 it("keeps a single provider's own billing copy", () => {
   const copy = "⚠️ Your Google AI plan has no credit left. Add credit in AI Studio.";

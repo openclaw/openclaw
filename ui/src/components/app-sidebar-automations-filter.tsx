@@ -10,7 +10,7 @@ import {
   type AutomationsFilter,
 } from "../lib/cron/automations-filter.ts";
 import { useApplication } from "../lib/reactive/context.ts";
-import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
+import { getLocale, registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { resolveSessionNavigationAgentId } from "../lib/sessions/route-navigation.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import {
@@ -25,7 +25,6 @@ registerEnglishCatalog(registerCronEnglish);
 
 type Choice = Exclude<keyof AutomationsFilter, "agentId">;
 
-/** One picker over a filter field, offering only that field's values. */
 function choice<K extends Choice>(
   key: K,
   label: string,
@@ -45,7 +44,6 @@ function choice<K extends Choice>(
   };
 }
 
-/** The Automations sidebar filter: the choices the Automations table offered, applied to the list. */
 export function renderSidebarAutomationsFilterMenuForMenus(
   menus: SidebarMenus,
   host: SidebarMenusOwner,
@@ -63,7 +61,6 @@ export function AutomationsFilter() {
 }
 
 function automationFilterOptions(context: ApplicationContext | undefined) {
-  // Unset follows the agent selected now; the sidebar list resolves it the same way.
   const agentValue = () => {
     const agentId = automationsFilter().agentId;
     return agentId === null
@@ -99,9 +96,18 @@ function automationFilterOptions(context: ApplicationContext | undefined) {
       ]),
       choice("scheduleKind", t("cron.jobs.schedule"), [
         { value: "all", label: t("cron.jobs.all") },
-        { value: "at", label: t("cron.form.at") },
-        { value: "every", label: t("cron.form.every") },
-        { value: "cron", label: t("cron.form.cronOption") },
+        { value: "at", label: t("cron.form.repeatOnce") },
+        { value: "every", label: t("cron.form.repeatInterval") },
+        {
+          value: "cron",
+          label: new Intl.ListFormat(getLocale(), { type: "disjunction" }).format([
+            t("cron.schedule.hourly"),
+            t("cron.schedule.daily"),
+            t("cron.schedule.weekly"),
+            t("cron.schedule.monthly"),
+            t("cron.schedule.custom"),
+          ]),
+        },
         { value: "event", label: t("cron.events.label") },
         { value: "on-exit", label: t("cron.form.repeatOnExit") },
         { value: "stream", label: t("cron.form.repeatStream") },

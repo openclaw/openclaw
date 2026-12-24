@@ -151,7 +151,6 @@ test.each(["unchanged", "unrelated visibility", "contributing visibility"])(
         ["operator.write"],
         profile.id,
       );
-      // A contributing change restarts the read against current memory facts.
       expect(listRegistryRecords).toHaveBeenCalledTimes(
         change === "contributing visibility" ? 2 : 1,
       );

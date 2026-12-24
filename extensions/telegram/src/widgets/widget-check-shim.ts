@@ -1,8 +1,3 @@
-// Guest program for the widget trial run. It runs inside QuickJS before the widget's scripts and
-// stands in for Telegram's widget runtime: a small DOM, the TelegramWidget API, virtual timers and
-// simulated taps, then reports what Telegram would drop, stop or show broken.
-// Behavior follows https://core.telegram.org/bots/widgets; no Telegram client code is used.
-// The program is a plain string so bundling cannot rewrite it; it avoids backticks and "${".
 import { TELEGRAM_WIDGET_CHECK_SHIM_DOM } from "./widget-check-shim-dom.js";
 
 const SHIM_HEAD = String.raw`(function () {

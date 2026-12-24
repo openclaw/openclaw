@@ -10,6 +10,7 @@ import {
   formatUsageTokens,
   formatDayLabel,
   formatFullDate,
+  formatTotalCost,
 } from "./metrics.ts";
 import { type ProviderSeries, UNASSIGNED_SERIES_COLOR } from "./provider-series.ts";
 import type { CostDailyEntry, UsageProps, UsageTotals } from "./types.ts";
@@ -39,7 +40,6 @@ type UsageChartRange = { startDate: string; endDate: string; complete: boolean }
 
 type ChartSeries = { id: string; label: string; color: string; values: number[] };
 
-/** Token types keep the colors the per-turn chart and breakdown use. */
 const TOKEN_TYPE_COLORS = {
   output: "var(--accent)",
   input: "var(--ok)",
@@ -47,14 +47,12 @@ const TOKEN_TYPE_COLORS = {
   cacheRead: "var(--info)",
 } as const;
 
-/** One precision for every tick, fine enough to tell the half tick from zero. */
 function formatAxisCost(value: number, scale: number): string {
   const digits =
     scale >= 10 ? 0 : scale > 0 ? Math.min(8, Math.max(2, Math.ceil(-Math.log10(scale / 2)))) : 2;
   return formatUsd(value, digits);
 }
 
-/** Rounds an axis maximum up to 1, 2 or 5 times a power of ten. */
 function niceCeiling(value: number): number {
   if (value <= 0) {
     return 0;
@@ -63,7 +61,6 @@ function niceCeiling(value: number): number {
   return ([1, 2, 5, 10].find((factor) => factor * step >= value * (1 - 1e-9)) ?? 10) * step;
 }
 
-/** Daily totals as columns stacked by total, token type or provider; a click filters days. */
 export function DailyChartCompact(props: {
   dailyEntries: CostDailyEntry[];
   selectedDays: string[];
@@ -75,16 +72,11 @@ export function DailyChartCompact(props: {
 }) {
   const providerDisplayLabel = useProviderDisplayLabel();
   const calendar = createMemo((): { days: CostDailyEntry[]; pending: Set<string> } => {
-    /**
-     * Every calendar day of the range, so columns never move as a report fills in. Missing days are
-     * known zero only once the report is complete; before that they are drawn as pending.
-     */
     const daily = props.dailyEntries;
     const range = props.range;
     const start = Date.parse(range.startDate);
     const end = Date.parse(range.endDate);
     const count = (end - start) / 86_400_000 + 1;
-    // Keep long historical ranges bounded instead of creating decades of empty columns.
     if (!Number.isInteger(count) || count < 1 || count > 366) {
       return { days: daily.toSorted((a, b) => a.date.localeCompare(b.date)), pending: new Set() };
     }
@@ -132,7 +124,6 @@ export function DailyChartCompact(props: {
           }),
         }))
         .filter((entry) => entry.values.some((value) => value > 0));
-      // Usage without per-model rows still counts toward the day, as "Other".
       const other = daily.map((day, index) => {
         const total = dayTotal(day);
         const rest = total - providers.reduce((sum, entry) => sum + (entry.values[index] ?? 0), 0);
@@ -161,7 +152,8 @@ export function DailyChartCompact(props: {
     dates().map((_, index) => series().reduce((sum, entry) => sum + (entry.values[index] ?? 0), 0)),
   );
   const scale = createMemo(() => niceCeiling(Math.max(...totals(), 0)));
-  const sharesKnown = () => props.range.complete;
+  const sharesKnown = () =>
+    props.range.complete && (isTokens() || !days().some((day) => day.missingCostEntries > 0));
   const shares = createMemo(() => {
     const sum = totals().reduce((total, value) => total + value, 0);
     return series().map((entry) => ({
@@ -172,9 +164,7 @@ export function DailyChartCompact(props: {
     }));
   });
   const selected = createMemo(() => new Set(props.selectedDays));
-  // An object, not the index alone: index 0 must still read as hovering.
   const [hover, setHover] = createSignal<{ index: number } | null>(null);
-  // The narrowest phones have room for five date labels, not seven.
   const narrow = createMediaQuery("(max-width: 360px)");
   const labelEvery = createMemo(() => Math.max(1, Math.ceil(dates().length / (narrow() ? 5 : 7))));
   const dimmed = (index: number) => {
@@ -189,11 +179,14 @@ export function DailyChartCompact(props: {
       return `${dateLabel}: ${t("usage.daily.pending")}`;
     }
     const tokens = `${formatUsageTokens(day?.totalTokens ?? 0)} ${t("usage.metrics.tokens").toLowerCase()}`;
-    return `${dateLabel}: ${tokens}, ${formatAnalysisCost(day?.totalCost ?? 0)}`;
+    return `${dateLabel}: ${tokens}, ${day ? formatTotalCost(day) : formatAnalysisCost(0)}`;
+  };
+  const tipTotal = (index: number) => {
+    const day = days()[index];
+    return day && !isTokens() ? formatTotalCost(day) : measure(dayTotal(day));
   };
   const tipPosition = (index: number) => {
     const share = (index + 0.5) / Math.max(1, dates().length);
-    // Keep the readout inside the plot near either edge.
     return {
       left: `${share * 100}%`,
       transform: `translateX(${share < 0.15 ? "-10%" : share > 0.85 ? "-90%" : "-50%"})`,
@@ -244,7 +237,6 @@ export function DailyChartCompact(props: {
                       onFocus={() => setHover({ index })}
                       onBlur={() => setHover(null)}
                       onKeyDown={(event: KeyboardEvent) => {
-                        // Shift+Space and Shift+Enter extend the range like Shift-click.
                         if (event.key === "Enter" || event.key === " ") {
                           event.preventDefault();
                           props.onSelectDay(date(), event.shiftKey, dates());
@@ -295,7 +287,7 @@ export function DailyChartCompact(props: {
                     {formatFullDate(dates()[active().index] ?? "")} ·{" "}
                     {calendar().pending.has(dates()[active().index] ?? "")
                       ? t("usage.daily.pending")
-                      : measure(dayTotal(days()[active().index]))}
+                      : tipTotal(active().index)}
                   </strong>
                   <Show when={series().length > 1}>
                     <For each={series().filter((entry) => (entry.values[active().index] ?? 0) > 0)}>
@@ -354,7 +346,14 @@ export function CostBreakdownCompact(props: { totals: UsageTotals; mode: "tokens
   return (
     <div class="cost-breakdown cost-breakdown-compact">
       <div class="cost-breakdown-header">
-        {state().isTokenMode ? t("usage.breakdown.tokensByType") : t("usage.breakdown.costByType")}
+        {t(
+          state().isTokenMode
+            ? "usage.breakdown.tokensByType"
+            : state().totals.missingCostEntries > 0
+              ? // Coverage is per entry, so a single type cannot be called unpriced.
+                "usage.breakdown.knownCostByType"
+              : "usage.breakdown.costByType",
+        )}
       </div>
       <div class="cost-breakdown-bar">
         <For each={state().categories}>
@@ -381,7 +380,7 @@ export function CostBreakdownCompact(props: { totals: UsageTotals; mode: "tokens
         {t("usage.breakdown.total")}:{" "}
         {state().isTokenMode
           ? formatUsageTokens(state().totals.totalTokens)
-          : formatAnalysisCost(state().totals.totalCost)}
+          : formatTotalCost(state().totals)}
       </div>
     </div>
   );

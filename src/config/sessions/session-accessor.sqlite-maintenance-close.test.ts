@@ -154,8 +154,6 @@ it.for([false, true])(
         expect(isCurrent()).toBe(false);
         const { completion: released } = await withinTest(releaseStarted.promise, test.signal);
         await withinTest(released, test.signal);
-        // Acknowledge real executor release before inspecting the scheduler's own
-        // close promise; only the held finalizer may still keep that close pending.
         releaseAck.resolve();
         await releaseAck.promise;
         expect(await Promise.race([schedulerClosing, Promise.resolve("pending")])).toBe("pending");
@@ -224,7 +222,6 @@ it.for([
         entered.resolve();
         await resume.promise;
         if (scenario === "retired admission") {
-          // Exercise the actual refusal producer after physical close revoked its owner.
           execution.assertCurrent();
           throw new Error("Retired execution admitted maintenance");
         }

@@ -245,7 +245,6 @@ describe("TerminalSessionManager agent ownership", () => {
   it("co-attaches viewers without take-over and cleans each viewer independently", async () => {
     vi.useFakeTimers();
     const { emit, fake, manager } = fixture({
-      // Disconnect during fanout must not prevent delivery to the next viewer.
       emit: (connId, event) => {
         if (connId === "viewer-1" && event === TERMINAL_EVENT_DATA) {
           manager.handleDisconnect(connId);
@@ -738,8 +737,6 @@ describe("TerminalSessionManager idle eviction", () => {
     expectTerminalOpen(await open());
 
     const opening = open();
-    // The oldest session becomes active during the spawn, making
-    // the newer session the genuinely idlest candidate.
     await vi.advanceTimersByTimeAsync(5_000);
     expectDefined(ptys[0], "oldest pty invariant").emitData("busy\n");
     replacement.release();
@@ -762,8 +759,6 @@ describe("TerminalSessionManager idle eviction", () => {
     seed.release();
     expectTerminalOpen(await seeded);
 
-    // A reserves the free slot; B sees the reservation and an idle eviction
-    // candidate. B's spawn completes first.
     const openA = open();
     const openB = open();
     const excess = open();
@@ -796,7 +791,6 @@ describe("TerminalSessionManager idle eviction", () => {
 
     expectTerminalOpen(await open());
     expect(manager.size).toBe(1);
-    // The hung open stays pending forever by design; do not await it.
     void hung;
   });
 });

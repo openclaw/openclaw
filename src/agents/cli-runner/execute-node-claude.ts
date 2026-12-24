@@ -5,6 +5,7 @@ import { invokeNodeClaudeCliRun } from "../../gateway/node-agent-cli-runtime.js"
 import { prepareNodeClaudeSkillRuntime } from "../../gateway/node-claude-skill-runtime.js";
 import { createAbortError } from "../../infra/abort-signal.js";
 import type { ExecAsk, ExecSecurity, SystemRunApprovalPlan } from "../../infra/exec-approvals.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import type { RunExit } from "../../process/supervisor/types.js";
 import {
   registerExecApprovalRequestForHostOrThrow,
@@ -18,8 +19,6 @@ const NODE_CLI_MAX_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
 const NODE_CLI_OMIT_BARE_ARGS = new Set([
   "--strict-mcp-config",
-  // The Gateway's version probe says nothing about the paired node's Claude binary.
-  // Omit the optimization instead of making an older node reject every turn.
   "--exclude-dynamic-system-prompt-sections",
 ]);
 const NODE_CLI_OMIT_VALUE_ARGS = new Set([
@@ -27,12 +26,8 @@ const NODE_CLI_OMIT_VALUE_ARGS = new Set([
   "--plugin-dir",
   "--plugin-dir-no-mcp",
 ]);
-// --tools and --disallowedTools stay: they carry the gateway's native tool
-// policy onto the node. --allowedTools is stripped because Claude treats it as
-// auto-approval, which must never cross the node's own approval boundary.
 const NODE_CLI_OMIT_VARIADIC_ARGS = new Set(["--mcp-config", "--allowedTools", "--allowed-tools"]);
 
-/** Remove Gateway-local file, plugin, MCP, and allow-list arguments. */
 export function stripGatewayLocalClaudeArgs(args: readonly string[]): string[] {
   const result: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
@@ -128,6 +123,9 @@ export function createCliAbortError(signal: AbortSignal | undefined): Error {
 
 export async function executeNodeClaudeRun(params: {
   context: PreparedCliRunContext;
+  onDispatch?: () => void;
+  /** Called once the node has accepted the request. */
+  onDispatched?: () => void;
   nodePlacement: NodeClaudePlacement;
   executionArgs: string[];
   stdinPayload: string;
@@ -143,6 +141,7 @@ export async function executeNodeClaudeRun(params: {
   nodeRunTruncated: boolean;
 }> {
   const contextParams = params.context.params;
+  const beforePrompt = scheduledNoticePrompt(contextParams.runId);
   const startedAt = Date.now();
   const hardTimeoutMs = Math.min(contextParams.timeoutMs, NODE_CLI_MAX_TIMEOUT_MS);
   const hardDeadlineAt = startedAt + hardTimeoutMs;
@@ -186,6 +185,15 @@ export async function executeNodeClaudeRun(params: {
         return hardTimeoutResult();
       }
       return await invokeNodeClaudeCliRun({
+        assertCurrent: params.onDispatch ? contextParams.assertCurrent : undefined,
+        beforeDispatch: !approval && beforePrompt ? () => beforePrompt("transport") : undefined,
+        onDispatchReady:
+          approval || !params.onDispatch
+            ? params.onDispatched
+            : () => {
+                params.onDispatch?.();
+                params.onDispatched?.();
+              },
         nodeId: params.nodePlacement.nodeId,
         argv: params.executionArgs,
         stdin: params.stdinPayload,

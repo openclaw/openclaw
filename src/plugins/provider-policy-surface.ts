@@ -1,4 +1,3 @@
-/** Lightweight direct loader for bundled provider policy public artifacts. */
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { resolveRuntimeFacadeOwner } from "../plugin-sdk/facade-resolution-shared.js";
 import { resolveBundledPluginsDir } from "./bundled-dir.js";
@@ -62,6 +61,9 @@ function extractBundledProviderPolicySurface(
   mod: Record<string, unknown>,
 ): BundledProviderPolicySurface | null {
   const surface: BundledProviderPolicySurface = extractProviderPolicySurface(mod) ?? {};
+  if (typeof mod.supportsNativeAudioInput === "function") {
+    Object.assign(surface, { supportsNativeAudioInput: mod.supportsNativeAudioInput });
+  }
   if (typeof mod.projectRealtimeVoicePublicProjection === "function") {
     Object.assign(surface, {
       projectRealtimeVoicePublicProjection: mod.projectRealtimeVoicePublicProjection,
@@ -70,12 +72,9 @@ function extractBundledProviderPolicySurface(
   return Object.keys(surface).length > 0 ? surface : null;
 }
 
-/** Loads policy hooks directly by canonical bundled plugin id. */
 export function resolveDirectBundledProviderPolicySurface(
   pluginId: string,
 ): BundledProviderPolicySurface | null {
-  // Provider refs are not necessarily plugin directories. Let manifest-owned
-  // policy resolution handle namespaced refs without weakening artifact path checks.
   if (
     pluginId === "." ||
     pluginId === ".." ||
@@ -87,7 +86,6 @@ export function resolveDirectBundledProviderPolicySurface(
   }
   const registry = getPluginRegistryForContext();
   const version = getPluginRegistryVersion(registry);
-  // Private registries become immutable when their loader publishes its identity.
   const cacheable =
     !getPluginRegistryState()?.registrationContext &&
     (!registry ||
@@ -99,7 +97,6 @@ export function resolveDirectBundledProviderPolicySurface(
   const owner = registry ?? metadata;
   const record = registry && resolveRuntimeFacadeOwner(registry.plugins, pluginId);
   const current = record ? getPluginInstance(record) : undefined;
-  // A retained registry view can outlive one managed instance, including a policy miss.
   const sourceOwner = current ?? record ?? owner;
   let surfaces = metadata.bundledProviderPolicySurfaces.get(owner);
   const cached = cacheable ? surfaces?.get(pluginId) : undefined;

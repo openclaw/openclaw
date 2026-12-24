@@ -4,14 +4,23 @@ import { parseLegacyAgentRoster } from "../config/legacy.roster.js";
 import type { ConfigSetOperation } from "./config-cli-input.js";
 import { getAtPath, type PathSegment } from "./config-cli-path.js";
 
-/** Keeps the documented list input and keyed input on one mutable roster. */
 export class ConfigMutationAgentRoster {
   private legacyOrder: string[] | undefined;
+  private readonly entrySpellings = new Map<string, string | null>();
 
   constructor(
     private readonly root: Record<string, unknown>,
     sourceConfigBeforeMigrations: unknown,
+    patchOperations: readonly ConfigSetOperation[],
   ) {
+    for (const { setPath } of patchOperations) {
+      const [section, kind, key] = setPath;
+      if (section === "agents" && kind === "entries" && key) {
+        const id = key.toLowerCase();
+        const prior = this.entrySpellings.get(id);
+        this.entrySpellings.set(id, prior === undefined || prior === key ? key : null);
+      }
+    }
     const sourceRoster = readAgentRosterProperty(sourceConfigBeforeMigrations);
     this.legacyOrder =
       sourceRoster?.kind === "list" ? parseLegacyAgentRoster(sourceRoster.value)?.order : undefined;
@@ -34,7 +43,6 @@ export class ConfigMutationAgentRoster {
       path.length === 1 ? readAgentRosterProperty({ agents: operation.value }) : undefined;
     const kind = path.length === 1 ? submittedRoster?.kind : path[1];
     const roster = readAgentRosterProperty(this.root);
-    // A removed roster's indexes cannot select entries in its replacement.
     if (!roster) {
       this.legacyOrder = undefined;
     }
@@ -42,8 +50,6 @@ export class ConfigMutationAgentRoster {
     if ((kind !== "list" && kind !== "entries") || !isRecord(agents)) {
       return;
     }
-    // Whole replacements discard the old representation without validating it.
-    // A list deletion still needs projection so unset can find its keyed target.
     if (path.length <= 2 && !merge && (kind === "entries" || operation.mutation !== "delete")) {
       delete agents[kind === "entries" ? "list" : "entries"];
       this.legacyOrder = undefined;
@@ -52,6 +58,9 @@ export class ConfigMutationAgentRoster {
     if (kind === "entries") {
       if (roster?.kind === "list") {
         this.canonicalize(true);
+      }
+      if (path[2] && this.entrySpellings.get(path[2].toLowerCase()) !== null) {
+        operation.setPath = resolveStoredAgentsEntryKey(this.root, path);
       }
       return;
     }
@@ -67,8 +76,6 @@ export class ConfigMutationAgentRoster {
       );
     }
     const entries = roster.value;
-    // Integer-like ids enumerate numerically in objects. A keyed leaf edit must not
-    // change the index selected by a later operation in the same submitted list.
     const order = [...new Set([...(this.legacyOrder ?? []), ...Object.keys(entries)])].filter(
       (id) => Object.hasOwn(entries, id),
     );
@@ -120,4 +127,25 @@ export class ConfigMutationAgentRoster {
     agents.entries = parsed.entries;
     delete agents.list;
   }
+}
+
+export function resolveStoredAgentsEntryKey(
+  root: Record<string, unknown>,
+  path: PathSegment[],
+): PathSegment[] {
+  if (path[0] !== "agents" || path[1] !== "entries" || path.length < 3) {
+    return path;
+  }
+  const requested = path[2];
+  if (!requested) {
+    return path;
+  }
+  const agents = root.agents;
+  const entries = isRecord(agents) ? agents.entries : undefined;
+  if (!isRecord(entries) || Object.hasOwn(entries, requested)) {
+    return path;
+  }
+  const normalized = requested.toLowerCase();
+  const matches = Object.keys(entries).filter((key) => key.toLowerCase() === normalized);
+  return matches.length === 1 ? [path[0], path[1], matches[0]!, ...path.slice(3)] : path;
 }

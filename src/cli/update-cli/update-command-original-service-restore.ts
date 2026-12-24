@@ -15,7 +15,6 @@ import {
 import { withRetainedUpdateServiceAuthority } from "./update-command-retained-service.js";
 import type { OriginalManagedServiceRuntime } from "./update-command-service-context-types.js";
 
-/** Undo only our proved A->B rewrite. A/B custody, schema and final native lock remain mandatory. */
 export async function restoreOriginalManagedServiceDefinition(params: {
   original: OriginalManagedServiceRuntime;
   run: NonNullable<UpdateCommandOptions["run"]>;

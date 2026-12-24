@@ -74,7 +74,6 @@ describe("SQLite historical session preservation", () => {
         );
         try {
           const result = await operation();
-          // Whole-store recent-history discovery belongs to the worker; keyed live checks remain.
           expect.soft([reads.rowCounts.history, reads.textBytes.history]).toEqual([0, 0]);
           return result;
         } finally {
@@ -182,7 +181,6 @@ describe("SQLite historical session preservation", () => {
           skillsSnapshot: { prompt: "p".repeat(64 * 1024), skills: [] },
         }),
       );
-      // CAST preserves the raw stored identity; normal TEXT rebinding can normalize it.
       owner.db
         .prepare(
           "UPDATE session_nodes SET current_session_id = CAST(? AS TEXT), entry_json = CAST(? AS TEXT), updated_at = ?, entry_valid = 1 WHERE session_key = ?",

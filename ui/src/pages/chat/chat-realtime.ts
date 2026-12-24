@@ -29,7 +29,6 @@ export type ChatRealtimeState = {
   lastError?: string | null;
   chatError?: string | null;
   realtimeTalk: ChatRealtimeOwner;
-  /** Makes an accepted Talk consult run the chat's active run so Stop response can cancel it. */
   adoptTalkConsultRun?: (run: { runId: string; sessionKey: string }) => void;
   resetRealtimeTalkConversation: () => void;
   toggleRealtimeTalk: (playback?: GatewaySpeechPlayback) => Promise<void>;
@@ -58,15 +57,13 @@ type ChatRealtimeSnapshot = {
   realtimeTalkConversationState: RealtimeTalkConversationState;
 } & ChatRealtimeView;
 
-/** Synchronous call/device authority; projections observe complete state transitions. */
-class ChatRealtimeOwner {
-  private value: ChatRealtimeSnapshot = {
+function idleTalkState() {
+  return {
     realtimeTalkActive: false,
-    realtimeTalkStatus: "idle",
+    realtimeTalkStatus: "idle" as const,
     realtimeTalkDetail: null,
     realtimeTalkInputNotice: null,
     realtimeTalkUseSystemDefault: null,
-    realtimeTalkInputLevel: new RealtimeTalkLevelSignal(),
     realtimeTalkVideoStream: null,
     realtimeTalkCameraDevices: [],
     realtimeTalkVideoCapable: false,
@@ -75,6 +72,13 @@ class ChatRealtimeOwner {
     realtimeTalkSession: null,
     realtimeTalkVoiceController: null,
     realtimeTalkPlayback: null,
+  };
+}
+
+class ChatRealtimeOwner {
+  private value: ChatRealtimeSnapshot = {
+    ...idleTalkState(),
+    realtimeTalkInputLevel: new RealtimeTalkLevelSignal(),
     realtimeTalkConversationState: createRealtimeTalkConversationState(),
   };
   private readonly listeners = createChangeListeners();
@@ -98,7 +102,6 @@ export function createInitialChatRealtimeState(): Pick<ChatRealtimeState, "realt
   return { realtimeTalk: new ChatRealtimeOwner() };
 }
 
-/** Talk consult runs start outside the composer; adopt one so Stop response can cancel it. */
 export function adoptTalkConsultRun(
   host: Parameters<typeof adoptStartedChatRun>[0] & { sessionKey: string },
   run: { runId: string; sessionKey: string },
@@ -118,59 +121,52 @@ export function stopChatRealtimeTalk(
   const session = state.realtimeTalk.snapshot.realtimeTalkSession;
   const playback = state.realtimeTalk.snapshot.realtimeTalkPlayback;
   state.realtimeTalk.snapshot.realtimeTalkVoiceController?.dispose();
-  // Retire callback ownership before stop() can synchronously report idle.
-  // Otherwise a closing session can still mutate the newly selected route.
   state.realtimeTalk.snapshot.realtimeTalkInputLevel.set(0);
   state.realtimeTalk.update({
-    realtimeTalkVoiceController: null,
-    realtimeTalkPlayback: null,
-    realtimeTalkSession: null,
-    realtimeTalkUseSystemDefault: null,
-    realtimeTalkActive: false,
-    realtimeTalkStatus: "idle",
-    realtimeTalkDetail: null,
-    realtimeTalkInputNotice: null,
-    realtimeTalkVideoStream: null,
-    realtimeTalkCameraDevices: [],
-    realtimeTalkVideoCapable: false,
-    realtimeTalkVideoPending: false,
-    realtimeTalkCameraError: false,
+    ...idleTalkState(),
     realtimeTalkConversationState: options.preserveConversation
       ? continueRealtimeTalkConversation(state.realtimeTalk.snapshot.realtimeTalkConversationState)
       : createRealtimeTalkConversationState(),
   });
   playback?.stop();
-  void session?.stop(
-    { disposition: options.disposition ?? "detach" },
-    options.userStopped === true,
-  );
+  const retired = state.realtimeTalk.snapshot;
+  const sessionKey = state.sessionKey;
+  const client = state.client;
+  void session
+    ?.stop({ disposition: options.disposition ?? "detach" }, options.userStopped === true)
+    .catch((error: unknown) => {
+      // Stop retires the old callbacks before the provider confirms shutdown. Only the still-current
+      // End Talk action can present its error; a replacement call or navigation owns its own status.
+      if (
+        options.userStopped &&
+        state.realtimeTalk.snapshot === retired &&
+        state.client === client &&
+        state.sessionKey === sessionKey
+      ) {
+        state.realtimeTalk.update({
+          realtimeTalkStatus: "error",
+          realtimeTalkDetail: formatUiError(error),
+        });
+      }
+    });
 }
 
 export function dismissRealtimeTalkError(state: ChatRealtimeState) {
   if (state.realtimeTalk.snapshot.realtimeTalkStatus !== "error") {
     return;
   }
-  stopChatRealtimeTalk(state);
+  stopChatRealtimeTalk(state, {
+    preserveConversation: !state.realtimeTalk.snapshot.realtimeTalkSession,
+  });
 }
 
 export function attachChatRealtimePageActions(
   state: ChatRealtimeState & Parameters<typeof adoptTalkConsultRun>[0],
-  ...options: [
-    canStart: () => boolean,
-    sendMessage: SplitTalkOptions["sendMessage"],
-    maxSpeechTextLength: () => number | Promise<number>,
-  ]
+  canStart: () => boolean,
+  sendMessage: SplitTalkOptions["sendMessage"],
+  maxSpeechTextLength: () => number | Promise<number>,
 ) {
-  attachChatRealtimeActions(state, ...options);
   state.adoptTalkConsultRun = (run) => adoptTalkConsultRun(state, run);
-}
-
-function attachChatRealtimeActions(
-  state: ChatRealtimeState,
-  canStart: () => boolean = () => true,
-  sendMessage?: SplitTalkOptions["sendMessage"],
-  maxSpeechTextLength?: () => number | Promise<number>,
-) {
   let conversationGeneration = 0;
   let actionsRuntime: typeof import("./talk/chat-actions-runtime.ts") | undefined;
   state.resetRealtimeTalkConversation = () => {
@@ -194,8 +190,6 @@ function attachChatRealtimeActions(
       state.chatError = state.lastError;
       return undefined;
     }
-    // Re-read persisted settings so device choices made elsewhere apply to the
-    // next talk session without a reload.
     const talkSettings = loadSettings();
     const inputDeviceId = useSystemDefault
       ? undefined
@@ -254,7 +248,6 @@ function attachChatRealtimeActions(
       prepareTalkChimes();
     }
     state.realtimeTalk.update({
-      // The prepared playback owns this attempt before the lazy voice controller exists.
       realtimeTalkPlayback: playback,
       realtimeTalkActive: true,
       realtimeTalkStatus: "connecting",
@@ -269,24 +262,12 @@ function attachChatRealtimeActions(
       state.resetRealtimeTalkConversation();
     }
     let split: SplitTalkOptions | undefined;
-    let runtime: typeof import("./talk/chat-actions-runtime.ts");
     try {
-      // Preserve Safari's gesture-bound audio preparation before loading optional code.
       playback.prepare(client, onSuperseded);
       const [result, maxTextLength, loaded] = await Promise.all([
         voiceChange ? undefined : client.request<TalkConfigResult>("talk.config", {}),
-        voiceChange ? undefined : maxSpeechTextLength?.(),
-        retryControlUiImport(() => import("./talk/chat-actions-runtime.ts")).then(
-          ({
-            startChatRealtimeSession,
-            setRealtimeTalkCameraEnabled,
-            switchRealtimeTalkCamera,
-          }) => ({
-            startChatRealtimeSession,
-            setRealtimeTalkCameraEnabled,
-            switchRealtimeTalkCamera,
-          }),
-        ),
+        voiceChange ? undefined : maxSpeechTextLength(),
+        retryControlUiImport(() => import("./talk/chat-actions-runtime.ts")),
         closed,
       ]);
       if (
@@ -302,21 +283,8 @@ function attachChatRealtimeActions(
         }
         return undefined;
       }
-      runtime = loaded;
       actionsRuntime = loaded;
-      const talk = result?.config?.talk;
-      if (talk?.realtime?.mode === "stt-tts") {
-        if (!sendMessage) {
-          throw new Error(t("chat.voice.replyFailed"));
-        }
-        split = {
-          silenceTimeoutMs: talk.silenceTimeoutMs ?? 900,
-          speechMethod: talk.provider || talk.resolved?.provider ? "talk.speak" : "tts.speak",
-          sendMessage,
-          playback,
-          maxTextLength,
-        };
-      }
+      split = loaded.resolveSplitTalkOptions(result, sendMessage, playback, maxTextLength);
     } catch (error) {
       playback.stop();
       if (voiceChange) {
@@ -331,7 +299,7 @@ function attachChatRealtimeActions(
       }
       return undefined;
     }
-    return runtime.startChatRealtimeSession(state, {
+    return actionsRuntime.startChatRealtimeSession(state, {
       client,
       sessionKey,
       voiceController,
@@ -360,8 +328,6 @@ function attachChatRealtimeActions(
     }
     await startRealtimeTalk(false, undefined, playback);
   };
-  // A call cannot exist before startup loads the runtime. Keep camera dispatch
-  // synchronous afterward so disabling it retires the saved intent immediately.
   state.toggleRealtimeTalkCamera = async () =>
     actionsRuntime?.setRealtimeTalkCameraEnabled(
       state,

@@ -1,3 +1,4 @@
+import path from "node:path";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { OnboardOptions } from "../commands/onboard-types.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
@@ -71,8 +72,6 @@ async function detectSetupMigrationSource(
       };
     }
   } catch (error) {
-    // Detection is advisory; one failing provider must not prevent onboarding
-    // from offering other migration sources.
     ctx.logger.debug?.(
       `Migration provider ${provider.id} detection failed: ${formatErrorMessage(error)}`,
     );
@@ -101,8 +100,6 @@ export async function detectSetupMigrationSources(params: {
           `Migration discovery result retained, but plugin cleanup failed: ${formatErrorMessage(error)}`,
         );
       },
-      // Detection is advisory and only feeds the full import, which needs offline ownership.
-      // With a running Gateway, offer no detected sources; the memory step imports through it.
       onForeignOwner: async () => ({ detections: [], providerDescriptors: [] }),
     },
     async (providers) => {
@@ -203,7 +200,6 @@ export async function listSetupMigrationOptions(params: {
   return options;
 }
 
-/** Undefined means cancellation; unknown ids receive the same guidance as `openclaw migrate`. */
 function assertListedMigrationProvider(
   providerId: string | undefined,
   options: readonly SetupMigrationOption[],
@@ -222,19 +218,25 @@ function assertListedMigrationProvider(
   );
 }
 
-async function withSetupMigrationProvider<T>(
+async function withMigrationProvider<T>(
   providerId: string,
   config: OpenClawConfig,
-  run: (provider: MigrationProviderPlugin) => Promise<T>,
+  run: (provider: MigrationProviderPlugin, isBundledClaudeProvider: boolean) => Promise<T>,
 ): Promise<T> {
   const { withPluginMigrationProviders } = await import("../plugins/migration-provider-runtime.js");
-  return await withPluginMigrationProviders({ cfg: config, providerId }, async (providers) => {
-    const provider = providers.find((entry) => entry.id === providerId);
-    if (!provider) {
-      throw new Error(`Migration provider "${providerId}" did not register after activation.`);
-    }
-    return await run(provider);
-  });
+  return await withPluginMigrationProviders(
+    { cfg: config, providerId },
+    async (_providers, resolvedProviders) => {
+      const resolved = resolvedProviders.find((entry) => entry.provider.id === providerId);
+      if (!resolved) {
+        throw new Error(`Migration provider "${providerId}" did not register after activation.`);
+      }
+      return await run(
+        resolved.provider,
+        resolved.pluginId === "migrate-claude" && resolved.origin === "bundled",
+      );
+    },
+  );
 }
 
 export async function runSetupMigrationImport(params: {
@@ -326,7 +328,7 @@ export async function runSetupMigrationImport(params: {
     });
     if (promotionResume) {
       const committedConfig = await params.readConfigFile();
-      return await withSetupMigrationProvider(providerId, committedConfig, async (provider) => {
+      return await withMigrationProvider(providerId, committedConfig, async (provider) => {
         assertDeferredMigrationApplyContract(provider, promotionResume.continuation.plan);
         return await finalizeSetupMigrationPromotion({
           provider,
@@ -349,7 +351,7 @@ export async function runSetupMigrationImport(params: {
       workspaceDir,
     });
     assertFreshSetupMigrationTarget(freshness);
-    return await withSetupMigrationProvider(providerId, lockedBaseConfig, async (provider) => {
+    return await withMigrationProvider(providerId, lockedBaseConfig, async (provider, isClaude) => {
       const planningBaseConfig = await params.readConfigFile();
       const planningTargetSnapshotHash = await buildSetupMigrationTargetSnapshot({
         config: planningBaseConfig,
@@ -387,7 +389,13 @@ export async function runSetupMigrationImport(params: {
       let ctx: MigrationProviderContext = {
         config: targetConfig,
         stateDir,
-        source: sourceDir,
+        source:
+          isClaude &&
+          detection?.source &&
+          path.basename(detection.source) === ".claude" &&
+          !params.opts.importSource?.trim()
+            ? undefined
+            : sourceDir,
         overwrite: false,
         logger: migrationLogger,
         includeSecrets: importSecrets,

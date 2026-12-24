@@ -43,7 +43,6 @@ it("keeps authenticated shared access through cold account selection but honors 
 
 it("keeps refresh failures live through the selected-account pending filter", () => {
   const failures: { acquisition: "provider"; provider: string }[] = [];
-  // Same shape as the catalog reporter: status fields are live getters on retained inventory.
   const snapshot = {
     entries: [],
     routeVariants: [],

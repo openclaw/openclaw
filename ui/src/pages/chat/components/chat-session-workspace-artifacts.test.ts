@@ -114,7 +114,6 @@ describe("session workspace artifacts", () => {
   }
 
   async function createBinaryArtifact() {
-    // jsdom's Blob lacks arrayBuffer; binary download tests need the native byte contract.
     vi.stubGlobal("Blob", NodeBlob);
     const fixture = createArtifactHost("application/zip", "UEsAAQ==", {
       title: "archive.zip",
@@ -323,7 +322,6 @@ describe("session workspace artifacts", () => {
         selectSessionWorkspacePreview(fixture.state, null);
       }
       const aborted = signal.aborted;
-      // A transport can finish despite cancellation; closed tabs must not return.
       transfer.resolve(
         contentKind === "file"
           ? new Response("file,bytes\n", { headers: { "Content-Type": mimeType } })

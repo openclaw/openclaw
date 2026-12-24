@@ -1,4 +1,3 @@
-// Session lifecycle event tests cover lifecycle event ordering and serialization.
 import { describe, expect, it } from "vitest";
 import {
   emitSessionIdentityMutation,

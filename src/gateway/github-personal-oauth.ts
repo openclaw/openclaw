@@ -84,7 +84,6 @@ function needsRefresh(selection: UserGitHubConnected): boolean {
   );
 }
 
-/** Personal adapters share device transport and profile materialization with System/agent OAuth. */
 export function createPersonalGitHubOAuthLifecycle() {
   const abort = new AbortController();
   const polls = new Map<string, Promise<UsersGitHubAuthorizePollResult>>();
@@ -188,7 +187,6 @@ export function createPersonalGitHubOAuthLifecycle() {
         };
         await lease.assertOwned();
         assertInstall();
-        // A prior attempt may have materialized the inactive candidate before losing its response.
         await removeManagedGitHubProfile(profileDir(candidate.profileId));
         await lease.assertOwned();
         assertInstall();
@@ -385,7 +383,6 @@ export function createPersonalGitHubOAuthLifecycle() {
             await materializeRefresh(owner, id, selection.refresh.operationId, lease);
             return;
           }
-          // An owner that exited after dispatch cannot prove its rotating grant survived.
           if (selection.refresh) {
             return;
           }
@@ -399,7 +396,6 @@ export function createPersonalGitHubOAuthLifecycle() {
           lease.assertCurrent();
           let result;
           try {
-            // The claim write invalidates the prior read; retain the claimed incarnation for dispatch.
             const prepared = await prepareUserGitHubConnection(owner).catch((cause: unknown) => {
               throw createOAuthRefreshError(
                 "My GitHub refresh preparation failed before dispatch.",
@@ -412,7 +408,6 @@ export function createPersonalGitHubOAuthLifecycle() {
                 { cause },
               );
             });
-            // Refresh rotates remote credentials: shutdown drains this bounded exchange, never aborts it.
             result = await refreshGitHubOAuthToken({
               refreshToken: selection.refreshToken,
               assertCurrent: async () => {
@@ -462,8 +457,6 @@ export function createPersonalGitHubOAuthLifecycle() {
             );
             return;
           }
-          // Persist remote rotation even if the initiating request closed or its profile merged.
-          // The exact operation CAS fences disconnect/replacement; memory retries use that same CAS.
           const pending = {
             owner,
             profileId: id,
@@ -508,9 +501,7 @@ export function createPersonalGitHubOAuthLifecycle() {
       try {
         await persistRotation(pending);
         rotated.delete(pending.profileId);
-      } catch {
-        /* Keep the exact rotated pair for the next durable write. */
-      }
+      } catch {}
     }
     for (const id of retirements) {
       await retire(id);
@@ -526,7 +517,6 @@ export function createPersonalGitHubOAuthLifecycle() {
     const scan = { databasePath, current: true, empty: false };
     connectionScan = scan;
     const connections = await listUserGitHubConnectionsAsync();
-    // Existing connection receipts also invalidate a scan while its read is in flight.
     scan.empty = connections.length === 0;
     for (const { owner, connection } of connections) {
       if (stopped) {
@@ -541,9 +531,7 @@ export function createPersonalGitHubOAuthLifecycle() {
       }
       try {
         await refresh(owner);
-      } catch {
-        /* Exact pending recovery remains durable for retry. */
-      }
+      } catch {}
     }
   };
 
@@ -658,9 +646,7 @@ export function createPersonalGitHubOAuthLifecycle() {
       for (const pending of rotated.values()) {
         try {
           await persistRotation(pending);
-        } catch {
-          /* In-memory rotation remains owned until process exit. */
-        }
+        } catch {}
       }
     },
   };

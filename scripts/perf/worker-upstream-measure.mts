@@ -1,8 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/perf/worker-upstream-measure.mts <output-root>
-// Five interleaved samples per arm after priming; identical TLS WebSocket traffic.
-// Inject 35 ms DNS, 170 ms initial dial and 85 ms per direction (170 ms RTT).
-// Bind precedes connect-start by 1,000 ms; proxy creation precedes it by 286 ms.
-// Accept lower median/p95 connect wait and exactly one upstream per worker.
 import assert from "node:assert/strict";
 import { X509Certificate } from "node:crypto";
 import dns from "node:dns";

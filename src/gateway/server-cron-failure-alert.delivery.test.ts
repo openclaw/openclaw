@@ -15,7 +15,7 @@ import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/chan
 import { sendGatewayCronFailureAlert } from "./server-cron-notifications.js";
 
 // mock-isolation: target resolution and history writes are stubbed; cron send, outbound
-// delivery, the durable queue, and the channel adapter boundary are real.
+
 const mocks = vi.hoisted(() => ({
   commitConfirmedVisibleMessage: vi.fn<typeof confirmedVisible.commitConfirmedVisibleMessage>(),
 }));

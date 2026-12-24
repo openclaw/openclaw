@@ -1,4 +1,3 @@
-// QA Lab producer exercises Voice Call CLI, Gateway RPC/tool, webhook, and realtime consult.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -74,6 +73,10 @@ function withVoiceCallConfig(params: {
   const config = params.config;
   return {
     ...config,
+    tools: {
+      ...config.tools,
+      alsoAllow: [...new Set([...(config.tools?.alsoAllow ?? []), "voice_call"])],
+    },
     plugins: {
       ...config.plugins,
       enabled: true,
@@ -158,8 +161,6 @@ async function waitForFinalToolResult(params: {
       }
       ended = true;
     }
-    // The fixture appends before reporting. Socket closure can overtake receipt delivery,
-    // so the durable record still decides whether the consult completed.
     const raw = await fs.readFile(params.filePath, "utf8").catch(() => "");
     const entries = raw
       .split("\n")
