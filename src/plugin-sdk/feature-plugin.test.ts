@@ -239,6 +239,32 @@ describe("typed feature plugins", () => {
     ...Array.from({ length: 3 }, () => "x".repeat(65_536)),
     "x".repeat(bytes - 3 * 65_536 - 13),
   ];
+  const registerEcho = (readOutput: () => unknown) => {
+    const echoContract = defineFeatureContract({
+      pluginId: contract.pluginId,
+      operations: {
+        echo: {
+          kind: "query",
+          description: "Return the requested fixture.",
+          input: Type.Unknown(),
+          output: Type.Unknown(),
+        },
+      },
+      events: {},
+    });
+    defineFeaturePlugin({
+      ...definition,
+      contract: echoContract,
+      setup: () => ({ echo: () => readOutput() }),
+    }).register(captured.api);
+    const action = expectDefined(captured.sessionActions[0], "registered echo action");
+    return (payload: unknown) =>
+      action.handler({
+        pluginId: contract.pluginId,
+        actionId: "echo",
+        payload: payload as PluginJsonValue,
+      });
+  };
   it.each([
     ["nodes", Array(4095).fill(0), Array(4096).fill(0), "has more than 4096 nodes"],
     ["depth", nest(32), nest(33), "is nested more than 32 levels deep"],
@@ -257,31 +283,8 @@ describe("typed feature plugins", () => {
     ],
     ["non-JSON value", [null], [undefined], "has a value that is not plain JSON"],
   ])("names the violated payload limit: %s", async (_limit, accepted, rejected, reason) => {
-    const echoContract = defineFeatureContract({
-      pluginId: contract.pluginId,
-      operations: {
-        echo: {
-          kind: "query",
-          description: "Return the requested fixture.",
-          input: Type.Unknown(),
-          output: Type.Unknown(),
-        },
-      },
-      events: {},
-    });
     let output: unknown = accepted;
-    defineFeaturePlugin({
-      ...definition,
-      contract: echoContract,
-      setup: () => ({ echo: () => output }),
-    }).register(captured.api);
-    const action = expectDefined(captured.sessionActions[0], "registered echo action");
-    const invoke = (payload: unknown) =>
-      action.handler({
-        pluginId: contract.pluginId,
-        actionId: "echo",
-        payload: payload as PluginJsonValue,
-      });
+    const invoke = registerEcho(() => output);
     await expect(invoke(accepted)).resolves.toEqual({ ok: true, result: accepted });
     await expect(invoke(rejected)).resolves.toEqual({
       ok: false,
@@ -294,6 +297,22 @@ describe("typed feature plugins", () => {
       code: "INVALID_OUTPUT",
       error: `Feature output must be bounded JSON: it ${reason}`,
     });
+  });
+
+  it("reports the violation from the read that rejected the payload", async () => {
+    let reads = 0;
+    const invoke = registerEcho(() => ({
+      get value() {
+        return "x".repeat(reads++ === 0 ? 65_537 : 1);
+      },
+    }));
+    await expect(invoke(null)).resolves.toEqual({
+      ok: false,
+      code: "INVALID_OUTPUT",
+      error:
+        "Feature output must be bounded JSON: it has a string or key longer than 65536 UTF-16 code units",
+    });
+    expect(reads).toBe(1);
   });
 
   it.each([

@@ -98,8 +98,8 @@ return the key. Your plugin loads catalogs and selects the locale.
 and output schemas. `defineFeaturePlugin` implements them through
 `setup(api, events)` and registers each operation as a plugin session action.
 Queries require `operator.read`; actions require `operator.write`. Payloads are
-plain JSON, limited to 4,096 nodes, 32 levels, 512 keys per object, 65,536
-characters per string, and 256 KiB. Set tighter schema limits.
+plain JSON within 4,096 nodes, 32 levels, 512 keys per object, 65,536 UTF-16
+units per string or key, and 256 KiB serialized UTF-8.
 
 An operation with a `tool` declaration also registers an agent tool. Returning
 `false` from `isToolAvailable(operation, toolContext)` withholds it. Optional

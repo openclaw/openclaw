@@ -41,12 +41,12 @@ function findPluginJsonValueViolation(
   let violation: string | undefined;
   if (Array.isArray(value)) {
     state.depth += 1;
-    value.every((entry) => {
+    const ok = value.every((entry) => {
       violation = findPluginJsonValueViolation(entry, state);
       return violation === undefined;
     });
     state.depth -= 1;
-    return violation;
+    return ok ? undefined : (violation ?? NOT_PLAIN_JSON);
   }
   if (typeof value !== "object") {
     return NOT_PLAIN_JSON;
@@ -71,7 +71,8 @@ function findPluginJsonValueViolation(
   return violation;
 }
 
-export function describePluginJsonValueViolation(value: unknown): string | undefined {
+/** Returns why a value is not bounded JSON, or undefined when it is. */
+function describePluginJsonValueViolation(value: unknown): string | undefined {
   const violation = findPluginJsonValueViolation(value, { depth: 0, nodes: 0 });
   if (violation !== undefined) {
     return violation;
@@ -83,6 +84,17 @@ export function describePluginJsonValueViolation(value: unknown): string | undef
       : `is larger than ${maxSerializedBytes} bytes of serialized UTF-8 JSON`;
   } catch {
     return NOT_PLAIN_JSON;
+  }
+}
+
+/** Narrows a value or throws the error built from the violation this single pass found. */
+export function assertPluginJsonValue(
+  value: unknown,
+  createError: (violation: string) => Error,
+): asserts value is PluginJsonValue {
+  const violation = describePluginJsonValueViolation(value);
+  if (violation !== undefined) {
+    throw createError(violation);
   }
 }
 
