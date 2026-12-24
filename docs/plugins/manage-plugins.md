@@ -227,7 +227,9 @@ warnings and leftovers cause problems, restart the Gateway.
 ## Manage plugins from an agent conversation
 
 The owner-only `plugins` tool can list, inspect, search, enable, disable, uninstall, and reload
-plugins. Replace saved `plugins` tool `install` calls with a [request in chat](#install-from-chat).
+plugins. Its `reviewOfficialSource` action identifies the source of an official plugin for you
+to review. It does not install the plugin. Replace saved `plugins` tool `install` calls with a
+[request in chat](#install-from-chat).
 For a pinned ClawHub release, run `openclaw plugins install clawhub:@scope/name@1.2.3` yourself,
 using the exact reviewed package and version. Local, npm, Git, and archive sources also need the CLI.
 

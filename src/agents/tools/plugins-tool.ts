@@ -100,6 +100,7 @@ const PluginsToolSchema = Type.Object(
       "list",
       "inspect",
       "search",
+      "reviewOfficialSource",
       "enable",
       "disable",
       "uninstall",
@@ -206,7 +207,7 @@ function preparePluginArguments(args: unknown) {
     );
   }
   if (official) {
-    return { action: "search", pluginId: name };
+    return { action: "reviewOfficialSource", pluginId: name };
   }
   return refuseInstall(target, Boolean(version));
 }
@@ -274,10 +275,9 @@ export function createPluginsTool(options?: {
               ? { plugins: [{ pluginId: required("pluginId") }], ...consent }
               : { pluginId: required("pluginId") };
           break;
+        case "reviewOfficialSource":
+          return await handOffOfficialInstall(required("pluginId"));
         case "search":
-          if (params.pluginId && !params.query) {
-            return await handOffOfficialInstall(required("pluginId"));
-          }
           method = "plugins.search";
           request = { query: required("query"), limit: 10 };
           break;

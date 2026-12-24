@@ -53,6 +53,29 @@ beforeEach(() => {
 });
 afterEach(() => refresh.close());
 
+it("requires a query for a plugin search even when an official ID is present", async () => {
+  const read = vi.spyOn(catalog, "loadOfficialCatalog").mockResolvedValue({ entries: [] });
+  try {
+    const tool = createPluginsTool();
+    const args = { action: "search", pluginId: "openclaw-weixin" };
+    const prepared = prepareResolvedToolCall(tool, {
+      type: "toolCall",
+      id: "search",
+      name: "plugins",
+      arguments: args,
+    });
+    expect(prepared.kind).toBe("prepared");
+    if (prepared.kind === "prepared") {
+      await expect(tool.execute("search", prepared.args)).rejects.toThrow("query required");
+    }
+    await expect(execute(args)).rejects.toThrow("query required");
+    expect(read).not.toHaveBeenCalled();
+    expect(callGateway).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+  }
+});
+
 it.each(["npm", undefined])("does not substitute a registry for saved source %s", (source) => {
   const prepared = prepareResolvedToolCall(createPluginsTool(), {
     type: "toolCall",
