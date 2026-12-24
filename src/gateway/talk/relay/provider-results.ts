@@ -171,6 +171,7 @@ export function submitFinalProviderToolResult(params: {
 }
 
 export function clearRelayAgentToolCall(session: RelaySession, callId: string): void {
+  session.terminalProviderResults.delete(callId);
   const registration = session.activeAgentToolCalls.get(callId);
   session.activeAgentToolCalls.delete(callId);
   if (!registration) {

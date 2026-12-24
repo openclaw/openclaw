@@ -518,7 +518,7 @@ export function createTalkRealtimeRelaySession(
           if (
             forcedConsult.kind === "already_delivered" ||
             (relay.pendingFinalToolResults.has(forcedConsult.handle.id) &&
-              !relay.forcedTerminalProviderResults.has(forcedConsult.handle.id))
+              !relay.terminalProviderResults.has(forcedConsult.handle.id))
           ) {
             const result = relay.harness.forcedConsults.isCancelled(forcedConsult.handle)
               ? buildRealtimeVoiceAgentCancelProviderResult(
@@ -532,7 +532,7 @@ export function createTalkRealtimeRelaySession(
               options: suppressedToolResultOptions(relay),
             });
           }
-          if (relay.forcedTerminalProviderResults.has(forcedConsult.handle.id)) {
+          if (relay.terminalProviderResults.has(forcedConsult.handle.id)) {
             return relay.pendingFinalToolResults.get(forcedConsult.handle.id);
           }
           if (
@@ -677,7 +677,7 @@ export function createTalkRealtimeRelaySession(
     pendingFinalToolResults: new Map(),
     pendingProviderToolResults: new Map(),
     pendingWorkingToolResults: new Map(),
-    forcedTerminalProviderResults: new Map(),
+    terminalProviderResults: new Map(),
     toolResultEpoch: 0,
     ...(params.cfg ? { voiceConfig: params.cfg } : {}),
     voiceSessionCreated: false,

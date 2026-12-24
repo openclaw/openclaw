@@ -7,7 +7,7 @@ import {
 } from "./forced-consults.js";
 import { submitTalkRealtimeRelayToolResult } from "./operations.js";
 import { reportToolResultFailure, suppressedToolResultOptions } from "./provider-results.js";
-import { relaySessions, type RelaySession } from "./state.js";
+import { ensureRelayTurn, relaySessions, type RelaySession } from "./state.js";
 
 type PrepareAcknowledgment = () => (text: string) => void;
 const streamedRuns = new WeakMap<RelaySession, Map<string, PrepareAcknowledgment>>();
@@ -167,15 +167,29 @@ export async function settleSteeredRelayConsult(runId: string, targetRunId: stri
     slot && session.harness.forcedConsults.handles().find((handle) => handle.id === slot[0]);
   if (slot) {
     const epoch = session.toolResultEpoch;
+    const result = buildAlreadyDeliveredToolResult();
+    const options = forced ? { suppressResponse: true } : suppressedToolResultOptions(session);
     try {
       await submitTalkRealtimeRelayToolResult({
         relaySessionId: session.id,
         connId: session.connId,
         callId: slot[0],
-        result: buildAlreadyDeliveredToolResult(),
-        options: forced ? { suppressResponse: true } : suppressedToolResultOptions(session),
+        result,
+        options,
       });
     } catch {
+      if (
+        !forced &&
+        relaySessions.get(session.id) === session &&
+        session.toolResultEpoch === epoch
+      ) {
+        session.terminalProviderResults.set(slot[0], {
+          result,
+          options,
+          epoch,
+          turnId: ensureRelayTurn(session),
+        });
+      }
       reportToolResultFailure(session, epoch);
     }
   }

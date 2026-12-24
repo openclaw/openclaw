@@ -374,6 +374,10 @@ export function submitTalkRealtimeRelayToolResult(params: {
   ) {
     throw new Error("Realtime provider does not support suppressed tool results");
   }
+  const terminal = session.terminalProviderResults.get(params.callId);
+  if (terminal) {
+    params = { ...params, result: terminal.result, options: terminal.options };
+  }
   const final = params.options?.willContinue !== true;
   const turnId = ensureRelayTurn(session);
   const epoch = session.toolResultEpoch;
@@ -653,13 +657,13 @@ export async function cancelTalkRealtimeRelayTurn(params: {
     }
   }
   const terminalEpoch = ++session.toolResultEpoch;
-  session.forcedTerminalProviderResults.clear();
+  session.terminalProviderResults.clear();
   if (!session.toolCalls.markCancelled([...rootCallIds, ...forcedNativeCallIds], turnId)) {
     throw new Error("Realtime relay cancellation could not record tool state");
   }
   for (const { handle, nativeCallIds } of forcedConsults) {
     session.harness.forcedConsults.markCancelled(handle);
-    session.forcedTerminalProviderResults.set(handle.id, {
+    session.terminalProviderResults.set(handle.id, {
       result: buildRealtimeVoiceAgentCancelProviderResult(
         "OpenClaw cancelled this consult before completion. Do not restart it.",
       ),

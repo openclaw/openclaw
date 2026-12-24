@@ -89,7 +89,7 @@ export type TalkRealtimeRelayEventPayload = TalkRealtimeRelayEventData & { relay
 
 type TalkRealtimeRelayEvent = TalkRealtimeRelayEventData & { talkEvent?: TalkEvent };
 
-export type ForcedTerminalProviderResult = {
+export type TerminalProviderResult = {
   result: unknown;
   options?: RealtimeVoiceToolResultOptions;
   turnId: string;
@@ -337,7 +337,7 @@ export type RelaySession = {
   pendingFinalToolResults: Map<string, Promise<void>>;
   pendingProviderToolResults: Map<string, Promise<void>>;
   pendingWorkingToolResults: Map<string, Promise<void>>;
-  forcedTerminalProviderResults: Map<string, ForcedTerminalProviderResult>;
+  terminalProviderResults: Map<string, TerminalProviderResult>;
   toolResultEpoch: number;
   voiceConfig?: OpenClawConfig;
   voiceSessionSource?: ClientVoiceSessionSource;
@@ -560,7 +560,7 @@ export function resetTalkRealtimeRelayContinuity(
     ...session.pendingFinalToolResults.keys(),
     ...session.pendingProviderToolResults.keys(),
     ...session.pendingWorkingToolResults.keys(),
-    ...session.forcedTerminalProviderResults.keys(),
+    ...session.terminalProviderResults.keys(),
   ]);
   for (const handle of session.harness.forcedConsults.handles()) {
     retiredCallIds.add(handle.id);
@@ -578,7 +578,7 @@ export function resetTalkRealtimeRelayContinuity(
   session.toolCalls.clearProviderCompleted();
   session.pendingProviderToolResults.clear();
   session.pendingWorkingToolResults.clear();
-  session.forcedTerminalProviderResults.clear();
+  session.terminalProviderResults.clear();
   session.harness.forcedConsults.clear();
   retireRelayAgentRuns(session);
   const turnId = session.harness.talk.activeTurnId;

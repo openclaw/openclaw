@@ -1773,6 +1773,20 @@ describe("talk realtime gateway relay", () => {
     expect(JSON.stringify(fixture.eventsOf("error"))).not.toContain("private-native-send-detail");
     expect(fixture.abortController.signal.aborted).toBe(false);
     expect(fixture.bridge.close).not.toHaveBeenCalled();
+    expect(
+      fixture.eventsOf("toolResult").filter(({ callId }) => callId === "native-followup"),
+    ).toHaveLength(0);
+    await submitResult(fixture.session, "native-followup", {
+      result: "OpenClaw finished with no text.",
+    });
+    expect(fixture.bridge.submitToolResult).toHaveBeenLastCalledWith(
+      "native-followup",
+      DELIVERED_RESULT,
+      undefined,
+    );
+    expect(
+      fixture.eventsOf("toolResult").filter(({ callId }) => callId === "native-followup"),
+    ).toHaveLength(1);
   });
 
   it.each([

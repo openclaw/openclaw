@@ -24,7 +24,7 @@ import {
   noFallbackRelayOutputFlush,
   relaySessions,
   resolveRelayProviderToolCallId,
-  type ForcedTerminalProviderResult,
+  type TerminalProviderResult,
   type RelayAgentControlProviderSubmission,
   type RelaySession,
 } from "./state.js";
@@ -56,13 +56,13 @@ export function buildAlreadyDeliveredToolResult(): Record<string, string> {
 function completeForcedTerminalProviderResult(
   session: RelaySession,
   callId: string,
-  terminal: ForcedTerminalProviderResult,
+  terminal: TerminalProviderResult,
   submission: void | Promise<void>,
   onAccepted: () => void | Promise<void>,
 ): void | Promise<void> {
   const clearTerminal = () => {
-    if (session.forcedTerminalProviderResults.get(callId) === terminal) {
-      session.forcedTerminalProviderResults.delete(callId);
+    if (session.terminalProviderResults.get(callId) === terminal) {
+      session.terminalProviderResults.delete(callId);
     }
   };
   const completion = completeAfterToolResultSubmissions(session, [submission], () => {
@@ -116,13 +116,13 @@ export function submitRelayAgentControlProviderResults(
     if (forcedConsult) {
       const nativeCallIds = session.harness.forcedConsults.nativeCallIds(forcedConsult);
       providerResponseStarted ||= toolResultOptions === undefined && nativeCallIds.length > 0;
-      const terminal: ForcedTerminalProviderResult = {
+      const terminal: TerminalProviderResult = {
         result: providerResult,
         options: toolResultOptions,
         turnId,
         epoch,
       };
-      session.forcedTerminalProviderResults.set(callId, terminal);
+      session.terminalProviderResults.set(callId, terminal);
       const drained = drainForcedTerminalProviderResultsAfterPending(
         session,
         forcedConsult,
@@ -205,12 +205,12 @@ export function scheduleForcedAgentConsult(session: RelaySession, question: stri
 function drainForcedTerminalProviderResults(
   session: RelaySession,
   handle: RealtimeVoiceForcedConsultHandle,
-  terminal: ForcedTerminalProviderResult,
+  terminal: TerminalProviderResult,
 ): void | Promise<void> {
   const isCurrent = () =>
     relaySessions.get(session.id) === session &&
     session.toolResultEpoch === terminal.epoch &&
-    session.forcedTerminalProviderResults.get(handle.id) === terminal;
+    session.terminalProviderResults.get(handle.id) === terminal;
   if (!isCurrent()) {
     return;
   }
@@ -255,7 +255,7 @@ function drainForcedTerminalProviderResults(
 function drainForcedTerminalProviderResultsAfterPending(
   session: RelaySession,
   handle: RealtimeVoiceForcedConsultHandle,
-  terminal: ForcedTerminalProviderResult,
+  terminal: TerminalProviderResult,
 ): void | Promise<void> {
   const pending = (terminal.nativeCallIds ?? session.harness.forcedConsults.nativeCallIds(handle))
     .map((callId) => session.pendingProviderToolResults.get(callId))
@@ -340,8 +340,8 @@ export function submitForcedTalkRealtimeRelayToolResult(
     const providerResult = buildRealtimeVoiceAgentCancelProviderResult(
       "OpenClaw cancelled this consult before completion. Do not restart it.",
     );
-    const existing = session.forcedTerminalProviderResults.get(forcedConsult.id);
-    const terminal: ForcedTerminalProviderResult =
+    const existing = session.terminalProviderResults.get(forcedConsult.id);
+    const terminal: TerminalProviderResult =
       existing?.epoch === session.toolResultEpoch
         ? existing
         : {
@@ -350,7 +350,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
             turnId,
             epoch: session.toolResultEpoch,
           };
-    session.forcedTerminalProviderResults.set(forcedConsult.id, terminal);
+    session.terminalProviderResults.set(forcedConsult.id, terminal);
     const drained = drainForcedTerminalProviderResultsAfterPending(
       session,
       forcedConsult,
@@ -470,13 +470,13 @@ export function submitForcedTalkRealtimeRelayToolResult(
       ),
   );
   const providerResult = providerOptions ? buildAlreadyDeliveredToolResult() : params.result;
-  const terminal: ForcedTerminalProviderResult = {
+  const terminal: TerminalProviderResult = {
     result: providerResult,
     options: providerOptions,
     turnId,
     epoch: session.toolResultEpoch,
   };
-  session.forcedTerminalProviderResults.set(forcedConsult.id, terminal);
+  session.terminalProviderResults.set(forcedConsult.id, terminal);
   const pending = session.bridge.bridge.supportsToolResultContinuation
     ? session.pendingWorkingToolResults.get(callId)
     : undefined;
