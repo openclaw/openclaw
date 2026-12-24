@@ -38,6 +38,7 @@ import {
   REMEMBER_EXCERPT_MAX_BYTES,
   NOTHING_SAVED,
   UNVERIFIED_USER_EXCERPT,
+  type CitedLines,
   type RememberOutput,
 } from "./remember-contract.js";
 import {
@@ -262,6 +263,27 @@ export class StorageIngestion extends StorageLifecycle {
       throw blocked();
     }
     return rows;
+  }
+
+  private resumeAcceptedRemember(access: VaultAccess) {
+    const accepted = this.store.withDatabase((db) =>
+      executeSqliteQueryTakeFirstSync(
+        db,
+        getNodeSqliteKysely<StorageTables>(db)
+          .selectFrom("mutations")
+          .select(["request", "plan"])
+          .where("scope", "=", scopeKey(access.scope))
+          .where("state", "=", "accepted")
+          .limit(1),
+      ),
+    );
+    if (!accepted) {
+      return;
+    }
+    const plan: Plan = JSON.parse(accepted.plan);
+    if (plan.rememberPlan && plan.actor === "agent" && plan.agentId === access.agentId) {
+      this.resume(access, accepted.request);
+    }
   }
 
   async createClaims(
@@ -628,6 +650,7 @@ export class StorageIngestion extends StorageLifecycle {
     legacyFlushRequestId?: string,
     authoredExcerpt?: string | null,
     workspace?: string,
+    lines?: readonly CitedLines[],
   ): Promise<RememberOutput> {
     if (
       !Check(RememberInput, input) ||
@@ -720,6 +743,9 @@ export class StorageIngestion extends StorageLifecycle {
         };
       }
     }
+    if (lines) {
+      this.resumeAcceptedRemember(access);
+    }
     if (authoredExcerpt === null) {
       throw new Error(UNVERIFIED_USER_EXCERPT);
     }
@@ -741,6 +767,13 @@ export class StorageIngestion extends StorageLifecycle {
         );
       }
     }
+    const sourceLines = sourceExcerpt.split(/\r?\n/);
+    const items = lines
+      ? input.items.map((item, n) => ({
+          ...item,
+          excerpt: sourceLines.slice(lines[n]!.start_line - 1, lines[n]!.end_line).join("\n"),
+        }))
+      : input.items;
     const { plan, fingerprint, documentEvidence, attribution } = await this.run(
       access,
       async (vault) => {
@@ -771,7 +804,7 @@ export class StorageIngestion extends StorageLifecycle {
             data,
             eligible(data, withdrawn, false),
             {
-              items: input.items,
+              items,
               attribution: sourceLabel,
               excerpt: document ? document.passage : sourceExcerpt,
             },
@@ -847,7 +880,12 @@ export class StorageIngestion extends StorageLifecycle {
           items: inserts.map((n) => ({
             key: `i${n}`,
             kind: "claim" as const,
-            input: claimPayload(input.items[n]!, plan[n]!, evidence, attribution),
+            input: claimPayload(
+              input.items[n]!,
+              plan[n]!,
+              { ...evidence, ...lines?.[n] },
+              attribution,
+            ),
           })),
         },
         access,
