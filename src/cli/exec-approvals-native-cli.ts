@@ -6,6 +6,7 @@ import { formatCliError, readStdin } from "./exec-approvals-cli.shared.js";
 import {
   commitNativeExecLocal,
   loadSnapshotLocal,
+  NATIVE_EXEC_OWNER_WAIT,
   saveSnapshotLocal,
 } from "./exec-approvals-local.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
@@ -25,13 +26,13 @@ export function registerNativeExecApprovalsCli(approvals: Command): void {
         }
         let result;
         if (input.operation === "get") {
-          result = await loadSnapshotLocal();
+          result = await loadSnapshotLocal(NATIVE_EXEC_OWNER_WAIT);
         } else if (input.operation === "set") {
           const policy = parsePersistedExecApprovals(JSON.stringify(input.file));
           if (!policy.ok) {
             throw new Error(`Invalid native exec approval policy: ${policy.error}`);
           }
-          result = await saveSnapshotLocal(policy.value, input.baseHash);
+          result = await saveSnapshotLocal(policy.value, input.baseHash, NATIVE_EXEC_OWNER_WAIT);
         } else {
           const { operation: _operation, ...authorization } = input;
           result = await commitNativeExecLocal(authorization);

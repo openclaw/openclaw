@@ -18,12 +18,25 @@ import { runWithLocalStateOwner } from "./local-state-owner.js";
 
 type LocalExecApprovalsSnapshot = Pick<ExecApprovalsSnapshot, "path" | "exists" | "hash" | "file">;
 
-export function loadSnapshotLocal(): Promise<LocalExecApprovalsSnapshot> {
+type OfflineOwnerWait = NonNullable<
+  Parameters<typeof runWithLocalStateOwner>[0]["offlineOwnerWait"]
+>;
+
+/**
+ * The macOS app starts one short-lived helper per approval step, so parallel commands contend for
+ * offline ownership. Stay well below the app's 60 s helper timeout.
+ */
+export const NATIVE_EXEC_OWNER_WAIT: OfflineOwnerWait = { timeoutMs: 15_000, pollIntervalMs: 50 };
+
+export function loadSnapshotLocal(
+  offlineOwnerWait?: OfflineOwnerWait,
+): Promise<LocalExecApprovalsSnapshot> {
   return runWithLocalStateOwner({
     method: "exec.approvals.get",
     params: {},
     target: "default exec approvals",
     databaseEngine: "configured",
+    offlineOwnerWait,
     requiredCapabilities: [GATEWAY_SERVER_CAPS.EXEC_APPROVALS_GET_OWNER],
     recoveryCommand: "openclaw approvals get --json",
     runLocal: async ({ env, assertCurrent }) => {
@@ -45,6 +58,7 @@ export function loadSnapshotLocal(): Promise<LocalExecApprovalsSnapshot> {
 export function saveSnapshotLocal(
   file: ExecApprovalsFile,
   baseHash: string,
+  offlineOwnerWait?: OfflineOwnerWait,
 ): Promise<LocalExecApprovalsSnapshot> {
   const legacyAgentError = getLegacyExecApprovalsAgentError(file);
   if (legacyAgentError) {
@@ -56,6 +70,7 @@ export function saveSnapshotLocal(
     params: { file: normalized, baseHash },
     target: "default exec approvals",
     databaseEngine: "configured",
+    offlineOwnerWait,
     requiredCapabilities: [GATEWAY_SERVER_CAPS.EXEC_APPROVALS_SET_OWNER],
     recoveryCommand: "openclaw approvals get --json",
     runLocal: async ({ assertCurrent }) => {
@@ -85,6 +100,7 @@ export function commitNativeExecLocal(
     params: input,
     target: "native exec authorization",
     databaseEngine: "configured",
+    offlineOwnerWait: NATIVE_EXEC_OWNER_WAIT,
     requiredCapabilities: [GATEWAY_SERVER_CAPS.EXEC_APPROVALS_NATIVE_COMMIT],
     recoveryCommand: "openclaw approvals get --json",
     runLocal: async ({ assertCurrent }) => {
