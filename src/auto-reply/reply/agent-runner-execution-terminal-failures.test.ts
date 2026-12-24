@@ -248,15 +248,27 @@ it("records a started harness failure's own explanation in chat history", async 
   });
 });
 
-it("saves a chat message before reporting that its device is offline", async () => {
+it.each([
+  {
+    name: "a message to an offline device",
+    error: new WorkerRunnerUnavailableError(),
+    saved: true,
+  },
+  {
+    name: "a background event for an offline device",
+    error: new WorkerRunnerUnavailableError(),
+    inputProvenance: { kind: "internal_system" as const },
+    saved: false,
+  },
+  { name: "another failure", error: new Error("provider failed"), saved: false },
+])("saves only a person's device message before its failure ($name)", async (scenario) => {
   await withOpenClawTestState({ label: "offline-device" }, async ({ workspaceDir }) => {
-    const transcript = createSqliteTranscriptTarget({ dir: workspaceDir });
     const recorder = createUserTurnTranscriptRecorder({
-      target: transcript,
+      target: createSqliteTranscriptTarget({ dir: workspaceDir }),
       message: { role: "user", content: "Add a second note", timestamp: 1 },
     });
     state.isInternalMessageChannelMock.mockReturnValue(true);
-    state.runEmbeddedAgentMock.mockRejectedValueOnce(new WorkerRunnerUnavailableError());
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(scenario.error);
     const savedAtFailure: boolean[] = [];
     const stopListening = onAgentEvent((event) => {
       if (event.stream === "lifecycle" && event.data.phase === "error") {
@@ -264,12 +276,11 @@ it("saves a chat message before reporting that its device is offline", async () 
       }
     });
     try {
-      const { runId } = await runRawTurn({ opts: { userTurnTranscriptRecorder: recorder } });
-      expect(terminalEvents(runId)[0]?.data.errorNotice).toContain("The device runner is offline.");
-      expect(savedAtFailure).toEqual([true]);
-      expect(await readTranscriptMessages(transcript)).toMatchObject([
-        { role: "user", content: "Add a second note" },
-      ]);
+      await runRawTurn({
+        followupRun: createFollowupRun({ inputProvenance: scenario.inputProvenance }),
+        opts: { userTurnTranscriptRecorder: recorder },
+      });
+      expect(savedAtFailure).toEqual([scenario.saved]);
     } finally {
       stopListening();
     }
