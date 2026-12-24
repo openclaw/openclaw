@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   McpSdkCompatibilityError,
+  mcpToolCallOutcomeSchema,
   toLegacyMcpCallToolResult as callResult,
   toLegacyMcpGetPromptResult as promptResult,
   toLegacyMcpListResourceTemplatesResult as templatesResult,
@@ -73,6 +74,9 @@ it("rejects nested fields that a v1 schema would silently strip", () => {
     "fixture/extension": { meaningful: true },
   };
   expect(() => callResult({ content: [content] })).toThrow(McpSdkCompatibilityError);
+  expect(() => mcpToolCallOutcomeSchema["~standard"].validate({ content: [content] })).toThrow(
+    McpSdkCompatibilityError,
+  );
 });
 
 it.each([

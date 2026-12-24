@@ -36,9 +36,12 @@ import {
 } from "./session-accessor.sqlite-transcript-store.js";
 import { replaceSqliteTranscriptSuffixInTransaction } from "./session-accessor.sqlite-transcript-suffix.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
+import { createSessionTranscriptFtsInserter } from "./session-transcript-fts.js";
 import {
   SYNC_REBUILD_MAX_BYTES,
   SYNC_REBUILD_MAX_ROWS,
+  markSessionTranscriptIndexDirtyInTransaction,
+  reconcileSessionTranscriptIndexInTransaction,
   sessionTranscriptIndexNeedsReconcile,
 } from "./session-transcript-index.js";
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
@@ -279,6 +282,7 @@ function createRewriteFixture(state: OpenClawTestState, events: readonly unknown
     storage: rows("transcript_events"),
     identities: rows("transcript_event_identities"),
     active: rows("session_transcript_active_events", "active_position"),
+    facts: rows("session_transcript_active_event_facts"),
     search: rows("session_transcript_fts", "message_id"),
     generation: readTranscriptGenerationInTransaction(owner, scope.sessionId),
     updatedAt: readTranscriptMutationStateInTransaction(owner, scope.sessionId).updatedAt,
@@ -442,7 +446,103 @@ it("applies exact bindings across both storage arms", async () => {
   }, events);
 });
 
-it("keeps oversized metadata current but hides changed text until the real worker reconciles", async () => {
+it("matches a full rebuild after repeated, empty and inactive message edits", async () => {
+  const empty = timedMessageEvent("empty", "answer", 123, { role: "user", content: "" });
+  const hidden = messageEvent("hidden", "empty", { role: "assistant", content: "offbranch" });
+  const tail = messageEvent("tail", "empty", { role: "assistant", content: "untouched" });
+  await withRewriteFixture(
+    ({ db, scope, snapshot, write }) => {
+      const rebuild = () =>
+        write((database) => {
+          markSessionTranscriptIndexDirtyInTransaction(database.db, scope.sessionId);
+          expect(reconcileSessionTranscriptIndexInTransaction(database.db, scope.sessionId)).toBe(
+            true,
+          );
+        });
+      rebuild();
+      const before = snapshot();
+      expect(before.active.map((row) => row.event_seq)).not.toContain(4);
+      const extra = { messageId: "answer", role: "assistant", text: "extraold", timestamp: 1 };
+      write((database) =>
+        createSessionTranscriptFtsInserter(database.db, scope.sessionId)([extra]),
+      );
+      expect(snapshot().search.filter((row) => row.message_id === "answer")).toHaveLength(2);
+      const tailRow = () =>
+        db
+          .prepare(
+            "SELECT id FROM session_transcript_fts_rows WHERE session_id = ? AND message_id = ?",
+          )
+          .get(scope.sessionId, "tail")?.id;
+      const untouched = tailRow();
+      expect(untouched).toBeDefined();
+      const interim = rewriteMessage(2, { content: "intermediate" });
+      const change = (
+        seq: number,
+        event: unknown,
+        expectedEventJson = before.raw[seq]!.event_json,
+      ) => ({ seq, event, expectedEventJson });
+      write((database) =>
+        rewriteSqliteTranscriptEventRowsInTransaction(database, scope, [
+          change(2, interim),
+          change(1, rewriteMessage(1, { content: "" })),
+          change(3, { ...empty, message: { role: "user", content: "freshprompt" } }),
+          change(4, { ...hidden, message: { role: "assistant", content: "stillhidden" } }),
+          change(2, rewriteMessage(2, { content: "newcaption" }), JSON.stringify(interim)),
+        ]),
+      );
+      expect(sessionTranscriptIndexNeedsReconcile(db, scope.sessionId)).toBe(false);
+      const after = snapshot();
+      expect(after.active).toEqual(before.active);
+      expect(tailRow()).toBe(untouched);
+      expect(after.search[0]).toMatchObject({
+        message_id: "answer",
+        timestamp: before.raw[2]!.created_at,
+      });
+      expect(after.search.some((row) => row.message_id === "hidden")).toBe(false);
+      expect(after.search.map((row) => row.text)).toEqual([
+        "newcaption",
+        "freshprompt",
+        "untouched",
+      ]);
+      const hits = (query: string) =>
+        searchSessionTranscripts({ ...scope, query }).hits.map((hit) => hit.messageId);
+      for (const old of ["question", "answer", "intermediate", "extraold", "stillhidden"]) {
+        expect(hits(old)).toEqual([]);
+      }
+      expect(hits("newcaption")).toEqual(["answer"]);
+      expect(hits("freshprompt")).toEqual(["empty"]);
+      rebuild();
+      expect(snapshot()).toMatchObject({
+        active: after.active,
+        facts: after.facts,
+        search: after.search,
+      });
+    },
+    [...rewriteEvents, empty, hidden, tail],
+  );
+});
+
+it("rolls back edited search rows with the transcript transaction", async () => {
+  await withRewriteFixture(({ snapshot, scope, write }) => {
+    const before = snapshot();
+    expect(() =>
+      write((database) => {
+        rewriteSqliteTranscriptEventRowsInTransaction(database, scope, [
+          {
+            seq: 1,
+            expectedEventJson: before.raw[1]!.event_json,
+            event: rewriteMessage(1, { content: "temporary" }),
+          },
+        ]);
+        expect(snapshot().search.map((row) => row.text)).toContain("temporary");
+        throw new Error("abort rewrite");
+      }),
+    ).toThrow("abort rewrite");
+    expect(snapshot()).toEqual(before);
+  });
+});
+
+it("keeps oversized text edits searchable but defers structural changes and dirty rewrites", async () => {
   await withRewriteFixture(async ({ db, rewrite, scope }) => {
     const message = {
       ...rewriteEvents[1].message,
@@ -450,16 +550,25 @@ it("keeps oversized metadata current but hides changed text until the real worke
     };
     rewrite({ ...rewriteEvents[1], message });
     expect(sessionTranscriptIndexNeedsReconcile(db, scope.sessionId)).toBe(false);
+    rewrite({ ...rewriteEvents[1], message: { ...message, content: "current" } });
+    expect(sessionTranscriptIndexNeedsReconcile(db, scope.sessionId)).toBe(false);
+    expect(searchSessionTranscripts({ ...scope, query: "question" }).hits).toEqual([]);
+    expect(searchSessionTranscripts({ ...scope, query: "current" }).hits).toMatchObject([
+      { messageId: "user" },
+    ]);
     using work = observeSql(db, ["fts"], (sql) =>
       /\bsession_transcript_fts\b/i.test(sql) ? "fts" : null,
     );
-    rewrite({ ...rewriteEvents[1], message: { ...message, content: "changed" } });
+    const retimed = { ...rewriteEvents[1], timestamp: 123 };
+    rewrite({ ...retimed, message: { ...message, content: "current" } });
+    expect(sessionTranscriptIndexNeedsReconcile(db, scope.sessionId)).toBe(true);
+    rewrite({ ...retimed, message: { ...message, content: "changed" } });
     expect(work.counts.fts).toBe(0);
     expect(sessionTranscriptIndexNeedsReconcile(db, scope.sessionId)).toBe(true);
     expect(() => readActiveTranscriptStats(scope)).toThrow(
       SessionTranscriptProjectionUnavailableError,
     );
-    expect(searchSessionTranscripts({ ...scope, query: "question" }).hits).toEqual([]);
+    expect(searchSessionTranscripts({ ...scope, query: "current" }).hits).toEqual([]);
     await waitForSessionTranscriptIndexReconcile(scope);
     expect(sessionTranscriptIndexNeedsReconcile(db, scope.sessionId)).toBe(false);
     expect(searchSessionTranscripts({ ...scope, query: "changed" }).hits).toMatchObject([

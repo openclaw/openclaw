@@ -10,6 +10,7 @@ import {
   extractTranscriptIndexEntry,
   hasTranscriptMessage,
   transcriptEventContextEligibility,
+  type TranscriptIndexEntry,
 } from "./session-transcript-projection-append.js";
 
 function stripFirstNativeIdentity(
@@ -102,21 +103,29 @@ export function transcriptRewritePreservesAdmission(
   return isDeepStrictEqual(before, after);
 }
 
-export function transcriptRewritePreservesProjection(
+export type TranscriptSearchChange = { messageId: string; entry: TranscriptIndexEntry | undefined };
+
+export function transcriptRewriteProjectionEffect(
   beforeJson: string,
   afterJson: string,
-): boolean {
+): "rebuild" | "unchanged" | TranscriptSearchChange {
   const before: unknown = JSON.parse(beforeJson);
   const after: unknown = JSON.parse(afterJson);
   if (!isRecord(before) || !isRecord(after)) {
-    return false;
+    return "rebuild";
   }
-  const { message: _beforeMessage, ...beforeEnvelope } = before;
-  const { message: _afterMessage, ...afterEnvelope } = after;
-  return (
-    isDeepStrictEqual(beforeEnvelope, afterEnvelope) &&
-    hasTranscriptMessage(before) === hasTranscriptMessage(after) &&
-    transcriptEventContextEligibility(before) === transcriptEventContextEligibility(after) &&
-    isDeepStrictEqual(extractTranscriptIndexEntry(before, 0), extractTranscriptIndexEntry(after, 0))
-  );
+  const { message: previous, ...beforeEnvelope } = before;
+  const { message: next, ...afterEnvelope } = after;
+  if (
+    !isDeepStrictEqual(beforeEnvelope, afterEnvelope) ||
+    hasTranscriptMessage(before) !== hasTranscriptMessage(after) ||
+    transcriptEventContextEligibility(before) !== transcriptEventContextEligibility(after) ||
+    asOptionalRecord(previous)?.role !== asOptionalRecord(next)?.role
+  ) {
+    return "rebuild";
+  }
+  const prior = extractTranscriptIndexEntry(before, Number.NaN);
+  const entry = extractTranscriptIndexEntry(after, Number.NaN);
+  const messageId = entry?.messageId ?? prior?.messageId;
+  return messageId && prior?.text !== entry?.text ? { messageId, entry } : "unchanged";
 }
