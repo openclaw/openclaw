@@ -1,10 +1,12 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
-import { isConfiguredCommandOwner } from "../auto-reply/command-owner-facts.js";
+import { parseAccountQualifiedCommandOwner } from "../config/command-owner-selectors.js";
 import type { SessionParticipant } from "../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { decideChannelOwnerPrincipal } from "../gateway/operator-admission.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import { listCanonicalUserChannelIdentities } from "../state/user-channel-identity-operations.js";
 import { readUserProfileIdentity } from "../state/user-profile-list.js";
 import { sanitizeForPromptLiteral } from "./sanitize-for-prompt.js";
@@ -57,6 +59,12 @@ export async function preparePrivateChatAudience(params: {
         )
       ).flat()
     : [];
+  const ownerAccountIds = [
+    DEFAULT_ACCOUNT_ID,
+    ...(params.config.commands?.ownerAllowFrom ?? []).flatMap(
+      (entry) => parseAccountQualifiedCommandOwner(String(entry))?.accountId ?? [],
+    ),
+  ];
   const ownerProfileIds = new Set<string>([GATEWAY_OWNER_PROFILE_ID]);
   const strangers = new Set<string>();
   for (const sender of senders) {
@@ -69,11 +77,14 @@ export async function preparePrivateChatAudience(params: {
     if (
       channel === null ||
       (channel &&
-        isConfiguredCommandOwner(params.config, {
-          channel,
-          accountId: ("accountId" in sender && sender.accountId) || undefined,
-          senderId: sender.id,
-        }))
+        ("accountId" in sender ? [sender.accountId ?? DEFAULT_ACCOUNT_ID] : ownerAccountIds).some(
+          (accountId) =>
+            decideChannelOwnerPrincipal(params.config, {
+              channelId: channel,
+              accountId,
+              senderId: sender.id,
+            }),
+        ))
     ) {
       hasOwner = true;
       if (link) {

@@ -13,7 +13,7 @@ const job = (id: string, createdAtMs: number, extra: Record<string, unknown> = {
   ...extra,
 });
 
-const config = { commands: { ownerAllowFrom: ["telegram:1", "discord:1"] } };
+const config = { commands: { ownerAllowFrom: ["telegram:1", "account:discord:work:1"] } };
 const telegram = (id: string, senderKind: "human" | "bot" = "human") => ({
   identity: {
     type: "observation" as const,

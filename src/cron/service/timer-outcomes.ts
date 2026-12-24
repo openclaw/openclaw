@@ -248,7 +248,8 @@ export function applyJobResult(
   const preserveOneShotSchedule = oneShotOccurrenceAtMs !== undefined;
   const ownsSchedule = opts.scheduleOwnership !== "stale";
   const isOneShotSchedule = job.schedule.kind === "at" || job.schedule.kind === "on-exit";
-  const stopsAfterRun = result.status === "ok" && result.nextCheck?.delayMs === Infinity;
+  const stopsAfterRun =
+    result.status === "ok" && result.nextCheck?.delayMs === Infinity && Boolean(result.result);
   const oneShotNextCheck =
     ownsSchedule &&
     !stopsAfterRun &&
