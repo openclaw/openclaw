@@ -76,7 +76,11 @@ async function describeAccountsBeforeKey(
   const command = formatRecoveryCommand(
     `openclaw models auth order set --provider ${provider} --agent ${agent.agentId} ${order}`,
   );
-  return `${agent.agentId} can still use ${others.join(", ") || "another account"} instead of this key. To use this key first and keep the others as a fallback, stop the Gateway, run \`${command}\` and start the Gateway again.`;
+  const reason =
+    others.length > 0
+      ? `${agent.agentId} can still use ${others.join(", ")} instead of this key.`
+      : `${agent.agentId}'s auth order leaves out this key.`;
+  return `${reason} To use this key first, stop the Gateway, run \`${command}\` and start the Gateway again.`;
 }
 
 export async function saveModelProviderApiKey(params: {
@@ -259,9 +263,8 @@ export async function saveModelProviderApiKey(params: {
     captureGatewayRootWorkAdmissionContinuationScope()?.run,
   );
   let configChanged = false;
-  let savedConfig = config;
   let modelAccess: string | undefined;
-  await updateConfig(
+  const savedConfig = await updateConfig(
     (current) =>
       withCurrentCredentials(() => {
         validateSharedBinding();
@@ -298,7 +301,6 @@ export async function saveModelProviderApiKey(params: {
         next = structuredClone(next);
         modelAccess = allowProviderModelsInConfig(next, params.agentId, provider);
         configChanged = !isDeepStrictEqual(current, next);
-        savedConfig = next;
         return next;
       }),
     undefined,
