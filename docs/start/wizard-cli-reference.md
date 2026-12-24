@@ -137,7 +137,7 @@ described [above](/start/wizard-cli-reference#what-the-wizard-does).
     - macOS: LaunchAgent
       - Requires logged-in user session; for headless, use a custom LaunchDaemon (not shipped).
     - Linux and Windows via WSL2: systemd user unit
-      - Once the service install goes ahead, the wizard runs `loginctl enable-linger <user>` so the Gateway stays up after logout. It may ask for sudo. Declining the service, or a failed check for an existing service, skips this step.
+      - Once the service is chosen (QuickStart chooses it by default), the wizard runs `loginctl enable-linger <user>` so the Gateway stays up after logout. It may ask for sudo. If a service is already installed, this happens before the Restart, Reinstall or Skip choice, so choosing Skip still enables lingering. Declining the service, or a failed check for an existing service, skips this step.
     - Native Windows: Scheduled Task first
       - If task creation is denied, OpenClaw uses a per-user Startup-folder login item.
     - Runtime: Node is the default and recommended. You can choose [Bun](/install/bun) 1.4.4+ instead.
