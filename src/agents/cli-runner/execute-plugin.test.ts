@@ -3,6 +3,7 @@ import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveReplyFailureSummary } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import * as resourceProfile from "../../infra/gateway-resource-profile.js";
+import { withScheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { createDiagnosticEmbeddedRunOwner } from "../../logging/diagnostic-run-activity.js";
 import type {
   CliBackendExecuteV2,
@@ -842,6 +843,38 @@ describe("plugin-owned CLI execution host boundary", () => {
     await Promise.all([internal.run, first.run, second.run]);
     expect(starts).toEqual(["first", "second", "internal"]);
   });
+
+  it.each([false, true])(
+    "does not expose a scheduled prompt before replacement admission (command start: %s)",
+    async (commandStart) => {
+      vi.useFakeTimers();
+      const { context } = await createExecution({ timeoutMs: 250 });
+      const owner = await registerOwnerSession(context, "old");
+      const exit = createDeferred();
+      vi.spyOn(owner.handle, "waitForExit").mockReturnValue(exit.promise);
+      context.systemPrompt = "Changed prompt";
+      const started = vi.fn(async () => {});
+      context.params.onCommandStart = commandStart ? started : undefined;
+      const exposed = vi.fn(async () => {});
+      const execute = vi.fn(async function* () {
+        yield SUCCESS_RESULT;
+      });
+      try {
+        const pending = withScheduledNoticePrompt(context.params.runId, exposed, () =>
+          runPlugin(context, execute, { liveSession: true, useResume: true }),
+        ).catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(250);
+        expect(await pending).toMatchObject({ code: CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE });
+        expect(owner.close).toHaveBeenCalledWith("restart");
+        expect(exposed).not.toHaveBeenCalled();
+        expect(started).not.toHaveBeenCalled();
+        expect(execute).not.toHaveBeenCalled();
+      } finally {
+        exit.resolve();
+        await closeCliLiveSession(context, "restart");
+      }
+    },
+  );
 
   it("marks the deadline before aborting a warm replacement inside the plugin iterator", async () => {
     vi.useFakeTimers();

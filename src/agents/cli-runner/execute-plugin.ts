@@ -513,14 +513,17 @@ export async function executePluginOwnedProcess(params: {
       signal,
     });
     const prepare = scheduledNoticePrompt(run.runId);
+    if (liveSession && (prepare || run.onCommandStart)) {
+      const current = liveSession.current();
+      if (current && current.fingerprint !== liveSession.fingerprint) {
+        await liveSession.restart();
+        signal.throwIfAborted();
+      }
+    }
     if (prepare) {
       await prepare("transport");
     }
     if (liveSession && run.onCommandStart) {
-      const current = liveSession.current();
-      if (current && current.fingerprint !== liveSession.fingerprint) {
-        await liveSession.restart();
-      }
       await run.onCommandStart();
       signal.throwIfAborted();
     }
