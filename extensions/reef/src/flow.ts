@@ -145,6 +145,7 @@ export class ReefMessageFlow {
       }
     | undefined
   >();
+  private readonly approving = new Map<string, Promise<void>>();
   private readonly pendingOutbound = new Map<string, string | undefined>();
 
   constructor(
@@ -203,6 +204,11 @@ export class ReefMessageFlow {
     }
   }
 
+  async reviewDecision(digest: string) {
+    await this.approving.get(digest);
+    return this.options.reviews.observeDecision(digest);
+  }
+
   async decideReview(...args: Parameters<ReviewApprovalStore["decide"]>) {
     const [digest, approved, assertOwnerCurrent] = args;
     const { reviews } = this.options;
@@ -218,10 +224,12 @@ export class ReefMessageFlow {
     if (review.direction === "inbound") {
       return reviews.decide(...args);
     }
-    if (record.approved !== undefined) {
+    if (record.approved !== undefined || this.approving.has(digest)) {
       return undefined;
     }
     const peer = parseHandleEpoch(review.to).handle;
+    const completion = Promise.withResolvers<void>();
+    this.approving.set(digest, completion.promise);
     let dispatched = false;
     try {
       await this.dispatch(peer, review, {
@@ -272,6 +280,9 @@ export class ReefMessageFlow {
       throw new ReefReviewSendError(
         "Reef couldn’t confirm the send. Check the pending reviews before trying again.",
       );
+    } finally {
+      this.approving.delete(digest);
+      completion.resolve();
     }
   }
 

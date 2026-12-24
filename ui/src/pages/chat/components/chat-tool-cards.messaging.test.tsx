@@ -100,9 +100,7 @@ it.each([
     ),
     { wrapper },
   );
-  await waitForSolid(() =>
-    expect(textOf(history.container, ".chat-tool-row__title")).toBe(title),
-  );
+  await waitForSolid(() => expect(textOf(history.container, ".chat-tool-row__title")).toBe(title));
   publish(createApplicationGatewaySnapshot());
   await waitForSolid(() =>
     expect(textOf(history.container, ".chat-tool-row__title")).toBe("Review status unavailable"),

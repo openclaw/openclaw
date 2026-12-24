@@ -399,9 +399,18 @@ describe("Reef worker outbound composition", () => {
 
   it("stops retrying a reviewed turn when the relay refuses the message", async () => {
     const { id, digest } = await requestReview();
-    fetcher.mockResolvedValueOnce(Response.json({ error: "not_friends" }, { status: 403 }));
-    await expect(flow.decideReview(digest, true)).rejects.toThrow("Reef rejected");
-    expect((await stores.reviews.observeDecision(digest)).value).toEqual({
+    const relay = Promise.withResolvers<Response>();
+    const dispatched = Promise.withResolvers<void>();
+    fetcher.mockImplementationOnce(() => {
+      dispatched.resolve();
+      return relay.promise;
+    });
+    const sendResult = expect(flow.decideReview(digest, true)).rejects.toThrow("Reef rejected");
+    await dispatched.promise;
+    const savedChat = flow.reviewDecision(digest);
+    relay.resolve(Response.json({ error: "not_friends" }, { status: 403 }));
+    await sendResult;
+    expect((await savedChat).value).toEqual({
       approved: true,
       sendFailure: "rejected",
     });

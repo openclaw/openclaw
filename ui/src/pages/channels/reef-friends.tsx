@@ -27,7 +27,9 @@ export function ReefFriends(props: {
 }) {
   const app = useApplication();
   const hash = projectOwner(app.router, (router) => router.getState().location.hash, Object.is);
-  const arrival = createMemo(() => new URLSearchParams(hash.read().slice(1)).get("reefInvite") ?? "");
+  const arrival = createMemo(
+    () => new URLSearchParams(hash.read().slice(1)).get("reefInvite") ?? "",
+  );
   const [input, setInput] = createSignal(() => arrival());
   const [invite, setInvite] = createSignal<Invite | undefined>(() => {
     arrival();

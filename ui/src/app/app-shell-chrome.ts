@@ -348,7 +348,8 @@ export class ShellChromeOwner {
   };
 
   readonly handleNativeNavigate = (event: Event): void => {
-    const detail = (event as CustomEvent<{ path?: unknown; search?: unknown; hash?: unknown }>).detail;
+    const detail = (event as CustomEvent<{ path?: unknown; search?: unknown; hash?: unknown }>)
+      .detail;
     const path = detail?.path;
     const schemeCandidate = typeof path === "string" ? path.slice(1) : "";
     if (

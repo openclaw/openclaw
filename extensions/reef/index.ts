@@ -116,8 +116,8 @@ function registerReefFullRuntime(api: OpenClawPluginApi): void {
       if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id)) {
         throw new Error("Invalid Reef review");
       }
-      const { reviews, flow } = getActiveReef();
-      const receipt = await reviews.observeDecision(id);
+      const { flow } = getActiveReef();
+      const receipt = await flow.reviewDecision(id);
       if (typeof receipt.value === "object") {
         return {
           status: receipt.value.sendFailure ?? (receipt.value.approved ? "approved" : "denied"),

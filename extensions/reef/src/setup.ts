@@ -34,11 +34,15 @@ export async function configureNewReefChats(cfg: OpenClawConfig): Promise<void> 
   ) {
     return;
   }
-  const { resolveDefaultAgentId } = await import("openclaw/plugin-sdk/agent-scope-runtime");
+  const { tryResolveDefaultAgentId } = await import("openclaw/plugin-sdk/agent-scope-runtime");
+  const agentId = tryResolveDefaultAgentId(cfg);
+  if (!agentId) {
+    return;
+  }
   cfg.bindings = [
     ...(cfg.bindings ?? []),
     {
-      agentId: resolveDefaultAgentId(cfg),
+      agentId,
       match: { channel: "reef" },
       session: { dmScope: "per-channel-peer" },
     },
@@ -273,9 +277,7 @@ export const reefSetupWizard = {
       "Reef safety fingerprint — share out of band",
     );
     const nextConfig = { ...cfg };
-    if (!identity) {
-      await configureNewReefChats(nextConfig);
-    }
+    await configureNewReefChats(nextConfig);
     nextConfig.channels = { ...cfg.channels, reef };
     return {
       cfg:
