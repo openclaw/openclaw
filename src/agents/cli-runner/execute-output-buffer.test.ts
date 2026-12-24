@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as diagnostics from "./diagnostic-tail.js";
 import { buildContext } from "./execute-events.tool-result-args.test-support.js";
 import { executePreparedCliRun as executePreparedCliRunImpl } from "./execute.js";
 import {
@@ -22,6 +23,35 @@ afterEach(() => {
   supervisorSpawnMock.mockReset();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+});
+
+it("skips both diagnostic reads on a successful quiet streamed turn", async () => {
+  vi.stubEnv(CLI_BACKEND_LOG_OUTPUT_ENV, "0");
+  const createTail = diagnostics.createCliDiagnosticTail;
+  const read = vi.fn();
+  vi.spyOn(diagnostics, "createCliDiagnosticTail").mockImplementation(() => {
+    const tail = createTail();
+    return {
+      ...tail,
+      text: () => {
+        read();
+        return tail.text();
+      },
+    };
+  });
+  const context = buildContext("quiet-stream");
+  Object.assign(context.preparedBackend.backend, {
+    serialize: false,
+    jsonlDialect: "claude-stream-json",
+  });
+  supervisorSpawnMock.mockImplementationOnce(async (input) => {
+    input.onStderr?.("diagnostic");
+    input.onStdout?.('{"type":"result","subtype":"success","result":"done"}\n');
+    return createManagedRun(createSuccessfulProcessExit());
+  });
+  await executePreparedCliRun(context);
+  expect(diagnostics.createCliDiagnosticTail).toHaveBeenCalledTimes(2);
+  expect(read).not.toHaveBeenCalled();
 });
 
 describe.each(["stdout", "stderr"] as const)("CLI %s diagnostic tail", (stream) => {

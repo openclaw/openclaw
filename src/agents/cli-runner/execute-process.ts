@@ -671,8 +671,10 @@ export async function executeCliProcess(params: {
   let stdout: string | undefined;
   const readStdout = () =>
     (stdout ??= Buffer.concat(stdoutCapture.chunks, stdoutCapture.bytes).toString("utf8").trim());
-  const stdoutDiagnostic = stdoutTail.text().trim();
-  const stderrDiagnostic = stderrTail.text().trim();
+  let stdoutDiagnostic: string | undefined;
+  let stderrDiagnostic: string | undefined;
+  const readStdoutDiagnostic = () => (stdoutDiagnostic ??= stdoutTail.text().trim());
+  const readStderrDiagnostic = () => (stderrDiagnostic ??= stderrTail.text().trim());
   const processDiagnostics = {
     backendId: context.backendResolved.id,
     processReason: result.reason,
@@ -688,8 +690,8 @@ export async function executeCliProcess(params: {
   for (const level of ["info", "debug"] as const) {
     if (level === "info" ? params.logOutputText : shouldLogVerbose()) {
       for (const [stream, diagnostic] of [
-        ["stdout", stdoutDiagnostic],
-        ["stderr", stderrDiagnostic],
+        ["stdout", readStdoutDiagnostic()],
+        ["stderr", readStderrDiagnostic()],
       ]) {
         if (diagnostic) {
           cliBackendLog[level](`cli ${stream}:\n${diagnostic}`);
@@ -776,7 +778,7 @@ export async function executeCliProcess(params: {
               backgroundTaskCount: 0,
               compactionActive: params.events.hasActiveCompaction(),
             },
-            hasOutputText: Boolean(stdoutDiagnostic || stderrDiagnostic),
+            hasOutputText: Boolean(readStdoutDiagnostic() || readStderrDiagnostic()),
             useResume: params.useResume,
             hasReplayUnsafeActivity: observedActivity,
           });
@@ -835,7 +837,7 @@ export async function executeCliProcess(params: {
       createCliExitFailoverError({
         context: failoverContext,
         classifyErrorCode: context.backendResolved.classifyErrorCode,
-        candidates: [stderr, readStdout(), stderrDiagnostic, stdoutDiagnostic],
+        candidates: [stderr, readStdout(), readStderrDiagnostic(), readStdoutDiagnostic()],
         retryEmptyFailure,
         resumeAtArg: retryEmptyFailure ? resumeAtArg : undefined,
         resumeCheckpointId,
