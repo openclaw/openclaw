@@ -33,8 +33,12 @@ vi.mock("../config/sessions/session-delivery-generation.js", async (importOrigin
 
 const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
 const { prepareCronRunAdmission } = await import("./run-admission.js");
-const { readScheduledMemoryParent, readScheduledToolTargets, resolveScheduledRunMemoryReceipt } =
-  await import("./execution-context-registry.js");
+const {
+  readScheduledMemoryParent,
+  readScheduledRequesterAuthority,
+  readScheduledToolTargets,
+  resolveScheduledRunMemoryReceipt,
+} = await import("./execution-context-registry.js");
 const { buildScheduledParentPauseNotice } = await import("./scheduled-occurrence.js");
 const { sessionChanges } = await import("../sessions/session-row-changes.js");
 
@@ -344,9 +348,17 @@ describe("admitScheduledOccurrence", () => {
           trigger: "cron",
         });
         try {
-          expect((await occurrence.mint({ ...RUN, cfg, toolsAllow })).result).toMatchObject(
-            expected,
-          );
+          const minted = await occurrence.mint({ ...RUN, cfg, toolsAllow });
+          expect(minted.result).toMatchObject(expected);
+          if (toolsAllow[0] === "sessions_history") {
+            const run = createOperationalRunInstanceRef(RUN.runId);
+            minted.bind(run, () => {});
+            expect(readScheduledRequesterAuthority(run)).toMatchObject({
+              profileId: profile.id,
+              scopes: ["operator.read", "operator.cron"],
+            });
+            minted.release();
+          }
         } finally {
           occurrence.release();
         }

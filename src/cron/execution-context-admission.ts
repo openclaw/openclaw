@@ -255,6 +255,7 @@ export async function admitScheduledOccurrence(
       let result: ScheduledExecutionContextResult;
       let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
       let requesterCeiling: ScheduledExecutionContext["requesterCeiling"];
+      let requesterAuthority: ScheduledExecutionContext["requesterAuthority"];
       try {
         const requesterAdmission = await admitRequester(run);
         if (
@@ -282,6 +283,7 @@ export async function admitScheduledOccurrence(
             : requesterAdmission?.grant.owner,
         );
         requesterCeiling = requesterAdmission?.ceiling;
+        requesterAuthority = requesterAdmission?.authority;
         result = buildScheduledExecutionContext(
           job,
           run.operatorAuthority ? { ...facts, operatorGrant: run.operatorAuthority.grant } : facts,
@@ -325,6 +327,7 @@ export async function admitScheduledOccurrence(
             ...result.facts,
             telegramPostingRestrictions,
             ...(requesterCeiling ? { requesterCeiling } : {}),
+            requesterAuthority,
             assertCurrent,
             ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),
           };

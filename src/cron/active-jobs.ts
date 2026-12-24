@@ -9,6 +9,7 @@ import {
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import type { ReplyOperationObservation } from "../sessions/reply-operation-state.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { readScheduledRequesterAuthority } from "./execution-context-registry.js";
 
 type CronActiveJobState = {
   activeJobs: Map<string, CronActiveJobMarker>;
@@ -366,18 +367,24 @@ export function noteActiveCronJobOperator(
 export function requestActiveCronJobCancellationsStartedBy(
   startedBy: (authority: AdmittedRunOperatorAuthority) => boolean,
   reason: string,
-): void {
+): Set<string> {
+  const runIds = new Set<string>();
   for (const jobId of listActiveCronJobIds()) {
     const marker = getCurrentCronActiveJobMarker(jobId);
     const run = marker && getCronActiveJobState().admittedJobRuns.get(marker)?.context;
     const authority =
       run && getAdmittedRunDelegatedAuthority(run)
-        ? readAdmittedRunOperatorAuthority(run)
+        ? (readAdmittedRunOperatorAuthority(run) ??
+          readScheduledRequesterAuthority(run.operationalRunInstance))
         : marker?.operatorAuthority;
     if (marker && authority && startedBy(authority)) {
       requestCronActiveJobMarkerCancellation(marker, reason);
+      if (run) {
+        runIds.add(run.operationalRunInstance.runId);
+      }
     }
   }
+  return runIds;
 }
 
 export function captureActiveCronJobAgentDeletion(

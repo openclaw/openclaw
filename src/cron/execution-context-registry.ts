@@ -178,3 +178,7 @@ export function readScheduledRequesterCeiling(
   const run = owner?.operationalRunInstance;
   return run ? contextsByRun.get(run)?.requesterCeiling : undefined;
 }
+
+export function readScheduledRequesterAuthority(run: OperationalRunInstanceRef) {
+  return contextsByRun.get(run)?.requesterAuthority;
+}

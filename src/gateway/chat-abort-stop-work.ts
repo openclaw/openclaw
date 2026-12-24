@@ -141,23 +141,23 @@ async function stopOperatorWork(
     .filter((entry) =>
       startedBy(getRpcSourceIdentity(entry), entry.adapter.initiatingPersonalOperator),
     );
+  const { automationLosesAccess } = params;
+  const automationRunIds =
+    automationLosesAccess &&
+    requestActiveCronJobCancellationsStartedBy(
+      (authority) => startedBy({}, authority) && automationLosesAccess(authority),
+      AUTOMATION_ROLE_LOWERED_TEXT,
+    );
   const commands = captureExecRequestCancellation(
     selectedSession ?? {},
     (identity) =>
       startedBy(
         identity,
-        identity.initiatingPersonalOperator ??
-          (params.automationLosesAccess && identity.runOperator),
-      ),
+        identity.initiatingPersonalOperator ?? (automationLosesAccess && identity.runOperator),
+      ) || Boolean(identity.runId && automationRunIds?.has(identity.runId)),
     { includeIndependentServices: true },
   );
   context.sessionActivitySummaries?.stopMatching(startedBy);
-  if (params.automationLosesAccess) {
-    requestActiveCronJobCancellationsStartedBy(
-      (authority) => startedBy({}, authority),
-      AUTOMATION_ROLE_LOWERED_TEXT,
-    );
-  }
   commands.cancel();
   const settlementFailures: unknown[] = [];
   const stopped = await Promise.all(
