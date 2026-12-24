@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { asNonArrayRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -33,7 +33,11 @@ import { resolveProfileUnusableUntil } from "../../../agents/auth-profiles/usage
 import { resolveStateDir } from "../../../config/paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { hasErrnoCode } from "../../../infra/errno.js";
-import { decodeOpenAICodexJwtPayload } from "../../../plugin-sdk/provider-openai-chatgpt-auth.js";
+import {
+  loadBundledPluginPublicSurfaceModuleSyncCore,
+  MissingPublicSurfaceError,
+} from "../../../plugin-sdk/facade-loader.js";
+import type { ProviderPlugin } from "../../../plugins/types.js";
 import { shortenHomePath } from "../../../utils.js";
 import { resolveLegacyAuthProfilesPath } from "../../doctor-auth-legacy-paths.js";
 
@@ -124,15 +128,47 @@ function coversOAuthScopes(localScope: string | undefined, mainScope: string | u
   return true;
 }
 
-function extractOpenAIAccountSubject(token: string | undefined) {
-  const claims = asNonArrayRecord(
-    token && decodeOpenAICodexJwtPayload(token)?.["https://api.openai.com/auth"],
-  );
-  return {
-    accountId: normalizeOptionalString(claims.chatgpt_account_id),
-    userId:
-      normalizeOptionalString(claims.chatgpt_user_id) ?? normalizeOptionalString(claims.user_id),
-  };
+type OpenAIProviderContractSurface = {
+  createOpenAIProvider: () => ProviderPlugin;
+};
+
+let cachedOpenAIMatchers:
+  | {
+      matchesSharedAccount?: NonNullable<ProviderPlugin["auth"][number]["matchesSharedAccount"]>;
+      matchesTokenSharingAccount?: NonNullable<
+        ProviderPlugin["auth"][number]["matchesPersonalAccount"]
+      >;
+    }
+  | null
+  | undefined;
+
+function loadOpenAISharedMatchers() {
+  if (cachedOpenAIMatchers !== undefined) {
+    return cachedOpenAIMatchers;
+  }
+  try {
+    const surface = loadBundledPluginPublicSurfaceModuleSyncCore<OpenAIProviderContractSurface>({
+      dirName: "openai",
+      artifactBasename: "provider-contract-api.js",
+      env: {},
+    });
+    const provider = surface.createOpenAIProvider();
+    const sharedMethod = provider.auth.find((method) => method.matchesSharedAccount);
+    const siwcMethod = provider.auth.find(
+      (method) => method.id === "siwc" && method.matchesPersonalAccount,
+    );
+    cachedOpenAIMatchers = {
+      matchesSharedAccount: sharedMethod?.matchesSharedAccount,
+      matchesTokenSharingAccount: siwcMethod?.matchesPersonalAccount,
+    };
+  } catch (error) {
+    if (error instanceof MissingPublicSurfaceError) {
+      cachedOpenAIMatchers = null;
+      return null;
+    }
+    throw error;
+  }
+  return cachedOpenAIMatchers;
 }
 
 function matchesOpenAISharedAccountIdentity(
@@ -142,37 +178,19 @@ function matchesOpenAISharedAccountIdentity(
   if (local.provider !== "openai" && local.provider !== "openai-codex") {
     return true;
   }
+  const matchers = loadOpenAISharedMatchers();
+  if (!matchers) {
+    return false;
+  }
+  const normalizedLocal = local.provider === "openai" ? local : { ...local, provider: "openai" };
+  const normalizedMain = main.provider === "openai" ? main : { ...main, provider: "openai" };
   if (hasOidcRegistration(local) || hasOidcRegistration(main)) {
-    if (local.idToken && main.idToken) {
-      const saved = decodeOpenAICodexJwtPayload(local.idToken);
-      const incoming = decodeOpenAICodexJwtPayload(main.idToken);
-      if (
-        saved?.sub &&
-        incoming?.sub &&
-        (saved.sub !== incoming.sub || saved.iss !== incoming.iss)
-      ) {
-        return false;
-      }
+    if (local.idToken && main.idToken && matchers.matchesTokenSharingAccount) {
+      return matchers.matchesTokenSharingAccount(normalizedMain, normalizedLocal);
     }
     return true;
   }
-  const incoming = extractOpenAIAccountSubject(main.access);
-  const savedAccess = extractOpenAIAccountSubject(local.access);
-  const savedId = extractOpenAIAccountSubject(local.idToken);
-  const workspaces = [
-    savedAccess.accountId,
-    savedId.accountId,
-    normalizeOptionalString(local.accountId),
-  ];
-  const users = [savedAccess.userId, savedId.userId];
-  return Boolean(
-    incoming.accountId &&
-    incoming.userId &&
-    workspaces.includes(incoming.accountId) &&
-    workspaces.every((id) => !id || id === incoming.accountId) &&
-    users.includes(incoming.userId) &&
-    users.every((id) => !id || id === incoming.userId),
-  );
+  return Boolean(matchers.matchesSharedAccount?.(normalizedMain, normalizedLocal));
 }
 
 function isProfileUsageUnusable(stats: ProfileUsageStats | undefined, now: number): boolean {
@@ -222,7 +240,6 @@ function canSharedOAuthGrantReplaceLocal(local: OAuthCredential, main: OAuthCred
 function shouldRemoveLocalOAuthShadow(params: {
   local: OAuthCredential;
   main: OAuthCredential | undefined;
-  localUsageStats?: ProfileUsageStats;
   mainUsageStats?: ProfileUsageStats;
   now: number;
 }): boolean {
@@ -238,7 +255,10 @@ function shouldRemoveLocalOAuthShadow(params: {
   if (mainUsageStats?.disabledUntil !== undefined && mainUsageStats.disabledUntil > now) {
     return false;
   }
-  if (hasUsableOAuthCredential(local, { now }) && isProfileUsageUnusable(mainUsageStats, now)) {
+  if (
+    hasUsableOAuthCredential(local, { now, refreshMarginMs: 0 }) &&
+    isProfileUsageUnusable(mainUsageStats, now)
+  ) {
     return false;
   }
   if (areOAuthCredentialsEquivalent(local, main)) {
@@ -302,7 +322,6 @@ export async function scanStaleOAuthProfileShadows(params: {
         shouldRemoveLocalOAuthShadow({
           local,
           main: main?.type === "oauth" ? main : undefined,
-          localUsageStats: localStore.usageStats?.[profileId],
           mainUsageStats: mainStore.usageStats?.[profileId],
           now,
         })
@@ -330,7 +349,6 @@ function removeStaleProfilesFromStore(params: {
       !shouldRemoveLocalOAuthShadow({
         local,
         main: main?.type === "oauth" ? main : undefined,
-        localUsageStats: usageStats?.[profileId],
         mainUsageStats: params.mainStore.usageStats?.[profileId],
         now: params.now,
       })

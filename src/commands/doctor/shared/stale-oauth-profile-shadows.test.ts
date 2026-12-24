@@ -412,7 +412,7 @@ describe("stale OAuth profile shadow doctor repair", () => {
       accountId: "ws-shared",
       access: aliceToken,
       refresh: "alice-local-refresh",
-      expires: now + 1_800_000,
+      expires: now + 4 * 60_000,
     });
     const localUncertainCodex = oauthCredential({
       provider: "openai-codex",
@@ -504,12 +504,19 @@ describe("stale OAuth profile shadow doctor repair", () => {
     "preserves sidecar-backed OAuth profiles in %s",
     async (source) => {
       const profileId = "openai-codex:default";
+      const codexAccess = openaiJwt({
+        "https://api.openai.com/auth": {
+          chatgpt_account_id: "acct-shared",
+          chatgpt_user_id: "user-sidecar",
+        },
+      });
       await writeRawAuthStore(childAgentDir, {
         version: 1,
         profiles: {
           [profileId]: {
             type: "oauth",
             provider: "openai-codex",
+            access: codexAccess,
             accountId: "acct-shared",
             expires: now - 60_000,
             oauthRef,
@@ -522,6 +529,7 @@ describe("stale OAuth profile shadow doctor repair", () => {
         saveAuthProfileStore(
           storeWith(profileId, {
             provider: "openai-codex",
+            access: codexAccess,
             expires: now - 60_000,
             accountId: "acct-shared",
           }),
@@ -529,7 +537,7 @@ describe("stale OAuth profile shadow doctor repair", () => {
           { syncExternalCli: false },
         );
       }
-      saveAuthProfileStore(shadowStore(profileId, now, "main"));
+      saveAuthProfileStore(shadowStore(profileId, now, "main", { access: codexAccess }));
 
       const { hits } = await scanStaleOAuthProfileShadows({ cfg: {}, now });
       const repair = await repairStaleOAuthProfileShadows({ cfg: {} });
