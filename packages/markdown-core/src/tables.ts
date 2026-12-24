@@ -1,7 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import MarkdownIt, { type Env, type MarkdownIt as MarkdownItParser } from "markdown-it";
 import markdownItCjkFriendly from "markdown-it-cjk-friendly";
-import { imageCellsByTable } from "./ir-metadata.js";
 import { mergeStyleSpans } from "./ir-spans.js";
 import { getMarkdownTableSource, markdownToIRWithMeta, type MarkdownStyleSpan } from "./ir.js";
 import { renderMarkdownWithMarkers } from "./render.js";
@@ -259,6 +258,7 @@ export function convertMarkdownTables(
     linkify: false,
     autolink: false,
     tableMode: "block",
+    emptyImageText: mode === "bullets" && options.preserveImageMarkdown ? "[Image]" : undefined,
   });
   let references: Env | undefined;
   let cursor = 0;
@@ -275,13 +275,12 @@ export function convertMarkdownTables(
       const fence = "`".repeat(fenceLength);
       rendered = `${fence}\n${text}${fence}`;
     } else {
-      const images = options.preserveImageMarkdown ? imageCellsByTable.get(table) : undefined;
-      const bulletCell = (text: string, value = text) => ({
-        text: text || images?.has(value) ? value : "",
-      });
-      const headers = table.headers.map((text, column) => bulletCell(text, source.headers[column]));
+      const headers = table.headers.map((text, column) => ({
+        text,
+        markdown: source.headers[column],
+      }));
       const rows = table.rows.map((row, index) =>
-        row.map((text, column) => bulletCell(text, source.rows[index]?.[column])),
+        row.map((text, column) => ({ text, markdown: source.rows[index]?.[column] })),
       );
       renderMarkdownTableBullets(
         headers,
@@ -290,7 +289,7 @@ export function convertMarkdownTables(
           rendered += text;
         },
         (cell, rowLabel) => {
-          let value = cell.text;
+          let value = cell.markdown ?? cell.text;
           if (rowLabel) {
             if (value.includes("**")) {
               const parser = (rowLabelParser ??= makeRowLabelParser());

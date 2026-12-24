@@ -19,7 +19,6 @@ import {
   copyMarkdownListItem,
   copyHtmlTags,
   defineMetadata,
-  imageCellsByTable,
   RAW_HTML_TOKEN_TYPE,
   sliceListMarker,
   type MarkdownHtmlMetadata,
@@ -168,7 +167,6 @@ type TableState = {
   sourceHeaders: string[];
   sourceRows: string[][];
   currentSourceRow: string[];
-  imageCells?: Set<string>;
   headers: MarkdownTableCell[];
   rows: MarkdownTableCell[][];
   aligns: (MarkdownTableAlignment | undefined)[];
@@ -838,9 +836,6 @@ function collectTableBlock(
   };
   state.collectedTables.push(table);
   if (tableState.sourceLines) {
-    if (tableState.imageCells) {
-      imageCellsByTable.set(table, tableState.imageCells);
-    }
     const [first, after] = tableState.sourceLines;
     const { lines, starts } = (state.sourceIndex ??= indexSourceLines(state.source));
     const column = state.env.tableSourceColumns?.get(first) ?? 0;
@@ -953,12 +948,6 @@ function renderTokens(tokens: MarkdownToken[], state: RenderState): void {
         handleLinkClose(state);
         break;
       case "image": {
-        if (state.table?.currentCell && state.tableMode === "block") {
-          const source = state.table.currentSourceRow.at(-1);
-          if (source) {
-            (state.table.imageCells ??= new Set()).add(source);
-          }
-        }
         const meta = (token.meta as AssistantTranscriptRoleImageMeta | undefined)
           ?.assistantTranscriptRoleImage;
         appendImageAlternative(resolveRenderTarget(state), meta, token, state.emptyImageText);

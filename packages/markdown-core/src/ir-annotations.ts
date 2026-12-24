@@ -88,17 +88,23 @@ function imageAlternativeText(token: ImageToken): string {
   return text;
 }
 
+function hasVisibleImageText(token: ImageToken): boolean {
+  return token.children
+    ? token.children.some(hasVisibleImageText)
+    : /[^\s\p{Default_Ignorable_Code_Point}]/u.test(token.content ?? "");
+}
+
 export function appendImageAlternative(
   target: AnnotationTarget,
   annotated: AssistantTranscriptRoleImageMeta["assistantTranscriptRoleImage"] | undefined,
   token: ImageToken,
   emptyImageText?: string,
 ): void {
-  const meta = annotated ?? { text: imageAlternativeText(token), spans: [] };
-  if (emptyImageText && !meta.text.trim()) {
+  if (emptyImageText && !hasVisibleImageText(token)) {
     target.text += emptyImageText;
     return;
   }
+  const meta = annotated ?? { text: imageAlternativeText(token), spans: [] };
   if (!meta.text) {
     return;
   }

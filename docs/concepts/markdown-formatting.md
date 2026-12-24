@@ -56,9 +56,14 @@ account has `richMessages` on.
 }
 ```
 
+In `bullets` mode, Discord and Matrix keep images with empty labels.
+Matrix shows the HTTP or HTTPS address in formatted messages when the label
+has no visible text. For other image sources, Matrix shows `[Image]`.
+
 ## Spoilers
 
-`||spoiler||` works on Signal and Telegram. Other channels show it as plain text.
+`||spoiler||` works on Matrix, Signal and Telegram. Matrix replaces hidden text
+with `[Spoiler]` in the plain message body. Other channels show the markup as plain text.
 
 ## Collapsible details
 
@@ -86,6 +91,22 @@ intermediate representation (IR): plain text plus style and link ranges.
 To replace or insert text before you render it, use `applyMarkdownTextEdits(text, edits)`
 from `openclaw/plugin-sdk/text-chunking`. It returns the new `text`, and `mapOffset` to
 convert old positions.
+
+### Images without visible labels
+
+These options in `openclaw/plugin-sdk/text-chunking` let your formatter handle
+images whose labels have no visible text. You can also import
+`convertMarkdownTables` from `openclaw/plugin-sdk/markdown-table-runtime`.
+
+| Function                               | Option                                        | Type    | Default        | Effect                                                                                           |
+| -------------------------------------- | --------------------------------------------- | ------- | -------------- | ------------------------------------------------------------------------------------------------ |
+| `convertMarkdownTables`                | `preserveImageMarkdown` in the third argument | boolean | `false`        | In `bullets` mode, keep the original image Markdown even when the cell would otherwise be empty. |
+| `markdownToIR`, `markdownToIRWithMeta` | `emptyImageText`                              | string  | No replacement | Insert the supplied text for an empty image label. Visible labels keep their text.               |
+
+Use `preserveImageMarkdown` only if the channel can display the image or its
+address. A formatter that strips image Markdown can leave an empty bullet.
+Matrix uses `emptyImageText: "[Image]"` when it hides spoilers in the plain
+message body.
 
 ### IR example
 

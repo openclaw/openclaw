@@ -77,7 +77,8 @@ describe("Matrix formatting migration goldens", () => {
       "| Quarter | Chart |",
       "|---|---|",
       "| Q1 | ![](https://example.test/q1.png?a=1&b=2) |",
-      "| Q2 | ![Plot](https://example.test/q2.png) |",
+      "| Q2 | ![**Plot**](https://example.test/q2.png) |",
+      "| Q3 | ![**&nbsp;**](https://example.test/q3.png) |",
     ].join("\n");
     const bullets = renderMatrixMarkdownTables(table, "bullets");
     expect(await renderMentions(bullets)).toEqual({
@@ -85,13 +86,15 @@ describe("Matrix formatting migration goldens", () => {
         "<p><strong>Q1</strong><br>",
         "• Chart: https://example.test/q1.png?a=1&amp;b=2</p>",
         "<p><strong>Q2</strong><br>",
-        "• Chart: Plot</p>",
+        "• Chart: <strong>Plot</strong></p>",
+        "<p><strong>Q3</strong><br>",
+        "• Chart: https://example.test/q3.png</p>",
       ].join("\n"),
       mentions: {},
     });
     const redacted = renderMatrixMarkdownTables(`||hidden||\n\n${table}`, "bullets");
     expect(markdownToMatrixBody(redacted)).toBe(
-      "[Spoiler]\n\nQ1\n• Chart: [Image]\n\nQ2\n• Chart: Plot",
+      "[Spoiler]\n\nQ1\n• Chart: [Image]\n\nQ2\n• Chart: Plot\n\nQ3\n• Chart: [Image]",
     );
     expect(markdownToMatrixHtml(redacted)).toContain(
       "• Chart: https://example.test/q1.png?a=1&amp;b=2",
@@ -223,6 +226,10 @@ describe("markdownToMatrixHtml", () => {
     ],
     ["![&#xE000;](https://example.com/image.png)", "<p>\uE000</p>"],
     ["![ ](images/q1.png)", "<p>[Image]</p>"],
+    ["![<u>&nbsp;</u>](images/q1.png)", "<p>[Image]</p>"],
+    ["![&#x200B;](images/q1.png)", "<p>[Image]</p>"],
+    ["![`plot`](images/q1.png)", "<p><code>plot</code></p>"],
+    ["![\\@](images/q1.png)", "<p>@</p>"],
     ["`literal then \\@alice:example.org", "<p>`literal then @alice:example.org</p>"],
     [
       "[\\@alice:example.org](https://example.com)",
