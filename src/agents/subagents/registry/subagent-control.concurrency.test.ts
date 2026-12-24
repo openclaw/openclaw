@@ -284,7 +284,10 @@ it.for(["admin", "bulk"] as const)(
   "%s cancellation interrupts every sibling before waiting for any sibling to drain",
   async (boundary, { signal }) => {
     const owner = key("root");
-    const running = Array.from({ length: 8 }, (_, index) => `running-${index}`);
+    const running = Array.from(
+      { length: 17 },
+      (_, index) => `running-${index.toString().padStart(2, "0")}`,
+    );
     const queued = ["queued-0", "queued-1"];
     const selected = [...running, ...queued];
     let storePath = "";
