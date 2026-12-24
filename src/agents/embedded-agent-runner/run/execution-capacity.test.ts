@@ -30,13 +30,12 @@ const lane = "projection-recovery-capacity";
 
 afterEach(resetCommandQueueStateForTest);
 
-it("moves a running ticket into free background capacity until Stop", async () => {
+it.for([false, true])("moves once and frees capacity on Stop (full: %s)", async (full) => {
   setCommandLaneConcurrency("main", 1);
   const otherLane = getBackgroundOwnerLane("other", { concurrent: true });
   const free = createDeferredCore();
-  const holders = Array.from({ length: getBackgroundWorkSnapshot().maxConcurrent }, () =>
-    enqueueCommandInLane(otherLane, () => free.promise),
-  );
+  const length = full ? getBackgroundWorkSnapshot().maxConcurrent : 0;
+  const holders = Array.from({ length }, () => enqueueCommandInLane(otherLane, () => free.promise));
   const ready = createDeferredCore<ReturnType<typeof prepareBackgroundCapacityMove>>();
   const stop = new AbortController();
   const run = vi.fn(async () => {
@@ -54,19 +53,21 @@ it("moves a running ticket into free background capacity until Stop", async () =
   try {
     const move = await ready.promise;
     const detach = vi.fn(() => true);
-    expect(move.available()).toBe(false);
-    expect(move.move(detach)).toBe(false);
-    expect(detach).not.toHaveBeenCalled();
-    free.resolve();
-    await Promise.all(holders);
     expect(move.available()).toBe(true);
     expect(move.move(detach)).toBe(true);
-    await expect(next).resolves.toBe("next");
-    expect(getBackgroundWorkSnapshot().activeCount).toBe(1);
+    expect(detach).toHaveBeenCalledOnce();
+    if (full) {
+      expect(getCommandLaneSnapshot("main")).toMatchObject({ activeCount: 1, queuedCount: 1 });
+      expect(getBackgroundWorkSnapshot().activeCount).toBe(holders.length);
+    } else {
+      await expect(next).resolves.toBe("next");
+      expect(getBackgroundWorkSnapshot().activeCount).toBe(1);
+    }
     stop.abort();
     await expect(work).rejects.toBe(stop.signal.reason);
+    await expect(next).resolves.toBe("next");
     expect(run).toHaveBeenCalledOnce();
-    expect(getBackgroundWorkSnapshot().activeCount).toBe(0);
+    expect(getBackgroundWorkSnapshot().activeCount).toBe(holders.length);
   } finally {
     free.resolve();
     stop.abort();

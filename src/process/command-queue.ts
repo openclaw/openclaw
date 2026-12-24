@@ -300,14 +300,7 @@ export function captureMainLaneTransfer() {
   }
   return (lane: string, detach?: () => boolean) => {
     const source = getLaneState(CommandLane.Main);
-    const target = getLaneState(lane);
-    if (
-      source === target ||
-      entry.abortSignal?.aborted ||
-      target.queue.length ||
-      target.activeTasks.size >= target.maxConcurrent ||
-      !canAdmitInGroup(lane)
-    ) {
+    if (lane === source.lane || entry.abortSignal?.aborted) {
       return false;
     }
     for (const [id, task] of source.activeTasks) {
@@ -319,6 +312,14 @@ export function captureMainLaneTransfer() {
       }
       if (!detach()) {
         return false;
+      }
+      const target = getLaneState(lane);
+      if (
+        target.queue.length ||
+        target.activeTasks.size >= target.maxConcurrent ||
+        !canAdmitInGroup(lane)
+      ) {
+        return true;
       }
       source.activeTasks.delete(id);
       entry.lane = lane;
