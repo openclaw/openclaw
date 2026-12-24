@@ -167,6 +167,10 @@ export const uiE2eSerialTestFiles = [
   ...new Set([
     ...uiE2ePrivateServerTestFiles.filter((file) => !uiE2eStandaloneTestFiles.includes(file)),
     ...getUiE2eRealGatewayTestFiles(),
+    resolveUiTypeScriptPath("ui/src/e2e/access-recovery-uses.e2e.test.ts"),
+    resolveUiTypeScriptPath("ui/src/e2e/agents-settings-delete.e2e.test.ts"),
+    resolveUiTypeScriptPath("ui/src/e2e/chat-files-refresh.e2e.test.ts"),
+    resolveUiTypeScriptPath("ui/src/e2e/chat-quota-account-identity.e2e.test.ts"),
     resolveUiTypeScriptPath("ui/src/e2e/chat-pasted-text-show-in-text-field.e2e.test.ts"),
     resolveUiTypeScriptPath("ui/src/e2e/new-session-page.early-submit.e2e.test.ts"),
     resolveUiTypeScriptPath("ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts"),
