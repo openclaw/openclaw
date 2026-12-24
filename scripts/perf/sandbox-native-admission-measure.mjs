@@ -4,15 +4,17 @@ import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream, createWriteStream, existsSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
+import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { applyMockOpenAiModelConfig } from "../e2e/lib/fixtures/mock-openai-config.mjs";
 import { parseJsonOutputValues } from "../e2e/lib/json-output.mjs";
+import { stopProcessGroup } from "../e2e/lib/stop-process-group.mjs";
 import {
   resolveSandboxBenchmarkDockerSocket,
   verifySandboxBenchmarkDockerDaemon,
@@ -207,6 +209,7 @@ const shim = `#!/usr/bin/env node\nimport fs from 'node:fs';import {spawnSync} f
 await fs.writeFile(path.join(proof, `bin/${backend}`), shim, { mode: 0o700 });
 const roots = {};
 const [npmMajor, npmMinor] = run("npm", ["--version"]).trim().split(".").map(Number);
+assert(Number.isSafeInteger(npmMajor) && Number.isSafeInteger(npmMinor), "Invalid npm version");
 for (const arm of ["stable", "before", "after"]) {
   const install = path.join(root, `npm-${arm}`);
   run(
@@ -226,6 +229,9 @@ for (const arm of ["stable", "before", "after"]) {
     { stdio: "inherit", cwd: root },
   );
   roots[arm] = path.join(install, "lib/node_modules/openclaw");
+  for (const marker of [".openclaw-lifecycle-pending", "dist/openclaw-install-guard"]) {
+    assert(!existsSync(path.join(roots[arm], marker)), `Package lifecycle is pending: ${arm}`);
+  }
   if (arm !== "stable") {
     assert.deepEqual(
       JSON.parse(readFileSync(path.join(roots[arm], "dist/build-info.json"))),
@@ -233,7 +239,13 @@ for (const arm of ["stable", "before", "after"]) {
     );
   }
 }
+process.env = { ...env };
+const stableRequire = createRequire(path.join(roots.stable, "package.json"));
+const { GatewayClient } = await import(
+  pathToFileURL(stableRequire.resolve("openclaw/plugin-sdk/gateway-runtime")).href
+);
 let gateway;
+let client;
 let mock;
 let cpuClock;
 let cpuClockReader;
@@ -247,24 +259,37 @@ const cli = (args) =>
   execute(process.execPath, [path.join(roots[currentArm], "openclaw.mjs"), ...args], {
     cwd: roots[currentArm],
   });
-const rpc = async (method, params = {}, admin = false) =>
-  json(
-    await cli([
-      "gateway",
-      "call",
-      method,
-      ...(admin ? ["--admin"] : []),
-      "--timeout",
-      "600000",
-      "--params",
-      JSON.stringify(params),
-      "--port",
-      String(port),
-      "--expect-url",
-      `ws://127.0.0.1:${port}`,
-      "--json",
-    ]),
+async function connect() {
+  if (client) {
+    return;
+  }
+  const ready = Promise.withResolvers();
+  client = new GatewayClient({
+    url: `ws://127.0.0.1:${port}`,
+    token,
+    deviceIdentity: null,
+    clientName: "cli",
+    mode: "cli",
+    role: "operator",
+    scopes: ["operator.admin"],
+    onHelloOk: ready.resolve,
+    onConnectError: ready.reject,
+  });
+  client.start();
+  const timeout = setTimeout(
+    () => ready.reject(new Error("Gateway RPC connection timed out")),
+    30_000,
   );
+  try {
+    await ready.promise;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+const rpc = async (method, params = {}) => {
+  await connect();
+  return await client.request(method, params, { timeoutMs: 600_000 });
+};
 const list = async () => json(await cli(["sandbox", "list", "--json"])).containers;
 const inspect = (id) => JSON.parse(engine(["inspect", id]))[0];
 const key = (i) => `agent:${i < managed ? "main" : "other"}:dashboard:native-admission-${i}`;
@@ -308,29 +333,28 @@ async function start(arm, label) {
   gateway.stdout.pipe(log);
   gateway.stderr.pipe(log);
   await until(async () => {
-    assert(gateway.exitCode === null, `Gateway exited ${gateway.exitCode}`);
+    assert(
+      gateway.exitCode === null && gateway.signalCode === null,
+      `Gateway exited ${gateway.exitCode ?? gateway.signalCode}`,
+    );
     return (await fetch(`http://127.0.0.1:${port}/readyz`)).ok;
   }, `${label} ready`);
   return performance.now() - began;
 }
 async function stop(child = gateway) {
-  if (!child || child.exitCode !== null) {
+  if (!child) {
     return;
   }
-  if (child === gateway) {
-    gateway = undefined;
+  try {
+    if (child === gateway) {
+      gateway = undefined;
+      const connection = client;
+      client = undefined;
+      await connection?.stopAndWait({ timeoutMs: 5_000 });
+    }
+  } finally {
+    await stopProcessGroup(child, { graceMs: 30_000 });
   }
-  const closed = once(child, "exit");
-  process.kill(-child.pid, "SIGTERM");
-  await Promise.race([
-    closed,
-    delay(30_000).then(() => {
-      try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch {}
-    }),
-  ]);
-  await closed;
 }
 async function gatewayResources() {
   const lock = JSON.parse(
@@ -383,6 +407,9 @@ async function turn(sessionKey) {
   assert.equal(typeof started.runId, "string");
   const settled = await rpc("agent.wait", { runId: started.runId, timeoutMs: 300_000 });
   assert.equal(settled.status, "ok", JSON.stringify(settled));
+  return marker;
+}
+async function verifyTurn(sessionKey, marker) {
   const history = await rpc("chat.history", { sessionKey, limit: 4 });
   const answer = history.messages?.findLast((message) => message.role === "assistant");
   const answerText =
@@ -402,12 +429,13 @@ const commands = () =>
         .filter(Boolean)
         .map((x) => JSON.parse(x))
     : [];
-const counts = (rows) =>
+const counts = (rows, duration = false) =>
   rows.reduce((result, row) => {
-    result[row.operation] = (result[row.operation] ?? 0) + 1;
+    result[row.operation] = (result[row.operation] ?? 0) + (duration ? row.ms : 1);
     return result;
   }, {});
 async function measured(name, sessionKey, expected) {
+  await connect();
   const offset = commands().length;
   const beforeResources = cpuClock && (await gatewayResources());
   const health = [];
@@ -431,8 +459,9 @@ async function measured(name, sessionKey, expected) {
   let elapsedMs;
   let rows;
   let afterResources;
+  let marker;
   try {
-    await turn(sessionKey);
+    marker = await turn(sessionKey);
     elapsedMs = performance.now() - began;
     sampling.active = false;
     afterResources = beforeResources && (await gatewayResources());
@@ -447,6 +476,7 @@ async function measured(name, sessionKey, expected) {
     health.length > 0 && health.every((probe) => probe.ok),
     "Gateway health failed during admission",
   );
+  await verifyTurn(sessionKey, marker);
   const row = (await list()).find((entry) => entry.containerName === expected.name);
   assert(
     row && row.workspaceSource === "managed-worktree",
@@ -503,7 +533,7 @@ async function reset(saved) {
   try {
     await start(fixtureArm, `refresh-${randomUUID()}`);
     for (const sessionKey of measuredKeys) {
-      await turn(sessionKey);
+      await verifyTurn(sessionKey, await turn(sessionKey));
     }
   } finally {
     await stop();
@@ -545,6 +575,7 @@ const stats = (xs) => {
     max: a.at(-1),
   };
 };
+const failures = [];
 try {
   await fs.mkdir(path.join(data, "state"), { recursive: true });
   await fs.mkdir(path.join(data, "sandboxes"), { recursive: true });
@@ -663,7 +694,7 @@ try {
         : { worktree: false }),
     });
     if (i < managed) {
-      await turn(key(i));
+      await verifyTurn(key(i), await turn(key(i)));
     } else {
       assert.equal(
         (await rpc("projects.moveSessionOptions", { sessionKey: key(i) })).available,
@@ -801,6 +832,7 @@ for line in sys.stdin:
         first,
         warm,
         allCounts: counts(allCommands),
+        allOperationMs: counts(allCommands, true),
         allEngineMs: allCommands.reduce((total, command) => total + command.ms, 0),
         load: os.loadavg(),
       };
@@ -915,6 +947,14 @@ for line in sys.stdin:
       distinctConfigHashes: true,
       retained: true,
       writableLayerPreserved: true,
+      retirement: commands()
+        .filter(
+          (command) =>
+            command.trace === gatewayTrace &&
+            command.args.includes(fixture.id) &&
+            ["update", "stop", "rename"].includes(command.operation),
+        )
+        .map(({ operation, ms }) => ({ operation, ms })),
       first,
       warm,
     });
@@ -961,11 +1001,14 @@ for line in sys.stdin:
     }
   }
   const regressions = [];
+  const introduced = [];
   for (const metric of Object.keys(summary.before ?? {})) {
     for (const quantile of ["median", "p95"]) {
       const baseline = summary.before[metric][quantile];
       const candidate = summary.after[metric][quantile];
-      if (candidate > baseline && candidate >= baseline * 1.2) {
+      if (baseline === 0 && candidate > 0) {
+        introduced.push({ metric, quantile, before: baseline, after: candidate });
+      } else if (candidate > baseline && candidate >= baseline * 1.2) {
         regressions.push({
           metric,
           quantile,
@@ -975,17 +1018,44 @@ for line in sys.stdin:
       }
     }
   }
-  await record({ type: "summary", backend, layout: values.layout, summary, regressions });
+  const runtimeChanges = samples
+    .filter((sample) => sample.arm === "after")
+    .map((sample) => ({
+      sample: sample.sample,
+      operations: ["update", "stop", "rename"]
+        .filter((operation) => sample.allCounts[operation])
+        .map((operation) => ({
+          operation,
+          count: sample.allCounts[operation],
+          ms: sample.allOperationMs[operation],
+        })),
+    }));
+  await record({
+    type: "summary",
+    backend,
+    layout: values.layout,
+    summary,
+    regressions,
+    introduced,
+    runtimeChanges,
+  });
   if (regressions.length) {
     process.exitCode = 1;
   }
+} catch (error) {
+  failures.push(error);
 } finally {
   cpuClock?.close();
   cpuClockReader?.stdin.end();
   const cpuClockKill = cpuClockReader && setTimeout(() => cpuClockReader.kill("SIGKILL"), 1000);
   cpuClockKill?.unref();
-  await stop();
-  await stop(mock);
+  for (const child of [gateway, mock]) {
+    try {
+      await stop(child);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
   try {
     if (storeVerified) {
       for (const id of runtimeIds()) {
@@ -1007,4 +1077,10 @@ for line in sys.stdin:
     await cpuClockClosed;
   }
   clearTimeout(cpuClockKill);
+}
+if (failures.length === 1) {
+  throw failures[0];
+}
+if (failures.length > 1) {
+  throw new AggregateError(failures, "Native admission measurement and cleanup failed");
 }

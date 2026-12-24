@@ -34,7 +34,7 @@ it("checks every generated project filename and payload", async () => {
 });
 
 it.runIf(process.platform === "linux" && process.getuid?.() !== 0)(
-  "rejects occupied Docker daemons and isolates native package subprocesses",
+  "rejects occupied Docker daemons and isolates Docker and package subprocesses",
   async () => {
     const directory = createTempDir("sandbox-docker-");
     const socket = path.join(directory, "docker.sock");
@@ -58,6 +58,14 @@ it.runIf(process.platform === "linux" && process.getuid?.() !== 0)(
       .update(await fs.readFile(before))
       .digest("hex");
     await fs.writeFile(inventory, "occupied");
+    const callerConfig = path.join(directory, ".docker");
+    await fs.mkdir(callerConfig);
+    await fs.writeFile(
+      path.join(callerConfig, "config.json"),
+      JSON.stringify({
+        proxies: { default: { httpProxy: "http://test-user:test-credential@proxy.invalid" } },
+      }),
+    );
     await fs.writeFile(
       path.join(directory, "docker"),
       `#!/usr/bin/env node
@@ -66,7 +74,9 @@ const args = process.argv.slice(2);
 const operation = args.includes("info") ? "info" : args.includes("ps") ? "ps" : args[0];
 fs.appendFileSync(${JSON.stringify(trace)}, operation + "\\n");
 if (process.env.DOCKER_CONTEXT) process.exit(70);
-if (process.env.HOME.endsWith("/engine-home") && process.env.BENCHMARK_CREDENTIAL) process.exit(72);
+const config = process.env.DOCKER_CONFIG ?? require("node:path").join(process.env.HOME, ".docker");
+if (fs.existsSync(require("node:path").join(config, "config.json"))) process.exit(73);
+if (process.env.BENCHMARK_CREDENTIAL || process.env.NPM_TOKEN || process.env.HTTP_PROXY) process.exit(72);
 if (operation === "info") console.log(JSON.stringify({ ID: "fixture", DockerRootDir: ${JSON.stringify(directory)} }));
 else if (operation === "ps") { if (fs.existsSync(${JSON.stringify(inventory)})) console.log("preexisting-container"); }
 else process.exit(71);
@@ -82,6 +92,7 @@ if (process.argv[2] === "--version") console.log("11.16.0");
 else if (!process.argv.at(-1).startsWith("openclaw@")) {
   fs.writeFileSync(${JSON.stringify(npmEnvironment)}, JSON.stringify({
     archive: process.argv.at(-1),
+    allowScripts: process.argv.find((arg) => arg.startsWith("--allow-scripts=")),
     home: process.env.HOME,
     hasCredential: Boolean(process.env.BENCHMARK_CREDENTIAL || process.env.NPM_TOKEN),
     providerKey: process.env.OPENAI_API_KEY,
@@ -124,6 +135,8 @@ else if (!process.argv.at(-1).startsWith("openclaw@")) {
         TMPDIR: directory,
         DOCKER_HOST: `unix://${socket}`,
         DOCKER_CONTEXT: "unrelated",
+        DOCKER_CONFIG: callerConfig,
+        HTTP_PROXY: "http://test-user:test-credential@proxy.invalid",
         BENCHMARK_CREDENTIAL: "test-credential",
         NPM_TOKEN: "test-registry-credential",
       };
@@ -152,6 +165,7 @@ else if (!process.argv.at(-1).startsWith("openclaw@")) {
       expect(result.stderr).toContain("fixture install stopped");
       expect(JSON.parse(await fs.readFile(npmEnvironment, "utf8"))).toEqual({
         archive: before,
+        allowScripts: `--allow-scripts=file:${before}`,
         home: expect.stringMatching(/\/engine-home$/u),
         hasCredential: false,
         providerKey: "synthetic-local-provider",

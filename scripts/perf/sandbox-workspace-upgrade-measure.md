@@ -19,8 +19,11 @@ creates task-specific containers and images and removes only those resources. Pa
 `dist/build-info.json`; their commits are recorded and compared. Supply each
 archive's SHA-256 digest so the measured artifacts cannot change unnoticed.
 
-The native Docker and rootless Podman admission workload uses task-owned homes
-and a restricted environment for package installation and Gateway processes.
+Both workloads use task-owned Docker client configuration and restricted environments
+for package installation and Gateway processes. The native Docker and rootless
+Podman workload uses the same published Gateway RPC client in both arms. Chat
+timing starts after connection and ends when the run settles. Response history
+is verified outside the timed interval.
 It records both verified package digests and checks a seeded file in every
 managed worktree after each measured sample.
 
@@ -39,8 +42,10 @@ Before the first run, put this acceptance rule in the PR:
   requests, warm Gateway restart, first Files after restart, and unrelated HTTP
   health-request latency as separate measurements. Report
   median, p95, spread, and actual engine operation counts. A 20% increase in
-  any measured median or p95 stops acceptance pending investigation or an
-  explicit owner decision.
+  a comparable median or p95 stops acceptance pending investigation or an
+  explicit owner decision. New work with a zero baseline is reported in absolute
+  units for owner evaluation. The report includes the count and duration of
+  runtime retirement operations.
   An independent worker begins sending health requests before candidate
   startup. Report separate latency distributions for successful requests that
   overlap a real operation on the exact old shared container and those that

@@ -63,16 +63,31 @@ for (const arm of arms) {
 const output = path.resolve(values.output);
 assert(!existsSync(output), "Output must be a new file");
 const socket = await resolveSandboxBenchmarkDockerSocket(process.env.DOCKER_HOST);
-const environment = { ...process.env, DOCKER_HOST: `unix://${socket}` };
-delete environment.DOCKER_CONTEXT;
+const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-sandbox-upgrade-measure-"));
+const dockerConfig = path.join(root, "docker-config");
+await fs.mkdir(dockerConfig, { mode: 0o700 });
+const environment = {
+  PATH: process.env.PATH,
+  HOME: root,
+  TMPDIR: root,
+  LANG: "C.UTF-8",
+  DOCKER_HOST: `unix://${socket}`,
+  DOCKER_CONFIG: dockerConfig,
+};
 const run = (bin, args, options = {}) =>
   execFileSync(bin, args, { env: environment, encoding: "utf8", timeout: 600_000, ...options });
 const docker = (args, options) => run("docker", args, options);
-const engineInfo = await verifySandboxBenchmarkDockerDaemon(
-  docker,
-  values["docker-daemon-id"],
-  values["docker-data-root"],
-);
+let engineInfo;
+try {
+  engineInfo = await verifySandboxBenchmarkDockerDaemon(
+    docker,
+    values["docker-daemon-id"],
+    values["docker-data-root"],
+  );
+} catch (error) {
+  await fs.rm(root, { recursive: true, force: true });
+  throw error;
+}
 const dockerAsync = (args, options = {}) =>
   promisify(execFile)("docker", args, {
     env: environment,
@@ -88,15 +103,20 @@ const json = (text) => {
 };
 const inspect = (id) => JSON.parse(docker(["inspect", id]))[0];
 const identity = (file) => JSON.parse(run("tar", ["-xOf", file, "package/dist/build-info.json"]));
-const expected = Object.fromEntries(arms.map((arm) => [arm, identity(packages[arm])]));
-if (expected.before) {
-  assert.notEqual(
-    expected.before.commit,
-    expected.after.commit,
-    "Select distinct exact package builds",
-  );
+let expected;
+try {
+  expected = Object.fromEntries(arms.map((arm) => [arm, identity(packages[arm])]));
+  if (expected.before) {
+    assert.notEqual(
+      expected.before.commit,
+      expected.after.commit,
+      "Select distinct exact package builds",
+    );
+  }
+} catch (error) {
+  await fs.rm(root, { recursive: true, force: true });
+  throw error;
 }
-const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-sandbox-upgrade-measure-"));
 const workloadId = randomUUID();
 const runtimePrefix = `ocum-${workloadId.slice(0, 8)}-`;
 const stableImage = `openclaw-upgrade-measure-${workloadId}:stable`;
@@ -579,7 +599,8 @@ async function fixture(arm, sampleIndex) {
   }
   assertPrivateRuntimes(privateRuntimes, "published fixture", refreshedAtMs);
   await stopGateway();
-  const npmMajor = Number(dexec(["npm", "--version"]).split(".")[0]);
+  const [npmMajor, npmMinor] = dexec(["npm", "--version"]).trim().split(".").map(Number);
+  assert(Number.isSafeInteger(npmMajor) && Number.isSafeInteger(npmMinor), "Invalid npm version");
   dexec([
     "npm",
     "install",
@@ -588,8 +609,15 @@ async function fixture(arm, sampleIndex) {
     "/opt/measure",
     "--no-audit",
     "--no-fund",
-    ...(npmMajor >= 12 ? ["--allow-scripts=openclaw"] : []),
+    ...(npmMajor > 11 || (npmMajor === 11 && npmMinor >= 16)
+      ? ["--allow-scripts=file:/candidate.tgz"]
+      : []),
     "/candidate.tgz",
+  ]);
+  dexec([
+    "sh",
+    "-c",
+    "test ! -e /app/.openclaw-lifecycle-pending && test ! -e /app/dist/openclaw-install-guard",
   ]);
   const actual = JSON.parse(
     dexec([
@@ -891,6 +919,11 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     coldCommands,
     preparedCommands,
     allCommands,
+    retirement: allRecords
+      .filter(
+        (command) => command.migration && ["update", "stop", "rename"].includes(command.operation),
+      )
+      .map(({ operation, ms }) => ({ operation, ms })),
     coldEngineMs: coldRecords.reduce((total, command) => total + command.ms, 0),
     preparedEngineMs: preparedRecords.reduce((total, command) => total + command.ms, 0),
     allEngineMs: allRecords.reduce((total, command) => total + command.ms, 0),
@@ -960,7 +993,7 @@ try {
   await fs.mkdir(context);
   await fs.writeFile(
     path.join(context, "Dockerfile"),
-    `FROM node:24.22.1-trixie-slim@sha256:43b9ba1142b8dcf33fa8f922ca1be85714adc444e0586c7cf7726daaeabc1bea\nRUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git docker-cli && rm -rf /var/lib/apt/lists/*\nRUN if [ "$(npm --version | cut -d. -f1)" -ge 12 ]; then npm install --global --prefix /opt/measure --no-audit --no-fund --allow-scripts=openclaw openclaw@${values.stable}; else npm install --global --prefix /opt/measure --no-audit --no-fund openclaw@${values.stable}; fi && ln -s /opt/measure/lib/node_modules/openclaw /app\nWORKDIR /app\nCMD ["sleep","infinity"]\n`,
+    `FROM node:24.22.1-trixie-slim@sha256:43b9ba1142b8dcf33fa8f922ca1be85714adc444e0586c7cf7726daaeabc1bea\nRUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git docker-cli && rm -rf /var/lib/apt/lists/*\nRUN version="$(npm --version)" && major="\${version%%.*}" && rest="\${version#*.}" && minor="\${rest%%.*}" && if [ "$major" -gt 11 ] || { [ "$major" -eq 11 ] && [ "$minor" -ge 16 ]; }; then npm install --global --prefix /opt/measure --no-audit --no-fund --allow-scripts=openclaw openclaw@${values.stable}; else npm install --global --prefix /opt/measure --no-audit --no-fund openclaw@${values.stable}; fi && ln -s /opt/measure/lib/node_modules/openclaw /app && test ! -e /app/.openclaw-lifecycle-pending && test ! -e /app/dist/openclaw-install-guard\nWORKDIR /app\nCMD ["sleep","infinity"]\n`,
   );
   docker(["build", "-t", stableImage, context], { stdio: "inherit" });
   for (let index = 0; index < pairs; index++) {
@@ -1009,6 +1042,7 @@ try {
     }
   }
   const regressions = [];
+  const introduced = [];
   for (const metric of Object.keys(summary.before ?? {})) {
     if (typeof summary.before[metric]?.median !== "number" || !summary.after?.[metric]) {
       continue;
@@ -1016,13 +1050,23 @@ try {
     for (const percentile of ["median", "p95"]) {
       const before = summary.before[metric][percentile];
       const after = summary.after[metric][percentile];
-      if (after > before && after >= before * 1.2) {
+      if (before === 0 && after > 0) {
+        introduced.push({ metric, percentile, before, after });
+      } else if (after > before && after >= before * 1.2) {
         regressions.push({ metric, percentile, before, after });
       }
     }
   }
-  await fs.appendFile(output, `${JSON.stringify({ type: "summary", summary, regressions })}\n`);
-  process.stdout.write(`${JSON.stringify({ output, summary, regressions })}\n`);
+  const retirement = samples
+    .filter((sample) => sample.arm === "after" && !sample.interrupt)
+    .map((sample) => ({ index: sample.index, operations: sample.retirement }));
+  await fs.appendFile(
+    output,
+    `${JSON.stringify({ type: "summary", summary, regressions, introduced, retirement })}\n`,
+  );
+  process.stdout.write(
+    `${JSON.stringify({ output, summary, regressions, introduced, retirement })}\n`,
+  );
   if (regressions.length) {
     process.exitCode = 1;
   }

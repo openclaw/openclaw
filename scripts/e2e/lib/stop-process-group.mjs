@@ -9,7 +9,7 @@ export async function stopProcessGroup(child, { graceMs, ignoreSignalErrors = fa
     try {
       process.kill(-child.pid, name);
     } catch (error) {
-      if (!ignoreSignalErrors && (name !== "SIGKILL" || error.code !== "ESRCH")) {
+      if (!ignoreSignalErrors && error.code !== "ESRCH") {
         throw error;
       }
     }
