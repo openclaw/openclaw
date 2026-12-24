@@ -161,7 +161,12 @@ it.each([false, true])(
     }
     const oldSession = read().realtimeTalkSession!;
     const old = inspectSession();
-    transcript(old.callbacks, "Old speech");
+    old.callbacks.onTranscript?.({ role: "user", text: "Old speech", final: true, itemId: "same" });
+    stopSpy.mockImplementationOnce(async () => {
+      old.callbacks.onTranscriptOrder?.([
+        { itemId: "same", order: 1, transcriptId: "voice:voice-1:1" },
+      ]);
+    });
     old.callbacks.onTranscript?.({ role: "assistant", text: "Still speaking", final: false });
     state.realtimeTalk.update({ realtimeTalkVideoStream: {} as MediaStream });
     state.realtimeTalk.update({
@@ -195,6 +200,12 @@ it.each([false, true])(
     transcript(replacement.callbacks, "New speech");
     replacement.callbacks.onTranscriptOrder?.([{ itemId: "same", order: 0 }]);
     transcript(old.callbacks, "Late old speech");
+    old.callbacks.onTranscriptOrder?.([{ itemId: "same", order: 2, transcriptId: "stale" }]);
+    expect(entries().map(({ transcriptId }) => transcriptId)).toEqual([
+      "voice:voice-1:1",
+      undefined,
+      undefined,
+    ]);
     expect(entries().map(({ text }) => text)).toEqual([
       "Old speech",
       "Still speaking",

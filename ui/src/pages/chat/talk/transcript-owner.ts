@@ -114,7 +114,7 @@ export class ClientVoiceTranscriptQueue {
     return entry;
   }
 
-  close(): string[] {
+  close() {
     const missing = new Set<string>();
     for (const [itemId, reservation] of this.items) {
       if (reservation.order === undefined) {
@@ -128,8 +128,7 @@ export class ClientVoiceTranscriptQueue {
         missing.add(reservation.previousItemId);
       }
     }
-    this.assignOrders(true);
-    return [...missing];
+    return { missingCount: missing.size, orders: this.assignOrders(true) };
   }
 
   private assignOrders(closing = false): RealtimeTalkTranscriptOrder[] {

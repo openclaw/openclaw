@@ -650,6 +650,10 @@ describe("browser Talk provider item ordering", () => {
     void call.session.stop();
     await waitForFast(() => expect(call.requests.at(-1)?.method).toBe("talk.client.close"));
     expect(call.saved()).toEqual(["known answer", "next answer"]);
+    expect(call.entryStates().map(({ text, transcriptId }) => [text, transcriptId])).toEqual([
+      ["known answer", "voice:voice-1:1"],
+      ["next answer", "voice:voice-1:2"],
+    ]);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("unfinished transcript"));
     item(call.peer, "missing-user", "user", null);
     final(call.peer, "missing-user", "user", "too late");

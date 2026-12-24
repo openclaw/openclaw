@@ -124,6 +124,11 @@ export function stopChatRealtimeTalk(
   const playback = state.realtimeTalk.snapshot.realtimeTalkPlayback;
   state.realtimeTalk.snapshot.realtimeTalkVoiceController?.dispose();
   state.realtimeTalk.snapshot.realtimeTalkInputLevel.set(0);
+  // WebRTC assigns orders for missing predecessors synchronously during stop.
+  const closed = session?.stop(
+    { disposition: options.disposition ?? "detach" },
+    options.userStopped === true,
+  );
   state.realtimeTalk.update({
     ...idleTalkState(),
     realtimeTalkConversationState: options.preserveConversation
@@ -134,23 +139,21 @@ export function stopChatRealtimeTalk(
   const retired = state.realtimeTalk.snapshot;
   const sessionKey = state.sessionKey;
   const client = state.client;
-  void session
-    ?.stop({ disposition: options.disposition ?? "detach" }, options.userStopped === true)
-    .catch((error: unknown) => {
-      // Stop retires the old callbacks before the provider confirms shutdown. Only the still-current
-      // End Talk action can present its error; a replacement call or navigation owns its own status.
-      if (
-        options.userStopped &&
-        state.realtimeTalk.snapshot === retired &&
-        state.client === client &&
-        state.sessionKey === sessionKey
-      ) {
-        state.realtimeTalk.update({
-          realtimeTalkStatus: "error",
-          realtimeTalkDetail: formatUiError(error),
-        });
-      }
-    });
+  void closed?.catch((error: unknown) => {
+    // Stop retires the old callbacks before the provider confirms shutdown. Only the still-current
+    // End Talk action can present its error; a replacement call or navigation owns its own status.
+    if (
+      options.userStopped &&
+      state.realtimeTalk.snapshot === retired &&
+      state.client === client &&
+      state.sessionKey === sessionKey
+    ) {
+      state.realtimeTalk.update({
+        realtimeTalkStatus: "error",
+        realtimeTalkDetail: formatUiError(error),
+      });
+    }
+  });
 }
 
 export function dismissRealtimeTalkError(state: ChatRealtimeState) {
@@ -215,11 +218,9 @@ export function attachChatRealtimePageActions(
     let closed: Promise<void> | undefined;
     if (voiceChange) {
       const previous = state.realtimeTalk.snapshot.realtimeTalkSession;
-      state.realtimeTalk.update({
-        realtimeTalkSession: null,
-      });
       closed = previous?.stop();
       state.realtimeTalk.update({
+        realtimeTalkSession: null,
         realtimeTalkVideoStream: null,
         realtimeTalkCameraDevices: [],
         realtimeTalkConversationState: continueRealtimeTalkConversation(
