@@ -639,15 +639,21 @@ describe("Workboard SQLite schema admission", () => {
     fs.mkdirSync(target, { recursive: true });
     fs.symlinkSync(previous, slot, "junction");
     const receipt = { v: 2, runId: "test-run", target, previous };
+    fs.writeFileSync(trialFile, JSON.stringify({ target, previous, pending: true }));
+    await reopen(path.join(state, "legacy-pending.sqlite"));
     fs.writeFileSync(trialFile, JSON.stringify({ ...receipt, phase: "pending" }));
     await reopen(path.join(state, "before-switch.sqlite"));
-    fs.unlinkSync(slot);
-    fs.symlinkSync(target, slot, "junction");
-    for (const phase of ["pending", "trial", "restoring"]) {
-      fs.writeFileSync(trialFile, JSON.stringify({ ...receipt, phase }));
+    const expectBlocked = async () => {
       expect(() => createWorkboardSqliteKernel(dbPath)).toThrow(/trial/i);
       await expect(reopen(dbPath)).rejects.toThrow(/trial/i);
       expect(fs.readFileSync(dbPath)).toEqual(before);
+    };
+    fs.unlinkSync(slot);
+    await expectBlocked();
+    fs.symlinkSync(target, slot, "junction");
+    for (const phase of ["pending", "trial", "restoring"]) {
+      fs.writeFileSync(trialFile, JSON.stringify({ ...receipt, phase }));
+      await expectBlocked();
     }
     fs.writeFileSync(trialFile, JSON.stringify({ ...receipt, phase: "committed" }));
     await reopen(dbPath);

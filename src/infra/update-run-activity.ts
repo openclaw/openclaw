@@ -1,16 +1,19 @@
+import fs from "node:fs";
 import path from "node:path";
 import { formatCliCommand } from "../cli/command-format.js";
+import { resolveLauncherConfig } from "../update/launcher-config.js";
+import type { Trial } from "../update/store.js";
 import { hasErrnoCode } from "./errno.js";
+import type { GitReleaseTrial } from "./git-release-launcher.js";
 import {
   GIT_RELEASE_TRIAL,
+  gitReleaseSlot,
   resolveGitReleaseLauncherForEntrypoint,
   resolveGitReleasePrefix,
   resolveServingGitReleasePrefix,
-  servingGitReleaseSlot,
 } from "./git-release-paths.js";
 import { JsonFileReadError, readJsonSync, tryReadJsonObjectSync } from "./json-files.js";
 import { resolveOpenClawPackageRootSync } from "./openclaw-root.js";
-import { readPackageReleaseSlotSync } from "./package-release-slot-path.js";
 import {
   inspectUpdateRunDriver,
   sameUpdateRunDriver,
@@ -84,32 +87,59 @@ function servingTrialPrefix() {
   return (root && resolveServingGitReleasePrefix(root)) ?? resolveGitReleasePrefix();
 }
 
+function canonical(file: string) {
+  try {
+    return fs.realpathSync.native(file);
+  } catch {
+    return path.resolve(file);
+  }
+}
+
+function previousReleaseSelected(prefix: string, previous: string) {
+  try {
+    return (
+      fs.realpathSync.native(gitReleaseSlot(prefix)) ===
+      fs.realpathSync.native(path.resolve(prefix, previous))
+    );
+  } catch {
+    return false;
+  }
+}
+
 function migrationTrial(canWait: boolean) {
   const prefix = servingTrialPrefix();
+  let trial: Trial | GitReleaseTrial;
   try {
-    const trial = readJsonSync<{ phase: string; runId: string; target: string }>(
-      releaseTrialPath(prefix),
-    );
-    if (canWait && trial.phase === "trial") {
-      return { prefix, runId: trial.runId };
-    }
-    if (
-      trial.phase === "trial" ||
-      trial.phase === "restoring" ||
-      (trial.phase === "pending" &&
-        readPackageReleaseSlotSync(servingGitReleaseSlot(prefix))?.releaseRoot ===
-          path.resolve(prefix, trial.target))
-    ) {
-      throw new Error(
-        "Release trial is not settled. Start the Gateway to finish activation or rollback, then retry the database operation.",
-      );
-    }
+    trial = readJsonSync<Trial | GitReleaseTrial>(releaseTrialPath(prefix));
   } catch (error) {
-    if (!(error instanceof JsonFileReadError && hasErrnoCode(error.cause, "ENOENT"))) {
-      throw error;
+    if (error instanceof JsonFileReadError && hasErrnoCode(error.cause, "ENOENT")) {
+      return undefined;
+    }
+    throw error;
+  }
+  if ("phase" in trial && (trial.phase === "committed" || trial.phase === "rolled-back")) {
+    return undefined;
+  }
+  const pending = "phase" in trial ? trial.phase === "pending" : trial.pending;
+  if (pending && previousReleaseSelected(prefix, trial.previous)) {
+    return undefined;
+  }
+  if (trial.config) {
+    const selection = resolveLauncherConfig();
+    if (
+      selection &&
+      canonical(selection.config) !== canonical(trial.config) &&
+      canonical(selection.stateDir) !== canonical(path.dirname(prefix))
+    ) {
+      return undefined;
     }
   }
-  return undefined;
+  if (canWait && "phase" in trial && trial.phase === "trial") {
+    return { prefix, runId: trial.runId };
+  }
+  throw new Error(
+    "Release trial is not settled. Start the Gateway to finish activation or rollback, then retry the database operation.",
+  );
 }
 
 export function assertReleaseTrialSettledForMigration(): void {

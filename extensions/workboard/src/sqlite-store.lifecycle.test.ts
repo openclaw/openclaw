@@ -25,7 +25,7 @@ beforeEach(() => {
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-function launcher(active: boolean, separateProfile = false) {
+function launcher(mode: "idle" | "trial" | "separate profile" | "independent") {
   const state = tempDirs.make("workboard-trial-");
   vi.stubEnv("OPENCLAW_STATE_DIR", state);
   vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
@@ -47,17 +47,20 @@ function launcher(active: boolean, separateProfile = false) {
   onTestFinished(() => {
     vi.unstubAllEnvs();
   });
-  if (active) {
+  if (mode !== "idle") {
     const dir = path.join(state, "git-install", "releases");
     fs.mkdirSync(dir, { recursive: true });
     const config = path.join(state, "owner.json");
-    if (separateProfile) {
+    if (mode === "separate profile" || mode === "independent") {
       const root = path.join(dir, "candidate", "openclaw");
       const slot = path.join(state, "git-install", "openclaw");
       fs.mkdirSync(root, { recursive: true });
       fs.symlinkSync(root, slot, "junction");
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(state, "other"));
-      vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
+      vi.stubEnv(
+        "OPENCLAW_CONFIG_PATH",
+        mode === "independent" ? path.join(state, "independent.json") : config,
+      );
       const argv = process.argv;
       process.argv = [process.execPath, path.join(slot, "dist", "index.js")];
       onTestFinished(() => {
@@ -135,7 +138,7 @@ describe("Workboard SQLite facade cleanup", () => {
   it.each(["commit", "separate profile", "stop", "other"] as const)(
     "defers trial admission until the matching launcher commits (%s)",
     async (outcome) => {
-      launcher(true, outcome === "separate profile");
+      launcher(outcome === "separate profile" ? outcome : "trial");
       const commits = outcome === "commit" || outcome === "separate profile";
       const { stores, execute } = workerFixture();
       execute.mockResolvedValue({ ok: true, value: [] });
@@ -169,11 +172,11 @@ describe("Workboard SQLite facade cleanup", () => {
     },
   );
 
-  it.each([false, true])(
-    "preserves initial admission failure outside a trial (launcher: %s)",
-    async (managed) => {
-      if (managed) {
-        launcher(false);
+  it.each(["absent", "idle", "independent"] as const)(
+    "preserves initial admission failure outside an owned trial (launcher: %s)",
+    async (mode) => {
+      if (mode !== "absent") {
+        launcher(mode);
       }
       const failure = new Error("store initialization failed");
       openEngineWorkerStore.mockRejectedValue(failure);
