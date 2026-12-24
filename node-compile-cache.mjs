@@ -14,8 +14,10 @@ if (isMainThread && process.env.OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED === "g
   delete process.env.OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED;
 }
 
-if (isMainThread && isForegroundGatewayRunArgv(process.argv)) {
-  process.env.UV_THREADPOOL_SIZE ||= "16";
+if (isMainThread && !process.env.UV_THREADPOOL_SIZE && isForegroundGatewayRunArgv(process.argv)) {
+  process.env.UV_THREADPOOL_SIZE = "16";
+  void fs.stat(process.execPath).catch(() => {});
+  delete process.env.UV_THREADPOOL_SIZE;
 }
 
 const MAX_BYTES = 512 * 1024 * 1024;
