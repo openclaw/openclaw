@@ -12,6 +12,7 @@ import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import type { AttachOutput } from "./attachment-contract.js";
 import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js";
+import { missingClaimFields } from "./claim-correction-write.js";
 import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { contradictsCitedPassage } from "./claim-polarity.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
@@ -651,6 +652,12 @@ export class StorageIngestion extends StorageLifecycle {
           (oldKind !== newKind && !fulfilled)
         ) {
           problems.push("The claims appear unrelated. Check the subject and claim kind.");
+        }
+        if (!fulfilled) {
+          const missing = missingClaimFields(before.metadata, replacement.metadata);
+          if (missing.size) {
+            problems.push(`Missing replacement fields: ${[...missing].join(", ")}.`);
+          }
         }
         return { before, after: lifecycleRecord(before, "superseded", target, actor, by) };
       });

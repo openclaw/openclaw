@@ -5,10 +5,10 @@ import { claimTitle } from "./remember.js";
 import { expandEvidence } from "./source-descriptors.js";
 import { readSourceDescriptor } from "./source-records.js";
 
-export function checkClaimReplacement(
+export function missingClaimFields(
   before: Envelope,
   after: Envelope,
-  change: ClaimCorrectionWrite,
+  change?: ClaimCorrectionWrite,
 ) {
   const missing = new Set<string>();
   for (const [key, value] of Object.entries(before)) {
@@ -21,12 +21,21 @@ export function checkClaimReplacement(
       missing.add(key);
     }
   }
-  if ("userExcerpt" in change) {
+  if (change && "userExcerpt" in change) {
     missing.delete("source_page");
     missing.delete("attribution_confidence");
   } else if (recordOccurrence(before) && !recordOccurrence(after)) {
     missing.add("occurred_at");
   }
+  return missing;
+}
+
+export function checkClaimReplacement(
+  before: Envelope,
+  after: Envelope,
+  change: ClaimCorrectionWrite,
+) {
+  const missing = missingClaimFields(before, after, change);
   const clear = "clear" in change ? (change.clear ?? []) : [];
   const invalid = clear.filter((key) => !missing.delete(key));
   if (missing.size || invalid.length) {

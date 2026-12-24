@@ -1799,6 +1799,8 @@ it("persists observed listing activity through the plugin-harness tool surface",
   const f = await register();
   const format = "Send the report as a PDF.";
   const promiseText = "Jo will send the plan by May 15, 2027.";
+  const preference = "Always use grams.";
+  const rescheduled = "Jo will send the plan by May 22, 2027.";
   const old = `We picked acrylic. ${promiseText}`;
   const sent = "Jo sent the plan.";
   f.context.resolveUserMessageExcerpt = (text: string) =>
@@ -1826,11 +1828,13 @@ it("persists observed listing activity through the plugin-harness tool surface",
   const src = "agent:main:readable";
   const msgs = [
     "We chose glass for underwater legibility. The travel plan is open. It is still pending approval.",
+    preference,
+    rescheduled,
     format,
     sent,
   ].map((content, i) => ({
     role: content === sent ? "assistant" : "user",
-    timestamp: 1001 + i,
+    timestamp: 999 + i,
     content,
   }));
   let listedAt = 1046;
@@ -1938,6 +1942,14 @@ it("persists observed listing activity through the plugin-harness tool surface",
   await expect(
     fin(s1, [{ ...lesson, replaces: [{ ...lesson.replaces[0], quote: "acrylic" }] }]),
   ).rejects.toThrow(/does not match/);
+  await expect(
+    fin(s1, [
+      { kind: "commitment", text: rescheduled, excerpt: rescheduled, replaces: [target] },
+      { kind: "fact", text: rescheduled, excerpt: rescheduled, due_at: "2027-05-22" },
+      { kind: "preference", text: preference, excerpt: preference },
+    ]),
+  ).rejects.toThrow(/Missing replacement fields: due_at/);
+  expect(await hits("grams")).toHaveLength(1);
   const fulfilled = { ...outcome, excerpt: sent, replaces: [target] };
   await expect(
     fin(s1, [
