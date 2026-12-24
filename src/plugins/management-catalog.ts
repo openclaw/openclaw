@@ -213,7 +213,7 @@ export async function resolvePluginIconSources(params: {
     }
     const packageArt =
       (release || (!installRecord?.integrity && !installRecord?.clawhubReleasePresentation)) &&
-      installedPackageArtSource(installRecord, legacy ? release?.version : undefined);
+      installedPackageArtSource(installRecord, release?.version);
     if (packageArt) {
       candidates.push(packageArt);
     }

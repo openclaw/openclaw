@@ -9,6 +9,7 @@ import {
 } from "./management-catalog.js";
 import * as catalog from "./official-external-plugin-catalog.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
+import { reconcileRetainedClawHubRecord } from "./update-unchanged.js";
 
 const pluginId = "maps";
 const packageName = "@example/maps";
@@ -75,7 +76,7 @@ it("uses the owned exact release URL with the installed file as fallback without
   expect(first).toMatchObject({ kind: "clawhub-release", iconUrl, file });
   expect(await sources(receipt, { file: false })).toEqual([
     { kind: "clawhub-release", installRecordHash: expect.any(String), iconUrl, file: undefined },
-    { kind: "clawhub", baseUrl, packageName, publisherOnly: true },
+    { kind: "clawhub", baseUrl, packageName, verifiedVersion: version },
   ]);
   const [next] = await sources(
     { ...receipt, version: "2.0.0", clawhubReleasePresentation: { ...release, version: "2.0.0" } },
@@ -134,20 +135,36 @@ it("preserves native package lookup and does not apply ClawHub branding to a pat
   expect(await sources({ ...receipt, source: "path" })).toEqual([file]);
 });
 
-it("requests only publisher artwork for a cached iconless bundle", async () => {
-  expect(
-    await sources(
-      { ...receipt, clawhubReleasePresentation: { packageName, version, displayName: "Maps" } },
-      { file: false },
-    ),
-  ).toEqual([{ kind: "clawhub", baseUrl, packageName, publisherOnly: true }]);
+it("preserves current package artwork after an unchanged update saves a name alone", async () => {
+  const legacy = {
+    ...receipt,
+    source: "clawhub" as const,
+    integrity: "a".repeat(64),
+    clawhubReleasePresentation: undefined,
+  };
+  const updated = reconcileRetainedClawHubRecord(
+    { plugins: { installs: { [pluginId]: legacy } } },
+    pluginId,
+    legacy,
+    undefined,
+    { packageName, version, displayName: "Maps" },
+  );
+  const saved = updated.plugins?.installs?.[pluginId];
+  if (!saved) {
+    throw new Error("Missing retained installation");
+  }
+  expect(saved.clawhubReleasePresentation).toEqual({ packageName, version, displayName: "Maps" });
+  clearManagedPluginCatalogCache();
+  expect(await sources(saved, { file: false })).toEqual([
+    { kind: "clawhub", baseUrl, packageName, verifiedVersion: version },
+  ]);
 });
 
-it("keeps the publisher last if saved and installed artwork cannot load", async () => {
+it("keeps version-checked package and publisher art last if saved and installed artwork cannot load", async () => {
   const result = await sources(receipt);
   expect(result).toEqual([
     { kind: "clawhub-release", installRecordHash: expect.any(String), iconUrl, file },
-    { kind: "clawhub", baseUrl, packageName, publisherOnly: true },
+    { kind: "clawhub", baseUrl, packageName, verifiedVersion: version },
   ]);
 });
 
@@ -184,6 +201,12 @@ it.each([false, true])(
       prepared,
     ]);
     expect(await sources(legacy, { file: false })).toEqual([prepared]);
+    const saved = {
+      ...legacy,
+      clawhubReleasePresentation: { packageName, version, displayName: "Maps" },
+    };
+    clearManagedPluginCatalogCache();
+    expect(await sources(saved, { file: false })).toEqual([prepared]);
     expect(fetch).toHaveBeenCalledTimes(pinned ? 1 : 3);
   },
 );
