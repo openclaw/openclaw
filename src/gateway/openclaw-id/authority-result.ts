@@ -42,10 +42,13 @@ export class OpenClawIdSetupError extends Error {
 export class OpenClawIdStartError extends Error {}
 
 export const SIGN_IN_CLIENT_MISSING =
-  "OpenClaw ID sign-in isn't set up. Set gateway.openclawId.clientId, then restart the Gateway.";
+  "OpenClaw ID sign-in isn't set up. Add its web app client ID in Settings.";
 
 export const DISCOVERY_V2_UNSUPPORTED =
   "Discovery doesn't support OpenClaw ID v2 yet. Ask the Discovery operator to turn on v2, then try again.";
+
+export const DISCOVERY_V2_SETUP_UNSUPPORTED =
+  "Your Discovery server doesn't support OpenClaw ID v2 yet. Update it, or choose v1 in Settings.";
 
 const setupSteps = {
   account_session: "Discovery didn't accept the OpenClaw ID sign-in. Sign in again and retry.",

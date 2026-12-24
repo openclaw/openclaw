@@ -189,10 +189,12 @@ describe("registered id commands", () => {
     vi.mocked(callGatewayFromCli).mockResolvedValueOnce({
       protocol: { active: null, offered: "v2" },
       setupProblem: "Discovery is out of date",
+      status: { state: "standby", reason: "checking" },
       link: { linked: false },
     });
     await run("status", false);
     expect(output).toContain("Remote access can't be set up yet: Discovery is out of date");
+    expect(output).not.toContain("choose Set up remote access");
   });
 
   it("prints relay recovery advice from the Gateway status", async () => {

@@ -1,5 +1,9 @@
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
-import { OpenClawIdSetupError } from "./authority-result.js";
+import {
+  DISCOVERY_V2_SETUP_UNSUPPORTED,
+  DISCOVERY_V2_UNSUPPORTED,
+  OpenClawIdSetupError,
+} from "./authority-result.js";
 import type { OpenClawIdAuthority } from "./authority.js";
 import { emptyRecord, remotePaused, type StoredClaw, type UpgradeMember } from "./claw-store.js";
 import { advance } from "./client-recovery-operations.js";
@@ -81,7 +85,7 @@ export async function describeProtocol(
   const problem =
     starting && findProblem
       ? active === null && pending
-        ? "Finish pending unlinks before setting up remote access on v2, or set gateway.openclawId.protocol to v1."
+        ? "Finish pending unlinks before setting up remote access, or choose v1 in Settings."
         : await findProblem()
       : undefined;
   const state =
@@ -114,7 +118,12 @@ export async function describeProtocol(
   return {
     protocol: { active, offered },
     upgrade,
-    ...(active === null && problem ? { setupProblem: problem } : {}),
+    ...(active === null && problem
+      ? {
+          setupProblem:
+            problem === DISCOVERY_V2_UNSUPPORTED ? DISCOVERY_V2_SETUP_UNSUPPORTED : problem,
+        }
+      : {}),
   };
 }
 

@@ -90,7 +90,7 @@ async function expectUnavailableStatus(
       remoteAccessSetup: null,
       accountSignIn: settings.clientId && !peer ? "popup" : null,
       owner: false,
-      connection: { kind: "none" },
+      connection: { kind: peer ? "none" : "local" },
     });
     expect(payload).not.toHaveProperty("ownerDeviceCount");
   }
@@ -164,7 +164,7 @@ it("sets up a new claw on v2 when no protocol is configured", async ({ state }) 
     expect(await owner.localSetup()).not.toBeNull();
     network.mockResolvedValue(new Response(null, { status: 404 }));
     expect((await requestStatus(owner, settings)).setupProblem).toMatch(
-      /Discovery doesn't support OpenClaw ID v2/,
+      /Discovery server doesn't support OpenClaw ID v2 yet.*choose v1 in Settings/,
     );
   } finally {
     await owner.stop();
@@ -183,8 +183,12 @@ it("keeps local account sign-in when remote access services are missing", async 
     await owner.recordVerifiedAccount({
       sub: "owner",
       exp: Date.now() / 1000 + 600,
-      name: null,
+      name: "Pat",
       email: null,
+    });
+    expect((await requestStatus(owner, settings)).connection).toMatchObject({
+      kind: "local",
+      accountName: "Pat",
     });
   } finally {
     await owner.stop();
@@ -222,7 +226,7 @@ it("reports a missing sign-in client before setup", async ({ state }) => {
   const owner = service(state.stateDir, settings);
   try {
     expect((await requestStatus(owner, settings)).setupProblem).toContain(
-      "gateway.openclawId.clientId",
+      "Add its web app client ID in Settings",
     );
     expect(network).not.toHaveBeenCalled();
   } finally {

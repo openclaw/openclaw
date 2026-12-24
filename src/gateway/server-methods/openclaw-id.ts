@@ -422,17 +422,15 @@ async function handleAccount(opts: GatewayRequestHandlerOptions, action: string)
           state: params.state,
           code: params.code,
           onVerifiedAccount: async (account) => {
+            await service.recordVerifiedAccount(account);
             const setup = await service.localSetup().catch((error: unknown) => {
               opts.context.logGateway.warn(
                 `openclaw-id: signed in, but setup could not be prepared: ${String(error)}`,
               );
               return null;
             });
-            if (!setup) {
-              return service.recordVerifiedAccount(account);
-            }
             const connection = opts.client?.connectionSignal;
-            if (connection) {
+            if (setup && connection) {
               readGatewayRequestMutationAuthority(opts).assertCurrent();
               setup.signedIn(connection, account);
             }
@@ -818,7 +816,10 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
         remoteAccessSetup: null,
         accountSignIn: config?.issuerUrl && config.clientId ? signIn : null,
         owner: false,
-        connection: { kind: "none" },
+        connection:
+          channel === "local_operator"
+            ? { kind: "local", ...service.unlinkedLocalAccount() }
+            : { kind: "none" },
         services,
       });
       return;
@@ -862,7 +863,10 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       accountSignIn: resolveOpenClawIdSignInRoute(opts.client),
       owner,
       ...(owner ? { ownerDeviceCount: ownerDeviceCount ?? 0 } : {}),
-      connection,
+      connection:
+        connection.kind === "local" && protocol.active === null && !connection.accountEmail
+          ? { ...connection, ...service.unlinkedLocalAccount() }
+          : connection,
       services,
     });
   },

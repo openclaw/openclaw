@@ -408,11 +408,13 @@ function forkChild() {
 }
 
 it("checks whether the transport loads without starting a tunnel", async () => {
-  const problem = await tunnelTransportProblem();
+  const warn = vi.fn();
+  const problem = await tunnelTransportProblem(warn);
   if (binding) {
     expect(problem).toBeUndefined();
   } else {
-    expect(problem).toContain("pnpm build:iroh");
+    expect(problem).toContain("This OpenClaw build can't run remote access yet");
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("pnpm build:iroh"));
   }
   vi.stubEnv("NODE_OPTIONS", "--require=/missing-openclaw-id-preload.cjs");
   try {

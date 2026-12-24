@@ -45,18 +45,22 @@ const { openclawIdHandlers } = await import("../server-methods/openclaw-id.js");
 
 describe("verified account profile RPC boundary", () => {
   it.each([
-    [false, false],
-    [true, false],
-    [false, true],
+    [false, "none"],
+    [true, "none"],
+    [false, "fails"],
+    [false, "ready"],
   ])(
-    "ignores browser-asserted profile fields (invalid nonce=%s, setup unavailable=%s)",
-    async (invalidNonce, setupUnavailable) => {
+    "records only the verified profile (invalid nonce=%s, setup=%s)",
+    async (invalidNonce, setup) => {
       issuer.invalidNonce = invalidNonce;
       const claw = await linkedClaw();
       await claw.authority.recordDiscovery({ owner_account_id: "acct-owner" });
       const { service } = serviceFor(claw.authority);
-      if (setupUnavailable) {
-        vi.spyOn(service, "localSetup").mockRejectedValue(new Error("endpoint key is damaged"));
+      const localSetup = vi.spyOn(service, "localSetup").mockResolvedValue(null);
+      if (setup === "fails") {
+        localSetup.mockRejectedValue(new Error("endpoint key is damaged"));
+      } else if (setup === "ready") {
+        localSetup.mockResolvedValue({ signedIn: vi.fn(), run: vi.fn() });
       }
       const call = async (params: Record<string, unknown>) => {
         const respond = vi.fn();

@@ -204,7 +204,11 @@ async function runStatus(opts: IdCliOpts, signal?: AbortSignal) {
   // SAFETY: openclawId.status answers the status shape KeysStatus reads a subset of.
   const status = raw as KeysStatus;
   const link = status.link?.linked ? await readPeopleLink(opts, signal) : undefined;
-  const lines = [describeSetupState(status) ?? describeKeysState(status.status)];
+  const lines = [
+    status.setupProblem
+      ? `Remote access can't be set up yet: ${sanitizeTerminalText(status.setupProblem)}`
+      : (describeSetupState(status) ?? describeKeysState(status.status)),
+  ];
   if (status.link?.hostname) {
     lines.push(`Claw: ${sanitizeTerminalText(status.link.hostname)}`);
   }
@@ -224,9 +228,6 @@ async function runStatus(opts: IdCliOpts, signal?: AbortSignal) {
     if (state === "available") {
       lines.push("Open the local Control UI to upgrade remote access at the same address.");
     }
-  }
-  if (status.setupProblem) {
-    lines.push(`Remote access can't be set up yet: ${sanitizeTerminalText(status.setupProblem)}`);
   }
   lines.push(...describePendingUnlinks(status.link?.pendingUnlinks ?? []));
   if (link?.binding) {
