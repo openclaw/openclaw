@@ -1139,6 +1139,9 @@ describe("runWithModelFallback", () => {
       ]);
       expect(result.attempts[0]?.reason).toBe(oauth ? "auth_permanent" : "unknown");
       expect(result.attempts[0]?.authMode).toBe(oauth ? "oauth" : undefined);
+      if (oauth) {
+        expect(result.attempts[0]?.error).toContain(`Sign in to ${profileId} again`);
+      }
     },
   );
 

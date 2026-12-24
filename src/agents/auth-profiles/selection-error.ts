@@ -9,6 +9,10 @@ export function describeSignInAccount(profileId: string, provider: string): stri
     : `your ${resolveProviderDisplayName(provider)} account`;
 }
 
+export function signInAgainMessage(profileId: string, provider: string): string {
+  return `Sign in to ${describeSignInAccount(profileId, provider)} again, or choose another account.`;
+}
+
 export function createSelectedAuthProfileUnavailableError(params: {
   profileId: string;
   provider: string;
@@ -17,7 +21,7 @@ export function createSelectedAuthProfileUnavailableError(params: {
 }): FailoverError {
   const { profileId, provider, modelId, authMode } = params;
   const message = authMode
-    ? `Sign in to ${describeSignInAccount(profileId, provider)} again, or choose another account.`
+    ? signInAgainMessage(profileId, provider)
     : `Selected auth profile "${profileId}" is unavailable.`;
   return new FailoverError(message, {
     reason: "auth",
