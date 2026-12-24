@@ -51,11 +51,12 @@ async function startMcpAttempt(
   options?: Parameters<typeof runCodexAppServerAttempt>[1],
 ) {
   const harness = createStartedThreadHarness();
+  const runOptions = { ...options };
   if (params.oneShotCliRun) {
     vi.spyOn(shared, "createIsolatedCodexAppServerClient").mockResolvedValue(harness.client);
-    options = { ...options, clientFactory: shared.createIsolatedCodexAppServerClient };
+    runOptions.clientFactory = shared.createIsolatedCodexAppServerClient;
   }
-  const run = runCodexAppServerAttempt(params, options);
+  const run = runCodexAppServerAttempt(params, runOptions);
   await harness.waitForMethod("turn/start");
   return {
     harness,
