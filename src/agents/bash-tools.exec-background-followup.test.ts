@@ -959,7 +959,6 @@ test("notices a quiet background command once, and its exit still wakes the chat
 test.for([
   { wait: "endless", notices: 1 },
   { wait: "time-limited", timeoutSec: 1_800, notices: 0 },
-  { wait: "stopped", stopped: true, notices: 0 },
 ])("sends $notices quiet notices for a yielded $wait wait", async (scenario, { signal }) => {
   const sessionKey = `agent:main:dashboard:quiet-yield-${scenario.wait}`;
   await seedOrigin(sessionKey);
@@ -971,9 +970,6 @@ test.for([
     { timeoutSec: scenario.timeoutSec },
   );
   await awaitExecsForYield([session], "quiet-run");
-  if (scenario.stopped) {
-    await Promise.all(retireExecExitWakes([session]));
-  }
   const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
   try {
     check();
@@ -986,6 +982,38 @@ test.for([
       expect.stringContaining(`Stop: process kill ${processId}.`),
     ),
   );
+  await fs.writeFile(release, "release");
+  await withinTest(waitForExecScope(sessionKey), signal);
+});
+
+test("keeps quiet while a wait is stopped and notices once the chat waits again", async ({
+  signal,
+}) => {
+  const sessionKey = "agent:main:dashboard:quiet-rewait";
+  await seedOrigin(sessionKey);
+  const release = path.join(state.workspaceDir, "release-quiet-rewait");
+  const { session, check } = await startQuietCommand(
+    sessionKey,
+    "quiet-rewait",
+    waitForRelease(release),
+  );
+  await awaitExecsForYield([session], "quiet-run");
+  await Promise.all(retireExecExitWakes([session]));
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+  const rescheduled = vi.spyOn(globalThis, "setTimeout");
+  try {
+    check();
+    expect(peekSystemEventEntries(sessionKey)).toEqual([]);
+    const [recheck] = expectDefined(rescheduled.mock.calls.at(-1), "stopped wait recheck");
+    await awaitExecsForYield([session], "later-run");
+    (recheck as () => void)();
+  } finally {
+    rescheduled.mockRestore();
+    clock.mockRestore();
+  }
+  expect(peekSystemEventEntries(sessionKey).map((event) => event.text)).toEqual([
+    expect.stringContaining("Exec still running with no output"),
+  ]);
   await fs.writeFile(release, "release");
   await withinTest(waitForExecScope(sessionKey), signal);
 });

@@ -165,7 +165,6 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
       session.stallNotice !== undefined ||
       session.durable ||
       session.exitWakeAfterYield ||
-      session.resumesYieldedRun === false ||
       (session.resumesYieldedRun && session.processActivity?.deadlineAtMs !== undefined) ||
       session.exited ||
       session.exitNotified ||
@@ -175,7 +174,11 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
     }
     const lastOutputAt = session.processActivity?.lastOutputAtMs ?? session.startedAt;
     const quietMs = Date.now() - lastOutputAt;
-    if (!session.backgrounded || quietMs < EXEC_STALL_QUIET_MS) {
+    if (
+      !session.backgrounded ||
+      session.resumesYieldedRun === false ||
+      quietMs < EXEC_STALL_QUIET_MS
+    ) {
       return schedule(Math.max(EXEC_STALL_QUIET_MS - Math.max(quietMs, 0), 60_000));
     }
     session.stallNotice = null;
