@@ -1463,6 +1463,7 @@ describe("managed reload transaction ownership", () => {
     expect(options).toEqual({
       catalogMode: "static",
       joinSupersedingPublication: true,
+      retryRetiredPluginGeneration: true,
       allowGatewaySubagentBinding: true,
       pluginMetadataSnapshot,
     });
@@ -1483,6 +1484,7 @@ describe("gateway hot reload model state", () => {
       allowGatewaySubagentBinding: true,
       catalogMode: "static",
       joinSupersedingPublication: true,
+      retryRetiredPluginGeneration: true,
       ...(agentIds ? { agentIds } : {}),
     });
   }
@@ -4589,12 +4591,15 @@ describe("deferred channel reload lifecycle cancellation", () => {
     }
   });
 
-  it("requests recovery when prepared model refresh fails after commit", async () => {
-    const failure = new Error("prepared runtime refresh failed");
-    hoisted.refreshPreparedModelRuntimeSnapshots.mockRejectedValueOnce(failure);
+  it("defers recovery until active work drains when prepared model refresh fails after commit", async () => {
+    const failure = new Error("Prepared plugin generation retired before publication");
+    hoisted.refreshPreparedModelRuntimeSnapshots.mockImplementationOnce(async () => {
+      hoisted.activeAgentRunCount.value = 1;
+      throw failure;
+    });
     const channels = makeChannels();
     const logReload = createInfoWarnErrorLogger();
-    const { requestRecoveryRestart, restartEmitted } = createRecoveryRestartMock();
+    const { requestRecoveryRestart } = createRecoveryRestartMock();
     const handlers = createTestHandlers(createInfoWarnErrorLogger(), channels, {
       logReload,
       requestRecoveryRestart,
@@ -4614,11 +4619,18 @@ describe("deferred channel reload lifecycle cancellation", () => {
           ),
         ).resolves.toBe("applied-restart-required");
       });
-      await restartEmitted;
+      expect(requestRecoveryRestart).not.toHaveBeenCalled();
+      expect(logReload.warn).toHaveBeenCalledWith(
+        expect.stringContaining("deferring until 1 admitted agent run(s) complete"),
+      );
+      hoisted.activeAgentRunCount.value = 0;
+      await vi.waitFor(() => expect(requestRecoveryRestart).toHaveBeenCalledOnce(), {
+        timeout: 5_000,
+      });
       expectCalls(1, requestRecoveryRestart, hoisted.rejectPendingPreparedModelRuntimeReplacement);
       expectCalls(0, channels.stop, channels.start);
       expect(logReload.warn).toHaveBeenCalledWith(
-        "prepared model runtime reload failed after config commit: prepared runtime refresh failed; restarting gateway",
+        "prepared model runtime reload failed after config commit: Prepared plugin generation retired before publication; restarting gateway",
       );
     } finally {
       handlers.stopRestartRetries();

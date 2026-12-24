@@ -45,11 +45,12 @@ Agents can do this with the [`sessions` tool](/concepts/session-tool#managing-se
 
 Assigning an owner does not change who has access. The new owner's [personal instructions](/concepts/user-model#personal-user-files-on-a-shared-gateway) apply to later turns, including other people's turns. Do not store secrets in them.
 
-| Action                  | Who can do it                                                                                        |
-| ----------------------- | ---------------------------------------------------------------------------------------------------- |
-| Archive or restore      | The creator (`operator.write`) or a Gateway admin (`operator.admin`). Assigned owners cannot.        |
-| Stop                    | People with `operator.write`, for sessions they created or own.                                      |
-| Ask the agent to rename | People with `operator.sessions.write`, for sessions they created. They cannot change other settings. |
+| Action                     | Who can do it                                                                                                                                  |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Archive or restore         | The creator (`operator.write`) or a Gateway admin (`operator.admin`). Assigned owners cannot.                                                  |
+| Delete an archived session | Anyone with `operator.write` who can participate in the session; there is no creator check. Deleting an active session needs `operator.admin`. |
+| Stop                       | People with `operator.write`, for sessions they created or own.                                                                                |
+| Ask the agent to rename    | People with `operator.sessions.write`, for sessions they created. They cannot change other settings.                                           |
 
 An administrator can manage the sharing of old automations that have no creator. Before you upgrade, see [Creator namespace migration](/reference/database-schemas#creator-namespace-migration).
 
