@@ -300,6 +300,7 @@ export async function applyInlineDirectiveOverrides(params: {
       canPersistStickyModelSelection,
       ...(stickyModelSelectionTarget ? { stickyModelSelectionTarget } : {}),
       ...currentLevels,
+      resolveThinkingCatalog: modelState.resolveThinkingCatalog,
       thinkingCatalog,
       messageProvider: ctx.Provider,
       surface: ctx.Surface,
@@ -342,38 +343,47 @@ export async function applyInlineDirectiveOverrides(params: {
         }
         const applied = await (
           await directivePersistLoader.load()
-        ).applySessionModelSelectionInternal({
-          cfg,
-          agentId,
-          sessionKey,
-          storePath,
-          sessionEntry,
-          sessionStore,
-          defaultProvider,
-          defaultModel,
-          currentProvider: provider,
-          currentModel: model,
-          modelPolicy: modelState.modelPolicy,
-          operatorAuthority: modelState.operatorAuthority,
-          modelCatalog: modelState.allowedModelCatalog,
-          thinkingCatalog: modelState.allowedModelCatalog,
-          canPersistStickyModelSelection,
-          validateAuthProfileSelection: modelResolution.validateAuthProfileSelection,
-          ...(stickyModelSelectionTarget ? { stickyModelSelectionTarget } : {}),
-          request: {
-            ...modelSelection,
-            profileOverride: modelResolution.profileOverride,
-            runtime: directives.rawModelRuntime ? runtime : { kind: "unchanged" },
+        ).applySessionModelSelectionInternal(
+          {
+            cfg,
+            ctx,
+            agentId,
+            sessionKey,
+            storePath,
+            sessionEntry,
+            sessionStore,
+            defaultProvider,
+            defaultModel,
+            currentProvider: provider,
+            currentModel: model,
+            modelPolicy: modelState.modelPolicy,
+            operatorAuthority: modelState.operatorAuthority,
+            modelCatalog: modelState.allowedModelCatalog,
+            thinkingCatalog: modelState.allowedModelCatalog,
+            canPersistStickyModelSelection,
+            validateAuthProfileSelection: modelResolution.validateAuthProfileSelection,
+            ...(stickyModelSelectionTarget ? { stickyModelSelectionTarget } : {}),
+            request: {
+              ...modelSelection,
+              profileOverride: modelResolution.profileOverride,
+              runtime: directives.rawModelRuntime ? runtime : { kind: "unchanged" },
+            },
+            patchModel: effectiveModelDirective,
+            markLiveSwitchPending: true,
           },
-          patchModel: effectiveModelDirective,
-          markLiveSwitchPending: true,
-        });
+          "command",
+        );
         if (applied.status === "rejected" || applied.status === "conflict") {
           return directiveRejection(`model-selection-${applied.status}`, applied.message);
         }
         const parts = [
           formatModelSelectionScopeAck({
-            selection: modelSelection,
+            selection: {
+              ...modelSelection,
+              provider: applied.provider,
+              model: applied.model,
+              isDefault: sessionEntry.modelOverrideSource === "default",
+            },
             configuredDefaultUpdate: applied.configuredDefaultUpdate,
             ...(stickyModelSelectionTarget ? { stickyModelSelectionTarget } : {}),
           }),

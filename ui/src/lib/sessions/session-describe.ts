@@ -17,7 +17,10 @@ import type {
 } from "./session-types.ts";
 
 type Params = SessionsDescribeParams;
-type Result = { session?: GatewaySessionRow | null };
+type Result = {
+  session?: GatewaySessionRow | null;
+  participantMessageCounts?: Record<string, number>;
+};
 type Read = {
   params: Params;
   scope: SessionConnectionScope;
@@ -150,15 +153,13 @@ export function createSessionDescribeReads(host: {
       if (reads.size === 0) {
         return;
       }
-      const completeAncestors = Array.isArray(
-        parseSessionChangedEvent(payload)?.[1].ancestorSessions,
-      );
-      if (!completeAncestors) {
+      const primary = parseSessionChangedEvent(payload);
+      if (!primary || !Array.isArray(primary[1].ancestorSessions)) {
         reads.clear();
         return;
       }
-      const targets = sessionChangedSnapshots(payload).flatMap((snapshot) => {
-        const target = parseSessionChangedEvent(snapshot);
+      const targets = sessionChangedSnapshots(payload, "skip-refs").flatMap((snapshot) => {
+        const target = snapshot === payload ? primary : parseSessionChangedEvent(snapshot);
         return target && !target[0].isAncestorReference ? [target] : [];
       });
       if (!targets.length) {
@@ -166,14 +167,16 @@ export function createSessionDescribeReads(host: {
         return;
       }
       for (const [key, read] of reads) {
-        const agentId = parseAgentSessionKey(read.params.key)?.agentId ?? read.params.agentId;
         const target = targets.find(([info]) => {
+          if (!areUiSessionKeysEquivalent(info.key, read.params.key)) {
+            return false;
+          }
+          const agentId = parseAgentSessionKey(read.params.key)?.agentId ?? read.params.agentId;
           const targetAgentId = info.agentId ?? parseAgentSessionKey(info.key)?.agentId;
           return (
-            areUiSessionKeysEquivalent(info.key, read.params.key) &&
-            (!agentId ||
-              !targetAgentId ||
-              normalizeAgentId(targetAgentId) === normalizeAgentId(agentId))
+            !agentId ||
+            !targetAgentId ||
+            normalizeAgentId(targetAgentId) === normalizeAgentId(agentId)
           );
         });
         if (!target) {

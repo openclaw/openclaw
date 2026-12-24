@@ -1,4 +1,5 @@
 import type { Result } from "@openclaw/normalization-core/result";
+import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig, ResolvedTtsPersona, TtsProvider } from "../config/types.js";
 import { logVerbose } from "../globals.js";
@@ -42,7 +43,7 @@ import {
   resolveTtsPrefsPathAsync,
   type ResolvedTtsConfig,
 } from "./tts-settings.js";
-import type { VoiceProviderCandidate } from "./voice-models.js";
+import type { VoiceModelRef, VoiceProviderCandidate } from "./voice-models.js";
 
 function isTtsTimeoutError(err: unknown): boolean {
   if (!(err instanceof Error)) {
@@ -253,6 +254,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   isTalk?: boolean;
   providerOverrides?: Record<string, SpeechProviderOverrides>;
   timeoutMs?: number;
+  signal?: AbortSignal;
   target: SpeechSynthesisTarget;
   logLabel: string;
   providerRegistry: TtsProviderRegistry;
@@ -265,6 +267,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   const { cfg, config, persona, providers } = params;
   const errors: string[] = [];
   const attemptedProviders: string[] = [];
+  const attemptedVoiceModels = new Set<VoiceModelRef>();
   const attempts: TtsProviderAttempt[] = [];
   const primaryProvider = providers[0]?.provider;
   const recordSkipped = (
@@ -292,7 +295,11 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
     }`,
   );
 
-  for (const { provider, voiceModel } of providers) {
+  for (const [attemptIndex, { provider, voiceModel }] of providers.entries()) {
+    params.signal?.throwIfAborted();
+    if (voiceModel && attemptedVoiceModels.has(voiceModel)) {
+      continue;
+    }
     const isModelFallback = attemptedProviders.includes(provider);
     attemptedProviders.push(provider);
     const providerStart = Date.now();
@@ -308,20 +315,37 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
             message: `${provider}: no provider registered`,
           };
         }
-        const providerConfig = getResolvedSpeechProviderConfigForVoiceModel({
+        const { providerConfig, voiceModelApplied } = getResolvedSpeechProviderConfigForVoiceModel({
           config,
           provider: candidateProvider,
           cfg,
           voiceModel,
           isModelFallback,
           registry: providerRegistry,
+          onConfigError: (applied) => {
+            if (voiceModel && applied) {
+              attemptedVoiceModels.add(voiceModel);
+            }
+          },
         });
         const merged = mergeProviderConfigWithPersona({
           providerConfig,
           persona,
-          providerId: candidateProvider.id,
+          provider: candidateProvider,
           isModelFallback,
         });
+        const modelIsOverridden =
+          !isModelFallback &&
+          ["model", "modelId"].some(
+            (key) =>
+              normalizeOptionalString(providerConfig[key]) !== undefined &&
+              (Object.hasOwn(merged.personaProviderConfig ?? {}, key) ||
+                normalizeOptionalString(params.providerOverrides?.[candidateProvider.id]?.[key]) !==
+                  undefined),
+          );
+        if (voiceModel && voiceModelApplied && !modelIsOverridden) {
+          attemptedVoiceModels.add(voiceModel);
+        }
         if (persona?.fallbackPolicy === "fail" && merged.personaBinding === "missing") {
           return {
             kind: "skip",
@@ -365,6 +389,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         };
       };
       const resolvedProvider = await resolveReadyProvider();
+      params.signal?.throwIfAborted();
       if (resolvedProvider.kind === "skip") {
         recordSkipped(
           provider,
@@ -397,12 +422,14 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         personaProviderConfig: resolvedProvider.personaProviderConfig,
         target: params.target,
         timeoutMs,
+        signal: params.signal,
       };
       if (isModelFallback && request.providerOverrides) {
         const { model: _model, modelId: _modelId, ...rest } = request.providerOverrides;
         request.providerOverrides = rest;
       }
       const overrides = await resolvedProvider.provider.prepareSynthesis?.({ ...request });
+      params.signal?.throwIfAborted();
       const prepared = {
         text: overrides?.text ?? request.text,
         providerConfig: overrides?.providerConfig
@@ -419,8 +446,10 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         target: params.target,
         providerOverrides: prepared.providerOverrides,
         timeoutMs,
+        signal: params.signal,
       });
       try {
+        params.signal?.throwIfAborted();
         const latencyMs = Date.now() - providerStart;
         attempts.push({
           provider,
@@ -453,6 +482,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         );
       }
     } catch (err) {
+      params.signal?.throwIfAborted();
       const errorMsg = formatTtsProviderError(provider, err);
       const reasonCode = isTtsTimeoutError(err) ? "timeout" : "provider_error";
       const latencyMs = Date.now() - providerStart;
@@ -464,21 +494,22 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         latencyMs,
         persona: persona?.id,
         personaBinding:
-          resolvePersonaProviderConfig(persona, provider) != null
+          resolvePersonaProviderConfig(
+            persona,
+            params.providerRegistry.getSpeechProvider(provider, cfg) ?? { id: provider },
+          ) != null
             ? "applied"
             : persona
               ? "missing"
               : "none",
         error: errorMsg,
       });
-      if (provider === primaryProvider) {
-        const hasFallbacks = providers.length > 1;
-        logVerbose(
-          `${params.logLabel}: primary provider ${provider} failed (${reasonCode})${hasFallbacks ? "; trying fallback providers." : "; no fallback providers configured."}`,
-        );
-      } else {
-        logVerbose(`${params.logLabel}: ${provider} failed (${reasonCode}); trying next provider.`);
-      }
+      const hasFallbacks = providers
+        .slice(attemptIndex + 1)
+        .some((entry) => !entry.voiceModel || !attemptedVoiceModels.has(entry.voiceModel));
+      logVerbose(
+        `${params.logLabel}: ${provider === primaryProvider ? "primary provider " : ""}${provider} failed (${reasonCode})${hasFallbacks ? "; trying fallback providers." : "; no fallback providers remain."}`,
+      );
     }
   }
 

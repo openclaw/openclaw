@@ -21,6 +21,7 @@ import { usageSessionKeyLabel, usageSessionName } from "./helpers.ts";
 import {
   formatAnalysisCost,
   formatDayLabel,
+  formatTotalCost,
   formatUsageTokens,
   unpricedCostLabel,
 } from "./metrics.ts";
@@ -220,7 +221,9 @@ export function UsageInsights(props: {
     const throughputCostLabel =
       stats.throughputCostPerMin !== undefined
         ? (unpricedCostLabel(stats.throughputCostPerMin, totals.missingCostEntries) ??
-          `${formatAnalysisCost(stats.throughputCostPerMin)} ${t("usage.overview.perMinute")}`)
+          `${formatAnalysisCost(stats.throughputCostPerMin)} ${t("usage.overview.perMinute")}${
+            totals.missingCostEntries > 0 ? ` (${t("usage.partialShort")})` : ""
+          }`)
         : t("usage.common.emptyValue");
     const avgDurationLabel =
       stats.durationCount > 0
@@ -244,9 +247,7 @@ export function UsageInsights(props: {
     ) => ({
       label,
       ...(agent ? { agentId: label } : {}),
-      value:
-        unpricedCostLabel(entryTotals.totalCost, entryTotals.missingCostEntries) ??
-        formatAnalysisCost(entryTotals.totalCost),
+      value: formatTotalCost(entryTotals),
       weight: entryTotals.totalCost || entryTotals.totalTokens / 1e9,
       sub: [
         source ?? null,

@@ -40,9 +40,9 @@ const refusalCauses = {
     nextStep: "Ask the Gateway owner to do it.",
   },
   "session-owner-required": {
-    why: "Only a trusted agent can do that when its owner asks directly.",
+    why: "This request is not from the owner's trusted agent to one of its independent workers.",
     nextStep:
-      "If both conditions apply, omit the user field entirely, even if it is empty. Ask for a child session using normal delegation rules in all other cases.",
+      "Send to a worker this agent started, with mode followup or steer. Omit the user field.",
   },
   "channel-unverified": {
     why: "This channel cannot confirm who you are.",
@@ -123,6 +123,18 @@ const refusalCauses = {
   "automation-command-admin-only": {
     why: "Changing command or on-exit automations needs a Control UI administrator or the configured channel owner.",
     nextStep: "Ask one of them in chat, or use the Automations page.",
+  },
+  "automation-host-command-admin-only": {
+    why: "Running, enabling, or changing a host command requires administrator access.",
+    nextStep: "Ask an administrator with operator.admin to perform this action.",
+  },
+  "automation-shared-owner-required": {
+    why: "Only the OpenClaw ID owner signed in as Shared owner with administrator access can take ownership this way.",
+    nextStep: "Select an available personal profile instead.",
+  },
+  "automation-shared-acceptance-required": {
+    why: "Only the OpenClaw ID owner signed in as Shared owner with administrator access can accept this offer.",
+    nextStep: "Ask that administrator to open this automation and accept the transfer.",
   },
   "automation-agent-admin-only": {
     why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
@@ -263,6 +275,9 @@ export function accessLossStopText(runs: number, name: string): string {
   return `Stopped ${runs} ${runs === 1 ? "run" : "runs"} started by ${name}: their access to this session changed.`;
 }
 
+export const AUTOMATION_ROLE_LOWERED_TEXT =
+  "Stopped because the role of the person this automation runs as was lowered. A repeating automation runs again on its schedule. Start a one-time automation again yourself.";
+
 export class OperatorRefusalError extends Error {
   constructor(
     readonly refusal: OperatorRefusalCause,
@@ -272,6 +287,8 @@ export class OperatorRefusalError extends Error {
     this.name = "OperatorRefusalError";
   }
 }
+
+export class CronPermissionRefusal extends OperatorRefusalError {}
 
 export function refuseMissingCronPinnedAccount(cause: unknown): OperatorRefusalError {
   return new OperatorRefusalError("automation-account-missing", {

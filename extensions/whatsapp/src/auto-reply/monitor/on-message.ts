@@ -323,7 +323,7 @@ export function createWebOnMessageHandler(params: {
                 participant: msg.platform.senderJid,
               },
         );
-        if (revoked || msg.wasMentioned === false) {
+        if (revoked || msg.wasMentioned === false || matched === "quote") {
           return;
         }
       }

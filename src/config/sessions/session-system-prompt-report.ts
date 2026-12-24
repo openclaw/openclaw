@@ -60,6 +60,7 @@ export type SessionSystemPromptReport = {
       };
       missing: boolean;
       rawChars: number;
+      profileBudget?: { maxChars: number; remainingChars: number };
     } & (
       | {
           injectionStatus?: "verified" | "overridden";

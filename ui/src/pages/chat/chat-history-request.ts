@@ -55,6 +55,7 @@ export function captureChatHistoryRun(
 
 export const CHAT_HISTORY_OLDER_PAGE_LIMIT = 1000;
 const CHAT_HISTORY_OLDER_PAGE_MAX_BYTES = 3 * 1024 * 1024;
+const COMPACT_FILL_TIMEOUT_MS = 18_000;
 
 type SharedChatHistoryResponse = ChatHistoryResponse & {
   observation?: Omit<ChatHistoryObservation, "run">;
@@ -96,6 +97,7 @@ type SharedChatHistoryArgs = [
   historyState?: ChatHistoryState,
   initialHistory?: InitialChatHistoryReceipt,
   compactOpening?: boolean,
+  fresh?: boolean,
 ];
 
 export function requestSharedHistory(
@@ -121,6 +123,7 @@ export function requestSharedHistory(
     historyState,
     initialHistory,
     compactOpening,
+    fresh = false,
   ]: SharedChatHistoryArgs
 ): Promise<ChatHistoryResponse & { observation?: ChatHistoryObservation }> {
   consumerObservation.signal?.throwIfAborted();
@@ -146,8 +149,9 @@ export function requestSharedHistory(
   const existingOwner =
     shared && [...shared.consumers].some((entry) => entry.owner === consumerOwner);
   const consumer: SharedChatHistoryConsumer = { owner: consumerOwner, ...consumerObservation };
-  if (!shared || shared.controller.signal.aborted || existingOwner) {
+  if (fresh || !shared || shared.controller.signal.aborted || existingOwner) {
     let prepared =
+      !fresh &&
       method === "chat.startup" &&
       initialHistory?.isCurrent() &&
       initialHistory.paramsKey === JSON.stringify(params)
@@ -286,7 +290,7 @@ export async function requestOlderChatHistoryPage(
       method: "chat.history",
       controller: new AbortController(),
       signal,
-      timeoutMs: compactFill ? 2_000 : undefined,
+      timeoutMs: compactFill ? COMPACT_FILL_TIMEOUT_MS : undefined,
       isCurrent,
       request: (readSignal) =>
         client.request<ChatHistoryResult>(

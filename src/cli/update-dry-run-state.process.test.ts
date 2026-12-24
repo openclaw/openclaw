@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { bundledModuleRegions } from "../../scripts/lib/bundled-module-regions.mjs";
@@ -395,6 +396,7 @@ setLoggerOverride({ file: ${JSON.stringify(path.join(logs, "openclaw.log"))} });
     { initialized: false, json: true },
     { initialized: true, json: false },
     { initialized: true, json: true },
+    { initialized: true, json: false, channel: "stable" },
     { initialized: true, json: true, channel: "stable" },
   ])(
     "keeps malformed previews artifact-free (DB=$initialized, JSON=$json, channel=$channel)",
@@ -460,6 +462,59 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       }
     },
   );
+
+  it("previews the refusal the real update would hit for a malformed agent store", async () => {
+    const { root, stateDir } = await createStateFixture("openclaw-update-malformed-agent-");
+    await fs.mkdir(path.join(root, "cache"));
+    await fs.mkdir(path.join(root, "tmp"));
+    const beta = path.join(stateDir, "agents", "beta", "agent", "openclaw-agent.sqlite");
+    await fs.mkdir(path.dirname(beta), { recursive: true });
+    {
+      using db = new DatabaseSync(beta);
+      db.exec("CREATE TABLE rows (v)");
+    }
+    const file = await fs.open(beta, "r+");
+    await file.write(Buffer.alloc(400, 0xff), 0, 400, 100);
+    await file.close();
+    const before = await snapshotTree(root, true);
+    const result = await runPreview(root, "--update");
+    expect(result.code, result.stderr).toBe(0);
+    const notes: string[] = JSON.parse(result.stdout).notes;
+    expect(notes).toContainEqual(
+      expect.stringContaining(`Would refuse update: Cannot inspect database ${beta}.`),
+    );
+    expect(notes.join("\n")).toContain("--session-sqlite-agent beta");
+    const ownState = (entries: string[]) => entries.filter((entry) => !/^. \.npm\b/u.test(entry));
+    expect(ownState(await snapshotTree(root, true))).toEqual(ownState(before));
+  });
+
+  it.each([
+    ["update", ["update", "--yes", "--no-restart", "--timeout", "1", "--json"]],
+    ["dry-run", ["update", "--dry-run", "--no-restart", "--timeout", "1", "--json"]],
+  ])("names a malformed shared state database on %s", async (_name, args) => {
+    const { root, stateDir } = await createStateFixture("openclaw-update-malformed-state-");
+    await fs.mkdir(path.join(root, "cache"));
+    await fs.mkdir(path.join(root, "tmp"));
+    const state = path.join(stateDir, "state", "openclaw.sqlite");
+    await fs.mkdir(path.dirname(state), { recursive: true });
+    {
+      using db = new DatabaseSync(state);
+      db.exec("CREATE TABLE rows (v)");
+    }
+    const file = await fs.open(state, "r+");
+    await file.write(Buffer.alloc(400, 0xff), 0, 400, 100);
+    await file.close();
+    const before = await snapshotTree(path.dirname(state), true);
+    const result = await runUpdateProcess(root, args, {
+      XDG_CACHE_HOME: path.join(root, "cache"),
+      TMPDIR: path.join(root, "tmp"),
+    });
+    const output = `${result.stdout}\n${result.stderr}`;
+    expect(output, output).toContain(state);
+    expect(output).toMatch(/openclaw doctor/u);
+    expect(output).toContain("malformed");
+    expect(await snapshotTree(path.dirname(state), true)).toEqual(before);
+  });
 
   it("keeps migration-pending config and state immutable during preview", async () => {
     const { root, stateDir } = await createStateFixture(

@@ -30,11 +30,13 @@ import { composeConfigWriteAssertions } from "../../config/write-authority.js";
 import { withConfigWriteLock } from "../../config/write-lock.js";
 import { getScopedDatabaseEngineSelection } from "../../infra/database-engine/context.js";
 import { readDeferredPluginMigrationsAsync } from "../../infra/deferred-plugin-migrations.js";
+import { withUpdateStateCorruptionContext } from "../../infra/state-repair-message.js";
 import { normalizeUpdateChannel, type UpdateChannel } from "../../infra/update-channels.js";
 import type { PreUpdateConfigRestoreInput } from "../../infra/update-post-core-context.js";
 import { loadPluginCohortRecovery } from "../../infra/update-run-recovery-store.js";
 import { withPluginLifecycleLease } from "../../plugins/plugin-lifecycle-lease.js";
 import { defaultRuntime } from "../../runtime.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { VERSION } from "../../version.js";
 import type { UpdateCommandOptions } from "./shared.js";
 import { captureUpdateCommandExecutorAuthority } from "./update-command-executor.js";
@@ -71,7 +73,10 @@ export async function readUpdateConfigFileSnapshot(
   options: Parameters<typeof readConfigFileSnapshot>[0] = {},
 ) {
   const deferredPluginMigrations =
-    options.deferredPluginMigrations ?? (await readDeferredPluginMigrationsAsync());
+    options.deferredPluginMigrations ??
+    (await withUpdateStateCorruptionContext(resolveOpenClawStateSqlitePath(process.env), () =>
+      readDeferredPluginMigrationsAsync(),
+    ));
   return await readConfigFileSnapshot({ ...options, deferredPluginMigrations });
 }
 

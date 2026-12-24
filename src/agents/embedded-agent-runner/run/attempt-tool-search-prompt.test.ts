@@ -281,7 +281,7 @@ it.each([
         toolsAllow,
       );
       expect(submittedPrompt).not.toContain("fixture_denied");
-      expect(submittedPrompt).not.toContain("## Permission change");
+      expect(submittedPrompt).not.toContain("## Workspace permissions");
     }
     expect(submittedPrompt.includes("fixture_allowed")).toBe(toolsAllow?.length !== 0);
     if (toolsAllow?.length === 0) {

@@ -13,9 +13,11 @@ import type { SessionEntry, SessionToolOverrides } from "../../config/sessions/t
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { CronCreatorAuthorityCapability } from "../../gateway/cron-creator-authority-grant.types.js";
 import type { DashboardMessageReadAdmission } from "../../gateway/message-action-turn-capability.js";
+import type { ExecRequestOwner } from "../../infra/exec-request-context.js";
 import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
 import type { PluginCommandReplyOptions } from "../../plugins/plugin-command-dispatch-contract.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import type { ToolGrantOptions } from "../../shared/tool-grant.js";
 import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
@@ -97,6 +99,8 @@ type InternalReplySessionOptions = {
   expectedActiveReplyOperation?: ReplyOperation;
   newlyCreatedSessionId?: string;
   onDeliberateSilentTerminalReply?: () => void;
+  onExecRequestOwnersCaptured?: (owners: readonly ExecRequestOwner[]) => void;
+  progressCardVisibleInChat?: boolean;
   resolveReplyDelivery?: ReplyDeliveryObserver;
   resolveReplyDeliveryFacts?: ReplyDeliveryFactsObserver;
   cleanupBundleMcpOnRunEnd?: boolean;
@@ -127,6 +131,7 @@ type InternalReplySessionOptions = {
 };
 
 export type InternalGetReplyOptions = GetReplyOptions &
+  ToolGrantOptions &
   PluginCommandReplyOptions &
   InternalReplySessionOptions &
   ReplyOptionsWithOperationRunState &

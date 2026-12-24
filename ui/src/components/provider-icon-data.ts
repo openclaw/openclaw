@@ -73,6 +73,7 @@ const PROVIDER_ICON_NAMES = new Set([
   "requesty",
   "runway",
   "sakana",
+  "stencil",
   "stepfun",
   "synthetic",
   "t3chat",
@@ -120,6 +121,7 @@ const PROVIDER_ICON_ALIASES: Readonly<Record<string, string>> = {
   "xiaomi-token-plan": "mimo",
   "vercel-ai-gateway": "vercel",
   "vertex-ai": "vertexai",
+  vibe: "mistral",
   "z-ai": "zai",
 };
 

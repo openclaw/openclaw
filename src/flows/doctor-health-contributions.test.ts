@@ -14,6 +14,7 @@ import {
 } from "./doctor-health-contribution.js";
 import {
   resolveDoctorContributionHealthChecks,
+  runDoctorAfterRestartContributions,
   runDoctorHealthContributions,
 } from "./doctor-health-contributions.js";
 import {
@@ -374,9 +375,9 @@ vi.mock("../commands/doctor-auth.js", () => ({
   collectSharedAuthStoreFindings: mocks.collectSharedAuthStoreFindings,
 }));
 
-vi.mock("../commands/doctor-memory-recall.js", () => ({
+vi.mock("../commands/doctor-memory-recall.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/doctor-memory-recall.js")>()),
   maybeRepairMemoryRecallHealth: vi.fn().mockResolvedValue(undefined),
-  noteMemoryRecallHealth: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../commands/doctor-memory-search.js", () => ({
@@ -726,6 +727,50 @@ function setRegisteredHealthChecks(
 }
 
 describe("doctor health contributions", () => {
+  it("holds configured path checks until restart and omits them during updates", async () => {
+    const contribution = requireDoctorContribution("doctor:agent-configured-paths");
+    using run = vi.spyOn(contribution, "run");
+    const stopped = createDoctorContext({
+      env: {},
+      shouldRepair: true,
+      gatewayMaintenanceActive: true,
+      afterRestartContributions: [],
+    });
+    await runDoctorHealthContributionList(stopped, [contribution]);
+    expect(run).not.toHaveBeenCalled();
+    await runDoctorAfterRestartContributions(stopped);
+    expect(run).toHaveBeenCalledOnce();
+
+    const update = createDoctorContext({ env: { OPENCLAW_UPDATE_IN_PROGRESS: "1" } });
+    await runDoctorHealthContributionList(update, [contribution]);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("shows missing configured paths in plain Doctor and registers the lint check", async () => {
+    const contribution = requireDoctorContribution("doctor:agent-configured-paths");
+    expect(contribution.healthCheckIds).toContain("core/doctor/agent-configured-paths");
+    const check = await requireDoctorHealthCheck("core/doctor/agent-configured-paths");
+    expect(check.id).toBe("core/doctor/agent-configured-paths");
+
+    const state = await createOpenClawTestState({ layout: "home" });
+    await using resources = new AsyncDisposableStack();
+    resources.defer(state.cleanup);
+    const workspace = state.path("old-home", "workspace");
+    const agentDir = state.path("old-home", "agents", "main", "agent");
+    const ctx = createDoctorContext({
+      cfg: { agents: { defaults: { workspace }, entries: { main: { workspace, agentDir } } } },
+    });
+    const repair =
+      await vi.importActual<typeof import("./doctor-repair-flow.js")>("./doctor-repair-flow.js");
+    mocks.runDoctorHealthRepairs.mockImplementationOnce(repair.runDoctorHealthRepairs);
+    await contribution.run(ctx);
+    showDoctorHealthSummary(ctx);
+    expect(ctx.runtime.log).toHaveBeenCalledWith("  Location: agents.defaults.workspace");
+    expect(ctx.runtime.log).toHaveBeenCalledWith("  Location: agents.entries.main.workspace");
+    expect(ctx.runtime.log).toHaveBeenCalledWith("  Location: agents.entries.main.agentDir");
+    expect(fs.existsSync(state.path("old-home"))).toBe(false);
+  });
+
   async function withProcessPlatform<T>(
     platform: NodeJS.Platform,
     run: () => Promise<T>,

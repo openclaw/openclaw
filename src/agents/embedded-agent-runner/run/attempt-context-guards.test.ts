@@ -27,6 +27,7 @@ const hoisted = vi.hoisted(() => ({
   invalidateComputerFrameIfMissing: vi.fn(),
   isCacheTtlEligibleProvider: vi.fn(() => false),
   readLastCacheTtlTimestamp: vi.fn(() => null as number | null),
+  resolveContextEngineCapabilities: vi.fn(),
 }));
 
 vi.mock("../tool-result-context-guard.js", () => ({
@@ -37,6 +38,13 @@ vi.mock("../../tools/computer-tool-shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../tools/computer-tool-shared.js")>()),
   invalidateComputerFrameIfMissing: hoisted.invalidateComputerFrameIfMissing,
 }));
+vi.mock("../context-engine-capabilities.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../context-engine-capabilities.js")>();
+  hoisted.resolveContextEngineCapabilities.mockImplementation(
+    actual.resolveContextEngineCapabilities,
+  );
+  return { ...actual, resolveContextEngineCapabilities: hoisted.resolveContextEngineCapabilities };
+});
 vi.mock("../cache-ttl.js", () => ({
   readCacheTtlEntries: () => [],
   isCacheTtlEligibleProvider: hoisted.isCacheTtlEligibleProvider,
@@ -88,7 +96,6 @@ const cacheModel = makeProviderModelFixture({
 function assistant(
   text: string,
   stopReason: AssistantMessage["stopReason"] = "stop",
-  timestamp = 1,
 ): AssistantMessage {
   return makeAgentAssistantMessage({
     content: [{ type: "text", text }],
@@ -96,7 +103,7 @@ function assistant(
     provider: cacheModel.provider,
     model: cacheModel.id,
     stopReason,
-    timestamp,
+    timestamp: 1,
   });
 }
 
@@ -217,6 +224,32 @@ describe("installEmbeddedAttemptContextGuards", () => {
     guards.remove();
     expect(removeToolResultGuard).toHaveBeenCalledOnce();
     expect(removeLoopHook).toHaveBeenCalledOnce();
+  });
+
+  it("passes the owning plugin id to mid-turn runtime context for LLM policy", () => {
+    installEmbeddedAttemptContextGuards(
+      createInput({
+        activeContextEngine: { info: { id: "test-engine", ownsCompaction: true } },
+        getPromptCache: () => undefined,
+        getPromptCacheRetention: () => "short",
+        resolveActiveContextEnginePluginId: () => "lossless-claw",
+      }) as never,
+    );
+    const loopOptions = hoisted.installContextEngineLoopHook.mock.calls[0]?.[0];
+    hoisted.resolveContextEngineCapabilities.mockClear();
+
+    const runtimeContext = loopOptions.getRuntimeContext({
+      messages: [],
+      prePromptMessageCount: 0,
+    });
+
+    expect(runtimeContext.llm).toBeDefined();
+    expect(hoisted.resolveContextEngineCapabilities).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contextEnginePluginId: "lossless-claw",
+        purpose: "context-engine.after-turn",
+      }),
+    );
   });
 
   it("prices tool-loop assembly from the provider-measured request and reports the engine's request", () => {
@@ -471,6 +504,57 @@ describe("installEmbeddedAttemptContextGuards", () => {
 
       guards.remove();
       expect(input.activeSession.agent.transformContext).toBe(originalTransform);
+    },
+  );
+
+  it.each([
+    { state: "warm", ageMs: 10_000, keepsOriginal: true },
+    { state: "expired", ageMs: 31 * 60_000, keepsOriginal: false },
+  ])(
+    "prunes a large old result on a priced model only after the cache TTL ($state)",
+    async ({ ageMs, keepsOriginal }) => {
+      hoisted.isCacheTtlEligibleProvider.mockReturnValue(true);
+      hoisted.readLastCacheTtlTimestamp.mockReturnValue(Date.now() - ageMs);
+      const model = makeProviderModelFixture({
+        id: "gpt-5.4-mini",
+        api: "openai-responses",
+        provider: "openai",
+        baseUrl: "http://127.0.0.1:1",
+        contextWindow: 200_000,
+        maxTokens: 16_384,
+        cost: { input: 2.5, output: 15, cacheRead: 0.25, cacheWrite: 0 },
+      });
+      const input = createInput({ getPromptCacheRetention: () => "short" });
+      input.attempt = {
+        ...input.attempt,
+        config: {
+          agents: { defaults: { contextPruning: { mode: "cache-ttl", ttl: "30m" } } },
+        } as never,
+        model: model as never,
+        modelId: model.id,
+        provider: model.provider,
+      };
+      const original = "x".repeat(52_000);
+      const messages: AgentMessage[] = [
+        { role: "user", content: "first", timestamp: 1 },
+        assistant("a1"),
+        makeTextToolResult("old-big", "read", original, false, 1),
+        assistant("a2"),
+        assistant("a3"),
+        assistant("a4"),
+      ];
+
+      const guards = installEmbeddedAttemptContextGuards(input as never);
+      const projected = await input.activeSession.agent.transformContext?.(
+        messages,
+        new AbortController().signal,
+      );
+      const result = projected?.find((message) => message.role === "toolResult");
+      const block = result?.content[0];
+      const text = block?.type === "text" ? block.text : undefined;
+      expect(text).toBeDefined();
+      expect(text === original).toBe(keepsOriginal);
+      guards.remove();
     },
   );
 });

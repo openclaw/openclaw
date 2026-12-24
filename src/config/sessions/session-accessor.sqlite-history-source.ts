@@ -9,8 +9,10 @@ import {
   SOURCE_PAGE_MAX_MESSAGES,
 } from "../../gateway/session-transcript-source-pages.js";
 import {
+  encodeSqliteStringSet,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
+  sqliteStringSetEntries,
 } from "../../infra/kysely-sync.js";
 import { normalizeSqliteNumber } from "../../infra/sqlite-number.js";
 import {
@@ -28,13 +30,63 @@ import {
   type CurrentTranscriptProjection,
   type SessionTranscriptMessageEvent,
 } from "./session-accessor.sqlite-projection-read.js";
-import { resolveTranscriptBoundaryWindow } from "./session-accessor.sqlite-reset-window.js";
+import {
+  readLatestActiveResetBoundary,
+  resolveTranscriptBoundaryWindow,
+} from "./session-accessor.sqlite-reset-window.js";
 import { isVisibleHistoryNonMessageEvent } from "./session-history-visibility.js";
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { readTranscriptPayload } from "./transcript-payload.js";
 
 type SqliteSourceCursor = Exclude<SessionTranscriptSourceCursor, { kind: "archive" }>;
+
+// A hit can retain media. A miss is inconclusive until the ordinary source reader
+// checks resets, branches, archived messages and incomplete identity indexes.
+export function readActiveMessageCandidates(
+  projection: CurrentTranscriptProjection,
+  messageIds: readonly string[],
+): SessionTranscriptMessageEvent[] {
+  if (
+    messageIds.length === 0 ||
+    messageIds.length > SOURCE_PAGE_MAX_MESSAGES ||
+    projection.hasUnindexedPrefix ||
+    readLatestActiveResetBoundary(projection)
+  ) {
+    return [];
+  }
+  const rows = executeSqliteQuerySync(
+    projection.database.db,
+    getActiveTranscriptKysely(projection.database)
+      .selectFrom(sqliteStringSetEntries(encodeSqliteStringSet(messageIds)).as("requested"))
+      .crossJoin("transcript_event_identities as identity")
+      .crossJoin("session_transcript_active_events as active")
+      .crossJoin("transcript_events as event")
+      .select(["event.seq", transcriptEventReadBytesSql("event").as("bytes")])
+      .where("identity.session_id", "=", projection.resolved.sessionId)
+      .whereRef("identity.event_id", "=", "requested.value")
+      .whereRef("active.session_id", "=", "identity.session_id")
+      .whereRef("active.event_seq", "=", "identity.seq")
+      .where("active.message_position", "is not", null)
+      .whereRef("event.session_id", "=", "identity.session_id")
+      .whereRef("event.seq", "=", "identity.seq")
+      .where("event.seq", "<=", projection.state.indexedSeq),
+  ).rows;
+  if (
+    rows.length !== messageIds.length ||
+    rows.reduce((total, row) => total + row.bytes + 1, 0) > SOURCE_PAGE_MAX_BYTES
+  ) {
+    return [];
+  }
+  return readSnapshotEventRows(
+    projection,
+    rows.map((row) => row.seq),
+  ).map((row) => ({
+    event: parseStoredTranscriptEvent(readTranscriptPayload(row)),
+    eventSeq: row.seq,
+    seq: row.seq + 1,
+  }));
+}
 
 export function readSessionTranscriptSourcePageFromProjection(
   projection: CurrentTranscriptProjection,
@@ -106,15 +158,18 @@ export function readSessionTranscriptSourcePageFromProjection(
     const eventCount = normalizeSqliteNumber(coverage?.event_count ?? null) ?? 0;
     const identityCount = normalizeSqliteNumber(coverage?.identity_count ?? null) ?? 0;
     if (identityCount === eventCount) {
+      // Start with the bounded ID list. A large IN list can make SQLite scan the
+      // session's sequence index and fetch every identity to check its event ID.
       matchedSeqs = executeSqliteQuerySync(
         projection.database.db,
         db
-          .selectFrom("transcript_event_identities")
-          .select("seq")
+          .selectFrom(sqliteStringSetEntries(encodeSqliteStringSet(selectedIds)).as("requested"))
+          .crossJoin("transcript_event_identities as identity")
+          .select("identity.seq")
           .distinct()
-          .where("session_id", "=", sessionId)
-          .where("event_id", "in", selectedIds)
-          .where("seq", "<=", snapshot.indexedSeq),
+          .where("identity.session_id", "=", sessionId)
+          .whereRef("identity.event_id", "=", "requested.value")
+          .where("identity.seq", "<=", snapshot.indexedSeq),
       ).rows.map((row) => row.seq);
       remainingMatchedSeqs = new Set(matchedSeqs);
     }

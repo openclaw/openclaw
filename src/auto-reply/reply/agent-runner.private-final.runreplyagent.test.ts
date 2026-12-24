@@ -13,6 +13,7 @@ import {
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -86,7 +87,7 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
 
   async function runPrivateFinalCase(params: {
     messagingToolSentTargets?: unknown[];
-    messagingToolSourceReplyPayloads?: Array<{ text?: string }>;
+    messagingToolSourceReplyPayloads?: Array<{ text?: string; sourceReplyFinal?: boolean }>;
     didDeliverSourceReplyViaMessageTool?: boolean;
     finalAssistantText?: string;
     finalAssistantRawText?: string;
@@ -103,6 +104,8 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
     terminalReplyExpectation?: "required" | "optional";
     pendingContinuation?: boolean;
     implicitContinuation?: boolean;
+    intentionalTerminalCompletion?: "pending-yield";
+    resolveReplyDelivery?: () => Promise<"delivered">;
     onDeliberateSilentTerminalReply?: () => void;
     onObservedReplyDelivery?: () => Promise<void> | void;
     onReplyOperationOwned?: (operation: ReplyOperation) => boolean | void;
@@ -139,6 +142,7 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
         stopReason: params.stopReason,
         yielded: params.pendingContinuation,
         continuationPending: params.implicitContinuation,
+        intentionalTerminalCompletion: params.intentionalTerminalCompletion,
         finalAssistantRawText: retryText ?? params.finalAssistantRawText,
         terminalReply: prepareAgentRunTerminalReply({
           rawText: retryText ?? params.finalAssistantRawText ?? finalAssistantText,
@@ -213,11 +217,12 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
             typingMode: "instant",
             opts: {
               runId,
-              toolsAllow: queuedRun.toolsAllow,
+              ...projectToolGrant(queuedRun.toolsAllow),
 
               onDeliberateSilentTerminalReply: params.onDeliberateSilentTerminalReply,
               onObservedReplyDelivery: params.onObservedReplyDelivery,
               onReplyOperationOwned: params.onReplyOperationOwned,
+              resolveReplyDelivery: params.resolveReplyDelivery,
             },
           }),
         );
@@ -438,6 +443,24 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
       const expected = prepareAgentRunTerminalReply({ rawText: finalAssistantText }).terminalReply;
       expect(terminalEvent?.data.terminalReply).toEqual(expected);
       expect(runResult.meta.terminalReply).toEqual(expected);
+      expectNoRecovery();
+    },
+  );
+
+  it.each([false, true])(
+    "does not recover a pending yield after a progress message (observed=%s)",
+    async (observed) => {
+      const { result, runResult, terminalEvent } = await runPrivateFinalCase({
+        intentionalTerminalCompletion: "pending-yield",
+        finalAssistantText: "",
+        payloads: [],
+        didDeliverSourceReplyViaMessageTool: true,
+        messagingToolSourceReplyPayloads: [{ text: "Working on it.", sourceReplyFinal: false }],
+        resolveReplyDelivery: observed ? async () => "delivered" : undefined,
+      });
+      expect(hasCompletedSourceReplyDeliveryEvidence(runResult)).toBe(false);
+      expect(terminalEvent?.data.terminalReply).toEqual({ disposition: "empty" });
+      expect(normalizeReplyPayloads(result)).toEqual([]);
       expectNoRecovery();
     },
   );

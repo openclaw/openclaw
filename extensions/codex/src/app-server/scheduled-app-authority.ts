@@ -333,34 +333,44 @@ export async function captureScheduledCodexAppAuthority(params: {
   const callableIds = new Set(
     installed.apps.filter((app) => app.enabled && app.callable).map((app) => app.id),
   );
-  const apps = Object.entries(params.policyContext.apps)
-    .filter(([id]) => callableIds.has(id) && currentPolicy.toolsByApp.has(id))
-    .map(([id, policy]) =>
-      Object.assign(
-        {
-          id,
-          allowDestructiveActions: policy.allowDestructiveActions,
-          allowOpenWorld: policy.allowOpenWorld !== false,
-          destructiveApprovalMode: defaultApprovalMode(policy),
-          tools: Object.fromEntries(
-            [...(currentPolicy.toolsByApp.get(id)?.keys() ?? [])]
-              .toSorted()
-              .map((toolName) => [
-                toolName,
-                readCurrentToolPolicy(
-                  currentPolicy.config,
-                  id,
-                  toolName,
-                  currentPolicy.toolsByApp.get(id)?.get(toolName),
-                  appApprovalCeiling(defaultApprovalMode(policy)),
-                ).approvalMode,
-              ]),
-          ),
-        },
-        policy.readOnlyTools !== undefined ? { readOnly: true } : {},
-      ),
-    )
-    .toSorted((left, right) => left.id.localeCompare(right.id));
+  const apps: ScheduledCodexAppAuthorityPayload["apps"] = [];
+  for (const [id, policy] of Object.entries(params.policyContext.apps)) {
+    const runtimeTools = currentPolicy.toolsByApp.get(id);
+    if (!callableIds.has(id) || !runtimeTools) {
+      continue;
+    }
+    const destructiveApprovalMode = defaultApprovalMode(policy);
+    const ceiling = appApprovalCeiling(destructiveApprovalMode);
+    const toolNames = [...runtimeTools.keys()].toSorted();
+    const canOmitDefaults =
+      destructiveApprovalMode !== "ask" &&
+      toolNames.every((name) => normalizeOptionalString(name) === name);
+    const tools: [string, CodexAppToolApprovalMode][] = [];
+    for (const toolName of toolNames) {
+      const { approvalMode } = readCurrentToolPolicy(
+        currentPolicy.config,
+        id,
+        toolName,
+        runtimeTools.get(toolName),
+        ceiling,
+      );
+      if (
+        !canOmitDefaults ||
+        approvalMode !== ceiling ||
+        Object.hasOwn(Object.prototype, toolName)
+      ) {
+        tools.push([toolName, approvalMode]);
+      }
+    }
+    apps.push({
+      id,
+      allowDestructiveActions: policy.allowDestructiveActions,
+      allowOpenWorld: policy.allowOpenWorld !== false,
+      destructiveApprovalMode,
+      tools: Object.fromEntries(tools),
+      ...(policy.readOnlyTools !== undefined ? { readOnly: true } : {}),
+    });
+  }
   if (apps.length === 0) {
     return undefined;
   }
@@ -371,7 +381,7 @@ export async function captureScheduledCodexAppAuthority(params: {
     payload: {
       version: 1,
       auth,
-      apps,
+      apps: apps.toSorted((left, right) => left.id.localeCompare(right.id)),
     },
   };
 }

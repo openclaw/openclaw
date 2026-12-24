@@ -44,6 +44,16 @@ import {
 
 vi.mock("../lib/toast.ts", () => ({ showToast: vi.fn() }));
 
+function filingTarget(row: SidebarRecentSession) {
+  return {
+    ...sessionTarget(row),
+    expectedSidebarRoot: row.sidebarRoot === true,
+    expectedSidebarParentKey: row.sidebarParentKey ?? null,
+    expectedArchived: false,
+    expectedCategory: null,
+  };
+}
+
 describe("patchSessionRows", () => {
   it.each(["connected", "reconnecting"] as const)(
     "preserves tree guards with queued work while %s",
@@ -107,8 +117,9 @@ describe("patchSessionRows", () => {
     async (action) => {
       const h = createHarness();
       const rows = [
-        makeRow(0, { pinnable: true, isChild: false }),
-        makeRow(1, { pinnable: false, isChild: false }),
+        makeRow(0, { pinnable: false, isChild: false, hasSidebarParent: false }),
+        makeRow(1, { pinnable: false, isChild: true, sidebarParentKey: "agent:main:previous" }),
+        makeRow(4, { pinnable: false, isChild: true, sidebarParentKey: "agent:main:other" }),
         makeRow(2, { key: "agent:main:subagent:hidden", pinnable: false, isChild: false }),
         makeRow(3, { pinnable: true, sidebarRoot: true, isChild: false }),
       ];
@@ -122,8 +133,11 @@ describe("patchSessionRows", () => {
       }
       expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
         { targets: [sessionTarget(rows[0]!)], patch: { category: "Projects" } },
-        { targets: [sessionTarget(rows[1]!)], patch: { category: "Projects", sidebarRoot: true } },
-        { targets: rows.slice(2).map(sessionTarget), patch: { category: "Projects" } },
+        {
+          targets: rows.slice(1, 3).map(filingTarget),
+          patch: { category: "Projects", sidebarRoot: true },
+        },
+        { targets: rows.slice(3).map(sessionTarget), patch: { category: "Projects" } },
       ]);
       expect(h.publishSessionMutationError).not.toHaveBeenCalled();
     },
@@ -645,7 +659,7 @@ describe("session organizer destructive confirmations", () => {
 
   it("keeps a retired scope from navigating when the worktree prompt is cancelled", async () => {
     const h = worktreeHarness("cleanup-failed");
-    const active = makeRow(0, { active: true });
+    const active = { ...makeRow(0, {}), active: true };
 
     const pending = h.remove(active);
     await answer();
@@ -761,7 +775,11 @@ describe("session organizer destructive confirmations", () => {
             ? 'Automations linked to "Batch 0" may keep running after deletion.'
             : "Automations linked to 2 of these conversations may keep running after deletion.",
         );
-      expect.soft(document.body.textContent).toContain("Disable or remove them separately.");
+      expect
+        .soft(document.body.textContent)
+        .toContain(
+          "In Automations, disable jobs to stop future runs. To remove copied chat text, edit or delete the reminder.",
+        );
       expect(document.body.textContent).toContain("Nightly digest");
       expect(document.body.textContent).not.toContain("job-1");
       expect(document.body.querySelector(".exec-approval-skip")).toBeNull();

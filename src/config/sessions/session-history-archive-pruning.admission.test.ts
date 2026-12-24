@@ -5,13 +5,9 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Compilable } from "kysely";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-  withTestTimeout,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import { acquireStateDatabaseSchemaLease } from "../../infra/gateway-state-owner.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "../../infra/node-sqlite.js";
@@ -33,6 +29,7 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import * as diskBudgetFiles from "./disk-budget-files.js";
 import * as diskBudget from "./disk-budget.js";
+import { createAdmissionWork } from "./session-accessor.sqlite-admission.test-support.js";
 import { runExclusiveSqliteTranscriptArchiveWorker } from "./session-accessor.sqlite-archive.js";
 import {
   loadSessionEntryReadOnly,
@@ -56,8 +53,7 @@ import { enforceSqliteSessionHistoryDiskBudget } from "./session-history-evictio
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 
 let state: OpenClawTestState;
-const pending: Promise<unknown>[] = [];
-const releases: Array<() => void> = [];
+const { releases, own, releaseAndSettle } = createAdmissionWork();
 const realOpen = openNodeSqliteDatabase;
 
 beforeEach(async () => {
@@ -68,18 +64,11 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  releases.splice(0).forEach((release) => release());
-  await Promise.allSettled(pending.splice(0));
+  await releaseAndSettle();
   vi.restoreAllMocks();
   await closeOpenClawAgentDatabasesAsync();
   await state.cleanup();
 });
-
-function own<T>(promise: Promise<T>): Promise<T> {
-  pending.push(promise);
-  void promise.catch(() => {});
-  return promise;
-}
 
 function freePages(database: ReturnType<typeof openOpenClawAgentDatabase>) {
   return Number(database.db.prepare("PRAGMA freelist_count").get()?.freelist_count);
@@ -158,7 +147,14 @@ it("keeps native page cleanup outside archive admission", async () => {
   const run = () =>
     pageReclamation.withSqliteSessionPageReclamation(
       options,
-      async (reclaim, _assertCurrent, _databaseOptions, archives) => {
+      async (reclaim, _assertCurrent, prepared, archives) => {
+        const completed = await reclaimSqliteFreePages(prepared, undefined, {
+          reclaimPages: reclaim,
+          maxElapsedMs: 0,
+          maxPages: 1,
+        });
+        expect(completed).toBe(false);
+        expect(nativeReclaim).not.toHaveBeenCalled();
         expect(await reclaim(1)).toMatchObject({ checkpointCompleted: true });
         pageComplete.resolve();
         return archives.withWriter(async () => {
@@ -321,14 +317,7 @@ it("lets foreground writes settle while archive pruning scans physical usage", a
   });
   const work = fixture.prune();
   void work.catch(scanning.reject);
-  await withinTest(
-    awaitGateBeforeSettlement(
-      scanning.promise,
-      work,
-      "Archive pruning did not reach its usage scan",
-    ),
-    signal,
-  );
+  await waitForGate(scanning.promise, work, "Archive pruning did not reach its usage scan", signal);
   const foreground = own(
     replaceSessionEntry(
       { sessionKey: "agent:main:foreground", storePath: fixture.storePath },
@@ -454,7 +443,7 @@ it.each(["reader", "writer"] as const)(
       expect(peer.isTransaction).toBe(true);
       expect(freePages(database)).toBe(before);
       if (peerKind === "reader") {
-        expect(blocked).toMatchObject({ checkpointCalls: 2, checkpointIncomplete: 1 });
+        expect(blocked).toMatchObject({ checkpointCalls: 2, checkpointIncomplete: 2 });
       } else {
         expect(database.db.isTransaction).toBe(false);
       }

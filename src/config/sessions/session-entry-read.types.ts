@@ -64,7 +64,7 @@ export type SessionEntryListWorkerInput = {
     spawnedBy?: string;
     activeSubagentCandidates?: number;
     promptCacheSince?: number;
-    restartRecovery?: true;
+    restartRecovery?: { sessionKeys: readonly string[] };
   };
   expectedIdentity?: DatabasePathIdentity;
   continuation?: CanonicalSessionReaderContinuation;
@@ -101,7 +101,8 @@ export type SessionExactEntriesWorkerSelection =
         | "list"
         | "lifecycle"
         | "exact"
-        | "worktree";
+        | "worktree"
+        | "worktree-terminal";
     }
   | {
       sessionKeys?: never;

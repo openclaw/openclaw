@@ -11,7 +11,7 @@ import {
   type ClawHubSkillVerificationResponse,
 } from "../infra/clawhub-skills.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { normalizeAgentIdStrict } from "../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveSkillStatusEntry } from "../skills/discovery/skill-index.js";
@@ -106,7 +106,7 @@ async function loadSkillsStatusReport(
     if (agentId === undefined) {
       return requestStatus();
     }
-    const explicit = normalizeAgentIdStrict(agentId);
+    const explicit = normalizeAgentIdSelectorStrict(agentId);
     if (explicit.ok) {
       return requestStatus(explicit.value);
     }
@@ -259,6 +259,9 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
         command: Command,
       ) => {
         try {
+          if (opts.as !== undefined && !opts.as.trim()) {
+            throw new Error("--as must not be blank");
+          }
           const target = await resolveClawHubTargetWorkspace(command, opts);
           if (!target) {
             return;

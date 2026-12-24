@@ -1,4 +1,5 @@
 import type { SessionEntry } from "../config/sessions/types.js";
+import type { ImageContent } from "../llm/types.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import {
   steerSessionControllerOperation,
@@ -9,6 +10,7 @@ import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js"
 export function steerEmbeddedSessionInput(params: {
   operation: ReplyOperation | undefined;
   text: string;
+  images?: ImageContent[];
   senderId: string;
   sessionEntry?: SessionEntry;
   debounceMs: number;
@@ -21,6 +23,7 @@ export function steerEmbeddedSessionInput(params: {
     options: {
       steeringMode: "all",
       debounceMs: params.debounceMs,
+      ...(params.images?.length ? { images: params.images } : {}),
       isInboundUserMessage: true,
       abortSignal,
       assertCurrent: () => abortSignal.throwIfAborted(),

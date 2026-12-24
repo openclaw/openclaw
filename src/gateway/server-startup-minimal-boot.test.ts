@@ -1,11 +1,8 @@
 import { promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { resetConfigRuntimeState } from "../config/runtime-snapshot.js";
 import { resolveConfigDir } from "../infra/config-dir.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
@@ -91,7 +88,7 @@ it.for(["default", "split", "profile"] as const)(
       import("../agents/subagents/registry/subagent-registry.js"),
       import("../plugins/runtime/load-context.js"),
     ]);
-    const enteredRecovery = createDeferred();
+    const enteredRecovery = createTestCheckpoint();
     const releaseRecovery = createDeferred();
     let recoveryComplete = false;
     const init = vi.spyOn(subagents, "initSubagentRegistry").mockImplementation(() => {
@@ -119,8 +116,7 @@ it.for(["default", "split", "profile"] as const)(
     });
     const waitingBootstrap = withinTest(pendingBootstrap, signal);
     try {
-      await awaitGateBeforeSettlement(
-        enteredRecovery.promise,
+      await enteredRecovery.waitBefore(
         waitingBootstrap,
         "Gateway bootstrap did not prepare subagent recovery",
       );

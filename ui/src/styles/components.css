@@ -737,11 +737,13 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
   right: var(--app-toast-right);
 
   @supports (right: anchor(--openclaw-chat-details left, 0px)) {
-    right: clamp(
-      var(--app-toast-right),
-      calc(anchor(--openclaw-chat-details left, 0px) + 8px),
-      calc(100% - var(--app-toast-width) - var(--shell-nav-width, 0px) - 8px)
-    );
+    &:where(:has(> .app-toast--progress[data-depth="0"])) {
+      right: clamp(
+        var(--app-toast-right),
+        calc(anchor(--openclaw-chat-details left, 0px) + 8px),
+        calc(100% - var(--app-toast-width) - var(--shell-nav-width, 0px) - 8px)
+      );
+    }
   }
 }
 
@@ -830,12 +832,12 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
     scale 140ms ease;
 }
 
-openclaw-toast-host .app-toast > .app-toast__dismiss {
-  position: relative;
-  inset: auto;
-  flex: none;
-  margin-block: -8px -12px;
-  margin-inline-end: -8px;
+openclaw-toast-host .app-toast:has(> .app-toast__dismiss) {
+  padding-right: var(--settings-touch-control-height, 22px);
+
+  .shell--embed-settings & {
+    padding-right: var(--settings-control-height);
+  }
 }
 
 .app-toast__dismiss::after {
@@ -1404,6 +1406,7 @@ openclaw-tooltip:last-child > .refresh-button,
   line-height: 1.5;
   position: relative;
   user-select: text;
+  overflow-wrap: break-word;
 }
 
 .callout--dismissible,
@@ -2243,16 +2246,6 @@ openclaw-tooltip:last-child > .refresh-button,
 .data-table {
   --data-table-row-bg: var(--card);
   --data-table-hover-bg: color-mix(in srgb, var(--text) var(--surface-hover-amount), var(--card));
-  --data-table-selected-bg: color-mix(
-    in srgb,
-    var(--text) var(--surface-selected-amount),
-    var(--card)
-  );
-  --data-table-selected-hover-bg: color-mix(
-    in srgb,
-    var(--text) var(--surface-selected-hover-amount),
-    var(--card)
-  );
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
@@ -2274,14 +2267,6 @@ openclaw-tooltip:last-child > .refresh-button,
   user-select: none;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-}
-
-.data-table th[data-sortable] {
-  transition: color var(--duration-fast) ease;
-}
-
-.data-table th[data-sortable]:hover {
-  color: var(--text);
 }
 
 .channels-item__detail,
@@ -3011,16 +2996,6 @@ openclaw-tooltip:last-child > .refresh-button,
   opacity: 1;
 }
 
-.cmd-palette__empty {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 0 auto;
-  padding: 8px 18px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
 @media (max-width: 768px) {
   .exec-approval-card {
     padding: 16px;
@@ -3382,7 +3357,6 @@ openclaw-tooltip:last-child > .refresh-button,
   }
 
   .settings-status__dot,
-  .activity-pulse__running,
   .activity-feed__presence-dot {
     forced-color-adjust: none;
     background: CanvasText !important;

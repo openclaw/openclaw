@@ -1,4 +1,5 @@
 import type { CacheRetention } from "@openclaw/llm-core";
+import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
 import {
   CHARS_PER_TOKEN_ESTIMATE,
   estimateStringChars,
@@ -24,6 +25,7 @@ import {
 import {
   resolveOpenAIRequestReasoning,
   resolveOpenAISimpleReasoningEffort,
+  resolveOpenAICompletionsSwitchOnly,
 } from "../providers/openai-request-reasoning.js";
 import {
   resolveOpenAICompletionsResponseFormat,
@@ -51,6 +53,7 @@ import {
 import {
   detectOpenAICompletionsCompat,
   isKnownOpenAIEndpoint,
+  isNativeOpenAIEndpoint,
   type ResolvedOpenAICompletionsCompat,
 } from "./openai-completions-compat.js";
 import {
@@ -71,9 +74,38 @@ import {
 import { supportsModelTools } from "./transport-utils.js";
 
 const OPENAI_COMPLETIONS_INPUT_TOKEN_SAFETY_MARGIN = 1.25;
-const OPENAI_COMPLETIONS_IMAGE_CHAR_ESTIMATE = 8_000;
+const OPENAI_COMPLETIONS_IMAGE_OR_AUDIO_CHAR_ESTIMATE = 8_000;
 const OPENAI_COMPLETIONS_VIDEO_CHAR_ESTIMATE = 96_000;
 const MIN_USEFUL_OUTPUT_TOKENS = 16;
+
+// Native GPT-6.2 Chat Completions rejects max, including catalog-backed requests.
+// Keep the model's max capability for requests routed to Responses.
+// https://github.com/QwenLM/qwen-code/issues/18200
+function projectOpenAICompletionsEffort(
+  model: Pick<OpenAIModeModel, "id" | "provider"> & { baseUrl?: string },
+  effort: string,
+): string {
+  return effort === "max" &&
+    isNativeOpenAIEndpoint(model) &&
+    /^(?:openai\/)?gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/iu.test(model.id.trim())
+    ? "xhigh"
+    : effort;
+}
+
+// A managed tool turn can leave Chat Completions for Responses. Only
+// apply this encoder's switch and effort rules to a request it sent.
+export function prepareOpenAICompletionsReasoning(
+  model: Parameters<typeof resolveOpenAIRequestReasoning>[0],
+  thinkingExplicit?: boolean,
+) {
+  if (resolveOpenAIThinkingApi(model.api) !== "openai-completions") {
+    return undefined;
+  }
+  return {
+    switchOnly: resolveOpenAICompletionsSwitchOnly(model, { thinkingExplicit }),
+    projectEffort: (effort: string) => projectOpenAICompletionsEffort(model, effort),
+  };
+}
 
 function estimateJsonChars(value: unknown, fallback: number): number {
   try {
@@ -131,8 +163,12 @@ function estimateOpenAICompletionsContentChars(value: unknown): number {
       continue;
     }
     const record = block as Record<string, unknown>;
-    if (record.type === "image_url" || record.type === "input_image") {
-      adjustedChars += OPENAI_COMPLETIONS_IMAGE_CHAR_ESTIMATE;
+    if (
+      record.type === "image_url" ||
+      record.type === "input_image" ||
+      record.type === "input_audio"
+    ) {
+      adjustedChars += OPENAI_COMPLETIONS_IMAGE_OR_AUDIO_CHAR_ESTIMATE;
       continue;
     }
     if (record.type === "video_url" || record.type === "input_video") {
@@ -277,6 +313,116 @@ export function resolveCompletionsContextOutputBudget(
   return budget.cap;
 }
 
+function resolveProxyContextBudget(
+  model: OpenAIModeModel,
+  detection: ReturnType<typeof detectOpenAICompletionsCompat> | undefined,
+) {
+  if (!detection?.capabilities.usesExplicitProxyLikeEndpoint) {
+    return undefined;
+  }
+  const window =
+    asPositiveFiniteNumber(model.contextTokens) ?? asPositiveFiniteNumber(model.contextWindow);
+  return window === undefined ? undefined : { window, usable: Math.max(0, window - 1) };
+}
+
+function resolveRequestFormat(
+  model: OpenAIModeModel,
+  format: OpenAICompletionsOptions["responseFormat"],
+  supportsSchema: boolean,
+  hasTools: () => boolean,
+) {
+  if (
+    !format ||
+    shouldOmitOllamaCompatResponseFormat({
+      provider: model.provider,
+      baseUrl: model.baseUrl,
+      hasTools,
+    })
+  ) {
+    return undefined;
+  }
+  return resolveOpenAICompletionsResponseFormat(format, supportsSchema);
+}
+
+function minimumCompletionsOutput(modelMaxTokens: number | undefined, hasTools: boolean) {
+  return hasTools
+    ? Math.max(MIN_USEFUL_OUTPUT_TOKENS, Math.min(2_048, Math.ceil((modelMaxTokens ?? 0) / 8)))
+    : MIN_USEFUL_OUTPUT_TOKENS;
+}
+
+export function resolveManagedCompletionsOutput(
+  model: OpenAIModeModel,
+  requested?: number,
+  extraBody?: Readonly<Record<string, unknown>>,
+  hasTools = false,
+  responseFormat?: OpenAICompletionsOptions["responseFormat"],
+) {
+  const { maxTokens, modelMaxTokens } = resolveCompletionsMaxTokens(model, requested, "managed");
+  const budget = resolveProxyContextBudget(model, detectOpenAICompletionsCompat(model));
+  const override = extraBody?.[getCompat(model).maxTokensField];
+  const limit = !budget && typeof override === "number" ? override : maxTokens;
+  // The encoder checks its own floor before a fixed override reaches the wire.
+  // A lower value on the active field needs room for both constraints.
+  const lowerOverride =
+    typeof override === "number" &&
+    override > 0 &&
+    limit !== undefined &&
+    override < limit &&
+    !(extraBody?.max_tokens !== undefined && extraBody.max_completion_tokens !== undefined);
+  const reservation = {
+    maxTokens: limit,
+    contextWindow: budget?.usable,
+    ...(budget &&
+    limit !== undefined &&
+    (lowerOverride ||
+      (extraBody?.max_tokens === undefined && extraBody?.max_completion_tokens === undefined))
+      ? {
+          outputClamp: {
+            contextWindow: budget.usable,
+            minimumTokens: minimumCompletionsOutput(
+              modelMaxTokens,
+              hasTools && supportsModelTools(model),
+            ),
+            ...(lowerOverride ? { fixedTokens: override } : {}),
+          },
+        }
+      : {}),
+  };
+  if (
+    responseFormat &&
+    !resolveRequestFormat(
+      model,
+      responseFormat,
+      getCompat(model).supportsJsonSchemaResponseFormat,
+      () => hasTools,
+    )
+  ) {
+    return { ...reservation, omitsResponseFormat: true };
+  }
+  return budget && limit !== undefined ? reservation : limit;
+}
+
+function resolveCompletionsMaxTokens(
+  model: Pick<OpenAIModeModel, "params" | "maxTokens">,
+  requested: number | undefined,
+  mode: "direct" | "managed",
+) {
+  const limit = asPositiveFiniteNumber(model.maxTokens);
+  const modelMaxTokens = limit === undefined ? undefined : Math.floor(limit);
+  const useDefault = mode === "managed" && !requested;
+  const effectiveMaxTokens = useDefault
+    ? resolveMaxTokensParam(model.params) || model.maxTokens
+    : requested;
+  const maxTokens =
+    !useDefault &&
+    requested !== undefined &&
+    modelMaxTokens !== undefined &&
+    requested > modelMaxTokens
+      ? modelMaxTokens
+      : effectiveMaxTokens;
+  return { effectiveMaxTokens, maxTokens, modelMaxTokens };
+}
+
 export function buildOpenAICompletionsRequest(
   model: OpenAIModeModel,
   context: ProviderContext,
@@ -297,7 +443,10 @@ export function buildOpenAICompletionsRequest(
   const managedCompat = resolvedPolicy.mode === "managed" ? resolvedPolicy.compat : undefined;
   const endpointDetection = detectOpenAICompletionsCompat(model);
   const compatDetection = policy.mode === "managed" ? endpointDetection : undefined;
-  const { endpointClass } = endpointDetection.capabilities;
+  const {
+    capabilities: { endpointClass },
+    route,
+  } = endpointDetection;
   const cacheRetention =
     policy.mode === "direct"
       ? policy.cacheRetention
@@ -305,12 +454,9 @@ export function buildOpenAICompletionsRequest(
   const cacheControl = resolveCompletionsCacheControl(
     compat,
     cacheRetention,
-    endpointClass === "openrouter" ||
-      (endpointClass === "default" && model.provider === "openrouter"),
+    route.openRouterCache,
   );
-  const markTools =
-    endpointClass !== "modelstudio-native" &&
-    !(endpointClass === "default" && ["modelstudio", "dashscope", "qwen"].includes(model.provider));
+  const { markTools } = route;
   const cacheOptOutIndexes = new Set<number>();
   const supportsTools = policy.mode === "direct" ? !policy.noTools : supportsModelTools(model);
   const converted =
@@ -324,6 +470,8 @@ export function buildOpenAICompletionsRequest(
   };
   const convertedMessages = convertMessages(providerModel, context, compat, {
     cacheOptOutIndexes,
+    replayMistralThinking: route.replayMistralThinking,
+    googleEndpoint: endpointClass === "google-generative-ai" || endpointClass === "google-vertex",
     supportsTools,
     strictMessageKeys: managedCompat?.strictMessageKeys,
     declaredToolNames: converted?.projection.inputToolCount
@@ -337,7 +485,7 @@ export function buildOpenAICompletionsRequest(
       !managedCompat?.requiresStringContent &&
       !compat.cacheControlSystemOnly,
   });
-  applyCompletionsReplay(convertedMessages, context, model, compat);
+  applyCompletionsReplay(convertedMessages, model, compat);
   if (options?.cachePrewarm) {
     // The prewarm's placeholder is the last cacheable user message (runtime-context carriers
     // after it are already opted out). It is never cached: the checkpoint stays where the
@@ -380,20 +528,12 @@ export function buildOpenAICompletionsRequest(
   if (policy.mode === "managed" && options?.topP !== undefined && !isOpenAIGpt6Model(model)) {
     params.top_p = options.topP;
   }
-  const requestedResponseFormat = options?.responseFormat;
-  const responseFormat =
-    policy.mode === "direct" && requestedResponseFormat === undefined
-      ? undefined
-      : resolveOpenAICompletionsResponseFormat(
-          shouldOmitOllamaCompatResponseFormat({
-            provider: model.provider,
-            baseUrl: model.baseUrl,
-            hasTools: () => Boolean(context.tools?.length),
-          })
-            ? undefined
-            : requestedResponseFormat,
-          compat.supportsJsonSchemaResponseFormat,
-        );
+  const responseFormat = resolveRequestFormat(
+    model,
+    options?.responseFormat,
+    compat.supportsJsonSchemaResponseFormat,
+    () => Boolean(context.tools?.length),
+  );
   if (responseFormat !== undefined) {
     params.response_format = responseFormat;
   }
@@ -453,8 +593,7 @@ export function buildOpenAICompletionsRequest(
   const isOpenRouter = compat.thinkingFormat === "openrouter";
   const usesBinaryOpenRouterThinking =
     isOpenRouter &&
-    (model.compat?.supportsReasoningEffort === false ||
-      model.compat?.supportedReasoningEfforts?.length === 0);
+    resolveOpenAICompletionsSwitchOnly(model, { format: compat.thinkingFormat }) === "always";
   const simpleReasoning = options?.reasoning;
   const requestedEffort =
     policy.mode === "direct"
@@ -473,55 +612,36 @@ export function buildOpenAICompletionsRequest(
   const { effort, thinkingEnabled } = resolveOpenAIRequestReasoning(model, requestedEffort);
   const direct = policy.mode === "direct";
   {
-    let effectiveMaxTokens = options?.maxTokens;
-    const clampToModelMaxTokens = direct || Boolean(effectiveMaxTokens);
-    if (!direct && !effectiveMaxTokens) {
-      effectiveMaxTokens = resolveMaxTokensParam(model.params) || model.maxTokens;
+    const { effectiveMaxTokens, maxTokens, modelMaxTokens } = resolveCompletionsMaxTokens(
+      model,
+      options?.maxTokens,
+      policy.mode,
+    );
+    let clampedMaxTokens = maxTokens;
+    const budget = resolveProxyContextBudget(model, compatDetection);
+    if (!direct && effectiveMaxTokens && clampedMaxTokens !== effectiveMaxTokens) {
+      emitModelTransportDebug(
+        log,
+        () =>
+          `[completions] clamp_max_tokens provider=${model.provider} api=${model.api} ` +
+          `model=${model.id} requested=${effectiveMaxTokens} output=${clampedMaxTokens} ` +
+          `modelMaxTokens=${modelMaxTokens}`,
+      );
     }
-    const effectiveContextTokens =
-      asPositiveFiniteNumber((model as { contextTokens?: number }).contextTokens) ??
-      asPositiveFiniteNumber(model.contextWindow);
-    let clampedMaxTokens = effectiveMaxTokens;
-    const modelOutputLimit = asPositiveFiniteNumber(model.maxTokens);
-    const modelMaxTokens =
-      modelOutputLimit === undefined ? undefined : Math.floor(modelOutputLimit);
-    if (
-      clampToModelMaxTokens &&
-      clampedMaxTokens !== undefined &&
-      modelMaxTokens !== undefined &&
-      clampedMaxTokens > modelMaxTokens
-    ) {
-      clampedMaxTokens = modelMaxTokens;
-      if (policy.mode === "managed") {
-        emitModelTransportDebug(
-          log,
-          () =>
-            `[completions] clamp_max_tokens provider=${model.provider} api=${model.api} ` +
-            `model=${model.id} requested=${effectiveMaxTokens} output=${clampedMaxTokens} ` +
-            `modelMaxTokens=${modelMaxTokens}`,
-        );
-      }
-    }
-    if (
-      compatDetection?.capabilities.usesExplicitProxyLikeEndpoint &&
-      clampedMaxTokens !== undefined &&
-      effectiveContextTokens !== undefined
-    ) {
+    if (budget && clampedMaxTokens !== undefined) {
+      const effectiveContextTokens = budget.window;
       const measuredInputTokens =
         params.response_format === undefined
           ? measuredRequestPressure.get(model, context)
           : undefined;
       const estimatedInputTokens =
         measuredInputTokens ?? estimateOpenAICompletionsInputTokens(params);
-      const remainingBudget = Math.max(0, effectiveContextTokens - estimatedInputTokens - 1);
+      const remainingBudget = Math.max(0, budget.usable - estimatedInputTokens);
       if (clampedMaxTokens > remainingBudget) {
-        const minimumOutputTokens =
-          params.tools?.length && params.tool_choice !== "none"
-            ? Math.max(
-                MIN_USEFUL_OUTPUT_TOKENS,
-                Math.min(2_048, Math.ceil((modelMaxTokens ?? 0) / 8)),
-              )
-            : MIN_USEFUL_OUTPUT_TOKENS;
+        const minimumOutputTokens = minimumCompletionsOutput(
+          modelMaxTokens,
+          Boolean(params.tools?.length && params.tool_choice !== "none"),
+        );
         if (remainingBudget < minimumOutputTokens) {
           throw Object.assign(
             new Error(
@@ -575,7 +695,11 @@ export function buildOpenAICompletionsRequest(
       allowScalarEffort = false;
     } else if (compat.thinkingFormat === "qwen-chat-template") {
       const chatTemplateReasoningEffort =
-        enabled && thinkingExplicit && model.compat?.supportedReasoningEfforts?.length
+        enabled &&
+        resolveOpenAICompletionsSwitchOnly(model, {
+          format: compat.thinkingFormat,
+          thinkingExplicit,
+        }) !== "always"
           ? effort
           : undefined;
       params.chat_template_kwargs = {
@@ -598,9 +722,10 @@ export function buildOpenAICompletionsRequest(
     if (
       allowScalarEffort &&
       compat.supportsReasoningEffort &&
-      (direct ? nativeEffort !== undefined : nativeEffort)
+      nativeEffort !== undefined &&
+      (direct || nativeEffort)
     ) {
-      params.reasoning_effort = nativeEffort;
+      params.reasoning_effort = projectOpenAICompletionsEffort(model, nativeEffort);
     }
   }
   if (direct) {

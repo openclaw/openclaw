@@ -215,3 +215,17 @@ it.each([
     }
   }
 });
+
+it("starts release-update-survivor on the first refill without displacing the initial wave", () => {
+  const plan = (maxParallel: number) =>
+    planGroups(
+      "update-first-hop-compat published-upgrade-survivor release-update-survivor",
+      "2026.11.33",
+      "base legacy-operator-state custom-plugin-siblings",
+      { maxParallel },
+    );
+  const base = plan(32);
+  const promoted = plan(64);
+  expect(promoted[64]?.docker_lanes).toBe("release-update-survivor");
+  expect(promoted).toEqual([...base.slice(0, 64), base.at(-1), ...base.slice(65, -1), base[64]]);
+});

@@ -9,6 +9,7 @@ import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createWebPushNotificationDestination } from "./event-web-push.js";
+import { makeSubscription, pairedOperator } from "./event-web-push.recipients.test-support.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
 import { openclawIdAttentionIntent } from "./notification-intent.js";
 import { setDeviceTokenBindingOwner } from "./openclaw-id/device-token-binding.js";
@@ -54,45 +55,20 @@ vi.mock("../infra/push-web.js", () => ({
   }) satisfies typeof import("../infra/push-web.js").getWebPushEventBindings,
   prepareWebPushNotificationSender: async () => mocks.send,
 }));
-vi.mock("../infra/device-pairing-worker.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../infra/device-pairing-worker.js")>()),
-  withCurrentDevicePairingSnapshot: (async (
-    _stateDir,
-    prepare,
-    preparePublication,
-    withPublication,
-  ) => {
-    await preparePublication?.();
-    const paired = mocks.paired();
-    const start = () => ({ value: prepare(paired)?.start() });
-    return (withPublication ? await withPublication(start) : start()).value;
-  }) satisfies typeof import("../infra/device-pairing-worker.js").withCurrentDevicePairingSnapshot,
-}));
+vi.mock("../infra/device-pairing-worker.js", async (importOriginal) => {
+  const { pairingSnapshot } = await import("./event-web-push.recipients.test-support.js");
+  return {
+    ...(await importOriginal<typeof import("../infra/device-pairing-worker.js")>()),
+    withCurrentDevicePairingSnapshot: pairingSnapshot(mocks.paired),
+  };
+});
 
-function makeSubscription(deviceId: string, userProfileId: string): BoundWebPushSubscription {
-  return {
-    subscriptionId: `subscription-${deviceId}`,
-    endpoint: `https://push.example.test/${deviceId}`,
-    keys: { p256dh: "synthetic-key", auth: "synthetic-auth" },
-    createdAtMs: 1,
-    updatedAtMs: 1,
-    deviceId,
-    userProfileId,
-    devicePreferences: { enabled: true, label: "", categories: { scheduledTaskFailed: true } },
-  };
-}
-function pairedOperator(deviceId: string, scopes: string[]) {
-  return {
-    deviceId,
-    roles: ["operator"],
-    approvedScopes: scopes,
-    tokens: { operator: { role: "operator", scopes } },
-  };
-}
-const setSubscriptions = (...subscriptions: BoundWebPushSubscription[]) =>
+function setAdminBrowsers(...subscriptions: BoundWebPushSubscription[]) {
   mocks.subscriptions.mockReturnValue(subscriptions);
-const setPaired = (...paired: ReturnType<typeof pairedOperator>[]) =>
-  mocks.paired.mockReturnValue(paired);
+  mocks.paired.mockReturnValue(
+    subscriptions.map(({ deviceId }) => pairedOperator(deviceId, ["operator.admin"])),
+  );
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -187,11 +163,7 @@ describe("Web Push ID canonical profile policy", () => {
         );
         const idBrowser = makeSubscription("id-browser", recipient.id);
         const localBrowser = makeSubscription("local-browser", recipient.id);
-        setSubscriptions(idBrowser, localBrowser);
-        setPaired(
-          pairedOperator("id-browser", ["operator.admin"]),
-          pairedOperator("local-browser", ["operator.admin"]),
-        );
+        setAdminBrowsers(idBrowser, localBrowser);
         const peerKey = `iroh:${"a".repeat(64)}`;
         setDeviceTokenBindingOwner({
           lookup: (deviceId) => (deviceId === "id-browser" ? peerKey : undefined),
@@ -249,20 +221,14 @@ describe("Web Push OpenClaw ID owner alerts", () => {
       const owner = ensureProfileForEmail("push-owner@example.test");
       const cfg: OpenClawConfig = { gateway: { openclawId: { enabled: true } } };
       setRuntimeConfigSnapshot(cfg);
-      const ownerBrowser = {
-        ...makeSubscription("owner-browser", owner.id),
-        devicePreferences: { enabled: true, label: "", agentIds: ["research"] },
-      };
-      const detailedBrowsers = (["identified", "detailed"] as const).map((detailLevel) => {
-        const browser = makeSubscription(`${detailLevel}-browser`, owner.id);
-        browser.devicePreferences = { ...ownerBrowser.devicePreferences, detailLevel };
-        return browser;
-      });
+      const preferences = { enabled: true, label: "", agentIds: ["research"] };
+      const ownerBrowser = makeSubscription("owner-browser", owner.id, preferences);
+      const detailedBrowsers = (["identified", "detailed"] as const).map((detailLevel) =>
+        makeSubscription(`${detailLevel}-browser`, owner.id, { ...preferences, detailLevel }),
+      );
       const memberBrowser = makeSubscription("member-browser", owner.id);
       const localBrowser = makeSubscription("local-browser", owner.id);
-      const browsers = [ownerBrowser, ...detailedBrowsers, memberBrowser, localBrowser];
-      setSubscriptions(...browsers);
-      setPaired(...browsers.map(({ deviceId }) => pairedOperator(deviceId, ["operator.admin"])));
+      setAdminBrowsers(ownerBrowser, ...detailedBrowsers, memberBrowser, localBrowser);
       const peers: Record<string, string> = {
         "owner-browser": `iroh:${"b".repeat(64)}`,
         "member-browser": `iroh:${"c".repeat(64)}`,
@@ -312,6 +278,22 @@ describe("Web Push OpenClaw ID owner alerts", () => {
           }),
         }),
       );
+
+      const delivery = createNotificationDelivery([
+        createWebPushNotificationDestination(() => cfg),
+      ]);
+      const notice = openclawIdAttentionIntent({
+        item: { kind: "kit-used", id: "claw:operation" },
+        ownerProfileId: owner.id,
+        isOwnerCurrent: () => true,
+        isCurrent: () => true,
+      });
+      mocks.send.mockResolvedValueOnce([{ ok: false }]);
+      expect(await delivery.deliverConfirmed(notice)).toBe(false);
+      mocks.send.mockResolvedValueOnce([{ ok: true }]);
+      expect(await delivery.deliverConfirmed(notice)).toBe(true);
+      setAdminBrowsers(memberBrowser, localBrowser);
+      expect(await delivery.deliverConfirmed(notice)).toBe(false);
     });
   });
 });

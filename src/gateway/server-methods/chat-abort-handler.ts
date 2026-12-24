@@ -32,6 +32,7 @@ import {
 } from "../../sessions/session-controller.stop.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import { captureWaitingRestartTurns } from "../../sessions/session-restart-waiting-turns.js";
 import { resolveStateContentionPresentation } from "../../sessions/session-run-error-presentation.js";
 import {
   waitForChatAbortAcknowledgment,
@@ -186,6 +187,7 @@ export async function handleChatAbortRequestWithLifecycle(
         keepQueued: lifecycle.keepQueued,
         announceRunStopped: true,
         yieldedRequesterRunId: lifecycle.yieldedRequesterRunId,
+        markPhase: lifecycle.markPhase,
       },
       prepareAbortSession,
     );
@@ -600,6 +602,26 @@ export async function handleChatAbortRequestWithLifecycle(
       await respondRunStop(descendants, descendants?.execAborted);
       return;
     }
+    const waitingTurns = captureWaitingRestartTurns(
+      {
+        sessionKeys: [canonicalAbortSessionKey],
+        agentId: abortAgentId,
+      },
+      resolveGatewayContext,
+    );
+    if (waitingTurns.runIds.includes(runId)) {
+      if (!canRequesterAbortChatRun({}, runRequester)) {
+        respondError(respond, ErrorCodes.INVALID_REQUEST, "unauthorized");
+        return;
+      }
+      let aborted = false;
+      await stopWithoutCapturedRun("rpc", () => {
+        aborted = waitingTurns.stop();
+      });
+      await waitForChatAbortAcknowledgment(waitingTurns.settle());
+      respond(true, { ok: true, aborted, runIds: aborted ? [runId] : [] });
+      return;
+    }
     if (!workerCancellation?.runIds.length) {
       if (!abortSession.ok) {
         throw abortSession.error;
@@ -623,6 +645,7 @@ export async function handleChatAbortRequestWithLifecycle(
   const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(active);
   assertCurrent();
   const selectedEntry = await runSessionEntry(active.input);
+  lifecycle.markPhase?.("stopSettlement");
   const { aborted, descendants, failure } = await exactRun.stopExactClientRun({
     ops,
     cfg: abortCfg,
@@ -641,6 +664,7 @@ export async function handleChatAbortRequestWithLifecycle(
   const descendantError = descendantAbortError(descendants, "Parent run");
   const errors: unknown[] = failure ? [failure.error] : [];
   if (aborted) {
+    lifecycle.markPhase?.("terminalPersistence");
     try {
       await waitForChatAbortAcknowledgment(
         waitForChatAbortTerminalPersistence(active).catch((error: unknown) => {

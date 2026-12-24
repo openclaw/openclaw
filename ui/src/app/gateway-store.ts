@@ -25,6 +25,10 @@ import { createGatewayRetryOwner } from "../lib/gateway-retry.ts";
 import { resolveSessionKey } from "../lib/sessions/navigation.ts";
 import { readSessionDefaults } from "../lib/sessions/session-key.ts";
 import { generateUUID } from "../lib/uuid.ts";
+import {
+  pendingReconnectReply,
+  type ConnectionBootstrapCoordinator,
+} from "./connection-bootstrap.ts";
 import type { EarlyApplicationGateway } from "./early-gateway.ts";
 import { createGatewayCanvasSurfaceLease } from "./gateway-canvas-surface.ts";
 import {
@@ -72,7 +76,10 @@ export function createApplicationGateway(
   initialSettings: ReturnType<typeof loadSettings>,
   initialPassword = "",
   initialBootstrapToken = "",
-  options: ApplicationGatewayOptions & { earlyGateway?: EarlyApplicationGateway } = {},
+  options: ApplicationGatewayOptions & {
+    earlyGateway?: EarlyApplicationGateway;
+    connectionBootstrap?: ConnectionBootstrapCoordinator;
+  } = {},
 ): ApplicationGateway {
   let settings = initialSettings;
   let persistConnectionSettings = options.persistDefaultConnectionSettings !== false;
@@ -140,6 +147,7 @@ export function createApplicationGateway(
   );
   const metadataObserver = createGatewayMetadataObserver((current) => current === snapshot);
   const presenceObserver = createGatewayPresenceObserver({
+    pendingReply: () => (client ? pendingReconnectReply(client) : undefined),
     requestSnapshot: () => client!.request("system-presence", { snapshot: true }),
     publish: (event) => {
       const eventClient = client;
@@ -390,7 +398,6 @@ export function createApplicationGateway(
       persistConnectionSettings || gatewayUrlChanged,
     );
     canvasSurface.stop();
-    client?.stop();
 
     const scheduleReload = (buildId: string, reloadOnce?: boolean) => {
       void scheduleStaleChunkReload({
@@ -402,6 +409,11 @@ export function createApplicationGateway(
         ),
       });
     };
+    let presenceRequested = false;
+    const waitingForReply = (): boolean =>
+      client === nextClient &&
+      snapshot.phase === "reconnecting" &&
+      options.connectionBootstrap?.waitingForReply(nextClient) === true;
     const clientOptions: GatewayBrowserClientOptions = {
       ...credentials.prepare(nextConnection, credentialsChanged, client),
       clientName: options.clientOptions?.clientName ?? "openclaw-control-ui",
@@ -417,16 +429,30 @@ export function createApplicationGateway(
       get includeSessionMessageBodies() {
         return messageBodies.connectPreference;
       },
+      get knownModelCatalogRevision() {
+        return client === nextClient && nextClient
+          ? metadataObserver.knownRevision(nextClient)
+          : undefined;
+      },
+      get foregroundReconnect() {
+        presenceRequested = waitingForReply();
+        return presenceRequested;
+      },
       get modelCatalog() {
         return client === nextClient
           ? metadataObserver.captureTarget(
-              options.getModelCatalogTarget?.(nextConnection.gatewayUrl),
+              waitingForReply()
+                ? undefined
+                : options.getModelCatalogTarget?.(nextConnection.gatewayUrl),
             )
           : undefined;
       },
-      onHello: (hello: GatewayHelloOk) => {
+      onHello: (hello, earlyCatalog) => {
         if (client !== nextClient) {
           return;
+        }
+        if (earlyCatalog) {
+          metadataObserver.captureTarget(earlyCatalog);
         }
         credentials.acceptHello(hello.auth, nextConnection.token);
         persistSessionToken(
@@ -477,6 +503,13 @@ export function createApplicationGateway(
         const canvasPluginSurfaceUrl = hello.pluginSurfaceUrls?.canvas?.trim() || null;
         const canvasLeaseGeneration = canvasSurface.begin(nextClient, hello.auth);
         setUnavailableDeadline("restartPending");
+        if (snapshot.phase === "reconnecting") {
+          options.connectionBootstrap?.prioritizeReconnect(nextClient);
+        }
+        if (presenceRequested && hello.features?.capabilities?.includes("presence-on-demand")) {
+          presenceObserver.synchronize(hello);
+          presenceObserver.deferUntil();
+        }
         setConnectionSnapshot({
           client: nextClient,
           phase: "connected",
@@ -544,6 +577,7 @@ export function createApplicationGateway(
         }
         const { restartPending, suspensionPhase, transient } = availability.observeClose(error);
         const retainPresentation = transient && !nextClient.offlineRecoveryRetired;
+        metadataObserver.close(retainPresentation && willRetry);
         if (!retainPresentation) {
           deferredIntents.discard();
           if (!isCurrentClient(nextClient)) {
@@ -604,8 +638,16 @@ export function createApplicationGateway(
         listeners: eventListeners,
       }),
     };
-    const adopted = early?.transport.adopt(clientOptions);
+    const adopted = client ? null : early?.transport.adopt(clientOptions);
     const nextClient = adopted ?? new GatewayBrowserClient(clientOptions);
+    if (
+      !credentialsChanged &&
+      client?.gatewayUrl === clientOptions.url &&
+      client.offlineRecoveryScope === clientOptions.offlineRecoveryScope
+    ) {
+      nextClient.inheritFeatureCatalog(client);
+    }
+    client?.stop();
     client = nextClient;
     updateAvatarContext();
     setConnectionSnapshot({
@@ -635,6 +677,7 @@ export function createApplicationGateway(
       return snapshot;
     },
     readPresence: presenceObserver.read,
+    requestPresence: presenceObserver.resume,
     get connection() {
       return connection;
     },
@@ -701,6 +744,8 @@ export function createApplicationGateway(
       };
     },
     loadSelfProfile: selfProfile.load,
+    readSelfProfile: selfProfile.read,
+    invalidateSelfProfile: selfProfile.invalidate,
     updateSelfUser: (patch) => {
       if (!snapshot.selfUser) {
         return;

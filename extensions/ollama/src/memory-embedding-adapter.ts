@@ -11,7 +11,7 @@ import {
   createOllamaEmbeddingProvider,
   type OllamaEmbeddingClient,
 } from "./embedding-provider.js";
-import { getOllamaLatestDedupeKey } from "./model-id.js";
+import { getOllamaLatestDedupeKey, normalizeOllamaWireModelId } from "./model-id.js";
 
 const OLLAMA_EMBEDDING_CACHE_EXCLUDED_HEADERS = ["authorization", "content-type", "x-api-key"];
 
@@ -84,6 +84,7 @@ export const ollamaMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
   defaultModel: DEFAULT_OLLAMA_EMBEDDING_MODEL,
   transport: "remote",
   authProviderId: "ollama",
+  resolveIndexModel: normalizeOllamaWireModelId,
   create: async (options) => {
     const providerId = options.provider?.trim() || "ollama";
     const { provider, client } = await createOllamaEmbeddingProvider({

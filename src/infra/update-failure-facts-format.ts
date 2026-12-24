@@ -13,7 +13,7 @@ export type UpdateFailureFact = z.infer<typeof UpdateFailureFactSchema>;
 export type UpdateDestinationFailure = z.infer<typeof UpdateDestinationFailureSchema>;
 
 export const UPDATE_DESTINATION_RECOVERY =
-  "Use the destination's owning installation and service account, or correct the npm prefix mismatch before retrying: https://docs.openclaw.ai/install/update-troubleshooting#node-and-global-install-permissions. Do not overwrite another installation.";
+  "Use the destination's owning installation and service account, or correct the npm prefix mismatch before retrying: https://docs.openclaw.ai/cli/update/repair-and-recovery#node-and-global-install-permissions. Do not overwrite another installation.";
 
 function formatUpdateDestinationFailure(fact: UpdateDestinationFailure): string {
   const paths = [
@@ -64,6 +64,16 @@ export function formatSharedInstallGatewayFailure(run: {
     .map((fact) => fact.message)
     .filter(Boolean)
     .join(" ");
+}
+
+export function formatUpdateFailureCause(fact: UpdateFailureFact): string {
+  const subject = [fact.pluginId && `plugin ${fact.pluginId}`, fact.affectedKey, fact.location]
+    .filter(Boolean)
+    .join(", ");
+  const text = fact.destination ? formatUpdateDestinationFailure(fact.destination) : fact.message;
+  const errno = /^E[A-Z0-9]+$/u.test(fact.code) && !text?.includes(fact.code) ? fact.code : "";
+  const message = errno && text ? `${errno}: ${text}` : errno || text;
+  return `${subject && message ? `${subject}: ` : subject}${message ?? ""}${fact.leaseLoss ? `; ${formatStateLeaseLoss(fact.leaseLoss)}` : ""}`;
 }
 
 export function formatUpdateFailureFact(fact: UpdateFailureFact): string {

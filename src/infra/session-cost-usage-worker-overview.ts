@@ -6,6 +6,7 @@ import { createUsageCalendar } from "../shared/usage-calendar.js";
 import { hasSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
 import {
+  createUsageArchiveIndex,
   resolveUsageCostTranscriptFiles,
   resolveUsageCostTranscriptPaths,
   type UsageCostCollectionAccess,
@@ -175,7 +176,9 @@ export async function projectUsageCostQuartersInWorker(params: {
         if (!canUseUsageCostRollupForPartial({ checkpoint, file })) {
           return { state: "pending" };
         }
-        fresh = isUsageCostRollupFresh({ checkpoint, file });
+        fresh =
+          (operation.kind !== "summary" || path === file.filePath) &&
+          isUsageCostRollupFresh({ checkpoint, file });
       }
       if (operation.kind === "overview" && !facts.includesTimedUsage) {
         fresh = false;
@@ -453,6 +456,44 @@ export async function projectUsageCostQuartersInWorker(params: {
           const reportSources = isPostgresSqlConnection(db)
             ? undefined
             : readSessionUsageSourcesInDatabase(db);
+          if (reportSources && jsonl.length) {
+            const archiveIndex = createUsageArchiveIndex(
+              stats.flatMap((file) => (file ? [[file.filePath, file] as const] : [])),
+            );
+            if (archiveIndex) {
+              let checkedSources = 0;
+              for (const [key, source] of reportSources) {
+                if (checkedSources++ % 256 === 0) {
+                  params.throwIfCancelled();
+                }
+                if (!key.startsWith("sqlite:")) {
+                  archiveIndex.remember(key, source.updatedAt);
+                }
+              }
+              for (const index of jsonl) {
+                const primary = paths[index];
+                const file = files[index];
+                if (!primary || file?.kind !== "jsonl" || !archiveIndex.hasPrior(primary)) {
+                  continue;
+                }
+                paths[index] =
+                  archiveIndex
+                    .recoveryKeys(primary, reportSources.get(primary)?.updatedAt)
+                    .find((key) => {
+                      const source = reportSources.get(key);
+                      if (!source) {
+                        return false;
+                      }
+                      const checkpoint = decodeUsageCostRollupFacts(
+                        source.facts,
+                        source.updatedAt,
+                        operation.pricingFingerprint,
+                      )?.checkpoint;
+                      return canUseUsageCostRollupForPartial({ checkpoint, file });
+                    }) ?? primary;
+              }
+            }
+          }
           const kept = reportSources
             ? readKeptUsageSourcesInDatabase(db, operation, params.isCacheStore)
             : [];

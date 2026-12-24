@@ -81,6 +81,7 @@ export type CodexInitializeResponse = {
 };
 
 export type CodexUserInput =
+  | { type: "audio"; url: string }
   | {
       type: "text";
       text: string;
@@ -178,6 +179,7 @@ export type CodexThreadStartResponse = {
   thread: CodexThread;
   model: string;
   modelProvider?: string | null;
+  reasoningEffort: string | null;
 };
 
 export type CodexThreadForkParams = CodexThreadConfigurationParams & {
@@ -227,6 +229,7 @@ export type CodexThreadTurnsListResponse = CodexThreadPage<CodexTurn>;
 
 export type CodexThreadItemsListParams = JsonObject & {
   threadId: string;
+  turnId?: string;
   cursor?: string;
   limit: number;
   sortDirection: "desc";
@@ -448,6 +451,8 @@ export type CodexModel = {
 export type CodexModelListResponse = CodexCursorPage<CodexModel>;
 
 export type CodexGetAccountResponse = {
+  userId?: string | null;
+  workspaceRouting?: { chatgptAccountId: string } | null;
   account?:
     | { type: "apiKey" }
     | { type: "chatgpt"; email: string | null; planType: string }

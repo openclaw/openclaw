@@ -142,6 +142,7 @@ const agentSettingsSchema = z
     tools: z
       .object({
         profile: z.enum(PROFILE_OPTIONS.map(({ id }) => id)).optional(),
+        toolSearch: z.boolean().optional(),
         allow: z
           .array(nonEmptyString.refine(isBoundedTemplateToolGrant, "Tool grants must be bounded."))
           .min(1)
@@ -409,6 +410,14 @@ const remoteMcpServerSchema = z
   .object({
     url: nonEmptyString.url(),
     transport: z.enum(["sse", "streamable-http"]),
+    headerInputs: z
+      .array(z.string().regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/))
+      .min(1)
+      .refine(
+        (names) => new Set(names.map((name) => name.toLowerCase())).size === names.length,
+        "Header input names must be unique.",
+      )
+      .optional(),
     auth: z.literal("oauth").optional(),
     ...mcpServerCommonShape,
   })

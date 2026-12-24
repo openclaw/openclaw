@@ -39,7 +39,7 @@ import {
   resolveSkillTelemetrySource,
   resolveSkillTelemetrySourceValue,
 } from "../skills/loading/source.js";
-import { recordRunSkillUsage } from "../skills/runtime/run-usage.js";
+import { hasRunSkillUsage, recordRunSkillUsage } from "../skills/runtime/run-usage.js";
 import { resolveSkillReadIndex } from "../skills/runtime/skill-read-index.js";
 import type { SkillSnapshot, SkillTelemetrySource } from "../skills/types.js";
 import { isWorkspaceSkillReadPath } from "../skills/workspace-skill-read-path.js";
@@ -328,9 +328,28 @@ function resolveRelativeToolPath(candidate: string, ctx?: HookContext): string |
       : undefined;
 }
 
-function readToolPathCandidate(params: unknown, ctx?: HookContext): string | undefined {
-  return isPlainObject(params) && typeof params.path === "string"
-    ? resolveRelativeToolPath(normalizeFileToolPathParam(params.path), ctx)
+export function findSkillReadMatch(
+  readPath: string,
+  ctx?: HookContext,
+): SkillUsageMatch | undefined {
+  const candidate = resolveRelativeToolPath(normalizeFileToolPathParam(readPath), ctx);
+  if (!candidate) {
+    return undefined;
+  }
+  if (ctx?.skillsSnapshot?.resolvedSkills?.length) {
+    const skill = resolveSkillReadIndex(ctx.skillsSnapshot).get(candidate);
+    return skill ? resolvedSkillUsageMatch({ activation: "read", skill }) : undefined;
+  }
+  const match = ctx?.skillUsagePaths?.findLast(
+    (entry) => path.resolve(entry.readPath) === candidate,
+  );
+  return match
+    ? {
+        skillFile: match.skillFile,
+        skillName: match.skillName,
+        skillSource: match.skillSource,
+        activation: "read",
+      }
     : undefined;
 }
 
@@ -384,27 +403,10 @@ export function findSkillUsageMatch(params: {
         }
       : resolvedSkillUsageMatch({ activation: "read", skill });
   }
-  if (params.toolName !== "read") {
-    return undefined;
-  }
-  const candidate = readToolPathCandidate(params.toolParams, params.ctx);
-  if (!candidate) {
-    return undefined;
-  }
-  if (params.ctx?.skillsSnapshot?.resolvedSkills?.length) {
-    const skill = resolveSkillReadIndex(params.ctx.skillsSnapshot).get(candidate);
-    return skill ? resolvedSkillUsageMatch({ activation: "read", skill }) : undefined;
-  }
-  const match = params.ctx?.skillUsagePaths?.findLast(
-    (entry) => path.resolve(entry.readPath) === candidate,
-  );
-  return match
-    ? {
-        skillFile: match.skillFile,
-        skillName: match.skillName,
-        skillSource: match.skillSource,
-        activation: "read",
-      }
+  return params.toolName === "read" &&
+    isPlainObject(params.toolParams) &&
+    typeof params.toolParams.path === "string"
+    ? findSkillReadMatch(params.toolParams.path, params.ctx)
     : undefined;
 }
 
@@ -416,6 +418,17 @@ export function recordSkillUsed(params: {
   result?: unknown;
 }): void {
   if (params.toolName === "read" && readToolResultStatus(params.result) === "not_found") {
+    return;
+  }
+  if (
+    params.match.activation === "read" &&
+    hasRunSkillUsage({
+      runId: params.ctx?.runId,
+      source: params.match.skillSource,
+      name: params.match.skillName,
+      activation: "command",
+    })
+  ) {
     return;
   }
   const skillFingerprint = getSkillInstructionFingerprint(params.result);

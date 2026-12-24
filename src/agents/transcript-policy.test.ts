@@ -82,7 +82,7 @@ describe("resolveTranscriptPolicy", () => {
   }
 
   function makeOpenAiCompatibleReasoningModel(
-    overrides: Partial<ProviderRuntimeModel> = {},
+    overrides: Partial<ProviderRuntimeModel>,
   ): ProviderRuntimeModel {
     return makeProviderModelFixture({
       id: "qwen3.6-27b",
@@ -92,6 +92,17 @@ describe("resolveTranscriptPolicy", () => {
       ...overrides,
     });
   }
+
+  it.each([
+    [{ reasoning: false }, true],
+    [{ reasoning: false, reasoningSource: "default" }, false],
+    [{ reasoning: true }, false],
+  ] as const)("keeps custom proxy reasoning only when it can be replayed (%o)", (fields, drops) => {
+    const model = Object.assign(makeOpenAiCompatibleReasoningModel({}), fields);
+    expect(resolve(model.provider, model.id, model.api, { model }).dropReasoningFromHistory).toBe(
+      drops,
+    );
+  });
 
   it.each([
     ["google", "google-interactions", true],

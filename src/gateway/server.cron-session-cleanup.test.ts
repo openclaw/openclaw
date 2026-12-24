@@ -2,8 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, test, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as inProcessGateway from "../agents/tools/in-process-gateway.js";
 import {
   loadSessionEntry,
@@ -21,6 +21,7 @@ import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { expectRpcFailure, expectRpcSuccess } from "./rpc-frame.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcessRaw } from "./server-in-process-dispatch.js";
 import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
@@ -64,9 +65,8 @@ test.each([false, true])(
       contents: ["Synthetic email summary"],
     });
     const history = () => directSessionReq("chat.history", { sessionKey: runKey });
-    expect(await history()).toMatchObject({
-      ok: true,
-      payload: { messages: [expect.objectContaining({ role: "assistant" })] },
+    expectRpcSuccess(await history(), {
+      messages: [expect.objectContaining({ role: "assistant" })],
     });
     const bind = vi
       .spyOn(inProcessGateway, "bindAgentToolGatewayRequest")
@@ -89,12 +89,10 @@ test.each([false, true])(
         }),
       ).toBe(deleteAfterRun ? "deleted" : "not-requested");
       await removeCronRunContinuationSessionIfIdle(runKey, undefined, undefined, storePath);
-      expect(
+      expectRpcSuccess(
         await directSessionReq("chat.history", { sessionKey: deleteAfterRun ? runKey : baseKey }),
-      ).toMatchObject({
-        ok: true,
-        payload: { messages: [expect.objectContaining({ content: "Synthetic email summary" })] },
-      });
+        { messages: [expect.objectContaining({ content: "Synthetic email summary" })] },
+      );
       if (deleteAfterRun) {
         expect(loadSessionEntry({ sessionKey: baseKey, storePath })).toBeUndefined();
         await removeCronRunContinuationSessionIfIdle(runKey, undefined, undefined, storePath);
@@ -192,8 +190,7 @@ test.each(["current", "revoked"] as const)(
       scopes: ["operator.admin"],
     });
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const materialize = sessionArchive.materializeSessionStateDeletePlans;
     let blocked = false;
     const archiveGate = vi
@@ -202,8 +199,7 @@ test.each(["current", "revoked"] as const)(
         const result = await materialize(...args);
         if (!blocked) {
           blocked = true;
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
         }
         return result;
       });
@@ -219,7 +215,7 @@ test.each(["current", "revoked"] as const)(
     );
     try {
       await Promise.race([
-        entered.promise,
+        gate.entered,
         observed.then((outcome) => {
           throw new Error(
             `cron.remove finished before archive materialization: ${JSON.stringify(outcome)}`,
@@ -233,7 +229,7 @@ test.each(["current", "revoked"] as const)(
       if (authority === "revoked") {
         await setCanonicalUserProfileRole(client.authenticatedUserProfile!.profileId, "reader");
       }
-      release.resolve();
+      gate.release();
       const outcome = await observed;
       const handlerSettlements = await Promise.allSettled(executions);
       const archives = (await fs.readdir(dir)).filter((name) => name.includes(".deleted."));
@@ -269,21 +265,19 @@ test.each(["current", "revoked"] as const)(
             delivery: { mode: "none" },
           }),
         );
-        expect(
+        expectRpcFailure(
           await dispatchGatewayRequestInProcessRaw(
             "cron.remove",
             { id: nextJob.id },
             { client, context },
           ),
-        ).toMatchObject({
-          ok: false,
-          error: { code: "FORBIDDEN", message: expect.stringContaining("operator role changed") },
-        });
+          { code: "FORBIDDEN", message: expect.stringContaining("operator role changed") },
+        );
         expect(await cron.readJob(nextJob.id)).toEqual(nextJob);
       }
     } finally {
       vi.useRealTimers();
-      release.resolve();
+      gate.release();
       await observed;
       await Promise.allSettled(executions);
       archiveGate.mockRestore();

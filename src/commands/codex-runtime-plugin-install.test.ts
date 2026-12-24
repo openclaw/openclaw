@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
+import { waitForCliSignalExit, waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   emptyMetadataSnapshot,
   metadataSnapshot,
 } from "../plugins/management-service.test-helpers.js";
 import { createColdPluginFixture } from "../plugins/test-helpers/cold-plugin-fixtures.js";
+import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
 import { WizardSession } from "../wizard/session.js";
@@ -198,6 +201,39 @@ describe("Codex runtime plugin install repair", () => {
     });
 
     expect(result).toStrictEqual([reviewNotice]);
+  });
+
+  it("aborts an in-flight runtime plugin install when a CLI signal drains the exit barrier", async () => {
+    const entered = createDeferred();
+    const cleanup = createDeferred();
+    let observedSignal: AbortSignal | undefined;
+    mocks.repairMissingPluginInstallsForIds.mockImplementation(async () => {
+      observedSignal = resolveCommandProcessSignal();
+      entered.resolve();
+      await cleanup.promise;
+      throw new Error("install aborted");
+    });
+
+    const repairing = repairModelSelectionRuntimePlugins({
+      cfg: {},
+      model: "openai/gpt-5.5",
+      env: {},
+    }).catch((error: unknown) => error);
+    try {
+      await entered.promise;
+      expect(observedSignal).toBeDefined();
+      const drained = vi.fn();
+      const exit = waitForSignalExitBarriers("SIGTERM").then(drained);
+      await nextEventLoopTurn();
+      expect(observedSignal?.aborted).toBe(true);
+      expect(drained).not.toHaveBeenCalled();
+      cleanup.resolve();
+      await exit;
+      expect(await repairing).toBeInstanceOf(Error);
+    } finally {
+      cleanup.resolve();
+      await waitForCliSignalExit();
+    }
   });
 
   it("does not report an existing Codex install as usable when plugins are disabled", async () => {

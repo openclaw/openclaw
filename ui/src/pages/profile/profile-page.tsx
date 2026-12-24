@@ -7,7 +7,6 @@ import {
   createSignal,
   Errored,
   For,
-  isPending,
   latest,
   Loading,
   onSettled,
@@ -440,6 +439,15 @@ export function ProfilePage(route: { routeData?: string | null }) {
                     </form>
                   }
                 />
+                <Show when={profile().ssoEmail}>
+                  {(email) => (
+                    <SettingsRow
+                      info
+                      title={t("profilePage.identity.ssoEmail")}
+                      control={<span class="identity-account">{email()}</span>}
+                    />
+                  )}
+                </Show>
                 <Show when={!isOwnerProfile() && profile().emails.length > 0}>
                   <SettingsRow
                     info
@@ -571,10 +579,10 @@ export function ProfilePage(route: { routeData?: string | null }) {
                   </>
                 )}
               >
-                <Loading on={latest(identityScope)} fallback={<IdentityContent pending={true} />}>
+                <Loading on={latest(identityScope)} fallback={null}>
                   {(latest(identityRead), null)}
-                  <IdentityContent pending={isPending(identityRead)} />
                 </Loading>
+                <IdentityContent pending={view().identityLoading} />
               </Errored>
             </Show>
           </Show>

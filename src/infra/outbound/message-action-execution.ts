@@ -76,13 +76,20 @@ export function captureMessageDeliveryAuthority(input: MessageActionInput): Sess
   );
 }
 
-export async function beforeMessageDeliveryAttempt(input: MessageActionInput): Promise<void> {
+export async function beforeMessageDeliveryAttempt(
+  input: MessageActionInput,
+  phase: "send" | "lookup" | "after-lookup" = "send",
+): Promise<void> {
   const deliveryAttempt = input.messageActionAuthorization?.deliveryAttempt;
   if (!deliveryAttempt) {
     return;
   }
   assertMessageDeliveryCurrent(input);
-  await deliveryAttempt.beforeAttempt();
+  if (phase === "lookup" && deliveryAttempt.prepare) {
+    await deliveryAttempt.prepare();
+  } else if (phase !== "after-lookup" || deliveryAttempt.prepare) {
+    await deliveryAttempt.beforeAttempt();
+  }
   assertMessageDeliveryCurrent(input);
 }
 
@@ -115,7 +122,7 @@ export function projectGatewayQueuedDeliveryResult(error: unknown) {
   return {
     status: "delivery_queued",
     delivered: false as const,
-    message: `Delivery is pending: ${error.message}. The gateway owns retry or reconciliation; delivery is not yet confirmed. Do not resend it.`,
+    message: `Delivery is pending: ${error.message.replace(/\.$/, "")}. Do not resend it.`,
   };
 }
 

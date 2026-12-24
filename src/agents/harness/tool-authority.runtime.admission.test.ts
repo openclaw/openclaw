@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { setActiveEmbeddedRun as publishHarnessActiveEmbeddedRun } from "../../plugin-sdk/agent-harness-runtime.js";
 import { bindPluginGatewayAccessPolicy } from "../../plugins/gateway-access-policy-registration.js";
@@ -15,8 +14,10 @@ import {
 } from "../../sessions/session-controller.message-injection.js";
 import { captureReplyMessageJoinObservation } from "../../sessions/session-controller.message-join-observation.js";
 import { testing as replyTesting } from "../../sessions/session-controller.test-support.js";
+import { InactiveAdmittedRunError } from "../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { createEmbeddedRunHandle, testing } from "../embedded-agent-runner/runs.test-support.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as requesterOrigin from "../requester-origin.js";
 import {
   getGatewayToolCallerIdentity,
@@ -260,6 +261,19 @@ describe("host-prepared embedded tool authority", () => {
     },
   );
 
+  it("reports retirement before tool preparation without entering the harness", async () => {
+    await admitted(async ({ admittedRunContext, close }) => {
+      close();
+      const run = vi.fn(async () => {});
+      const refusal = expect(
+        withPreparedEmbeddedRunToolAuthority({ admittedRunContext }, attempt, undefined, run),
+      ).rejects;
+      await refusal.toThrow("The agent run ended. Start a new turn to retry.");
+      await refusal.toBeInstanceOf(InactiveAdmittedRunError);
+      expect(run).not.toHaveBeenCalled();
+    });
+  });
+
   it("retries direct authority preparation after a failed snapshot bind", async () => {
     await withOperation(async ({ admittedRunContext, operation }) => {
       const internal = {
@@ -308,14 +322,12 @@ describe("host-prepared embedded tool authority", () => {
             });
             const releaseHandle = publish(handle);
             const target = captureCurrentReplyMessageInjectionTarget(sessionKey)!;
-            const entered = createDeferred();
-            const resume = createDeferred();
+            const gate = createEnteredGate();
             const project = operation.projectToolAuthorityFingerprintAsync;
             vi.spyOn(operation, "projectToolAuthorityFingerprintAsync").mockImplementation(
               async (overlay) => {
                 const fingerprint = await project(overlay);
-                entered.resolve();
-                await resume.promise;
+                await gate.hold();
                 return fingerprint;
               },
             );
@@ -334,7 +346,7 @@ describe("host-prepared embedded tool authority", () => {
             });
             let releaseReplacement: (() => void) | undefined;
             try {
-              await awaitGateBeforeSettlement(entered.promise, pending, "Projection not reached");
+              await gate.waitForEntry(pending, "Projection not reached");
               if (transition === "replace-target") {
                 releaseReplacement = publish({ ...handle });
               } else {
@@ -343,7 +355,7 @@ describe("host-prepared embedded tool authority", () => {
                   source.abort(sourceError);
                 }
               }
-              resume.resolve();
+              gate.release();
               const injection = await pending;
               await expect(injection.acceptance).resolves.toBe(false);
               await expect(injection.outcome).resolves.toEqual(
@@ -356,7 +368,7 @@ describe("host-prepared embedded tool authority", () => {
               );
               expect(queue).not.toHaveBeenCalled();
             } finally {
-              resume.resolve();
+              gate.release();
               await Promise.allSettled([pending]);
               releaseReplacement?.();
               releaseHandle?.();

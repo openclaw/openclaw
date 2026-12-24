@@ -65,6 +65,23 @@ function profile(
   };
 }
 
+it.each([
+  ["anthropic.claude-opus-5-6", 4, 4.4, 0.2, 0.22],
+  ["anthropic.claude-sonnet-5-6", 2, 2.2, 0.1, 0.11],
+] as const)(
+  "prices %s on global and US inference profiles",
+  async (id, global, us, read, usRead) => {
+    mockDiscovery([foundation(id)], [profile(`global.${id}`, [id]), profile(`us.${id}`, [id])]);
+    const models = await discoverFresh();
+    expectModel(models, `global.${id}`, {
+      cost: expect.objectContaining({ input: global, cacheRead: read }),
+    });
+    expectModel(models, `us.${id}`, {
+      cost: expect.objectContaining({ input: us, cacheRead: usRead }),
+    });
+  },
+);
+
 const sonnetId = "anthropic.claude-sonnet-4-6";
 const opusId = "anthropic.claude-opus-4.8-v1:0";
 const fableId = "anthropic.claude-fable-5";
