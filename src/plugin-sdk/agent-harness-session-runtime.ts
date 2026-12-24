@@ -47,6 +47,7 @@ export {
   selectNativeSwitchHistory,
   withContextHandoff,
 } from "../agents/harness/context-handoff.js";
+export { findExternalContentFrames } from "../security/external-content.js";
 export {
   createTranscriptModelProjector,
   projectTranscriptForModel,

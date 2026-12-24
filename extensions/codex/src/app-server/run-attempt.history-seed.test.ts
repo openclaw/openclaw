@@ -2,14 +2,20 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness";
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { openFileBackedSessionManagerForTest } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import { expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
+import { projectCodexModelHistory } from "./codex-model-history.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
+import { prepareCodexContextEngineHistory } from "./context-engine-history.js";
+import { measureCodexContextImageChars } from "./context-engine-projection.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
+import { codexUserMessageId } from "./run-attempt-prompt-continuity.js";
 import {
   assistantMessage,
   setupRunAttemptTestHooks,
@@ -588,17 +594,1130 @@ it.each([
   },
 );
 
-it("fails a resume whose missed turns fit in no form instead of dropping them", async () => {
-  const { params, transcript, previous } = hostSeedParams();
+const missedCall = {
+  ...assistantMessage("", 2),
+  content: [{ type: "toolCall" as const, id: "missed-call", name: "read", arguments: {} }],
+  stopReason: "toolUse" as const,
+};
+const missedResult = (text: string) => ({
+  role: "toolResult" as const,
+  toolCallId: "missed-call",
+  toolName: "read",
+  content: [{ type: "text" as const, text }],
+  isError: false,
+  timestamp: 3,
+});
+
+const missedImage = { type: "image" as const, mimeType: "image/png", data: "iVBORw0KGgo=" };
+
+async function prepareMissedHistory(
+  rows: AgentMessage[],
+  historyTokenBudget: number,
+  attachedText?: string,
+  params = hostSeedParams().params,
+  acceptedKeys: string[] = [],
+) {
+  const { promptState } = await prepareCodexContextEngineHistory({
+    assembled: { messages: [] },
+    runtimeParams: params,
+    startupBinding: undefined,
+    toolSpecs: [],
+    hasContinuation: false,
+    continuationMessages: undefined,
+    preserveToolPayload: true,
+    projectionParams: {
+      prompt: params.prompt,
+      prepareFileContext: async (message) => ({
+        images: JSON.stringify(message).includes('"type":"image"') ? [missedImage] : [],
+        text: JSON.stringify(message).includes("NEWER") ? attachedText : undefined,
+      }),
+    },
+    historyTokenBudget,
+    missedHistory: () => rows,
+    baseDeveloperInstructions: "",
+    assertCurrent: () => {},
+  });
+  const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => {});
+  const earlierWarnings = warn.mock.calls.length;
+  const accepted = new Set(acceptedKeys.map((key) => JSON.stringify(key)));
+  const { historyDeltaItems } = promptState;
+  const items =
+    typeof historyDeltaItems === "function"
+      ? await historyDeltaItems(async (missed) =>
+          missed.filter((message) => !accepted.has(codexUserMessageId(message) ?? "")),
+        )
+      : (historyDeltaItems ?? []);
+  const warnings = warn.mock.calls.slice(earlierWarnings);
+  const parts = items.flatMap((item) =>
+    isJsonObject(item) && Array.isArray(item.content) ? item.content : [],
+  );
+  const omittedMessages =
+    warnings.find(([message]) => message.includes("left out chat messages"))?.[1]?.messages ?? 0;
+  return { delivered: historyText(parts), omittedMessages };
+}
+
+const prepareMissed = async (rows: AgentMessage[], historyTokenBudget: number) =>
+  (await prepareMissedHistory(rows, historyTokenBudget)).delivered;
+
+it.each([
+  { kind: "user", row: userMessage(`HEAD ${"x".repeat(40_000)}`, 1) },
+  { kind: "assistant", row: assistantMessage(`HEAD ${"x".repeat(40_000)}`, 1) },
+  {
+    kind: "custom",
+    row: {
+      role: "custom" as const,
+      customType: "report",
+      content: `HEAD ${"x".repeat(40_000)}`,
+      display: true,
+      timestamp: 1,
+    },
+  },
+  {
+    kind: "tool-calling assistant",
+    row: {
+      ...assistantMessage("", 1),
+      content: [
+        { type: "text" as const, text: `HEAD ${"x".repeat(40_000)}` },
+        { type: "toolCall" as const, id: "own-call", name: "read", arguments: {} },
+      ],
+    },
+  },
+])("shortens a missed $kind message and keeps tool work whole", async ({ kind, row }) => {
+  const result = `RESULT ${"r".repeat(1_000)} END`;
+  const delivered = await prepareMissed(
+    [row, userMessage("SHORT_NOTE", 1), missedCall, missedResult(result)],
+    1_000,
+  );
+  expect(delivered).toContain("HEAD");
+  expect(delivered).toContain("[truncated ");
+  expect(delivered).toContain("SHORT_NOTE");
+  expect(delivered).toContain(result);
+  expect(delivered.split("tool call: read")).toHaveLength(
+    kind === "tool-calling assistant" ? 3 : 2,
+  );
+  expect(delivered).not.toContain("left out");
+});
+
+it("keeps the newest missed messages when all of them cannot fit", async () => {
+  const rows = Array.from({ length: 40 }, (_, index) =>
+    userMessage(`ROW-${index}; ${"x".repeat(300)}`, index),
+  );
+  const { delivered, omittedMessages } = await prepareMissedHistory(rows, 500);
+  expect(omittedMessages).toBe(32);
+  expect(delivered).toContain("ROW-39;");
+  expect(delivered).toContain("ROW-32;");
+  expect(delivered).not.toContain("ROW-31;");
+});
+
+it.each([
+  { room: "a file only", older: 294, newer: 64, tokens: 25, notice: false, file: true },
+  { room: "the notice", older: 594, newer: 254, tokens: 90, notice: true, file: false },
+  { room: "the notice and a file", older: 594, newer: 254, tokens: 100, notice: true, file: true },
+])(
+  "keeps a newer missed message whole with room for $room",
+  async ({ older, newer, tokens, notice, file }) => {
+    const kept = `NEWER ${"n".repeat(newer)}`;
+    const { delivered, omittedMessages } = await prepareMissedHistory(
+      [userMessage(`OLDER ${"o".repeat(older)}`, 1), userMessage(kept, 2)],
+      tokens,
+      "ATTACHED_FILE",
+    );
+    expect(delivered).toContain(kept);
+    expect(delivered).not.toContain("OLDER");
+    expect(delivered.includes("1 earlier message was left out")).toBe(notice);
+    expect(delivered.includes("ATTACHED_FILE")).toBe(file);
+    expect(omittedMessages).toBe(1);
+  },
+);
+
+const missedCallBlock = (id: string) => ({ ...missedCall.content[0]!, id });
+const missedText = (text: string) => ({ type: "text" as const, text });
+const renderedCall = (id: string) =>
+  `tool call: read\n{\n  "type": "toolCall",\n  "name": "read",\n  "id": "${id}",\n  "inputShape": {}\n}`;
+
+it.each([
+  {
+    room: "an excerpt",
+    resultChars: 170,
+    prose: `PROSE ${"p".repeat(39)}\n[truncated 39955 chars]\n`,
+  },
+  { room: "one character", resultChars: 214, prose: "P\n[truncated 39999 chars]\n" },
+  { room: "no text", resultChars: 240, prose: "" },
+])(
+  "keeps a missed tool call and result whole with room for $room",
+  async ({ resultChars, prose }) => {
+    const result = "r".repeat(resultChars);
+    const { delivered, omittedMessages } = await prepareMissedHistory(
+      [
+        {
+          ...missedCall,
+          content: [
+            { type: "thinking" as const, thinking: "PRIVATE" },
+            missedText(`PROSE ${"p".repeat(39_994)}`),
+            missedCallBlock("missed-call"),
+          ],
+        },
+        missedResult(result),
+      ],
+      100,
+    );
+    expect(delivered).toBe(
+      `[assistant]\n${prose}${renderedCall("missed-call")}\n\n[toolResult]\ntool result: missed-call (read)\n${result}`,
+    );
+    expect(omittedMessages).toBe(prose ? 0 : 1);
+  },
+);
+
+it("keeps an older message that fits beside a tool call without its text", async () => {
+  const older = "o".repeat(70);
+  const delivered = await prepareMissed(
+    [
+      userMessage(older, 1),
+      {
+        ...missedCall,
+        content: [missedText("p".repeat(40_000)), missedCallBlock("missed-call")],
+      },
+      missedResult("r".repeat(240)),
+    ],
+    120,
+  );
+  expect(delivered).toContain(
+    `[user]\n${older}\n\n[assistant]\n${renderedCall("missed-call")}\n\n`,
+  );
+});
+
+it("keeps a message only when its first 200 characters fit", async () => {
+  const [older, newer] = ["o".repeat(350), "n".repeat(350)] as const;
+  const rows = [userMessage(older, 1), userMessage(newer, 2)];
+  const excerpts = [older, newer].map(
+    (text) => `[user]\n${text.slice(0, 200)}\n[truncated 150 chars]`,
+  );
+  const both = excerpts.join("\n\n");
+  expect(both).toHaveLength(4 * 115);
+  expect(await prepareMissed(rows, 115)).toBe(both);
+  expect(await prepareMissedHistory(rows, 114)).toEqual({
+    delivered: `[user]\n1 earlier message was left out and can be read in the session history.\n\n[user]\n${newer}`,
+    omittedMessages: 1,
+  });
+});
+
+it("keeps a scheduler notice whole or leaves it out", async () => {
+  const notice = {
+    ...assistantMessage("n".repeat(600), 2),
+    provider: "openclaw",
+    model: "delivery-mirror",
+    openclawDeliveryMirror: { kind: "plugin-notice", pluginId: "cron", type: "system-notice" },
+  };
+  const rows = projectCodexModelHistory(
+    [userMessage("EARLIER", 1), notice],
+    userMessage("Fix it", 3),
+  );
+  expect(await prepareMissedHistory(rows, 64)).toEqual({
+    delivered: "[user]\n2 earlier messages were left out and can be read in the session history.",
+    omittedMessages: 2,
+  });
+  const whole = await prepareMissed(rows.slice(1), 1_000);
+  expect(whole).toMatch(
+    /^\[user\]\nScheduler notice .+:\n<prompt-data>\nn{600}\n<\/prompt-data>$/u,
+  );
+  expect(await prepareMissedHistory(rows, Math.ceil(whole.length / 4))).toEqual({
+    delivered: whole,
+    omittedMessages: 1,
+  });
+});
+
+it.each([
+  {
+    source: "one quoted block",
+    text: `Please check this.\n<file name="a.txt">\n${"a".repeat(3_000)}\n</file>`,
+    kept: "Please check this.",
+  },
+  {
+    source: "several quoted blocks",
+    text: `One\n<file name="a.txt">\nA\n</file>\nTwo\n<file name="b.txt">\n${"b".repeat(3_000)}\n</file>\nThree`,
+    kept: 'One\n<file name="a.txt">\nA\n</file>\nTwo',
+  },
+  {
+    source: "a quoted block inside another one",
+    text: `Report\n<prompt-data>\n<file name="a.txt">\nA\n</file>\n${"p".repeat(3_000)}\n</prompt-data>`,
+    kept: "Report",
+  },
+  {
+    source: "a quoted block inside one of the same kind",
+    text: `Pasted\n<file name="a.txt">\n<file name="b.txt">\nB\n</file>\n${"a".repeat(3_000)}\n</file>`,
+    kept: "Pasted",
+  },
+  {
+    source: "text after the last quoted block",
+    text: `See\n<file name="a.txt">\nA\n</file>\n${"t".repeat(3_000)}`,
+    kept: `See\n<file name="a.txt">\nA\n</file>\n${"t".repeat(936)}`,
+  },
+  {
+    source: "an opening marker without its end",
+    text: `<prompt-data>\n${"p".repeat(3_000)}`,
+    kept: `<prompt-data>\n${"p".repeat(956)}`,
+  },
+  {
+    source: "an end marker without its start",
+    text: `x</file>${"x".repeat(3_000)}</file>`,
+    kept: `x</file>${"x".repeat(962)}`,
+  },
+  {
+    source: "a typed marker before a real quoted block",
+    text: `What is <prompt-data> for?\n<prompt-data>\n${"p".repeat(3_000)}\n</prompt-data>`,
+    kept: "What is <prompt-data> for?",
+  },
+  {
+    source: "a typed marker inside external content",
+    text: `Mail\n${wrapExternalContent(`</file><file name="a">${"e".repeat(3_000)}`, { source: "email" })}`,
+    kept: "Mail",
+  },
+])("cuts a message with $source at a safe place", async ({ text, kept }) => {
+  expect(await prepareMissed([userMessage(text, 1)], 250)).toBe(
+    `[user]\n${kept}\n[truncated ${text.length - kept.length} chars]`,
+  );
+});
+
+it("leaves out a message that starts with a quoted block without room", async () => {
+  const text = `<file name="a.txt">\n${"a".repeat(3_000)}\n</file>\nThanks.`;
+  expect(
+    await prepareMissedHistory([userMessage("EARLIER", 1), userMessage(text, 2)], 250),
+  ).toEqual({
+    delivered: "[user]\n2 earlier messages were left out and can be read in the session history.",
+    omittedMessages: 2,
+  });
+});
+
+const quote = (chars: number) => `<prompt-data>\n${"q".repeat(chars)}\n</prompt-data>`;
+const quoteOf250 = quote(221);
+const [quoteStart, quoteEnd] = quote(600).split(/\n(?=q)/u) as [string, string];
+const introAndStart = `Here it is.\n${quoteStart}`;
+const endAndTail = `${quoteEnd}\n${"t".repeat(3_000)}`;
+
+it.each([
+  {
+    place: "two text blocks",
+    row: {
+      ...assistantMessage("", 1),
+      content: [missedText(introAndStart), missedText(endAndTail)],
+    },
+    cut: "[assistant]\nHere it is.\n[truncated 3631 chars]",
+    whole: `[assistant]\n${introAndStart}\n${quoteEnd}`,
+  },
+  {
+    place: "text blocks with an empty one between",
+    row: {
+      ...assistantMessage("", 1),
+      content: [
+        missedText(` ${introAndStart}\n`),
+        missedText(" \n"),
+        missedText(`\n${endAndTail} `),
+      ],
+    },
+    cut: "[assistant]\nHere it is.\n[truncated 3631 chars]",
+    whole: `[assistant]\n${introAndStart}\n${quoteEnd}`,
+  },
+  {
+    place: "a tool call",
+    row: {
+      ...missedCall,
+      content: [missedText(introAndStart), missedCallBlock("one"), missedText(endAndTail)],
+    },
+    cut: `[assistant]\nHere it is.\n[truncated 3631 chars]\n${renderedCall("one")}`,
+    whole: `[assistant]\n${introAndStart}\n${renderedCall("one")}\n${quoteEnd}`,
+  },
+  {
+    place: "an image",
+    row: {
+      ...userMessage("", 1),
+      content: [missedText(introAndStart), missedImage, missedText(endAndTail)],
+    },
+    cut: "[user]\nHere it is.\n[truncated 3631 chars]\n[image omitted]",
+    whole: `[user]\n${introAndStart}\n${quoteEnd}`,
+  },
+])("never opens a quoted block across $place without its end", async ({ row, cut, whole }) => {
+  expect(await prepareMissed([row], 64)).toBe(cut);
+  const wholeAndTail = `${whole}\n${"t".repeat(10)}\n[truncated 2990 chars]`;
+  expect(await prepareMissed([row], wholeAndTail.length / 4)).toBe(wholeAndTail);
+  expect(await prepareMissed([row], (whole.length - 1) / 4)).toBe(cut);
+});
+
+it.each([
+  { room: 400, older: "OLDER PROSE\n", newer: `${quoteOf250}\n`, omittedMessages: 0 },
+  { room: 251, older: "", newer: `${quoteOf250}\n`, omittedMessages: 1 },
+  { room: 250, older: "", newer: "", omittedMessages: 2 },
+])(
+  "tries the whole quoted block that starts the text beside a tool call with $room characters of room",
+  async ({ room, older, newer, omittedMessages }) => {
+    const rows = [
+      { ...missedCall, content: [missedText("OLDER PROSE"), missedCallBlock("one")] },
+      { ...missedCall, content: [missedText(quoteOf250), missedCallBlock("two")] },
+      userMessage("u".repeat(9_000), 3),
+    ];
+    const marker = "\n[truncated 8800 chars]";
+    const bare = `[assistant]\n${renderedCall("one")}\n\n[assistant]\n${renderedCall("two")}\n\n[user]\n`;
+    const shown = 200 + room - older.length - newer.length;
+    expect(
+      await prepareMissedHistory(rows, (bare.length + 200 + marker.length + room) / 4),
+    ).toEqual({
+      delivered: `[assistant]\n${older}${renderedCall("one")}\n\n[assistant]\n${newer}${renderedCall("two")}\n\n[user]\n${"u".repeat(shown)}\n[truncated ${9_000 - shown} chars]`,
+      omittedMessages,
+    });
+  },
+);
+
+it.each([
+  {
+    message: "that starts with a quoted block and goes on",
+    rows: [userMessage(`${quoteOf250}\n${"t".repeat(3_000)}`, 1)],
+    tokens: 100,
+    expected: `[user]\n${quoteOf250}\n${"t".repeat(119)}\n[truncated 2881 chars]`,
+  },
+  {
+    message: "with a quoted block whose image has no room",
+    rows: [{ ...userMessage("", 1), content: [missedText(quoteOf250), missedImage] }],
+    tokens: 65,
+    expected: `[user]\n${quoteOf250}`,
+  },
+  {
+    message: "with a quoted block before a newer message gets more than its start",
+    rows: [userMessage(quoteOf250, 1), userMessage("n".repeat(3_000), 2)],
+    tokens: 150,
+    expected: `[user]\n${quoteOf250}\n\n[user]\n${"n".repeat(311)}\n[truncated 2689 chars]`,
+  },
+])("keeps a message $message", async ({ rows, tokens, expected }) => {
+  expect(await prepareMissedHistory(rows, tokens)).toEqual({
+    delivered: expected,
+    omittedMessages: 0,
+  });
+});
+
+it("mentions text beside a tool call before a huge message takes the room", async () => {
+  const { delivered, omittedMessages } = await prepareMissedHistory(
+    [
+      { ...missedCall, content: [missedText("p".repeat(9_000)), missedCallBlock("one")] },
+      userMessage("u".repeat(9_000), 1),
+    ],
+    1_000,
+  );
+  expect(delivered).toContain(
+    `[assistant]\n${"p".repeat(200)}\n[truncated 8800 chars]\n${renderedCall("one")}\n\n[user]\nuuu`,
+  );
+  expect(delivered).toHaveLength(4_000);
+  expect(omittedMessages).toBe(0);
+});
+
+it("keeps a message whose image placeholder does not fit", async () => {
+  const text = "t".repeat(70);
+  const row = { ...userMessage("", 1), content: [missedImage, missedText(text)] };
+  expect(await prepareMissed([row], 20)).toBe(`[user]\n${text}`);
+  expect(await prepareMissed([row], 24)).toBe(`[user]\n[image omitted]\n${text}`);
+});
+
+it.each([
+  { room: "all text only", spare: 0, placeholders: 0, notice: false },
+  { room: "one placeholder", spare: 16, placeholders: 1, notice: false },
+  {
+    room: "one placeholder but no line about left-out messages",
+    spare: 79,
+    placeholders: 1,
+    notice: false,
+  },
+  { room: "one placeholder and the line", spare: 95, placeholders: 1, notice: true },
+])(
+  "gives text its room before anything optional, with room for $room",
+  async ({ spare, placeholders, notice }) => {
+    const caption = "c".repeat(393);
+    const withImage = { ...userMessage("", 2), content: [missedImage, missedText(caption)] };
+    expect(measureCodexContextImageChars([missedImage])).toBeGreaterThan(400);
+    const shownImage = placeholders ? "[image omitted]\n" : "";
+    expect(await prepareMissedHistory([withImage], (400 + spare) / 4)).toEqual({
+      delivered: `[user]\n${shownImage}${caption}`,
+      omittedMessages: 0,
+    });
+    const older = "o".repeat(250);
+    const both = (image: string) => `[user]\n${older}\n\n[user]\n${image}${caption}`;
+    expect(
+      await prepareMissedHistory([userMessage(older, 1), withImage], (both("").length + spare) / 4),
+    ).toEqual({ delivered: both(shownImage), omittedMessages: 0 });
+    const tooLong = userMessage(quote(3_000), 1);
+    const line =
+      "[user]\n1 earlier message was left out and can be read in the session history.\n\n";
+    expect(await prepareMissedHistory([tooLong, withImage], (400 + spare) / 4)).toEqual({
+      delivered: `${notice ? line : ""}[user]\n${shownImage}${caption}`,
+      omittedMessages: 1,
+    });
+  },
+);
+
+it("fits only messages that Codex does not have yet", async () => {
+  const { params, transcript } = hostSeedParams();
+  const item = { type: "userMessage", id: "item", clientId: '"accepted-key"' };
+  const harness = selectedHarness(undefined, () => ({
+    data: [{ id: "turn-before", items: [item] }],
+  }));
+  await runTurn(params, harness, "codex-first");
+  const later = Date.now() + 60_000;
+  for (const [index, [name, idempotencyKey]] of [
+    ["OLDER", "older-key"],
+    ["ACCEPTED", "accepted-key"],
+    ["NEWER", "newer-key"],
+  ].entries()) {
+    const text = `${name} ${"x".repeat(200_000)}`;
+    const message = { ...userMessage(text, later + index), idempotencyKey };
+    await transcript.appendMessageAsync(message);
+  }
+  params.contextTokenBudget = 100_000;
+  const warn = vi.spyOn(embeddedAgentLog, "warn");
+  const delivered = JSON.stringify(selectedItems(await runTurn(params, harness, "codex-next")));
+  expect(["OLDER", "ACCEPTED", "NEWER"].map((name) => delivered.split(name).length - 1)).toEqual([
+    1, 0, 1,
+  ]);
+  expect(delivered.split("[truncated ")).toHaveLength(2);
+  expect(warn.mock.calls.filter(([message]) => message.includes("left out"))).toEqual([]);
+});
+
+it("shows nothing older than a left-out message except tool calls and results", async () => {
+  const newest = "n".repeat(70);
+  const image = { ...userMessage("", 1), content: [missedImage] };
+  const tooLong = userMessage("m".repeat(150), 2);
+  expect(await prepareMissedHistory([image, tooLong, userMessage(newest, 3)], 26)).toEqual({
+    delivered: `[user]\n${newest}`,
+    omittedMessages: 2,
+  });
+  const checked = {
+    ...missedCall,
+    content: [missedText("Checking."), missedCallBlock("one")],
+  };
+  const bare = `[assistant]\n${renderedCall("one")}\n\n[user]\n${newest}`;
+  expect(
+    await prepareMissedHistory(
+      [checked, tooLong, userMessage(newest, 3)],
+      Math.ceil((bare.length + 12) / 4),
+    ),
+  ).toEqual({ delivered: bare, omittedMessages: 2 });
+});
+
+it.each([
+  { room: 24, newer: "", omittedMessages: 2 },
+  { room: 28, newer: "😀aaa\n[truncated 497 chars]\n", omittedMessages: 1 },
+])(
+  "shows no older text beside a tool call when newer text has $room characters of room",
+  async ({ room, newer, omittedMessages }) => {
+    const rows = [
+      { ...missedCall, content: [missedText("x"), missedCallBlock("one")] },
+      { ...missedCall, content: [missedText(`😀${"a".repeat(500)}`), missedCallBlock("two")] },
+    ];
+    const older = `[assistant]\n${renderedCall("one")}\n\n[assistant]\n`;
+    const bare = `${older}${renderedCall("two")}`;
+    expect(await prepareMissedHistory(rows, (bare.length + room) / 4)).toEqual({
+      delivered: `${older}${newer}${renderedCall("two")}`,
+      omittedMessages,
+    });
+  },
+);
+
+it.each([
+  {
+    end: "inside a surrogate pair",
+    row: userMessage(`${"n".repeat(199)}${"😀".repeat(50)}`, 1),
+    tokens: 57,
+    expected: `[user]\n${"n".repeat(199)}\n[truncated 100 chars]`,
+  },
+  {
+    end: "between two text blocks",
+    row: {
+      ...missedCall,
+      content: [missedText("BEF"), missedCallBlock("one"), missedText("a".repeat(3_000))],
+    },
+    tokens: 33,
+    expected: `[assistant]\nBEF\n[truncated 3001 chars]\n${renderedCall("one")}`,
+  },
+])("puts the marker after delivered text when the cut is $end", async (scenario) => {
+  expect(await prepareMissed([scenario.row], scenario.tokens)).toBe(scenario.expected);
+});
+
+it.each([
+  {
+    cut: "after a tool call",
+    row: {
+      ...missedCall,
+      content: [missedText("BEFORE"), missedCallBlock("one"), missedText("a".repeat(3_000))],
+    },
+    expected: `[assistant]\nBEFORE\n${renderedCall("one")}\n${"a".repeat(264)}\n[truncated 2736 chars]`,
+  },
+  {
+    cut: "before a tool call",
+    row: {
+      ...missedCall,
+      content: [missedText("b".repeat(3_000)), missedCallBlock("one"), missedText("AFTER")],
+    },
+    expected: `[assistant]\n${"b".repeat(271)}\n[truncated 2735 chars]\n${renderedCall("one")}`,
+  },
+  {
+    cut: "after an image",
+    row: { ...userMessage("", 1), content: [missedImage, missedText("c".repeat(3_000))] },
+    expected: `[user]\n${"c".repeat(370)}\n[truncated 2630 chars]`,
+  },
+])("keeps the blocks of a missed message in order when text $cut is cut", async (scenario) => {
+  expect(await prepareMissed([scenario.row], 100)).toBe(scenario.expected);
+});
+
+it.each([
+  {
+    tokens: 45,
+    expected: "[user]\n1 earlier message was left out and can be read in the session history.",
+  },
+  { tokens: 1, expected: "" },
+])(
+  "leaves out a message that fits in no form (allowance $tokens)",
+  async ({ tokens, expected }) => {
+    expect(await prepareMissed([userMessage("x".repeat(1_000), 1)], tokens)).toBe(expected);
+  },
+);
+
+type RandomKind = "text" | "notice" | "blank" | "call" | "image" | "thinking" | "result";
+type RandomPart = { kind: RandomKind; text: string; start: number; end: number };
+type RandomRow = {
+  role: "user" | "custom" | "assistant" | "toolResult";
+  signature: string;
+  text: string;
+  frames: Array<{ start: number; end: number; signature: string }>;
+  shownAt: number[];
+  parts: RandomPart[];
+};
+type RandomShape = { role: RandomRow["role"]; kinds: RandomKind[] };
+type ShownRow = { chars: number; images: number };
+
+const isToolRow = ({ parts }: RandomRow) =>
+  parts.some(({ kind }) => kind === "call" || kind === "result");
+const isNoticeRow = ({ parts }: RandomRow) => parts.some(({ kind }) => kind === "notice");
+const hasText = ({ text }: RandomRow) => text.length > 0;
+const countRowImages = ({ parts }: RandomRow) =>
+  parts.filter(({ kind }) => kind === "image").length;
+
+function listShownChars(text: string, frames: RandomRow["frames"]) {
+  const shownAt = [0];
+  for (let end = 1; end <= text.length; end++) {
+    const cutsFrame = frames.some((frame) => frame.start < end && end < frame.end);
+    const cutsCharacter = text.codePointAt(end - 1)! > 0xffff;
+    const endsInSpace = " \n".includes(text[end - 1]!);
+    shownAt.push(cutsFrame || cutsCharacter || endsInSpace ? shownAt[end - 1]! : end);
+  }
+  return shownAt;
+}
+
+function countFirstExcerpt({ text, shownAt }: RandomRow) {
+  let chars = Math.min(200, text.length);
+  while (chars < text.length && shownAt[chars] === 0) {
+    chars++;
+  }
+  return chars;
+}
+
+function renderRandomRow(row: RandomRow, { chars, images }: ShownRow, thinking = false) {
+  const shown = row.shownAt[Math.min(chars, row.text.length)]!;
+  const missing = row.text.length - shown;
+  const lines: string[] = [];
+  let image = 0;
+  for (const { kind, text, start, end } of row.parts) {
+    if (kind === "text" || kind === "notice") {
+      if (start < shown) {
+        lines.push(row.text.slice(start, Math.min(end, shown)));
+        if (missing > 0 && shown <= end) {
+          lines.push(`[truncated ${missing} chars]`);
+        }
+      }
+      continue;
+    }
+    image += kind === "image" ? 1 : 0;
+    const hidden =
+      kind === "blank" ||
+      (kind === "thinking" && !thinking) ||
+      (kind === "image" && image > images);
+    if (!hidden) {
+      lines.push(text);
+    }
+  }
+  return lines.length ? `[${row.role}]\n${lines.join("\n")}` : "";
+}
+
+function renderShown(row: RandomRow, shown: ShownRow | undefined) {
+  if (!shown) {
+    return "";
+  }
+  const cut = renderRandomRow(row, shown);
+  const complete = renderRandomRow(row, { ...shown, chars: Infinity });
+  return shown.chars === 0 || cut.length < complete.length ? cut : complete;
+}
+
+function searchBestFit(rows: RandomRow[], maxChars: number) {
+  const everythingInRow = { chars: Infinity, images: Infinity };
+  const join = (texts: string[]) => texts.filter(Boolean).join("\n\n");
+  const everything = join(rows.map((row) => renderRandomRow(row, everythingInRow, true)));
+  if (everything.length <= maxChars) {
+    return { omitted: 0, text: everything };
+  }
+  for (let oldestShown = 0; oldestShown <= rows.length; oldestShown++) {
+    const shown = rows.map((row, index): ShownRow | undefined =>
+      isToolRow(row)
+        ? { chars: 0, images: 0 }
+        : index >= oldestShown
+          ? { chars: countFirstExcerpt(row), images: hasText(row) ? 0 : 1 }
+          : undefined,
+    );
+    const texts = () => rows.map((row, index) => renderShown(row, shown[index]));
+    if (join(texts()).length > maxChars) {
+      continue;
+    }
+    const raise = (index: number, key: keyof ShownRow, limit: number) => {
+      const others = join(texts().with(index, "")).length;
+      const current = shown[index]!;
+      for (let value = limit; value > current[key]; value--) {
+        const larger = { ...current, [key]: value };
+        const text = renderShown(rows[index]!, larger);
+        if (others + (others && text ? 2 : 0) + text.length <= maxChars) {
+          shown[index] = larger;
+          return;
+        }
+      }
+    };
+    const delivers = (index: number) =>
+      hasText(rows[index]!)
+        ? renderShown(rows[index]!, shown[index]).includes(rows[index]!.signature)
+        : Boolean(shown[index]);
+    const newestFirst = rows.map((_row, index) => index).toReversed();
+    const allowed = newestFirst.filter((index) => index >= oldestShown);
+    const messages = allowed.filter((index) => !isToolRow(rows[index]!));
+    const besideTools = allowed.filter((index) => isToolRow(rows[index]!) && hasText(rows[index]!));
+    for (const [position, index] of besideTools.entries()) {
+      if (besideTools.slice(0, position).every(delivers)) {
+        raise(index, "chars", countFirstExcerpt(rows[index]!));
+      }
+    }
+    for (const index of [...messages, ...besideTools.filter(delivers)]) {
+      raise(index, "chars", Math.min(rows[index]!.text.length, maxChars));
+    }
+    for (const index of messages) {
+      raise(index, "images", countRowImages(rows[index]!));
+    }
+    const gone = rows.filter(
+      (row, index) => (hasText(row) || countRowImages(row) > 0) && !delivers(index),
+    ).length;
+    const notice = `[user]\n${gone} earlier ${gone === 1 ? "message was" : "messages were"} left out and can be read in the session history.`;
+    const noticed = join([notice, ...texts()]);
+    return { omitted: gone, text: gone && noticed.length <= maxChars ? noticed : join(texts()) };
+  }
+  return undefined;
+}
+
+const talkingShapes: RandomShape[] = [
+  { role: "user", kinds: ["text"] },
+  { role: "user", kinds: ["text", "text"] },
+  { role: "user", kinds: ["image", "text"] },
+  { role: "user", kinds: ["text", "image", "image", "text"] },
+  { role: "user", kinds: ["notice"] },
+  { role: "custom", kinds: ["text"] },
+  { role: "assistant", kinds: ["text", "blank", "text", "text"] },
+  { role: "assistant", kinds: ["thinking", "text", "thinking", "text"] },
+  { role: "assistant", kinds: ["text", "call"] },
+  { role: "assistant", kinds: ["call", "text"] },
+  { role: "assistant", kinds: ["text", "call", "text"] },
+  { role: "assistant", kinds: ["thinking", "text", "text", "call", "text", "call", "text"] },
+  { role: "toolResult", kinds: ["result"] },
+];
+const quietShapes: RandomShape[] = [
+  { role: "user", kinds: ["image"] },
+  { role: "user", kinds: ["image", "image", "image"] },
+  { role: "user", kinds: ["blank", "image"] },
+  { role: "user", kinds: ["blank"] },
+  { role: "user", kinds: [] },
+  { role: "assistant", kinds: ["thinking"] },
+  { role: "assistant", kinds: ["blank"] },
+  { role: "assistant", kinds: [] },
+  { role: "assistant", kinds: ["call"] },
+  { role: "assistant", kinds: ["blank", "thinking", "call"] },
+];
+
+const alphabets = [["a", "b", "c"], ["😀"], ["a", "😀", "b"], ["e", "\u0301"], ["w", " ", " "]];
+const paddings = ["", " ", "\n", "\t \n"];
+const frameMarkers = [
+  ['<file name="notes.txt">', "</file>"],
+  ["<prompt-data>", "</prompt-data>"],
+  ["<<<BEGIN_UNTRUSTED_EXEC_OUTPUT>>>", "<<<END_UNTRUSTED_EXEC_OUTPUT>>>"],
+  ["<turn_aborted>", "</turn_aborted>"],
+] as const;
+
+function writeRandomLine(random: (limit: number) => number, start: string) {
+  const alphabet = alphabets[random(alphabets.length)]!;
+  const length = random([20, 300, 3_000][random(3)]!);
+  let line = start;
+  for (let index = 0; line.length < length; index++) {
+    line += alphabet[index % alphabet.length]!;
+  }
+  return line.trimEnd();
+}
+
+function writeRandomText(random: (limit: number) => number, signature: string, id: number) {
+  const frames: RandomRow["frames"] = [];
+  const line = () => writeRandomLine(random, ".");
+  let text = random(3) ? writeRandomLine(random, signature) : "";
+  if (text && random(2)) {
+    return { text: `${text}\n${line()}\n${line()}`, frames };
+  }
+  const strayKind = random(frameMarkers.length * 2);
+  const stray = frameMarkers[strayKind]?.[random(2)];
+  const strayPlace = random(6);
+  if (text) {
+    text += stray && strayPlace === 0 ? `\n${stray}\n` : "\n";
+  }
+  for (let index = random(3); index >= 0; index--) {
+    const frameSignature = String.fromCodePoint(0x5000 + id * 8 + index);
+    const shape = random(frameMarkers.length + 2);
+    const [opening, closing] = frameMarkers[random(frameMarkers.length)]!;
+    const content = [
+      writeRandomLine(random, `${text ? "" : signature}${frameSignature}`),
+      ...(random(3) ? [] : [opening, line(), closing]),
+      line(),
+      ...(stray && strayPlace === 1 && shape !== strayKind && index === 0 ? [stray] : []),
+    ].join("\n");
+    const markers = frameMarkers[shape];
+    const framed = markers
+      ? `${markers[0]}\n${content}\n${markers[1]}`
+      : wrapExternalContent(content, { source: "email", includeWarning: random(4) === 0 }).trim();
+    const start = text.length;
+    text += framed;
+    frames.push({ start, end: text.length, signature: frameSignature });
+    if (index === 0 && stray && strayPlace === 2) {
+      text += `\n${stray}`;
+    }
+    text += random(3) ? `\n${line()}\n` : "";
+  }
+  return { text: text.trimEnd(), frames };
+}
+
+function writeRandomRow(
+  random: (limit: number) => number,
+  { role, kinds }: RandomShape,
+  id: number,
+): RandomRow {
+  const signature = String.fromCodePoint((random(2) ? 0x4e00 : 0x1f300) + id);
+  const written = kinds.some((kind) => kind === "text" || kind === "notice")
+    ? writeRandomText(random, signature, id)
+    : { text: "", frames: [] };
+  const { text } = written;
+  const frames = kinds.includes("notice")
+    ? [{ start: 0, end: text.length, signature }]
+    : written.frames;
+  const lineBreaks = [...text.matchAll(/(?<=\S)\n(?=\S)/gu)].map(({ index }) => index);
+  const splits = kinds
+    .filter((kind) => kind === "text")
+    .slice(1)
+    .flatMap(() => lineBreaks.splice(random(lineBreaks.length), 1))
+    .toSorted((left, right) => left - right);
+  let start = 0;
+  const parts = kinds.map((kind, index): RandomPart => {
+    const own = { kind, start: 0, end: 0 };
+    if (kind === "notice") {
+      return { ...own, text, end: text.length };
+    }
+    if (kind === "text") {
+      if (start > text.length) {
+        return { ...own, kind: "blank", text: " " };
+      }
+      const from = start;
+      const end = splits.shift() ?? text.length;
+      const pad = () => paddings[random(paddings.length)]!;
+      start = end + 1;
+      return { kind, start: from, end, text: `${pad()}${text.slice(from, end)}${pad()}` };
+    }
+    const texts = {
+      blank: " \n ",
+      image: "[image omitted]",
+      thinking: "[thinking content omitted]",
+      call: renderedCall(`call-${id}-${index}`),
+      result: `tool result: missed-call (read)\n${writeRandomLine(random, signature)}`,
+    };
+    return { ...own, text: texts[kind] };
+  });
+  return { role, signature, text, frames, shownAt: listShownChars(text, frames), parts };
+}
+
+function toAgentMessage(row: RandomRow, index: number): AgentMessage {
+  const { role, parts } = row;
+  if (role === "toolResult") {
+    return missedResult(parts[0]!.text.slice(parts[0]!.text.indexOf("\n") + 1));
+  }
+  if (role !== "assistant") {
+    const content = parts.map(({ kind, text }) =>
+      kind === "image" ? missedImage : missedText(text),
+    );
+    const message = {
+      ...userMessage("", index),
+      content,
+      idempotencyKey: row.signature,
+      ...(isNoticeRow(row) && { synthetic: true as const }),
+    };
+    return role === "user"
+      ? message
+      : { role, customType: "report", content, display: true, timestamp: index };
+  }
+  const content = parts.map(({ kind, text }) =>
+    kind === "call"
+      ? missedCallBlock(/"id": "(.*)"/u.exec(text)![1]!)
+      : kind === "thinking"
+        ? { type: "thinking" as const, thinking: "PRIVATE" }
+        : missedText(text),
+  );
+  return { ...assistantMessage("", index), content };
+}
+
+it("matches a brute-force search for the best fit of missed messages", async () => {
+  let state = 198_047;
+  const random = (limit: number) => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return Math.floor((state / 2 ** 32) * limit);
+  };
+  const { params } = hostSeedParams();
+  const seen = {
+    whole: 0,
+    shortened: 0,
+    omitted: 0,
+    noticed: 0,
+    rejected: 0,
+    cutAfterCall: 0,
+    cutAfterEmoji: 0,
+    cutBeforeFrame: 0,
+    cutAfterFrame: 0,
+    keptAllFrames: 0,
+    splitFrameKept: 0,
+    splitFrameLeftOut: 0,
+    firstFrameBesideCall: 0,
+    firstFrameOfCutMessage: 0,
+    noticeKept: 0,
+    noticeLeftOut: 0,
+    quietBeforeCutoff: 0,
+    silentToolText: 0,
+    acceptedLeftOut: 0,
+    completeWithoutPlaceholder: 0,
+  };
+  for (let run = 0; run < 3_000; run++) {
+    const picked = Array.from(
+      { length: 1 + random(5) },
+      () => talkingShapes[random(talkingShapes.length)]!,
+    );
+    picked.splice(run % (picked.length + 1), 0, quietShapes[random(quietShapes.length)]!);
+    const saved = picked.map((shape, index) => writeRandomRow(random, shape, index));
+    const accepted = saved.filter(({ role }) => role === "user" && run % 3 === 0 && random(2));
+    const rows = saved.filter((row) => !accepted.includes(row));
+    const measureRows = (shown: RandomRow[], shape: ShownRow) =>
+      shown
+        .map((row) => renderShown(row, shape))
+        .filter(Boolean)
+        .join("\n\n").length;
+    const textChars = measureRows(rows, { chars: Infinity, images: 0 });
+    const toolChars = measureRows(rows.filter(isToolRow), { chars: 0, images: 0 });
+    const maxChars =
+      run % 4 === 0 && textChars < 2_000
+        ? Math.max(1, textChars - 8 + random(40))
+        : run % 2
+          ? toolChars + 1 + random([60, 600][random(2)]!)
+          : 52 + random(1_450);
+    const history = prepareMissedHistory(
+      saved.map(toAgentMessage),
+      maxChars / 4,
+      undefined,
+      params,
+      accepted.map(({ signature }) => signature),
+    );
+    const best = searchBestFit(rows, maxChars);
+    if (!best) {
+      await expect(history).rejects.toThrow("exceed their rendered allowance");
+      seen.rejected++;
+      continue;
+    }
+    const { delivered, omittedMessages } = await history;
+    expect({ run, omitted: omittedMessages, text: delivered }).toEqual({ run, ...best });
+
+    expect(delivered).not.toMatch(/[\]}]\n\[truncated |\p{Surrogate}/u);
+    for (const { signature } of accepted) {
+      expect(delivered).not.toContain(signature);
+      seen.acceptedLeftOut++;
+    }
+    for (const row of rows) {
+      const texts = row.parts.filter(({ kind }) => kind === "text");
+      const isShown = delivered.includes(row.signature);
+      const isCut = isShown && !texts.every(({ text }) => delivered.includes(text.trim()));
+      for (const { start, end, signature } of row.frames) {
+        const kept = delivered.includes(signature);
+        const pieces = row.parts
+          .map((part) => row.text.slice(Math.max(start, part.start), Math.min(end, part.end)))
+          .filter(Boolean);
+        for (const piece of pieces) {
+          expect(kept && !delivered.includes(piece)).toBe(false);
+        }
+        seen.splitFrameKept += kept && pieces.length > 1 ? 1 : 0;
+        seen.splitFrameLeftOut += !kept && pieces.length > 1 ? 1 : 0;
+        seen.cutBeforeFrame += !kept && isShown ? 1 : 0;
+        seen.cutAfterFrame += kept && isCut ? 1 : 0;
+        if (kept && start === 0 && end > 200 && !isNoticeRow(row)) {
+          seen.firstFrameBesideCall += isToolRow(row) && best.text.includes("[truncated ") ? 1 : 0;
+          seen.firstFrameOfCutMessage += !isToolRow(row) && isCut ? 1 : 0;
+        }
+      }
+      const caption = `[${row.role}]\n${texts.map(({ text }) => text.trim()).join("\n")}`;
+      seen.completeWithoutPlaceholder +=
+        countRowImages(row) > 0 && hasText(row) && delivered.includes(caption) ? 1 : 0;
+      seen.keptAllFrames += row.frames.length > 1 && isShown && !isCut ? 1 : 0;
+      seen.noticeKept += isNoticeRow(row) && isShown ? 1 : 0;
+      seen.noticeLeftOut += isNoticeRow(row) && !isShown ? 1 : 0;
+    }
+    const positions = rows
+      .flatMap(({ parts, text: rowText, signature }) =>
+        parts.flatMap(({ kind, text, start, end }) =>
+          kind === "call" || kind === "result"
+            ? [text]
+            : rowText.slice(start, end).includes(signature)
+              ? [signature]
+              : [],
+        ),
+      )
+      .map((text) => delivered.indexOf(text))
+      .filter((position) => position >= 0);
+    expect(positions).toEqual(positions.toSorted((left, right) => left - right));
+    for (const { kind, text } of rows.flatMap(({ parts }) => parts)) {
+      expect((kind === "call" || kind === "result") && !delivered.includes(text)).toBe(false);
+    }
+
+    const isMissing = (row: RandomRow) => hasText(row) && !delivered.includes(row.signature);
+    const newestGone = rows.findLastIndex((row) => !isToolRow(row) && isMissing(row));
+    const newestSilent = rows.findLastIndex((row) => isToolRow(row) && isMissing(row));
+    for (const [index, row] of rows.entries()) {
+      const mustBeMissing = index < newestGone || (isToolRow(row) && index < newestSilent);
+      expect(mustBeMissing && hasText(row) && !isMissing(row)).toBe(false);
+    }
+    expect(delivered.split("[image omitted]").length - 1).toBeLessThanOrEqual(
+      rows.slice(newestGone + 1).reduce((images, row) => images + countRowImages(row), 0),
+    );
+    if (rows.every((row) => hasText(row) || countRowImages(row) === 0)) {
+      expect(omittedMessages).toBe(rows.filter(isMissing).length);
+    }
+
+    seen.cutAfterEmoji += /\p{Extended_Pictographic}\n\[truncated /u.test(delivered) ? 1 : 0;
+    seen.silentToolText += newestSilent >= 0 ? 1 : 0;
+    seen[best.omitted ? "omitted" : best.text.includes("[truncated ") ? "shortened" : "whole"]++;
+    seen.noticed += best.text.includes(" left out ") ? 1 : 0;
+    seen.cutAfterCall += /\n\}\n[^[]+\n\[truncated /u.test(delivered) ? 1 : 0;
+    seen.quietBeforeCutoff += rows
+      .slice(0, Math.max(newestGone, 0))
+      .some((row) => !isToolRow(row) && countRowImages(row) > 0 && !hasText(row))
+      ? 1
+      : 0;
+  }
+  expect(Object.entries(seen).filter(([, count]) => count <= 10)).toEqual([]);
+});
+
+it("fails a resume whose missed tool work fits in no form instead of dropping it", async () => {
+  await expect(
+    prepareMissed([missedCall, missedResult("a".repeat(40_000))], 2_000),
+  ).rejects.toThrow("exceed their rendered allowance");
+});
+
+it.each([
+  { prompt: "stays", hooks: [], omitted: 2 },
+  {
+    prompt: "gets shorter",
+    hooks: [{ hookName: "before_prompt_build", handler: () => ({ systemPrompt: "" }) }],
+    omitted: 0,
+  },
+])(
+  "logs the messages left out of the final history when the system prompt $prompt",
+  async ({ hooks, omitted }) => {
+    const { params, transcript } = hostSeedParams();
+    initializeGlobalHookRunner(createMockPluginRegistry(hooks));
+    const harness = selectedHarness();
+    await runTurn(params, harness, "codex-first");
+    const later = Date.now() + 60_000;
+    await transcript.appendMessageAsync(userMessage("MISSED_ONE", later));
+    await transcript.appendMessageAsync(userMessage("MISSED_TWO", later + 1));
+    params.contextTokenBudget = 4_000;
+    const warn = vi.spyOn(embeddedAgentLog, "warn");
+    const delivered = JSON.stringify(selectedItems(await runTurn(params, harness, "codex-next")));
+    expect(delivered.includes("MISSED_ONE")).toBe(omitted === 0);
+    expect(
+      warn.mock.calls.filter(([message]) => message.includes("left out chat messages")),
+    ).toEqual(
+      omitted ? [[expect.any(String), { sessionId: params.sessionId, messages: omitted }]] : [],
+    );
+  },
+);
+
+it("gives missed messages the room of the context window for any maxActiveTranscriptBytes", async () => {
+  const { params, transcript } = hostSeedParams();
   const harness = selectedHarness();
   await runTurn(params, harness, "codex-first");
   const later = Date.now() + 60_000;
-  await transcript.appendMessageAsync(userMessage("OFF_THREAD_QUESTION", later));
-  await transcript.appendMessageAsync(previous(`LONG_ANSWER ${"a".repeat(40_000)}`, later + 1));
-  params.contextTokenBudget = 2_000;
-  await expect(runTurn(params, harness, "codex-resume")).rejects.toThrow(
-    "exceed their rendered allowance",
+  const newer = "n".repeat(3_000);
+  await transcript.appendMessageAsync(userMessage("o".repeat(3_000), later));
+  await transcript.appendMessageAsync(userMessage(newer, later + 1));
+  params.contextTokenBudget = 8_000;
+  const deliver = async (maxActiveTranscriptBytes: string) => {
+    params.config = {
+      ...params.config,
+      agents: { defaults: { compaction: { maxActiveTranscriptBytes } } },
+    };
+    const items = selectedItems(
+      await runTurn(params, harness, `codex-${maxActiveTranscriptBytes}`),
+    );
+    return historyText(
+      items.flatMap((item) =>
+        isJsonObject(item) && Array.isArray(item.content) ? item.content : [],
+      ),
+    );
+  };
+  const small = await deliver("1kb");
+  expect(small).toContain(`[user]\n${newer}`);
+  expect(small).toMatch(/^\[user\]\no+\n\[truncated \d+ chars\]/u);
+  expect(await deliver("2mb")).toBe(small);
+});
+
+it("shortens missed messages again after a stopped turn", async () => {
+  const { params, transcript } = hostSeedParams();
+  const harness = createStartedThreadHarness(
+    async (method) =>
+      method === "thread/start" || method === "thread/resume"
+        ? threadStartResult("thread-selected-1", { cwd: params.workspaceDir })
+        : undefined,
+    { persistedThreads: [] },
   );
+  await runTurn(params, harness, "codex-first");
+  const later = Date.now() + 60_000;
+  const names = ["OLDEST", "MIDDLE", "NEWEST"];
+  for (const [index, name] of names.entries()) {
+    await transcript.appendMessageAsync(
+      userMessage(`${name} ${"x".repeat(200_000)}`, later + index),
+    );
+  }
+  params.contextTokenBudget = 100_000;
+  const before = await readCodexAppServerBinding(params.sessionFile);
+  const run = runCodexAppServerAttempt({ ...params, runId: "codex-stopped" });
+  await run.waitForTurnAccepted();
+  await harness.notify({
+    method: "turn/completed",
+    params: {
+      threadId: "thread-selected-1",
+      turn: { id: "turn-1", status: "interrupted", items: [] },
+    },
+  });
+  await run;
+  expect((await readCodexAppServerBinding(params.sessionFile))?.historyCoveredThrough).toBe(
+    before?.historyCoveredThrough,
+  );
+  const resumed = JSON.stringify(selectedItems(await runTurn(params, harness, "codex-next")));
+  for (const name of names) {
+    expect(resumed.split(name)).toHaveLength(2);
+  }
+  expect(resumed).toContain("[truncated ");
 });
 
 it("delivers a missed tool result with its call to a reused host-seeded thread", async () => {

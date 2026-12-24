@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import type {
-  AgentMessage,
-  ContextEngineProjection,
+import {
+  type AgentMessage,
+  type ContextEngineProjection,
+  embeddedAgentLog,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ContextHandoffRecord } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import {
@@ -15,6 +16,7 @@ import {
   resolveContextEngineBootstrapProjectionDecision,
 } from "./attempt-context.js";
 import { projectCodexModelHistory } from "./codex-model-history.js";
+import { fitCodexMissedHistory } from "./context-engine-history-fit.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
 import {
   CodexContextAttachmentError,
@@ -203,9 +205,32 @@ export async function prepareCodexContextEngineHistory(params: {
           return items;
         }
       : await buildSeed(messages);
+  const tryBuildSeed = (...args: Parameters<typeof buildSeed>) =>
+    buildSeed(...args).catch((error: unknown) => {
+      if (error instanceof CodexContextAttachmentError) {
+        return undefined;
+      }
+      throw error;
+    });
+  const buildFittedSeed = async (rows: AgentMessage[]) => {
+    const fitted = fitCodexMissedHistory(rows, Math.floor((params.historyTokenBudget ?? 0) * 4));
+    if (!fitted) {
+      return undefined;
+    }
+    const items =
+      (await tryBuildSeed(fitted.rows)) ?? (await buildSeed(fitted.rows, { attachments: false }));
+    if (fitted.omittedMessages > 0) {
+      embeddedAgentLog.warn("codex app-server left out chat messages that do not fit", {
+        sessionId: params.runtimeParams.sessionId,
+        messages: fitted.omittedMessages,
+      });
+    }
+    return items;
+  };
   // A reused thread under the host seed gets the rows it missed: whole or as a switch view, with
-  // attachments when they fit and as text otherwise. Rows that fit in no form fail the turn
-  // before its coverage advances.
+  // attachments when they fit and as text otherwise. Rows that still do not fit are fitted: tool
+  // work comes first and fails the turn before its coverage advances, then text, then what is
+  // optional (image placeholders, the omission line, attachments).
   params.recordSwitch?.(undefined);
   const missed =
     configured && prepareSeed && !params.hasContinuation
@@ -213,13 +238,10 @@ export async function prepareCodexContextEngineHistory(params: {
       : undefined;
   const buildMissed = async (rows: AgentMessage[]) =>
     (await buildSwitchSeed(rows)) ??
-    (await buildSeed(rows).catch((error: unknown) => {
-      if (error instanceof CodexContextAttachmentError) {
-        return undefined;
-      }
-      throw error;
-    })) ??
+    (await tryBuildSeed(rows)) ??
     (await buildSwitchSeed(rows, false)) ??
+    (await tryBuildSeed(rows, { attachments: false })) ??
+    (await buildFittedSeed(rows)) ??
     (await buildSeed(rows, { attachments: false }));
   const historyDeltaItems = missed?.length
     ? async (omit: (rows: AgentMessage[]) => Promise<AgentMessage[]>) => {

@@ -30,6 +30,7 @@ import {
 
 export { CODEX_APP_SERVER_VERSION } from "./src/app-server/version.js";
 export { createCodexDynamicToolBridge };
+export { fitCodexMissedHistory } from "./src/app-server/context-engine-history-fit.js";
 export { codexDynamicToolsFingerprint } from "./src/app-server/thread-fingerprints.js";
 export type { JsonObject };
 
