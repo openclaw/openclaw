@@ -84,6 +84,38 @@ it("lets a human owner edit their job but not another person's job", async () =>
   expect(await canRun(other)).toBe(true);
 });
 
+it("lets a merged profile apply its own suggestion without taking ownership", async () => {
+  const job = scheduledJob("digest", {
+    ownerProfileId: "former",
+    canManage: true,
+    configRevision: "original",
+    state: {
+      review: {
+        reviewedAtMs: 1,
+        configRevision: "original",
+        offer: { kind: "prompt", message: "Summarize changes", reason: "Skip repeats" },
+      },
+    },
+  });
+  const request = cronRpc({
+    "cron.list": () => cronListResponse([job]),
+    "users.list": () => ({ profiles: [{ id: "former", mergedInto: "alice" }, { id: "alice" }] }),
+    "cron.update": () => ({ ...job, state: {} }),
+  });
+  const { page } = await mountOwner(request, "alice", 1, ["operator.admin"]);
+  page.selectJob(job);
+  await page.settle();
+  const card = page.querySelector('[data-test-id="cron-review-offer"]');
+  expect(card?.textContent).toContain("Use new instructions");
+  card?.querySelector<HTMLButtonElement>("button.primary")?.click();
+  await page.settle();
+  expect(request).toHaveBeenCalledWith("cron.update", {
+    id: job.id,
+    expectedConfigRevision: "original",
+    patch: { payload: { kind: "agentTurn", message: "Summarize changes" } },
+  });
+});
+
 it("tells the Shared owner apart from a person with the same name", async () => {
   const job = { ...scheduledJob("shared"), ownerProfileId: "gateway-owner" };
   const request = cronRpc({

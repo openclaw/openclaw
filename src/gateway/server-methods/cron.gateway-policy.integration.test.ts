@@ -2323,6 +2323,44 @@ it("keeps account failures distinct from permission refusals on update and run",
   }, 1);
 });
 
+it("keeps an active handoff when a personal admin confirms an earlier suggestion", async () => {
+  await withSharedOwner(async ({ admin, source, cron, rpc, readJobs, stateDir, context }) => {
+    const ownerProfileId = expectDefined(
+      profileWriter("alex").authenticatedUserProfile,
+      "editor",
+    ).profileId;
+    const recipient = expectDefined(profileWriter("alice").authenticatedUserProfile, "recipient");
+    const job = await cron.add({ ...jobInput, enabled: true }, ownedBy("gateway-owner", source));
+    const id = job.id;
+    const expectedConfigRevision = resolveCronJobConfigRevision(job);
+    await rpc(admin, { id, patch: { ownerProfileId: recipient.profileId } });
+    const { client: editor } = await recoveryFixture(stateDir, ownerProfileId, {
+      context,
+      trustedProxyUser: "alex@example.test",
+    });
+    editor.internal = {
+      ...editor.internal,
+      authenticatedControlUi: true,
+      operatorAccessAuthority: null,
+    };
+    const offered = await readJobs();
+    expect(offered.jobs[0]).toMatchObject({
+      enabled: true,
+      ownerProfileId: "gateway-owner",
+      pendingOwnerProfileId: recipient.profileId,
+      state: { nextRunAtMs: job.state.nextRunAtMs },
+    });
+    await expect(
+      rpc(editor, {
+        id,
+        expectedConfigRevision,
+        patch: { ownerProfileId, payload: { kind: "agentTurn", message: "New instructions" } },
+      }),
+    ).rejects.toThrow("transfer offer is pending");
+    expect(await readJobs()).toEqual(offered);
+  });
+});
+
 it("preserves the stored account and schedule until a Shared owner offer is accepted", async () => {
   await withSharedOwner(async ({ context, admin, rpc, call, readJobs }) => {
     const alice = profileWriter("alex");

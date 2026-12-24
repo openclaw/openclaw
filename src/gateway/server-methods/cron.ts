@@ -368,6 +368,14 @@ export const cronHandlers: GatewayRequestHandlers = {
     let deliveryPreview: CronDeliveryPreview | undefined;
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
       assertHumanCronJobAccess(human, jobToUpdate, acceptingOwner);
+      if (
+        takingOwnership &&
+        patch.payload?.kind === "agentTurn" &&
+        jobToUpdate.ownerProfileId === GATEWAY_OWNER_PROFILE_ID &&
+        jobToUpdate.pendingOwnerProfileId
+      ) {
+        throw new AutomationEditError("pendingTransfer");
+      }
       if (changingOwner && !acceptingOwner && transferTo === GATEWAY_OWNER_PROFILE_ID) {
         await assertSharedOwnerAssignment(
           human,

@@ -855,7 +855,8 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
         offer.kind === "script" ||
         !job.ownerProfileId ||
         viewer?.type !== "profile" ||
-        viewer.id === job.ownerProfileId
+        viewer.id ===
+          (profileDirectory(context().gateway).get(job.ownerProfileId)?.id ?? job.ownerProfileId)
       ) {
         return { offer, onApply: () => apply() };
       }
