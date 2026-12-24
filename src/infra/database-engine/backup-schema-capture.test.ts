@@ -926,6 +926,97 @@ it.skipIf(!connection).each([true, false])(
     }),
 );
 
+async function markRetiring(client: Client, schema: string) {
+  const { rows } = await client.query<{ note: string }>(
+    "SELECT jsonb_set(obj_description(to_regnamespace($1), 'pg_namespace')::jsonb, '{openclawCapture,retiring}', 'true')::text AS note",
+    [schema],
+  );
+  await client.query(`COMMENT ON SCHEMA "${schema}" IS ${client.escapeLiteral(rows[0]!.note)}`);
+}
+
+it
+  .skipIf(!connection)
+  .each(["published", "staged", "marker-only", "view after rename", "statistics after rename"])(
+  "keeps a capture and its external reporting object until the dependency is removed (%s)",
+  (phase) =>
+    withSeededWorkboard(async (seeded) => {
+      const { client, namespaces } = seeded;
+      const old = await captureDoctorServer(seeded);
+      await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
+      const reporting = `reporting_${randomUUID().replaceAll("-", "")}`;
+      namespaces.add(reporting);
+      const dependent = `${reporting}.card_history`;
+      const statistics = phase === "statistics after rename";
+      const afterRename = phase.endsWith("after rename");
+      const table = `"${old.schema}".workboard_cards`;
+      const createDependent = () =>
+        client.query(
+          `CREATE SCHEMA "${reporting}"; ${
+            statistics
+              ? `CREATE STATISTICS ${dependent} ON title, status FROM ${table}`
+              : `CREATE VIEW ${dependent} AS SELECT title FROM ${table}`
+          }`,
+        );
+      if (!afterRename) {
+        await createDependent();
+      }
+      const directory =
+        phase === "staged" || afterRename
+          ? databaseBackup.retiringPostgresCapturePath(old.directory, old.schema)
+          : old.directory;
+      if (phase === "staged") {
+        await fs.rename(old.directory, directory);
+      } else if (phase === "marker-only") {
+        await markRetiring(client, old.schema);
+        await fs.rm(directory, { recursive: true });
+      }
+      const run = () => withDoctorRetention({ maxAgeDays: 1 }, () => captureDoctorServer(seeded));
+      const rename = fs.rename;
+      const late = afterRename
+        ? vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+            await rename(from, to);
+            if (String(from) === old.directory) {
+              await createDependent();
+            }
+          })
+        : undefined;
+      const saved = await run().finally(() => late?.mockRestore());
+      expect(await schemaExists(client, old.schema)).toBe(true);
+      if (statistics) {
+        expect(
+          (
+            await client.query(
+              "SELECT stxname FROM pg_statistic_ext WHERE stxnamespace = to_regnamespace($1)",
+              [reporting],
+            )
+          ).rows,
+        ).toEqual([{ stxname: "card_history" }]);
+      } else {
+        expect((await client.query(`SELECT title FROM ${dependent}`)).rows).toEqual([
+          { title: "Captured" },
+        ]);
+      }
+      if (phase !== "marker-only") {
+        expect((await fs.readdir(directory)).toSorted()).toEqual([
+          "anchor.sqlite",
+          "manifest.json",
+        ]);
+      }
+      expect(saved.cleanupWarnings).toEqual([expect.stringContaining(dependent)]);
+      expect(saved.changes).toEqual([
+        expect.stringContaining("Saved pre-migration PostgreSQL backup"),
+      ]);
+      await client.query(`DROP ${statistics ? "STATISTICS" : "VIEW"} ${dependent}`);
+      const retry = await run();
+      expect(retry.cleanupWarnings).toEqual([]);
+      expect(await present(directory)).toBe(false);
+      expect(await schemaExists(client, old.schema)).toBe(false);
+      for (const schema of [reporting, saved.schema, retry.schema, seeded.namespace]) {
+        expect(await schemaExists(client, schema)).toBe(true);
+      }
+    }),
+);
+
 it.skipIf(!connection)("retires healthy expired copies despite a broken orphan", () =>
   withSeededWorkboard(async (seeded) => {
     const expired = await captureDoctorServer(seeded);
@@ -1244,13 +1335,7 @@ it.skipIf(!connection).each(["supervised", "environment"])(
       await fs.rename(interrupted.directory, staged);
       await fs.rm(manual.directory, { recursive: true });
       await fs.rm(marked.directory, { recursive: true });
-      const { rows } = await seeded.client.query<{ note: string }>(
-        "SELECT jsonb_set(obj_description(to_regnamespace($1), 'pg_namespace')::jsonb, '{openclawCapture,retiring}', 'true')::text AS note",
-        [marked.schema],
-      );
-      await seeded.client.query(
-        `COMMENT ON SCHEMA "${marked.schema}" IS ${seeded.client.escapeLiteral(rows[0]!.note)}`,
-      );
+      await markRetiring(seeded.client, marked.schema);
       const update = createUpdateDoctorDatabaseWriteCapture(
         {},
         {
@@ -1720,12 +1805,14 @@ it.skipIf(!connection)(
       foreign: `restore_${id()}`,
       staged: `restore_${id()}`,
       marked: `restore_${id()}`,
+      predecessor: `restore_${id()}`,
     };
     const prefix = path.join(
       useAutoCleanupTempDirTracker(onTestFinished).make("pg-prune-"),
       "openclaw.sqlite.pre-startup-migration-",
     );
     const stagedId = randomUUID();
+    const predecessorId = randomUUID();
     const staged = databaseBackup.retiringPostgresCapturePath(
       `${prefix}${stagedId}.postgres.bak`,
       schemas.staged,
@@ -1745,14 +1832,15 @@ it.skipIf(!connection)(
         const marker = JSON.stringify({
           openclawCapture: {
             prefixHash: createHash("sha256").update(prefix).digest("hex"),
-            captureId: kind === "staged" ? stagedId : randomUUID(),
-            ...(kind === "marked" ? { retiring: true } : {}),
+            captureId:
+              kind === "staged" ? stagedId : kind === "predecessor" ? predecessorId : randomUUID(),
+            ...(kind === "marked" || kind === "predecessor" ? { retiring: true } : {}),
           },
         });
         await admin.query(`CREATE SCHEMA "${schema}" AUTHORIZATION "${owner}";
         CREATE TABLE "${schema}".openclaw_schema_meta (store_id text);
         ALTER TABLE "${schema}".openclaw_schema_meta OWNER TO "${owner}";
-        INSERT INTO "${schema}".openclaw_schema_meta VALUES ('${storeId}');
+        INSERT INTO "${schema}".openclaw_schema_meta VALUES ('${kind === "predecessor" ? randomUUID() : storeId}');
         COMMENT ON SCHEMA "${schema}" IS '${marker}'`);
       }
       await fs.mkdir(staged);
@@ -1804,6 +1892,7 @@ it.skipIf(!connection)(
       warn.mockClear();
       await expect(reclaim(new AbortController().signal)).resolves.toEqual([schemas.manual]);
       expect(warn).toHaveBeenCalledOnce();
+      expect(warn.mock.calls[0]?.[0]).not.toContain(predecessorId);
       expect(warn).toHaveBeenCalledWith(
         expect.stringContaining(staged),
         expect.objectContaining({ message: expect.stringContaining("second connection") }),
@@ -1823,6 +1912,19 @@ it.skipIf(!connection)(
       expect(await present(staged)).toBe(false);
       expect(await schemaExists(admin, schemas.manual)).toBe(false);
       expect(await schemaExists(admin, schemas.foreign)).toBe(true);
+      expect(await schemaExists(admin, schemas.predecessor)).toBe(true);
+      await admin.query(`ALTER ROLE "${runtime}" CONNECTION LIMIT 1`);
+      await expect(reclaim()).resolves.toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+      await admin.query(
+        `BEGIN; LOCK TABLE "${schemas.predecessor}".openclaw_schema_meta IN ACCESS EXCLUSIVE MODE`,
+      );
+      try {
+        await expect(reclaim()).resolves.toEqual([]);
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        await admin.query("ROLLBACK");
+      }
     } finally {
       await client.end().catch(() => {});
       for (const schema of Object.values(schemas)) {

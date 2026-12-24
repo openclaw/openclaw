@@ -322,22 +322,94 @@ export class PostgresRetirementDeferredError extends Error {
   }
 }
 
-async function belongsToAnotherStore(client: Client, schema: string, storeId: string) {
+async function shouldReportDeferredCapture(
+  client: Client,
+  schema: string,
+  storeId: string,
+  reason: RetirementDeferral,
+) {
   const table = `"${schema}".openclaw_schema_meta`;
   try {
     await client.query(`BEGIN READ ONLY; LOCK TABLE ${table} IN ACCESS SHARE MODE NOWAIT`);
     const { rows } = await client.query<{ store_id: string }>(
       `SELECT store_id FROM ${table} LIMIT 2`,
     );
-    return rows.length === 1 && rows[0]!.store_id !== storeId;
+    return rows.length === 1 && rows[0]!.store_id === storeId;
   } catch (error) {
     if (extractErrorCode(error) === "55P03") {
-      return false;
+      return reason === "update";
     }
     throw error;
   } finally {
     await client.query("ROLLBACK");
   }
+}
+
+async function assertCaptureHasNoExternalDependents(client: Client, schema: string) {
+  const { rows } = await client.query<{ identity: string }>(
+    `WITH sources AS (
+       SELECT 'pg_catalog.pg_class'::regclass AS classid, oid FROM pg_catalog.pg_class WHERE relnamespace = pg_catalog.to_regnamespace($1)
+       UNION ALL SELECT 'pg_catalog.pg_type'::regclass, oid FROM pg_catalog.pg_type WHERE typnamespace = pg_catalog.to_regnamespace($1)
+       UNION ALL SELECT 'pg_catalog.pg_proc'::regclass, oid FROM pg_catalog.pg_proc WHERE pronamespace = pg_catalog.to_regnamespace($1)
+       UNION ALL SELECT 'pg_catalog.pg_ts_config'::regclass, oid FROM pg_catalog.pg_ts_config WHERE cfgnamespace = pg_catalog.to_regnamespace($1)
+     )
+     SELECT dependent.identity
+       FROM sources s
+       JOIN pg_catalog.pg_depend d ON d.refclassid = s.classid AND d.refobjid = s.oid
+       LEFT JOIN pg_catalog.pg_rewrite rule ON d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.objid = rule.oid
+       LEFT JOIN pg_catalog.pg_trigger trig ON d.classid = 'pg_catalog.pg_trigger'::regclass AND d.objid = trig.oid
+       LEFT JOIN pg_catalog.pg_attrdef def ON d.classid = 'pg_catalog.pg_attrdef'::regclass AND d.objid = def.oid
+       CROSS JOIN LATERAL pg_catalog.pg_identify_object(
+         CASE WHEN coalesce(rule.ev_class, trig.tgrelid, def.adrelid) IS NULL THEN d.classid ELSE 'pg_catalog.pg_class'::regclass END,
+         coalesce(rule.ev_class, trig.tgrelid, def.adrelid, d.objid), d.objsubid
+       ) dependent
+      WHERE d.deptype <> 'i' AND dependent.schema <> $1
+      LIMIT 1`,
+    [schema],
+  );
+  if (rows[0]) {
+    throw new Error(
+      `Keeping PostgreSQL capture: external object ${rows[0].identity} depends on it`,
+    );
+  }
+}
+
+async function dropRetiredCapture(
+  client: Client,
+  schema: string,
+  assertCurrent: () => Promise<void>,
+) {
+  const { rows } = await client.query<{ kind: string; name: string }>(
+    `SELECT relkind AS kind, relname AS name FROM pg_catalog.pg_class
+       WHERE relnamespace = pg_catalog.to_regnamespace($1) AND relkind IN ('v', 'r')
+     UNION ALL SELECT 'f', proname FROM pg_catalog.pg_proc WHERE pronamespace = pg_catalog.to_regnamespace($1)
+     UNION ALL SELECT 'c', cfgname FROM pg_catalog.pg_ts_config WHERE cfgnamespace = pg_catalog.to_regnamespace($1)`,
+    [schema],
+  );
+  const namespace = client.escapeIdentifier(schema);
+  const members = (kind: string) =>
+    rows
+      .filter((row) => row.kind === kind)
+      .map((row) => `${namespace}.${client.escapeIdentifier(row.name)}`);
+  const tables = members("r");
+  if (tables.length > 0) {
+    await client.query(`LOCK TABLE ONLY ${tables.join(", ONLY ")} IN ACCESS EXCLUSIVE MODE`);
+  }
+  await assertCaptureHasNoExternalDependents(client, schema);
+  for (const [kind, type] of [
+    ["v", "VIEW"],
+    ["r", "TABLE"],
+    ["f", "FUNCTION"],
+    ["c", "TEXT SEARCH CONFIGURATION"],
+  ] as const) {
+    const names = members(kind);
+    if (names.length > 0) {
+      await assertCurrent();
+      await client.query(`DROP ${type} ${names.join(", ")} RESTRICT`);
+    }
+  }
+  await assertCurrent();
+  await client.query(`DROP SCHEMA ${namespace} RESTRICT`);
 }
 
 export async function pruneOrphanedPostgresCaptures(
@@ -422,13 +494,9 @@ export async function pruneOrphanedPostgresCaptures(
       }
       const automatic = Boolean(params.selected || pending) || capture.retiring === true;
       if (params.manualOnly && (existing || automatic)) {
-        if (
-          params.manualOnly === "update" &&
-          (await belongsToAnotherStore(client, schema, params.storeId))
-        ) {
-          continue;
+        if (await shouldReportDeferredCapture(client, schema, params.storeId, params.manualOnly)) {
+          deferred.add(existing && params.retained ? path.dirname(directory) : cleanupTarget);
         }
-        deferred.add(existing && params.retained ? path.dirname(directory) : cleanupTarget);
         continue;
       }
       const meta = await client
@@ -447,6 +515,7 @@ export async function pruneOrphanedPostgresCaptures(
         }
         const parent = path.dirname(directory);
         if (params.selected) {
+          await assertCaptureHasNoExternalDependents(client, schema);
           await assertCurrent();
           await fs.rename(directory, retired);
           cleanupTarget = retired;
@@ -467,17 +536,23 @@ export async function pruneOrphanedPostgresCaptures(
               ),
             );
           }
-          for (const file of ["manifest.json", "anchor.sqlite"]) {
-            await assertCurrent();
-            await fs.unlink(path.join(retired, file)).catch(ignoreMissingPath);
+        }
+        await commit(automatic, async () => {
+          if (!automatic) {
+            await discardPostgresNamespace(client, schema);
+            return;
           }
-          await assertCurrent();
-          await fs.rmdir(retired);
-        }
-        if (automatic) {
+          await dropRetiredCapture(client, schema, assertCurrent);
+          if (params.selected || pending) {
+            for (const file of ["manifest.json", "anchor.sqlite"]) {
+              await assertCurrent();
+              await fs.unlink(path.join(retired, file)).catch(ignoreMissingPath);
+            }
+            await assertCurrent();
+            await fs.rmdir(retired);
+          }
           await syncPostgresCaptureParent(parent);
-        }
-        await commit(automatic, () => discardPostgresNamespace(client, schema));
+        });
         dropped.push(schema);
         if (automatic) {
           params.retired?.push(directory);
