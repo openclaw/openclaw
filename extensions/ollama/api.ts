@@ -8,7 +8,6 @@ export {
   buildOllamaModelDefinition,
   enrichOllamaModelsWithContext,
   fetchOllamaModels,
-  isReasoningModelHeuristic,
   queryOllamaContextWindow,
   queryOllamaModelShowInfo,
   resolveOllamaApiBase,

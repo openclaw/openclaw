@@ -48,7 +48,7 @@ async function runDatabasePreflight(
 async function inspectDatabaseOwnership(databasePath: string) {
   const [{ readConfigSnapshotBeforeEngineSelection }, errors, { resolveDatabaseFamilyEngines }] =
     await Promise.all([
-      import("../../commands/config-preflight-snapshot.js"),
+      import("../../config/io.factory.js"),
       import("../../config/io.invalid-config.js"),
       import("../../infra/database-engine/registry.js"),
     ]);
@@ -57,9 +57,16 @@ async function inspectDatabaseOwnership(databasePath: string) {
   });
   const readFailed = errors.isConfigReadFailure(snapshot);
   if (readFailed || snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")) {
-    const { readBackupEngine } = await import("../../infra/database-engine/physical-store.js");
-    // An intact native store can still report its claim during config recovery.
-    if (!existsSync(databasePath) || readBackupEngine(databasePath).engine !== "sqlite") {
+    const [{ readEngineAnchorIdentity }, { withSqliteSourceReadDatabase }] = await Promise.all([
+      import("../../infra/database-engine/physical-store-inspection.js"),
+      import("../../infra/sqlite-source-handle.js"),
+    ]);
+    const engine = existsSync(databasePath)
+      ? withSqliteSourceReadDatabase(databasePath, "source", (database) =>
+          readEngineAnchorIdentity(database, databasePath),
+        )
+      : undefined;
+    if (engine?.engine !== "sqlite") {
       throw readFailed
         ? errors.createConfigReadError(snapshot)
         : errors.createInvalidConfigError(
@@ -87,8 +94,16 @@ async function inspectDatabaseOwnership(databasePath: string) {
     );
     return { databasePath: postgresPath, ownership: read?.ownership ?? null };
   }
-  const { inspectOpenClawStateOwnershipAtPath } =
-    await import("../../state/openclaw-state-ownership.js");
+  const [{ assertCliInspectionSnapshotSize }, { inspectOpenClawStateOwnershipAtPath }] =
+    await Promise.all([
+      import("../../infra/sqlite-snapshot-policy.js"),
+      import("../../state/openclaw-state-ownership.js"),
+    ]);
+  assertCliInspectionSnapshotSize(
+    databasePath,
+    "Database ownership status",
+    "Inspect an existing consolidated backup with openclaw database preflight <path> instead.",
+  );
   return { databasePath, ownership: inspectOpenClawStateOwnershipAtPath(databasePath) };
 }
 

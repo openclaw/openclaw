@@ -1,4 +1,3 @@
-// WhatsApp monitor inbox append behavior.
 import { describe, expect, it, vi } from "vitest";
 import {
   getSock,
@@ -189,8 +188,6 @@ describe("append upsert handling (#20952)", () => {
   });
 
   it("delivery coordinator processes distinct catch-up messages at the boundary", async () => {
-    // Baileys timestamps use whole seconds. Freeze this inclusive boundary so
-    // async monitor startup cannot age the fixture beyond maxAgeMs.
     const nowMs = 1_700_000_000_000;
     const dateNow = vi.spyOn(Date, "now").mockReturnValue(nowMs);
     try {

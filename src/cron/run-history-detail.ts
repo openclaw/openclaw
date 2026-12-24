@@ -1,6 +1,3 @@
-/** Read-side cron codec between cron history detail and the stable run-history wire shape.
- * Deliberately free of agent/runtime imports so history reads stay dependency-light;
- * the event->entry write codec lives in run-event-codec.ts. */
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import {
   asSafeIntegerInRange,
@@ -24,7 +21,6 @@ type CronDeliveryStatus = import("./types.js").CronDeliveryStatus;
 type CronRunStatus = import("./types.js").CronRunStatus;
 
 const CRON_RUN_DETAIL_KIND = "cron-run";
-/** Native JSON parsing keeps released scalar/null and numeric-overflow semantics. */
 export function parseCronRunDetailJson(serialized: string): JsonValue | undefined {
   // SAFETY: Native parsing only produces JSON values; undefined denotes a syntax error.
   return safeParseJson(serialized) as JsonValue | undefined;
@@ -56,7 +52,6 @@ export function isCronDeliveryStatus(value: unknown): value is CronDeliveryStatu
   );
 }
 
-/** Parses stored or migrated cron history while preserving the stable wire shape. */
 export function parseCronRunLogEntryObject(
   obj: unknown,
   opts?: { jobId?: string },
@@ -86,7 +81,6 @@ export function parseCronRunLogEntryObject(
       }
     : undefined;
 
-  // Keep the released wire projection without schema clones or caught errors for writer-owned nulls.
   return {
     ts,
     jobId: entryJobId,
@@ -135,7 +129,6 @@ export function parseCronRunLogEntryObject(
   };
 }
 
-/** Encodes Cron-owned outcome fields for retained history. */
 export function cronRunLogEntryToDetail(
   entry: CronRunLogEntry,
   options: {
@@ -161,7 +154,6 @@ export function cronRunLogEntryToDetail(
     failureNotificationDelivery: entry.failureNotificationDelivery,
     delivery: entry.delivery,
     sessionId: entry.sessionId,
-    // CronRunRecord.runId remains the internal cancellation identity.
     runId: entry.runId,
     runAtMs: entry.runAtMs,
     durationMs: entry.durationMs,
@@ -185,7 +177,6 @@ export function cronRunLogEntryToDetail(
   return detail ?? { kind: CRON_RUN_DETAIL_KIND };
 }
 
-/** Stores quiet-trigger recovery facts without creating a run-history detail row. */
 export function cronQuietTriggerDetail(
   storeKey: string,
   triggerEval: { fired: false; stateChanged: boolean; state?: unknown },
@@ -200,21 +191,18 @@ export function cronQuietTriggerDetail(
   );
 }
 
-/** Returns the cron store partition recorded on a cron row. */
 export function cronRunRecordStoreKey(record: Pick<CronRunRecord, "detail">): string | undefined {
   return isJsonObject(record.detail) && typeof record.detail.storeKey === "string"
     ? record.detail.storeKey
     : undefined;
 }
 
-/** Keeps history projection, recovery, and retention on one record-row timestamp. */
 export function resolveCronRunRecordTimestamp(
   record: Pick<CronRunRecord, "endedAt" | "lastEventAt" | "createdAt">,
 ): number {
   return record.endedAt ?? record.lastEventAt ?? record.createdAt;
 }
 
-/** Shared newest-first order for history pages, retention, and recovery. */
 export function compareCronRunRecordsNewestFirst(
   left: CronRunRecord,
   right: CronRunRecord,
@@ -226,7 +214,6 @@ export function compareCronRunRecordsNewestFirst(
   );
 }
 
-/** Reads internal trigger recovery data without adding it to run-history responses. */
 export function cronRunRecordToTriggerEval(
   record: Pick<CronRunRecord, "detail">,
 ): { fired: boolean; stateChanged: boolean; state?: JsonValue } | undefined {
@@ -242,7 +229,6 @@ export function cronRunRecordToTriggerEval(
   };
 }
 
-/** Reads internal payload-script recovery data without exposing it in run history. */
 export function cronRunRecordToScriptRunResult(
   record: Pick<CronRunRecord, "detail">,
 ): { scriptStateChanged: true; scriptState?: JsonValue } | undefined {
@@ -257,7 +243,6 @@ export function cronRunRecordToScriptRunResult(
   };
 }
 
-/** Preserves the released history row status vocabulary. */
 export function cronRunStorageStatus(
   entry: Pick<CronRunLogEntry, "status" | "error"> & Partial<CronRunLogEntry>,
 ): "succeeded" | "failed" | "timed_out" {
@@ -274,7 +259,6 @@ export function cronRunStorageStatus(
   return entry.status === "error" && isCronTimeoutErrorText(entry.error) ? "timed_out" : "failed";
 }
 
-/** Reconstructs the unchanged CronRunLogEntry wire shape from a cron record row. */
 export function cronRunRecordToRunLogEntry(record: CronRunRecord): CronRunLogEntry | null {
   if (!record.jobId || !isJsonObject(record.detail)) {
     return null;
@@ -282,11 +266,8 @@ export function cronRunRecordToRunLogEntry(record: CronRunRecord): CronRunLogEnt
   if (record.detail.kind !== CRON_RUN_DETAIL_KIND) {
     return null;
   }
-  // Cron detail is canonical write-time state; history reads do not rederive error reasons.
   return parseCronRunLogEntryObject(
     {
-      // Released rows stored these only on the history row; current detail wins
-      // when operator cancellation and the underlying execution have different outcomes.
       error: record.error,
       summary: record.summary,
       ...record.detail,
@@ -294,7 +275,6 @@ export function cronRunRecordToRunLogEntry(record: CronRunRecord): CronRunLogEnt
       jobId: record.jobId,
       action: "finished",
       sessionKey: record.sessionKey,
-      // Public request IDs win; scheduled and on-exit runs still need their receipt-backed ID.
       runId: typeof record.detail.runId === "string" ? record.detail.runId : record.runId,
     },
     { jobId: record.jobId },

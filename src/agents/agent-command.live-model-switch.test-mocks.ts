@@ -38,15 +38,17 @@ export function createTestThinkingPolicy(state: {
     isThinkingLevelSupported: (args: unknown) => state.isThinkingLevelSupportedMock(args),
     resolveSupportedThinkingLevel: (args: { level?: string }) =>
       state.resolveSupportedThinkingLevelMock(args),
-    resolveThinkingSelectionForModel: (args: { level?: string }) => {
-      const requestedLevel = args.level ?? state.resolveThinkingDefaultMock(args);
-      const policy = { ...args, level: requestedLevel };
-      return {
-        requestedLevel,
-        level: state.resolveSupportedThinkingLevelMock(policy),
-        supported: state.isThinkingLevelSupportedMock(policy),
-      };
-    },
+    prepareThinkingPolicy: (args: object) => ({
+      select: (level?: string) => {
+        const requestedLevel = level ?? state.resolveThinkingDefaultMock(args);
+        const policy = { ...args, level: requestedLevel };
+        return {
+          requestedLevel,
+          level: state.resolveSupportedThinkingLevelMock(policy),
+          supported: state.isThinkingLevelSupportedMock(policy),
+        };
+      },
+    }),
     supportsXHighThinking: () => false,
   };
 }
@@ -70,7 +72,6 @@ export function createTestAgentScope(
     entryMatchesAutoFallbackPrimaryProbe: () => true,
     hasLegacyAutoFallbackWithoutOrigin: (entry: unknown) =>
       params.hasLegacyAutoFallbackWithoutOriginMock(entry),
-    hasSessionAutoModelFallbackProvenance: () => false,
     listAgentEntries: () => [],
     listAgentIds: () => ["default"],
     markAutoFallbackPrimaryProbe: vi.fn(),

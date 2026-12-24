@@ -5,7 +5,6 @@ import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 const CURSOR_WRITE_RETRY_MS = [0, 100, 300] as const;
 const CURSOR_RECOVERY_RETRY_MS = 1_000;
 
-/** Tracks the largest EOSE-safe Nostr timestamp without skipping undurable relay events. */
 export function createNostrDurableCursor(options: { since: number; replayOverlapSec: number }) {
   let durableCandidate: number | undefined;
   let transientReplayCeiling: number | undefined;
@@ -36,7 +35,6 @@ export function createNostrDurableCursor(options: { since: number; replayOverlap
         return undefined;
       }
       const previousSafeCandidate = safeCandidate();
-      // The next since-overlap must still include this event, which was not durably appended.
       transientReplayCeiling = Math.min(
         transientReplayCeiling ?? Number.MAX_SAFE_INTEGER,
         event.created_at + options.replayOverlapSec,
@@ -53,7 +51,6 @@ export function createNostrDurableCursor(options: { since: number; replayOverlap
   };
 }
 
-/** Serializes cursor writes so a safety rewind always lands after older progress writes. */
 export function createNostrCursorStateWriter(options: {
   initialCursor: number;
   minimumCursor: number;
@@ -88,7 +85,6 @@ export function createNostrCursorStateWriter(options: {
   const runFlush = async (): Promise<void> => {
     for (;;) {
       if (!dirty) {
-        // Let an immediately queued persistNow join this active flush before it settles.
         await Promise.resolve();
         if (!dirty) {
           return;
@@ -97,7 +93,6 @@ export function createNostrCursorStateWriter(options: {
       dirty = false;
       const cursor = desiredCursor;
       try {
-        // Publish activeFlush before invoking a writer that may queue another cursor.
         await Promise.resolve().then(() => writeWithRetry(cursor));
       } catch (error) {
         dirty = true;

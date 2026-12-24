@@ -1,5 +1,10 @@
 import { parseAgentSessionKeyParts } from "@openclaw/session-url-contract";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { canonicalizeSessionKeyForAgent } from "../../../gateway/session-store-key.js";
 import { isValidAgentId, normalizeAgentIdStrict } from "../../../routing/session-key.js";
+import { normalizeSessionKeyPreservingOpaquePeerIds } from "../../../sessions/session-key-utils.js";
+import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
+import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 export function resolveSubagentChildAgentId(entry: {
@@ -103,8 +108,6 @@ export function resolveSubagentChildAuthority(
   };
 }
 
-// Leaf module: registry memory, queries, and generation helpers import this, so it
-// must not depend on config or agent-scope (that closes an import cycle).
 export function matchesSubagentChildSessionOwner(
   entry: { childSessionKey?: string; childAgentId?: string },
   childSessionKey: string,
@@ -117,4 +120,27 @@ export function matchesSubagentChildSessionOwner(
   return (
     owner !== undefined && owner === resolveSubagentChildAgentId({ childSessionKey, childAgentId })
   );
+}
+
+export function createSubagentReadRequesterResolver(cfg: OpenClawConfig) {
+  return (entry: Pick<SubagentRunReadRecord, "requesterSessionKey" | "requesterAgentId">) => {
+    const owner = resolveRecordedRequester(entry);
+    const key = entry.requesterSessionKey.trim();
+    // Only legacy bare keys may use configuration; invalid recorded ownership stays unresolved.
+    if (
+      owner !== undefined ||
+      entry.requesterAgentId !== undefined ||
+      !key ||
+      /^agent:/i.test(key)
+    ) {
+      return owner;
+    }
+    return resolveSubagentRequesterAgentId(cfg, entry);
+  };
+}
+
+export function resolveSubagentSessionAddress(sessionKey: string, agentId?: string): string {
+  return agentId
+    ? canonicalizeSessionKeyForAgent(agentId, sessionKey)
+    : normalizeSessionKeyPreservingOpaquePeerIds(sessionKey);
 }

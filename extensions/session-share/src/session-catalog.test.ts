@@ -45,6 +45,11 @@ afterEach(async () => {
 });
 
 const commands = ["openclaw.sessions.list.v1", "openclaw.sessions.read.v1"];
+const federatedRow = <T>(session: T) => ({
+  ...session,
+  exportPolicy: { origin: "federated", automatic: false },
+});
+
 const nativeSession: SessionCatalogSession = {
   threadId: "agent:main:shared",
   name: "Shared session",
@@ -105,7 +110,7 @@ async function catalogFixture() {
   };
   await service.start(serviceContext);
   let readDelayMs = 2;
-  const readList = async (query: CatalogQuery = {}) => {
+  const readList = async (query: CatalogQuery) => {
     const listing = catalog.list(query);
     void listing.catch(() => {});
     await advance(readDelayMs);
@@ -127,7 +132,7 @@ async function catalogFixture() {
     host: async (query: CatalogQuery = {}) => (await readList(query))[0],
     read: (hostId = "node:alpha") => catalog.read({ hostId, threadId: nativeSession.threadId }),
     expectSessions: async (sessions = [nativeSession], query: CatalogQuery = {}) =>
-      expect((await readList(query))[0]?.sessions).toEqual(sessions),
+      expect((await readList(query))[0]?.sessions).toEqual(sessions.map(federatedRow)),
     watch: async (query: CatalogQuery = {}) => {
       const publications: Promise<void>[] = [];
       const onHost = vi.fn();
@@ -135,7 +140,6 @@ async function catalogFixture() {
       return { done: () => Promise.all(publications), onHost };
     },
     paginate: (sessions: SessionCatalogSession[], delayMs = 0) => {
-      // Every explicit list starts a fresh read, so each read waits out a full refresh.
       readDelayMs = Math.ceil(sessions.length / 100) * delayMs + 2;
       invoke.mockImplementation(async ({ params }) => {
         const { cursor, profileRelation } = params as {
@@ -233,6 +237,19 @@ it("bounds admission and refresh concurrency without interrupting work", async (
 });
 
 it("evicts older relation snapshots of the same node instead of loading forever", async () => {
+  f.list.mockResolvedValue({
+    nodes: [
+      {
+        ...makeNode("alpha"),
+        commands: [
+          ...commands,
+          "openclaw.sessions.catalog.list.v1",
+          "openclaw.sessions.catalog.read.v1",
+        ],
+      },
+    ],
+  });
+  f.paginate([nativeSession]);
   for (let id = 1; id <= 33; id++) {
     const profileRelation = {
       relationship: "owned",
@@ -280,7 +297,7 @@ it.each([
   expect((await f.begin({ profileRelation }))[0]?.pending).toBe(true);
   await advance(35_005);
   const first = (await f.host({ limitPerHost: 100, profileRelation }))!;
-  expect(first.sessions).toEqual(sessions.slice(0, 100));
+  expect(first.sessions).toEqual(sessions.slice(0, 100).map(federatedRow));
   expect(first.error).toBeUndefined();
   await f.expectSessions(sessions.slice(100, 200), {
     limitPerHost: 100,
@@ -531,7 +548,7 @@ it("preserves eligible host order and separates offline and failed sources", asy
     { hostId: "node:offline", error: { code: "NODE_OFFLINE" } },
     { hostId: "node:broken", error: { code: "NODE_INVOKE_FAILED" } },
   ]);
-  expect(hosts[0]?.sessions).toEqual([nativeSession]);
+  expect(hosts[0]?.sessions).toEqual([federatedRow(nativeSession)]);
   expect(f.invoke).toHaveBeenCalledTimes(4);
   expect(f.catalog.continueSession).toBeUndefined();
   expect(f.catalog.archive).toBeUndefined();
@@ -603,7 +620,6 @@ it("does not send relationship params to legacy nodes and pages only advertised 
       params: { limit: 100, profileRelation },
     }),
   );
-  // A source that cannot resolve the target answers with a typed page, not an error text.
   f.invoke.mockClear();
   f.invoke
     .mockResolvedValueOnce(wire({ sessions: [], relationUnresolved: true }))
@@ -740,7 +756,10 @@ describe("catalog pair and optional original links", () => {
       f.list.mockResolvedValue({ nodes: [linkedNode] });
       f.invoke.mockResolvedValue({ sessions: [{ ...nativeSession, originalPath }] });
       expect((await f.host({ profileRelation }))?.sessions).toEqual([
-        { ...nativeSession, originalUrl: "https://source.example/control/chat/main/shared" },
+        {
+          ...federatedRow(nativeSession),
+          originalUrl: "https://source.example/control/chat/main/shared",
+        },
       ]);
       expect(f.invoke).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({

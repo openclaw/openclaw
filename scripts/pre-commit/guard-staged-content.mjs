@@ -4,10 +4,8 @@ import { readFileSync } from "node:fs";
 import { promisify } from "node:util";
 
 const ruleSetting = "hooks.blockedLiteralsFile";
-// A leading BOM is a filename character in Git output, not an encoding marker.
 const pathDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const maxBuffer = 16 * 1024 * 1024;
-// Enumerated paths stay literal in both scans and restaging; retain the commit's index/context.
 const gitEnv = {
   ...process.env,
   GIT_LITERAL_PATHSPECS: "1",
@@ -18,7 +16,6 @@ const gitEnv = {
 let rules = [];
 
 function redact(text) {
-  // Match the original text so replacements cannot hide overlaps or rescan inserted markers.
   const spans = [];
   for (const rule of rules) {
     for (let start = text.indexOf(rule); start !== -1; start = text.indexOf(rule, start + 1)) {
@@ -65,7 +62,6 @@ function git(args, input) {
     maxBuffer,
     stdio: ["pipe", "pipe", "pipe"],
   });
-  // Git grep can return its no-match status even when a staged blob cannot be read.
   if (result.error || result.signal || result.status === null || result.stderr.length) {
     fail(
       `Git could not complete the content guard. Check ${ruleSetting}, the index and repository, then retry.`,
@@ -78,7 +74,6 @@ function scan() {
   if (!rules.length) {
     return;
   }
-  // Rename destinations must be scanned even when their bytes are unchanged.
   const changed = git([
     "diff",
     "--cached",
@@ -97,7 +92,6 @@ function scan() {
   for (let offset = 0; offset < paths.length;) {
     const batch = [];
     let bytes = 0;
-    // Bound both argv count and bytes, leaving room for Git flags and the environment.
     while (offset < paths.length && batch.length < 256) {
       const size = Buffer.byteLength(paths[offset]) + 1;
       if (batch.length && bytes + size > 16 * 1024) {
@@ -166,18 +160,15 @@ try {
     }
   }
 
-  // Check before the formatter's sequencer early return or any working-tree restaging.
   scan();
   const formatted = spawnSync("bash", ["scripts/pre-commit/format-staged.sh"], {
     env: gitEnv,
     maxBuffer,
     stdio: ["inherit", "pipe", "pipe"],
   });
-  // An incomplete capture can cut through a literal, making safe redaction impossible.
   if (formatted.error || formatted.signal || formatted.status === null) {
     fail("Formatter could not complete. Check the formatting helpers and retry.");
   }
-  // Git merges hook stdout/stderr: finish stdout before the terminal stderr diagnostics.
   await promisify(process.stdout.write.bind(process.stdout))(
     redact(formatted.stdout.toString("utf8")),
   );
@@ -185,9 +176,7 @@ try {
   if (formatted.status !== 0) {
     fail("Formatter failed. Fix the reported error and retry.", formatted.status);
   }
-  // Formatting may change bytes or stage entirely new paths; enumerate the index again.
   scan();
-  // Freshness diagnostics can quote working-tree bytes; they share this redaction.
   const freshness = spawnSync(process.execPath, ["scripts/pre-commit/check-staged-freshness.mts"], {
     maxBuffer,
     stdio: ["ignore", "pipe", "pipe"],
@@ -213,6 +202,5 @@ try {
   process.stderr.write(
     redact(`[pre-commit] ${failure.message}\n[pre-commit] FAILED (exit ${failure.code})\n`),
   );
-  // Abort the main flow, then let queued pipe writes drain before terminating.
   process.exitCode = failure.code;
 }

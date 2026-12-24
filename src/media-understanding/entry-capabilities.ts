@@ -1,5 +1,10 @@
-import { normalizeMediaProviderId } from "../../packages/media-understanding-common/src/provider-id.js";
+import { normalizeConfiguredProviderCatalogModelId } from "@openclaw/model-catalog-core/provider-model-id-normalization";
+import {
+  normalizeMediaExecutionProviderId,
+  normalizeMediaProviderId,
+} from "../../packages/media-understanding-common/src/provider-id.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
+import { stripRedundantProviderPrefix } from "../shared/model-key.js";
 import type {
   MediaUnderstandingCapability,
   MediaUnderstandingCapabilityRegistry,
@@ -21,7 +26,6 @@ export function resolveConfiguredMediaEntryCapabilities(
   return capabilities.length > 0 ? capabilities : undefined;
 }
 
-/** Resolves the capability set for an entry, inferring shared provider entries from metadata. */
 export function resolveEffectiveMediaEntryCapabilities(params: {
   entry: MediaUnderstandingModelConfig;
   providerRegistry: MediaUnderstandingCapabilityRegistry;
@@ -51,4 +55,52 @@ export function matchesImageEntryCapability(params: {
 }): boolean {
   const capabilities = resolveEffectiveMediaEntryCapabilities(params);
   return capabilities?.includes("image") ?? false;
+}
+
+export function mediaModelMatchRank(
+  provider: string,
+  configuredModel: string | undefined,
+  requestedModel: string,
+): 0 | 1 | 2 {
+  const model = configuredModel?.trim();
+  const requested = requestedModel.trim();
+  if (!model || !requested) {
+    return 0;
+  }
+  const configured = stripRedundantProviderPrefix(provider, model);
+  const wanted = stripRedundantProviderPrefix(provider, requested);
+  if (configured === wanted) {
+    return 2;
+  }
+  return normalizeConfiguredProviderCatalogModelId(provider, configured) ===
+    normalizeConfiguredProviderCatalogModelId(provider, wanted)
+    ? 1
+    : 0;
+}
+
+export function preferredMediaModelRank(
+  entry: MediaUnderstandingModelConfig,
+  preferred: string,
+  pinned = false,
+): number {
+  if (entry.type === "cli" || entry.command) {
+    return preferred === `cli:${entry.command ?? ""}` ? 6 : 0;
+  }
+  const model = entry.model?.trim();
+  if (!model) {
+    return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 6 : 0;
+  }
+  const configuredProvider = entry.provider?.trim() ?? "";
+  if (preferred === `${configuredProvider}/${model}`) {
+    return 6;
+  }
+  const provider = normalizeMediaExecutionProviderId(configuredProvider);
+  const slash = preferred.indexOf("/");
+  if (slash !== -1 && normalizeMediaExecutionProviderId(preferred.slice(0, slash)) === provider) {
+    const match = mediaModelMatchRank(provider, model, preferred.slice(slash + 1));
+    if (match) {
+      return 3 + match;
+    }
+  }
+  return !pinned && preferred === model ? 3 : mediaModelMatchRank(provider, model, preferred);
 }

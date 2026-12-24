@@ -1,4 +1,3 @@
-// Plans grouped targeted Docker lane matrix entries without installed dependencies.
 import { fileURLToPath } from "node:url";
 import { parsePositiveInt } from "./lib/numeric-options.mjs";
 import { compareReleaseVersions, parseReleaseVersion } from "./lib/release-version.mjs";
@@ -15,17 +14,14 @@ import {
 } from "./lib/upgrade-survivor-policy.mjs";
 
 const BASELINE_SHARDED_LANES = new Set(["published-upgrade-survivor", "update-migration"]);
-// The 62-minute update-restart-auth lane needs room for runner setup and artifact upload.
 const LONG_LANE_JOB_TIMEOUT_MINUTES = new Map([["update-restart-auth", 75]]);
-// Candidate checks 43773667009 left package recovery waiting behind the 32-job cap.
-// Admit those first, followed by the long first-hop/legacy groups from 43754432638;
-// leave every other group in its original order.
 const LONG_LANE_ORDER = [
   "package-verification-recovery",
   "package-publication-recovery",
   "update-first-hop-compat",
   "update-restart-auth",
   "plugin-update",
+  "acpx-openclaw-tools-bridge",
   "legacy-operator-state",
   "root-managed-vps-upgrade",
 ];
@@ -52,6 +48,7 @@ function sanitizeLabel(value) {
 /**
  * @param {{
  *   groupSize?: number | string;
+ *   maxParallel?: number | string;
  *   lanes?: string;
  *   upgradeSurvivorBaseline?: string;
  *   upgradeSurvivorBaselineScope?: "all-scenarios" | "legacy-operator-state";
@@ -68,19 +65,20 @@ function sanitizeLabel(value) {
  */
 export function planTargetedDockerLaneGroups({
   groupSize = 1,
+  maxParallel = 32,
   lanes,
   upgradeSurvivorBaseline,
   upgradeSurvivorBaselineScope = "all-scenarios",
   upgradeSurvivorBaselines = "",
   upgradeSurvivorScenarios = "",
 } = {}) {
-  // Each recorded first-hop source becomes its own job.
   const selectedLanes = expandUpdateFirstHopCompatLanes(splitTokens(lanes));
   if (selectedLanes.length === 0) {
     throw new Error("docker_lanes is required when planning targeted Docker lane groups.");
   }
 
   const parsedGroupSize = parsePositiveInt(groupSize, "groupSize");
+  const capacity = parsePositiveInt(maxParallel, "maxParallel");
   if (!["all-scenarios", "legacy-operator-state"].includes(upgradeSurvivorBaselineScope)) {
     throw new Error("Unknown upgrade survivor baseline scope.");
   }
@@ -89,9 +87,6 @@ export function planTargetedDockerLaneGroups({
   baselineSpecs.forEach(assertSupportedUpgradeSurvivorBaselineSpec);
   assertSupportedUpgradeSurvivorBaselineSpec(predecessor);
   const hasExpandedSurvivorScenarios = splitTokens(upgradeSurvivorScenarios).length > 0;
-  // Earlier candidate checks 37729815008 had September scenarios at 14-16 minutes median,
-  // versus about 10 minutes for June/August. Start recent pinned cohorts first;
-  // unresolved tags retain their caller order until baseline resolution pins them.
   if (
     hasExpandedSurvivorScenarios &&
     baselineSpecs.every((baseline) => parseReleaseVersion(baseline.replace(/^openclaw@/u, "")))
@@ -123,8 +118,6 @@ export function planTargetedDockerLaneGroups({
     const requested = requestedScenarios.length > 0 ? survivorScenarios : ["base"];
     pairedScenarios = new Map(baselineSpecs.map((baseline) => [baseline, []]));
     for (const scenario of requested) {
-      // Keep the reported first-hop driver even when source and published
-      // packages share a version and generic baseline resolution omits it.
       const baselines =
         scenario === "custom-plugin-siblings"
           ? [CUSTOM_PLUGIN_SIBLINGS_BASELINE]
@@ -176,8 +169,6 @@ export function planTargetedDockerLaneGroups({
     for (const scenario of recoveryScenarios) {
       for (const baseline of packageRecoveryBaselines(scenario)) {
         const name = `${lane}-${sanitizeLabel(baseline)}-${scenario}`;
-        // Select the exact expanded row: selecting the logical lane again would
-        // reinsert every pinned driver into each baseline job.
         addGroup({
           docker_lanes: name,
           label: name,
@@ -190,6 +181,28 @@ export function planTargetedDockerLaneGroups({
   };
 
   for (const lane of selectedLanes) {
+    const family = [...BASELINE_SHARDED_LANES].find((name) => lane.startsWith(`${name}-`));
+    if (family && baselineSpecs.length > 0) {
+      const scenarios = parseUpgradeSurvivorScenarios(upgradeSurvivorScenarios || "base");
+      const cell = baselineSpecs
+        .flatMap((baseline) => scenarios.map((scenario) => ({ baseline, scenario })))
+        .find(
+          ({ baseline, scenario }) =>
+            lane ===
+            `${family}-${sanitizeLabel(baseline)}${scenario === "base" ? "" : `-${scenario}`}`,
+        );
+      if (cell) {
+        flushPending();
+        addGroup({
+          docker_lanes: lane,
+          label: lane,
+          published_upgrade_survivor_baselines: cell.baseline,
+          published_upgrade_survivor_scenarios: cell.scenario,
+          ...(hasExpandedSurvivorScenarios ? { timeout_minutes: 90 } : {}),
+        });
+        continue;
+      }
+    }
     if (
       BASELINE_SHARDED_LANES.has(lane) &&
       recoveryScenarios.length > 0 &&
@@ -218,13 +231,8 @@ export function planTargetedDockerLaneGroups({
     if (BASELINE_SHARDED_LANES.has(lane) && requestedScenarios.length > 1) {
       flushPending();
       for (const baselineSpec of baselineSpecs.length > 0 ? baselineSpecs : [undefined]) {
-        // Filter at the policy owner before partitioning so old baselines cannot
-        // receive a shard containing only scenarios they never supported.
-        const scenarios = survivorScenarios.filter((scenario) =>
-          supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec),
-        );
         const label = [lane, baselineSpec].filter(Boolean).map(sanitizeLabel).join("-");
-        for (const [index, scenario] of scenarios.entries()) {
+        for (const [index, scenario] of survivorScenarios.entries()) {
           addGroup({
             docker_lanes: lane,
             label: `${label}-scenarios-${index + 1}`,
@@ -270,11 +278,53 @@ export function planTargetedDockerLaneGroups({
           const family = lane.startsWith("update-first-hop-compat-")
             ? "update-first-hop-compat"
             : lane;
-          const index = LONG_LANE_ORDER.indexOf(family);
+          const index =
+            family === "acpx-openclaw-tools-bridge" && capacity !== 64
+              ? -1
+              : LONG_LANE_ORDER.indexOf(family);
           return index < 0 ? LONG_LANE_ORDER.length : index;
         }),
       );
     groups.sort((left, right) => priority(left) - priority(right));
+    if (
+      capacity === 64 &&
+      parsedGroupSize === 1 &&
+      groups[capacity]?.docker_lanes.startsWith("update-first-hop-compat-")
+    ) {
+      const survivor = groups.findIndex(
+        (group) => group.docker_lanes === "release-update-survivor",
+      );
+      if (survivor > capacity) {
+        [groups[capacity], groups[survivor]] = [groups[survivor], groups[capacity]];
+      }
+    }
+    if (
+      capacity === 64 &&
+      parsedGroupSize === 1 &&
+      groups.length > capacity &&
+      upgradeSurvivorBaselineScope === "all-scenarios" &&
+      requestedScenarios.length === 3 &&
+      requestedScenarios.includes("base") &&
+      requestedScenarios.includes("legacy-operator-state") &&
+      requestedScenarios.includes("custom-plugin-siblings")
+    ) {
+      const overflow = groups.findLastIndex(
+        (group, index) =>
+          index >= capacity &&
+          group.docker_lanes === "published-upgrade-survivor" &&
+          group.published_upgrade_survivor_scenarios === "base",
+      );
+      const ordinary = groups.findLastIndex(
+        (group, index) =>
+          index < capacity &&
+          !group.published_upgrade_survivor_baselines &&
+          !group.published_upgrade_survivor_scenarios &&
+          priority(group) === LONG_LANE_ORDER.length,
+      );
+      if (overflow >= 0 && ordinary >= 0) {
+        [groups[ordinary], groups[overflow]] = [groups[overflow], groups[ordinary]];
+      }
+    }
   }
   return groups;
 }
@@ -284,6 +334,7 @@ const isMain = process.argv[1] ? fileURLToPath(import.meta.url) === process.argv
 if (isMain) {
   const options = {
     groupSize: process.env.GROUP_SIZE,
+    maxParallel: process.env.MAX_PARALLEL,
     lanes: process.env.LANES,
     upgradeSurvivorBaseline: process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC,
     upgradeSurvivorBaselineScope: process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SCOPE,

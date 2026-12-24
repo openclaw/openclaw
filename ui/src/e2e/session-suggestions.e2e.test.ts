@@ -22,8 +22,13 @@ const suite = createControlUiE2eSuite({
 
 const sessionKey = "agent:main:main";
 
-const newPage = async () =>
-  (await suite.newBrowserContext({ viewport: { height: 760, width: 1180 } })).newPage();
+const newPage = async () => {
+  const page = await (
+    await suite.newBrowserContext({ viewport: { height: 760, width: 1180 } })
+  ).newPage();
+  await page.clock.install();
+  return page;
+};
 
 function presenceUser(
   id: "alice" | "owner" | "zoe",
@@ -142,8 +147,6 @@ function caretTextGeometry(preview: Locator) {
     const style = getComputedStyle(caret, "::after");
     const height = Number.parseFloat(style.height);
     const bottom = box.bottom - Number.parseFloat(style.bottom);
-    // A text Range supplies the font's actual inline box, not the line-height
-    // or an em approximation. The first glyph stays on the first draft line.
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     let text = walker.nextNode();
     while (text && !text.textContent) {
@@ -194,7 +197,6 @@ suite.define(() => {
       sessions: sessionRow("owner").sessions,
       methodResponses: { "session.typing": { ok: true, broadcast: true } },
     });
-    await page.clock.install();
     await pauseVirtualClock(page);
     const draft =
       "This is the last PR in a series.\n\nIt adds a requiredProfile.\nWe considered per-agent settings, but that can come later.\nAnd the last of several PRs.  \n";
@@ -242,7 +244,6 @@ suite.define(() => {
       if (position === 0) {
         expect(box?.y).toBe(firstLine?.y);
       } else {
-        // Five explicit line breaks put the terminal caret on the sixth line.
         const lineHeight = await preview.evaluate((element) =>
           Number.parseFloat(getComputedStyle(element).lineHeight),
         );
@@ -253,7 +254,6 @@ suite.define(() => {
 
   it("aligns the watched caret with text across text sizes and paragraph boundaries", async () => {
     const { page, gateway } = await openSuggestions("owner");
-    await page.clock.install();
     await pauseVirtualClock(page);
     const preview = page.locator(".agent-chat__typing-preview-text");
     const draft = "Text in progress.\n\nSecond paragraph.\n";
@@ -275,7 +275,6 @@ suite.define(() => {
         const geometry = await caretTextGeometry(preview);
         const line = draft.slice(0, cursor).split("\n").length - 1;
         expect(geometry.height).toBeCloseTo(geometry.textHeight, 1);
-        // Each rendered line may round its fractional height to a layout unit.
         expect(
           Math.abs(geometry.top - (geometry.textTop + line * geometry.lineHeight)),
         ).toBeLessThanOrEqual(0.5);
@@ -310,8 +309,6 @@ suite.define(() => {
       bounds(page.locator(".agent-chat__composer-shell")),
     ]);
     expect(Math.abs(typingModelBox.x - idleModelBox.x)).toBeLessThanOrEqual(0.5);
-    // The #122809 regression shifted the picker by a full indicator row
-    // (~20px); allow subpixel/rounding jitter seen on CI renderers (2.41px).
     expect(Math.abs(typingModelBox.y - idleModelBox.y)).toBeLessThanOrEqual(4);
     expect(typingRowBox.y + typingRowBox.height).toBeLessThanOrEqual(composerShellBox.y + 1);
     await gateway.emitGatewayEvent("session.message", {
@@ -332,8 +329,67 @@ suite.define(() => {
       sessionKey: "agent:main:main",
       text: "Try the focused change",
     });
-    await expect(page.locator(".session-suggestion__state")).toHaveText("Pending");
+    await expect(page.locator(".session-suggestion__state")).toHaveText("Awaiting approval");
     await expect(page.locator(".session-suggestion__text")).toHaveText("Try the focused change");
+  });
+
+  it("shows an accepted suggestion as the approver's turn credited to its author", async () => {
+    const { page, gateway } = await openSuggestions("owner", {
+      presenceUsers: [presenceUser("owner", true), presenceUser("alice")],
+    });
+    await gateway.emitGatewayEvent("session.message", {
+      sessionKey: "main",
+      agentId: "main",
+      message: ownerMessage("why you no answer", {
+        id: "accepted-suggestion",
+        suggestedBy: { id: "alice", name: "Alice" },
+      }),
+    });
+    const group = page.locator(".chat-group.user", { hasText: "why you no answer" });
+    const credit = group.locator(".chat-message-source");
+    await expect(credit).toHaveText("Suggested by Alice");
+    await expect(group).not.toHaveClass(/chat-group--peer/);
+    await expect(group.locator(".chat-avatar")).not.toHaveText("SB");
+  });
+
+  it("keeps a long guest suggestion, its avatar and approval state on one line", async () => {
+    const prompt =
+      "Compare the two approaches in the release notes and explain which one keeps the migration simple for teams that already have a working setup.";
+    const { page } = await openSuggestions("viewer", {
+      methodResponses: {
+        "session.suggestions.list": {
+          suggestions: [pendingSuggestion("guest", prompt, 1)],
+          role: "viewer",
+        },
+      },
+    });
+    const row = page.locator(".session-suggestion");
+    const text = row.locator(".session-suggestion__text");
+    const state = row.locator(".session-suggestion__state");
+    await expect(text).toHaveText(prompt);
+    if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+      const frame = await takeControlUiScreenshotFrame(page, row, [text, state], {
+        animations: "disabled",
+        elements: [row, state],
+      });
+      await writeFile(path.join(suite.artifactDir, "guest.png"), frame.png);
+      await writeFile(
+        path.join(suite.artifactDir, "guest-bounds.json"),
+        JSON.stringify(frame.elements.map((item) => item.bounds)),
+      );
+      console.info("Guest suggestion proof:", suite.artifactDir);
+    }
+    await expect(state).toHaveText("Awaiting approval");
+    await expect(row.locator(".chat-author-avatar")).toHaveAttribute("aria-label", "Alice");
+    const preview = row.locator(".session-suggestion__preview");
+    for (const width of [1180, 400]) {
+      await page.setViewportSize({ width, height: 760 });
+      await expect(preview).toHaveCSS("text-overflow", "ellipsis");
+      expect(await preview.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+      const [promptBox, stateBox] = await Promise.all([bounds(preview), bounds(state)]);
+      expect(promptBox.y + promptBox.height / 2).toBeGreaterThan(stateBox.y);
+      expect(promptBox.y + promptBox.height / 2).toBeLessThan(stateBox.y + stateBox.height);
+    }
   });
 
   it("does not offer live-session commands in a viewer suggestion composer", async () => {
@@ -383,7 +439,6 @@ suite.define(() => {
       const previewBubble = typingRow.locator(".agent-chat__typing-preview-text");
       const caret = previewBubble.locator(".agent-chat__typing-caret");
 
-      await page.clock.install();
       const ownerTyping = (preview?: string) => typingEvent(gateway, preview ? { preview } : {});
 
       await ownerTyping();
@@ -432,6 +487,8 @@ suite.define(() => {
         actor: { type: "human", id: "zoe", label: "Zoe" },
         typing: false,
       });
+      const thread = page.locator(".chat-thread");
+      const { x: desktopX, width: desktopWidth } = await bounds(thread);
       for (const [mode, width, height] of [
         ["light", 1180, 760],
         ["dark", 1180, 760],
@@ -468,6 +525,9 @@ suite.define(() => {
       });
       await ownerTyping(draft);
       await expect(previewBubble).toHaveText(draft);
+      await expect
+        .poll(() => thread.boundingBox())
+        .toMatchObject({ x: desktopX, width: desktopWidth });
       await waitForLayoutSettled(page, '[data-virtual-row-key="presence:typing"] .chat-group');
       const beforeSend = await bubbleGeometry(previewBubble);
       await gateway.emitGatewayEvent("session.message", {
@@ -506,6 +566,55 @@ suite.define(() => {
       await expect(typingRow).toHaveCount(0);
     },
   );
+
+  it("removes the moderator's dismissed suggestion before the reply and restores it on rejection", async () => {
+    const first = pendingSuggestion("draft-outline", "Draft a release outline.", 1);
+    const second = pendingSuggestion("review-checklist", "List the remaining review steps.", 2);
+    const method = "session.suggestions.resolve";
+    const { page, gateway, composer } = await openSuggestions("owner", {
+      presenceUsers: [presenceUser("owner", true), presenceUser("alice")],
+      deferredMethods: [method],
+      historyMessages: [ownerMessage("What is left to review before the release?")],
+      methodResponses: {
+        "session.suggestions.list": { suggestions: [first, second], role: "owner" },
+      },
+    });
+    const row = page.locator('[data-suggestion-id="draft-outline"]');
+    const next = page.locator('[data-suggestion-id="review-checklist"]');
+    const dismiss = row.getByRole("button", { name: "Dismiss Alice's suggestion" });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await composer.fill("I will check the release notes.");
+    await dismiss.click();
+    const request = await gateway.waitForRequest(method);
+    expect(request.params).toMatchObject({ id: first.id, resolution: "dismiss" });
+    await expect(row).toHaveCount(0);
+    const nextSummary = next.locator("summary");
+    await expect(nextSummary).toBeFocused();
+    await nextSummary.press("Enter");
+    await expect(next.locator("details")).toHaveAttribute("open", "");
+    await composer.fill("I will check the release notes and examples.");
+    await gateway.rejectDeferred(method, { message: "The suggestion could not be dismissed." });
+    await expect(dismiss).toBeEnabled();
+    await expect(page.locator(".session-suggestion__text")).toHaveText([first.text, second.text]);
+    await expect(composer).toHaveValue("I will check the release notes and examples.");
+    await expect(composer).toBeFocused();
+    await expect(
+      page.getByText("The suggestion could not be dismissed.", { exact: true }).first(),
+    ).toBeVisible();
+    await gateway.deferNext(method);
+    await dismiss.click();
+    await expect(row).toHaveCount(0);
+    await gateway.resolveDeferred(method, { suggestion: { ...first, state: "dismissed" } });
+    await expect(next.locator("details")).toHaveAttribute("open", "");
+    expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    await expect(row).toHaveCount(0);
+
+    await gateway.deferNext(method);
+    await next.getByRole("button", { name: "Dismiss Alice's suggestion" }).click();
+    await expect(next).toHaveCount(0);
+    await expect(composer).toBeFocused();
+    await gateway.resolveDeferred(method, { suggestion: { ...second, state: "dismissed" } });
+  });
 
   it("loads an owner edit without replacing a newer composer draft", async () => {
     const suggestion = pendingSuggestion("suggestion-2", "Please edit this first", 2);

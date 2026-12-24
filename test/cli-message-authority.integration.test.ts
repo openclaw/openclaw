@@ -50,7 +50,6 @@ import { trackAsyncWork } from "../src/shared/async-work-scope.js";
 import { closeOpenClawStateDatabaseForTest } from "../src/state/openclaw-state-db.js";
 import { createDeferred, withTestTimeout } from "./helpers/promise.js";
 
-// Device inventory is unrelated to the real grant, message tool, and provider boundary.
 vi.mock("../src/agents/node-exec-availability.js", () => ({
   loadNodeExecAvailability: async () => ({ cacheKey: "no-nodes", isAvailable: () => false }),
 }));
@@ -164,6 +163,7 @@ describe("CLI message authority integration", () => {
   let workspaceDir: string;
   let sequence = 0;
   let realFetch: typeof fetch;
+  let testSignal: AbortSignal;
   let directoryChannelName: string;
   let gatewaySend = false;
   let acceptedChannelEdits = 0;
@@ -215,7 +215,6 @@ describe("CLI message authority integration", () => {
         });
         res.flushHeaders();
       } else if (isChannelEdit) {
-        // The fixture accepts the mutation before an optional response barrier.
         acceptedChannelEdits += 1;
       } else {
         acceptedMessageWrites += 1;
@@ -268,7 +267,7 @@ describe("CLI message authority integration", () => {
         owner_id: "100000000000000008",
         roles: [
           { id: discordGuild, permissions: "0" },
-          { id: discordManagementRole, permissions: "16" }, // Discord MANAGE_CHANNELS.
+          { id: discordManagementRole, permissions: "16" },
         ],
       };
     } else if (req.method === "GET" && url.pathname === discordMemberPath) {
@@ -333,7 +332,8 @@ describe("CLI message authority integration", () => {
     mcpOrigin = `http://127.0.0.1:${runtime.port}`;
   });
 
-  beforeEach(() => {
+  beforeEach(({ signal }) => {
+    testSignal = signal;
     cfg = structuredClone(initialConfig);
     directoryChannelName = `scheduled-edit-${++sequence}`;
     registeredDiscordActions = undefined;
@@ -371,7 +371,6 @@ describe("CLI message authority integration", () => {
 
   function registerChannelPlugins(options: { discordOrigin?: "global" | "bundled" } = {}) {
     const owner = createTestPluginRegistry();
-    // Installer provenance has its own coverage; the official adapters and gates are real.
     for (const plugin of [discordPlugin, slackPlugin]) {
       const origin = plugin.id === "discord" ? (options.discordOrigin ?? "global") : "global";
       const record = createPluginRecord({
@@ -383,7 +382,6 @@ describe("CLI message authority integration", () => {
       const actions: ChannelMessageActionAdapter | undefined = plugin.actions
         ? {
             ...plugin.actions,
-            // Only the accepted-send case selects the supported Gateway-owned dispatch branch.
             resolveExecutionMode: (params) =>
               gatewaySend && params.action === "send"
                 ? "gateway"
@@ -523,7 +521,6 @@ describe("CLI message authority integration", () => {
         : {
             messageProvider: channel,
             messageChannel: channel,
-            // Discord CLI ingress receives the user target; the capability keeps the native DM id.
             currentChannelId,
             ...(direct ? { chatType: "direct" as const, currentMessageId: discordMessage } : {}),
             agentAccountId: "default",
@@ -572,7 +569,6 @@ describe("CLI message authority integration", () => {
       sessionId: run.sessionId,
       ...(scheduledPolicy
         ? {
-            // This fixture owns the source lifetime; the cron producer is covered separately.
             scheduled: {
               policy: scheduledPolicy,
               assertCurrent: () => scheduledSource.signal.throwIfAborted(),
@@ -648,13 +644,12 @@ describe("CLI message authority integration", () => {
           method,
           ...(params ? { params } : {}),
         }),
-        signal: AbortSignal.timeout(30_000),
+        signal: method === "tools/list" ? testSignal : AbortSignal.timeout(30_000),
       });
       const payload = (await response.json()) as McpResponse;
       expect(response.status, JSON.stringify(payload)).toBe(200);
       return payload;
     };
-    // Warm discovery so later calls also exercise the grant-owned tool cache.
     const advertisedMessage = expectDefined(
       (await rpc("tools/list")).result?.tools?.find((tool) => tool.name === "message"),
       "advertised message tool",
@@ -861,9 +856,11 @@ describe("CLI message authority integration", () => {
         release();
         expectDenied(
           await pending,
-          retire === "source" || retire === "abort"
-            ? /message turn has ended/i
-            : /no longer active|permission revoked/i,
+          retire === "registration"
+            ? /was reloaded during/i
+            : retire === "abort"
+              ? /message turn has ended|operation was aborted/i
+              : /message turn has ended/i,
         );
         expect(acceptedChannelEdits).toBe(0);
         expect(requests.every((entry) => entry.method === "GET")).toBe(true);

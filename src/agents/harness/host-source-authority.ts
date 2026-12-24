@@ -1,4 +1,8 @@
 import {
+  bindSessionMcpStoreOwner,
+  inheritSessionMcpStoreOwner,
+} from "../../config/sessions/session-mcp-store-admission.js";
+import {
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
@@ -15,12 +19,12 @@ import {
   type AdmittedRunContext,
   type AdmittedRunOperatorAuthority,
 } from "../admitted-run-context.js";
+import type { BeforeToolCallMetadataScope } from "../before-tool-call-metadata.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { requiresOperatorModelExecutionPolicy } from "../operator-access-program.js";
 import type { getGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 
-/** Keep the original run and caller predicates attached to every host capability. */
 export function bindHarnessHostSourceAuthority(params: {
   attempt: {
     admittedRunContext: AdmittedRunContext;
@@ -106,7 +110,6 @@ export function bindHarnessSettledTurnCallback(
   };
 }
 
-/** Native delegation keeps the incumbent requester and its live turn authority. */
 export function bindHarnessNativeSpawnAuthority(
   participants: ReplyTurnParticipants | undefined,
   assertActive: () => void,
@@ -119,7 +122,6 @@ export function bindHarnessNativeSpawnAuthority(
     : undefined;
 }
 
-/** Acquires original-source model authority while the issuing host is active. */
 export function bindHarnessModelExecution(
   admittedRunContext: AdmittedRunContext,
   model: Parameters<NonNullable<AgentHarnessHostCapabilities["bindModelExecution"]>>[0],
@@ -141,7 +143,6 @@ registerAgentEventLifecycleRotationHandler("harness-retained-sources", () => {
   }
 });
 
-/** Transfers original-source custody while the issuing foreground host is still live. */
 export function retainHarnessSource(
   admittedRunContext: AdmittedRunContext,
   assertActive: () => void,
@@ -233,7 +234,6 @@ export function retainHarnessSource(
   });
 }
 
-/** Host-only original source; an explicit undefined operator identifies System work. */
 export type AgentHarnessCompactionSourceAuthority = Readonly<{
   assertActive: SessionSourceAssertion;
   prepareDispatch?: () => Promise<void>;
@@ -252,7 +252,6 @@ export function assertCompactionSource(
   }
 }
 
-/** Retains the existing issuer through queueing; the compaction work owner releases it. */
 export function retainAgentHarnessCompactionSource(
   source: AgentHarnessCompactionSourceAuthority | undefined,
 ): () => void {
@@ -270,5 +269,25 @@ export function retainAgentHarnessCompactionSource(
       released = true;
       release?.();
     }
+  };
+}
+
+export function createHarnessHostLifetime(storeAdmission: object | undefined) {
+  const controller = new AbortController();
+  const toolMetadata: BeforeToolCallMetadataScope = { entries: new WeakMap() };
+  return {
+    signal: controller.signal,
+    toolMetadata,
+    bindAbortSignal(signal: AbortSignal | undefined) {
+      return signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    },
+    bindCapabilities(capabilities: object) {
+      inheritSessionMcpStoreOwner(storeAdmission, capabilities);
+      return () => {
+        bindSessionMcpStoreOwner(capabilities, undefined);
+        controller.abort();
+        toolMetadata.entries = undefined;
+      };
+    },
   };
 }

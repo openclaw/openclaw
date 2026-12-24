@@ -1,4 +1,3 @@
-// One build must preserve payload metadata identity across all fixture imports.
 const currentModuleUrl = import.meta.url;
 
 export const tuiPtyRuntimeEntrypoints = {

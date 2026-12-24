@@ -1,32 +1,17 @@
-import fs from "node:fs/promises";
-import path from "node:path";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { isDisposableEntrypoint } from "../daemon/durable-service-entrypoint.js";
+import * as setupDetection from "../system-agent/setup-inference-detect.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import { VERSION } from "../version.js";
 import { createClackPrompter } from "../wizard/clack-prompter.js";
+import { setEntrypoint } from "./onboard-entrypoint.test-support.js";
 import type { GuidedOrchestrationFixture as GuidedOnboardingDeps } from "./onboard-guided-runtime.test-support.js";
 import { setupGuidedCustodianTestSuite } from "./onboard-guided.custodian.test-support.js";
 
 const testTempDirs = useAutoCleanupTempDirTracker(afterEach);
-
-async function setEntrypoint(kind: "npx" | "durable"): Promise<string> {
-  const root = testTempDirs.make("openclaw-guided-entrypoint-");
-  const entrypoint =
-    kind === "npx"
-      ? path.join(root, ".npm", "_npx", "testhash", "node_modules", "openclaw", "openclaw.mjs")
-      : path.join(root, "node_modules", "openclaw", "openclaw.mjs");
-  await fs.mkdir(path.dirname(entrypoint), { recursive: true });
-  await fs.writeFile(entrypoint, "");
-  const originalArgv = [...process.argv];
-  process.argv = [process.execPath, await fs.realpath(entrypoint)];
-  onTestFinished(() => {
-    process.argv = originalArgv;
-  });
-  return process.argv[1]!;
-}
 
 describe("runGuidedOnboarding quick start", () => {
   const {
@@ -39,6 +24,7 @@ describe("runGuidedOnboarding quick start", () => {
     runGuidedOnboardingImpl,
     setupApplyResult,
     setupDeps,
+    welcomeRpc,
   } = setupGuidedCustodianTestSuite();
 
   it.each(["skip", "candidate:claude-cli"])(
@@ -64,9 +50,14 @@ describe("runGuidedOnboarding quick start", () => {
 
       const transcript = capture.mock.calls.map(([chunk]) => String(chunk)).join("");
       expect(transcript).toContain("Local setup");
-      expect(transcript.split("Everything's in place.")).toHaveLength(2);
+      const completion =
+        choice === "skip"
+          ? "OpenClaw setup is saved. Connect AI before opening chat."
+          : "Everything's in place.";
+      expect(transcript.split(completion)).toHaveLength(2);
       if (choice === "skip") {
         expect(transcript).toContain("Next steps");
+        expect(transcript).not.toContain("Everything's in place.");
       }
     },
   );
@@ -100,14 +91,18 @@ describe("runGuidedOnboarding quick start", () => {
     );
     expect(deps.persistAccessMode).toHaveBeenCalledWith("full");
     expect(deps.applySetup).toHaveBeenCalledWith(
-      expect.objectContaining({ installDaemon: false, firstAgent: { name: "main" } }),
+      expect.objectContaining({ installDaemon: false }),
       { beforePersistentApply: expect.any(Function) },
     );
+    expect(vi.mocked(deps.applySetup).mock.calls[0]?.[0].firstAgent).toBeUndefined();
     expect(deps.runSetupMemoryImportStep).not.toHaveBeenCalled();
     expect(deps.runAppRecommendations).not.toHaveBeenCalled();
     expect(deps.runBrowserHandoff).not.toHaveBeenCalled();
     expect(deps.launchHatchTui).not.toHaveBeenCalled();
-    expect(deps.runForegroundGateway).toHaveBeenCalledExactlyOnceWith({ runtime });
+    expect(deps.runForegroundGateway).toHaveBeenCalledExactlyOnceWith({
+      runtime,
+      firstRunChat: true,
+    });
     expect(promptAuthChoiceGrouped).toHaveBeenCalledOnce();
     expect(restoreTerminalState.mock.invocationCallOrder[0]).toBeLessThan(
       deps.runForegroundGateway.mock.invocationCallOrder[0]!,
@@ -134,8 +129,10 @@ describe("runGuidedOnboarding quick start", () => {
 
     await runGuidedOnboardingImpl({}, makeRuntime(), deps);
 
-    expect(deps.applySetup).toHaveBeenCalledOnce();
-    expect(vi.mocked(deps.applySetup).mock.calls[0]?.[0]).not.toHaveProperty("installDaemon");
+    expect(deps.applySetup).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ installDaemon: true }),
+      { beforePersistentApply: expect.any(Function) },
+    );
     expect(runBrowserHandoff).toHaveBeenCalledOnce();
     expect(deps.runForegroundGateway).not.toHaveBeenCalled();
   });
@@ -181,42 +178,74 @@ describe("runGuidedOnboarding quick start", () => {
     expect(deps.runForegroundGateway).toHaveBeenCalledOnce();
   });
 
-  it("preserves guarded discovery consent in an incomplete config", async () => {
-    localOnboarding.persisted.config = {
-      wizard: { securityAcknowledgedAt: "2026-08-01T00:00:00.000Z", accessMode: "guarded" },
-    };
-    // Declined discovery still reaches the manual picker (Custom Provider is
-    // always offered); skipping there keeps this test about consent only.
-    promptAuthChoiceGrouped.mockResolvedValueOnce("skip");
-    const prompter = createWizardPrompter();
-    vi.mocked(prompter.select).mockImplementation(async ({ options, initialValue }) => {
-      // Accept saved defaults, but decline discovery if its consent prompt appears.
-      const choice =
-        options.find(({ value }) => value === "manual") ??
-        options.find(({ value }) => value === initialValue);
-      return choice!.value;
-    });
-    const deps = setupDeps({ prompter });
+  it.each(["manual", "look"])(
+    "uses the saved discovery choice (%s) for saved sign-in retries",
+    async (choice) => {
+      localOnboarding.persisted.config = {
+        wizard: { securityAcknowledgedAt: "2026-08-01T00:00:00.000Z", accessMode: "guarded" },
+      };
+      using retryInventory = vi
+        .spyOn(setupDetection, "listSavedSetupInferenceRetryCandidates")
+        .mockResolvedValue([
+          {
+            kind: "saved-auth:fixture%3Asaved",
+            modelRef: "fixture/saved-model",
+            label: "Saved fixture sign-in",
+            detail: "Saved after verification failed",
+            recommended: false,
+            credentials: true,
+          },
+        ]);
+      promptAuthChoiceGrouped
+        .mockResolvedValueOnce("fixture-api-key")
+        .mockResolvedValueOnce("skip");
+      const prompter = createWizardPrompter();
+      vi.mocked(prompter.select).mockImplementation(async ({ options, initialValue }) => {
+        const selected =
+          options.find(({ value }) => value === choice) ??
+          options.find(({ value }) => value === initialValue);
+        return selected!.value;
+      });
+      const activate = vi.fn<NonNullable<GuidedOnboardingDeps["activate"]>>(async () => ({
+        ok: false,
+        status: "timeout",
+        error: "Fixture verification failed after saving sign-in",
+      }));
+      const deps = setupDeps({ prompter, activate });
 
-    await runGuidedOnboardingImpl({ agentName: "main" }, makeRuntime(), deps);
+      await runGuidedOnboardingImpl({ agentName: "main" }, makeRuntime(), deps);
 
-    expect(prompter.select).not.toHaveBeenCalledWith(
-      expect.objectContaining({ message: "How would you like to start?" }),
-    );
-    expect(prompter.select).toHaveBeenCalledWith(
-      expect.objectContaining({
+      expect(prompter.select).not.toHaveBeenCalledWith(
+        expect.objectContaining({ message: "How would you like to start?" }),
+      );
+      expectPartialCall(prompter.select, {
         message: "How should I set things up?",
         initialValue: "guarded",
-      }),
-    );
-    expect(prompter.select).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "May I look around to find your AI access?" }),
-    );
-    expect(deps.detect).not.toHaveBeenCalled();
-    expect(deps.listManualOptions).toHaveBeenCalledOnce();
-    expect(deps.persistAccessMode).not.toHaveBeenCalledWith("full");
-    expect(localOnboarding.persisted.config?.wizard?.accessMode).toBe("guarded");
-  });
+      });
+      expect(prompter.select).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "May I look around to find your AI access?" }),
+      );
+      expect(activate).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ kind: "provider-auth", authChoice: "fixture-api-key" }),
+      );
+      expect(promptAuthChoiceGrouped).toHaveBeenCalledTimes(2);
+      const retryGroups = promptAuthChoiceGrouped.mock.calls[1]?.[0].additionalGroups;
+      if (choice === "manual") {
+        expect(deps.detect).not.toHaveBeenCalled();
+        expect(retryInventory).not.toHaveBeenCalled();
+        expect(retryGroups).toEqual([]);
+        expect(deps.listManualOptions).toHaveBeenCalledOnce();
+      } else {
+        expect(deps.detect).toHaveBeenCalledOnce();
+        expect(retryInventory).toHaveBeenCalledOnce();
+        expect(retryGroups?.[0]?.options).toContainEqual(
+          expect.objectContaining({ value: "candidate:saved-auth:fixture%3Asaved" }),
+        );
+      }
+      expect(deps.persistAccessMode).not.toHaveBeenCalledWith("full");
+      expect(localOnboarding.persisted.config?.wizard?.accessMode).toBe("guarded");
+    },
+  );
 
   it("custom setup keeps telemetry, first-agent, access, and provider choices in order", async () => {
     const prompter = createWizardPrompter(
@@ -227,22 +256,23 @@ describe("runGuidedOnboarding quick start", () => {
 
     await runGuidedOnboardingImpl({}, makeRuntime(), deps);
 
-    expect(vi.mocked(prompter.select).mock.calls.map(([params]) => params.message)).toEqual([
-      "How would you like to start?",
-      "Help make OpenClaw better?",
-      "What would you like to create?",
-      "How should I set things up?",
+    expect(vi.mocked(prompter.select).mock.calls.map(([params]) => params.initialValue)).toEqual([
+      "quick",
+      false,
+      "one",
+      "full",
     ]);
     const selects = vi.mocked(prompter.select).mock.invocationCallOrder;
-    const firstAgentPrompt = vi.mocked(prompter.text).mock.invocationCallOrder[0]!;
-    expect(selects[1]).toBeLessThan(firstAgentPrompt);
-    expect(selects[2]).toBeLessThan(firstAgentPrompt);
-    expect(firstAgentPrompt).toBeLessThan(selects[3]!);
+    expect(prompter.text).not.toHaveBeenCalled();
     expect(selects[3]).toBeLessThan(promptAuthChoiceGrouped.mock.invocationCallOrder[0]!);
     expect(promptAuthChoiceGrouped.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(deps.activate).mock.invocationCallOrder[0]!,
     );
-    expect(prompter.confirm).toHaveBeenCalledOnce();
+    expect(prompter.confirm).toHaveBeenCalledTimes(2);
+    expect(prompter.confirm).toHaveBeenLastCalledWith({
+      message: "Keep OpenClaw running in the background?",
+      initialValue: true,
+    });
     expect(prompter.note).toHaveBeenCalledWith(
       expect.stringContaining("Recommended safer setup"),
       "Security disclaimer",
@@ -251,16 +281,47 @@ describe("runGuidedOnboarding quick start", () => {
       enabled: false,
       consentedAt: expect.any(String),
     });
-    expect(deps.applySetup).toHaveBeenCalledWith(
-      expect.objectContaining({ firstAgent: { name: "helper" } }),
-      { beforePersistentApply: expect.any(Function) },
-    );
-    expect(vi.mocked(deps.applySetup).mock.calls[0]?.[0]).not.toEqual(
-      expect.objectContaining({ installDaemon: false }),
-    );
+    expect(vi.mocked(deps.applySetup).mock.calls[0]?.[0].firstAgent).toBeUndefined();
+    expect(deps.applySetup).toHaveBeenCalledWith(expect.objectContaining({ installDaemon: true }), {
+      beforePersistentApply: expect.any(Function),
+    });
     expect(deps.runSetupMemoryImportStep).toHaveBeenCalledOnce();
     expect(deps.runAppRecommendations).toHaveBeenCalledOnce();
     expect(deps.runForegroundGateway).not.toHaveBeenCalled();
+  });
+
+  it("custom setup installs no background service when the operator declines it", async () => {
+    const prompter = createWizardPrompter(
+      {
+        text: vi.fn(async () => "helper"),
+        confirm: vi.fn(async ({ message }) => !message.includes("in the background")),
+      },
+      { selectValues: ["custom", "one", "full"] },
+    );
+    const deps = setupDeps({
+      prompter,
+      applySetup: vi.fn(async () => ({
+        ...setupApplyResult(),
+        gateway: { status: "skipped" as const, reason: "explicit" as const },
+      })),
+    });
+    const runtime = makeRuntime();
+
+    await runGuidedOnboardingImpl({}, runtime, deps);
+
+    expect(prompter.confirm).toHaveBeenLastCalledWith({
+      message: "Keep OpenClaw running in the background?",
+      initialValue: true,
+    });
+    expect(deps.applySetup).toHaveBeenCalledWith(
+      expect.objectContaining({ installDaemon: false }),
+      { beforePersistentApply: expect.any(Function) },
+    );
+    expect(deps.launchHatchTui).not.toHaveBeenCalled();
+    expect(deps.runForegroundGateway).toHaveBeenCalledExactlyOnceWith({
+      runtime,
+      firstRunChat: true,
+    });
   });
 
   it("preserves external Gateway ownership and uses the existing browser handoff", async () => {
@@ -366,12 +427,10 @@ describe("runGuidedOnboarding quick start", () => {
     });
     await runGuidedOnboardingImpl({}, makeRuntime(), deps);
 
-    expect(prompter.select).toHaveBeenCalledWith(
-      expect.objectContaining({
-        message: "What would you like to create?",
-        initialValue: "one",
-      }),
-    );
+    expectPartialCall(prompter.select, {
+      message: "What would you like to create?",
+      initialValue: "one",
+    });
     expect(deps.applySetup).toHaveBeenCalledWith(
       expect.objectContaining({ firstAgent: { name: "coordinator", team: true } }),
       { beforePersistentApply: expect.any(Function) },
@@ -380,8 +439,9 @@ describe("runGuidedOnboarding quick start", () => {
       expect.objectContaining({ teamCoordinatorId: "coordinator" }),
     );
     expect(deps.runForegroundGateway).toHaveBeenCalledWith(
-      expect.objectContaining({ agentId: "coordinator" }),
+      expect.objectContaining({ agentId: "coordinator", firstRunChat: false }),
     );
+    expect(welcomeRpc).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -400,7 +460,10 @@ describe("runGuidedOnboarding quick start", () => {
           OPENCLAW_LOCALE: locale,
         },
         async () => {
-          const entrypoint = await setEntrypoint(kind);
+          const entrypoint = await setEntrypoint(
+            testTempDirs.make("openclaw-guided-entrypoint-"),
+            kind,
+          );
           if (kind === "npx") {
             expect(await isDisposableEntrypoint(entrypoint)).toBe(true);
           }

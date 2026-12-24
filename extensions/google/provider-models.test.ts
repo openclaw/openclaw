@@ -6,6 +6,7 @@ import {
   isGoogleTextGenerationModelId,
   isModernGoogleModel,
   resolveGoogleGeminiForwardCompatModel,
+  splitGoogleThinkingLevelModelId,
 } from "./provider-models.js";
 
 const google = "google";
@@ -78,9 +79,21 @@ it.each<[string, string, ProviderRuntimeModel[], Partial<ProviderRuntimeModel>]>
   [vertex, pro, [template(cli, retiredPro)], { api: cli, reasoning: false }],
   [
     google,
-    "gemini-4-argon-preview-11-02",
-    [template(google, "gemini-4-argon", reasoningModel)],
+    "gemini-4-carbon-preview-11-02",
+    [template(google, "gemini-4-carbon", reasoningModel)],
     reasoningModel,
+  ],
+  [
+    google,
+    "gemini-helium-preview-12-18",
+    [template(google, "gemini-helium", reasoningModel)],
+    { ...reasoningModel, api: "google-interactions" },
+  ],
+  [
+    cli,
+    "gemini-helium",
+    [template(google, "gemini-helium", reasoningModel)],
+    { api: directApi, ...reasoningModel },
   ],
   [
     google,
@@ -174,11 +187,33 @@ it("resolves Gemini latest aliases from current Google templates", () => {
 it.each(["gemini-4-flash", "gemini-4.1-flash-lite-preview", "gemini-4.1-pro-preview"])(
   "routes forward-compatible Gemini %s through Interactions",
   (id) => {
-    expectResolution(google, id, [template(google, "gemini-4-argon")], {
+    expectResolution(google, id, [template(google, "gemini-4-carbon")], {
       api: "google-interactions",
     });
   },
 );
+
+it.each([
+  ["gemini-4-neon-medium", "gemini-4-neon", "medium"],
+  ["google/gemini-4-hydrogen-xhigh", "gemini-4-hydrogen", "xhigh"],
+  ["gemini-3.8-flash-low", "gemini-3.8-flash", "low"],
+])("does not send thinking-level id %s to Google", (id, baseModelId, thinkingLevel) => {
+  expect(
+    resolveModel(google, id, [template(google, "gemini-4-carbon"), template(google, flash)]),
+  ).toBeUndefined();
+  expect(splitGoogleThinkingLevelModelId(id)).toEqual({ baseModelId, thinkingLevel });
+});
+
+it("keeps Antigravity's own -low/-high model ids", () => {
+  expectResolution(
+    antigravity,
+    "gemini-3-pro-high",
+    [template(antigravity, "gemini-3-pro-high", antigravityModel)],
+    {
+      api: antigravityApi,
+    },
+  );
+});
 
 it.each([cli, vertex, antigravity])("keeps %s Flash on its existing transport", (provider) => {
   const api = provider === vertex ? "google-vertex" : provider === cli ? cli : antigravityApi;
@@ -255,6 +290,8 @@ it.each([
   ["gemini-2.5-pro", true],
   ["gemini-3.7-flash", true],
   ["gemini-4-argon", true],
+  ["gemini-helium", true],
+  ["gemini-helium-preview-12-18", true],
   ["gemini-1.5-pro", false],
   ["gemini-pro-latest", true],
   ["gemini-flash-latest", true],
@@ -268,6 +305,7 @@ it("keeps non-chat Gemini surfaces out of text discovery and forward compatibili
   for (const modelId of [
     "gemini-3.1-flash-image",
     "gemini-nano-banana-2.1",
+    "gemini-nano-banana-3",
     "gemini-3.1-flash-tts-preview",
     "gemini-3.1-flash-live-preview",
     "gemini-2.5-flash-preview-native-audio-dialog",

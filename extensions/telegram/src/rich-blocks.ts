@@ -49,7 +49,6 @@ type MarkdownRichListSource = {
   items: MarkdownRichListItemSource[];
 };
 
-/** Groups exact parser-owned item spans by list identity without reparsing Markdown. */
 function collectMarkdownRichListSources(ir: MarkdownIR): MarkdownRichListSource[] {
   const byListId = new Map<number, MarkdownRichListItemSource[]>();
   for (const item of ir.listItems ?? []) {
@@ -90,7 +89,6 @@ function collectMarkdownRichListSources(ir: MarkdownIR): MarkdownRichListSource[
 
 type RenderRange = (start: number, end: number) => InputRichBlock[];
 
-/** Renders one parser list; nested containers arrive through renderRange. */
 function renderMarkdownRichListSource(
   source: MarkdownRichListSource,
   renderRange: RenderRange,
@@ -101,7 +99,7 @@ function renderMarkdownRichListSource(
       blocks: blocks.length > 0 ? blocks : [{ type: "paragraph", text: "" }],
       ...(item.task ? { has_checkbox: true as const } : {}),
       ...(item.checked ? { is_checked: true as const } : {}),
-      ...(item.value !== undefined ? { value: item.value } : {}),
+      ...(item.value !== undefined ? { value: item.value, type: "1" as const } : {}),
     };
   });
   return { type: "list", items };
@@ -163,15 +161,9 @@ function resolveTelegramLinkAction(
   }
   const label = source.slice(link.start, link.end);
   if (context.origin === "linkify") {
-    // File refs need code to suppress false links while Telegram-side
-    // detection is on; with detection skipped there is nothing to suppress,
-    // so they stay exactly as they were before (#171111).
     if (isAutoLinkedFileRef(href, label)) {
       return context.skipEntityDetection ? null : { kind: "code" };
     }
-    // With Telegram-side detection off, OpenClaw marks the safe bare URLs
-    // itself so they stay tappable. URLs carrying `&` remain plain because
-    // typed URLs mangle query separators (#102162, #171111).
     if (
       context.skipEntityDetection &&
       !href.includes("&") &&
@@ -182,7 +174,6 @@ function resolveTelegramLinkAction(
     return null;
   }
   if (href.startsWith("#")) {
-    // In-message fragments are RichTextAnchorLink, not RichTextUrl.
     return { kind: "anchor", name: href.slice(1) };
   }
   if (!TELEGRAM_RICH_LINK_HREF_RE.test(href)) {
@@ -191,10 +182,6 @@ function resolveTelegramLinkAction(
   return { kind: "url", href };
 }
 
-/**
- * Build nested RichText from IR spans over [rangeStart, rangeEnd).
- * Spans that partially overlap are split at shared boundaries (IR contract).
- */
 function irRangeToRichText(
   ir: MarkdownIR,
   rangeStart: number,
@@ -255,8 +242,6 @@ function irRangeToRichText(
   const hasElement = (children: readonly HtmlNode[]): boolean =>
     children.some((node) => node.kind === "element" && (node.closed || hasElement(node.children)));
   if (hasElement(nodes)) {
-    // Keep HTML wrappers and atomic islands on the same source axis as Markdown.
-    // One sweep can then apply annotation dominance without breaking authored HTML.
     const recordText = ({ start, end }: { start: number; end: number }) => {
       leaves.push({ kind: "text", start, end });
       return "";
@@ -269,7 +254,6 @@ function irRangeToRichText(
         return children();
       },
       atom: ({ start, end }, value) => {
-        // An indivisible replacement must not hide a protected source annotation.
         const annotated = slice.annotations?.some((span) => span.start < end && span.end > start);
         leaves.push(annotated ? { kind: "text", start, end } : { kind: "atom", start, end, value });
         return "";
@@ -295,7 +279,6 @@ function irRangeToRichText(
 
   for (let i = 0; i < points.length - 1; i += 1) {
     const start = points[i] ?? 0;
-    // HTML traversal emits source-ordered leaves.
     while (leafIndex < leaves.length && leaves[leafIndex]!.end <= start) {
       leafIndex += 1;
     }
@@ -310,16 +293,11 @@ function irRangeToRichText(
     pendingSpans = pendingSpans.filter((span) => span.end > start);
     const covering = pendingSpans.filter((span) => span.end >= end);
     const annotation = covering.find((span) => span.kind === "annotation");
-    // Dominance applies only to the covered range. Surrounding formatting resumes
-    // after a transcript header. Code is already literal in IR; its merged range
-    // may contain independently authored styles and clickable links.
     const active = annotation ? [annotation] : covering;
     let shared = 0;
     while (shared < stack.length && stack[shared]?.span === active[shared]) {
       shared += 1;
     }
-    // Retain unchanged containers; rebuild the suffix when an ancestor expires,
-    // even if its child continues, so crossed ranges cannot leak formatting.
     stack.length = shared;
     for (const item of active.slice(shared)) {
       const container: RichText[] = [];
@@ -344,7 +322,6 @@ function irRangeToRichText(
       currentText().push(node);
       stack.push({ span: item, text: container });
     }
-    // Unlike Bot API HTML mode, rich paragraphs preserve bare newlines verbatim.
     currentText().push(leaf.kind === "atom" ? leaf.value : text.slice(start, end));
   }
 
@@ -363,7 +340,6 @@ function splitParagraphs(
   const sourceText = ir.text.slice(start, end);
   const paragraphs: InputRichBlockParagraph[] = [];
   const pushParagraph = (rangeStart: number, rangeEnd: number, paragraphBreak: string) => {
-    // Trim the range so style/link offsets stay aligned with the source.
     const raw = ir.text.slice(rangeStart, rangeEnd);
     const absStart = rangeStart + raw.length - raw.trimStart().length;
     const absEnd = rangeEnd - (raw.length - raw.trimEnd().length);
@@ -371,11 +347,7 @@ function splitParagraphs(
       return;
     }
     const text = irRangeToRichText(ir, absStart, absEnd, skipEntityDetection);
-    // Inline island conversion can normalize a leaf to nothing (e.g. an anchor
-    // with empty label); an empty paragraph is invalid wire content.
     if (text !== "") {
-      // Telegram supplies one line between paragraphs and hides trailing newlines.
-      // Keep additional authored breaks at the start of the following paragraph.
       paragraphs.push({
         type: "paragraph",
         text:
@@ -503,7 +475,6 @@ function preserveLiteralHtmlOwners(
   if (!owners.length) {
     return;
   }
-  // Markdown block slices must not reactivate tags whose HTML ancestor is literal.
   ir.htmlTags = ir.htmlTags?.filter(
     (tag) => !owners.some((owner) => tag.start >= owner.start && tag.end <= owner.end),
   );
@@ -514,7 +485,6 @@ function preserveLiteralHtmlOwners(
     ) {
       continue;
     }
-    // A preceding zero-width table may share the opener's offset; only body tables belong to it.
     for (const row of [segment.table.headerCells, ...segment.table.rowCells]) {
       for (const cell of row) {
         if (cell.htmlTags) {
@@ -535,11 +505,6 @@ export function markdownToTelegramRichBlocks(
 } {
   const tableMode = options.tableMode ?? "block";
   const skipEntityDetection = options.skipEntityDetection === true;
-  // The shared parse carries list markers into native blocks; `---` keeps the
-  // IR's ─── text, while media/details/math stay HTML-island contracts.
-  // Bare URLs are always tokenized; `resolveTelegramLinkAction` decides
-  // whether they stay plain (Telegram detects them) or become typed `url`
-  // nodes when detection is skipped (#171111).
   const { ir, tables } = markdownToIRWithMeta(markdown ?? "", {
     assistantTranscriptRoleHeaders: true,
     linkify: true,
@@ -548,10 +513,6 @@ export function markdownToTelegramRichBlocks(
     headingStyle: "rich",
     blockquotePrefix: "",
     tableMode,
-    // resolveTelegramLinkAction already collapses unsupported hrefs (file:,
-    // data:, ...) to their label; let the parser tokenize them instead of
-    // leaking raw `[label](href)` source when markdown-it's own scheme
-    // denylist rejects it.
     allowAllLinkSchemes: true,
   });
 
@@ -568,8 +529,6 @@ export function markdownToTelegramRichBlocks(
     htmlNodes: readonly HtmlNode[] = rootHtmlNodes,
     depth = 0,
   ): InputRichBlock[] {
-    // Leave room for the existing list-limit fallback before applying the wire
-    // depth budget, but never recurse through an unbounded authored document.
     if (depth >= MAX_RICH_BLOCK_NESTING * 2) {
       degradationReasons.add("nesting-limit");
       return [
@@ -615,8 +574,6 @@ export function markdownToTelegramRichBlocks(
       if (segment.start > cursor) {
         blocks.push(...splitParagraphs(ir, cursor, segment.start, skipEntityDetection));
       }
-      // Segments nested inside this one (fences/headings/tables in a blockquote)
-      // belong to it; consuming them here prevents a second top-level emission.
       let next = index + 1;
       while (
         next < orderedSegments.length &&
@@ -646,8 +603,6 @@ export function markdownToTelegramRichBlocks(
                   }
                   const start = nodes[first]!.start;
                   const end = nodes[last]!.end;
-                  // Removed summaries, credits, and checkboxes split body ranges.
-                  // Render the remaining tree with the same Markdown owner as the root.
                   content.push(...renderChildRange(start, end, nodes.slice(first, last + 1)));
                   first = last + 1;
                 }
@@ -714,12 +669,10 @@ export function markdownToTelegramRichBlocks(
     blocks.push({ type: "paragraph", text: ir.text });
   }
 
-  // Plain recovery remains byte-compatible with the pre-native-list path.
   const plainBlocks = hasMarkdownLists ? emitSegments(flattenedSegments, new Set()) : blocks;
 
   return {
     blocks,
-    // Native-table coordinates carry no cell text; project the blocks to retain it.
     plainText: inputRichBlocksToPlainText(plainBlocks),
     degradationReasons: [...rootDegradationReasons],
   };

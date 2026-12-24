@@ -89,19 +89,32 @@ function mountUpload(render = () => <TemplateUpload />) {
       ) as HTMLButtonElement,
   };
 }
-const consentDialog = async () =>
-  within(
-    await waitFor(() =>
-      within(document.body).getByRole("dialog", { name: "Import Example briefing?" }),
-    ),
+
+async function submitReviewedUpload() {
+  const view = mountUpload();
+  view.choose();
+  await waitFor(() => expect(view.getByRole("heading", { name: "Example briefing" })).toBeTruthy());
+  view.button("Import").click();
+  return view;
+}
+
+async function consentDialog() {
+  await vi.dynamicImportSettled();
+  return within(
+    await within(document.body).findByRole("dialog", { name: "Import Example briefing?" }),
   );
+}
 
 describe("TemplateUpload", () => {
-  it("uses the mobile header, confirms reviewed consent, then reports apply and opens the installed chat", async ({
+  it("uses the mobile header, confirms reviewed consent, and opens the installed chat automatically", async ({
     onTestFinished,
   }) => {
     const planning = Promise.withResolvers<TemplateAddReviewPlan>();
-    const applying = Promise.withResolvers<{ agentId: string; status: string }>();
+    const applying = Promise.withResolvers<{
+      agentId: string;
+      status: string;
+      sessionKey: string;
+    }>();
     gateway.plan.mockReturnValue(planning.promise);
     gateway.apply.mockReturnValue(applying.promise);
     const owner = new ShellLayoutOwner();
@@ -165,28 +178,55 @@ describe("TemplateUpload", () => {
       { kind: "upload", archiveBase64: "YQ==" },
       reviewed,
     );
-    applying.resolve({ status: "complete", agentId: "example" });
-    await waitFor(() =>
-      expect(view.getByRole("status").textContent).toBe("Installed agent: example"),
-    );
-    expect(view.getByRole("heading", { name: "Example briefing" })).toBeTruthy();
     const refreshing = Promise.withResolvers<AgentsListResult | null>();
     gateway.refreshList.mockReturnValue(refreshing.promise);
-    const openChat = view.button("Open chat");
-    openChat.click();
-    flush();
-    expect(gateway.refreshList).toHaveBeenCalledOnce();
+    applying.resolve({ status: "complete", agentId: "example", sessionKey: "agent:example:main" });
+    await waitFor(() => expect(gateway.refreshList).toHaveBeenCalledOnce());
     expect(gateway.navigate).not.toHaveBeenCalled();
-    expect(openChat.disabled).toBe(true);
+    expect(confirm.disabled).toBe(true);
     refreshing.resolve(makeBootRoster({ agents: [{ id: "example", name: "Example briefing" }] }));
     await waitFor(() =>
       expect(gateway.navigate).toHaveBeenCalledWith("chat", { pathname: "/chat/example" }),
     );
+    expect(view.container.querySelector("openclaw-modal-dialog")).toBeNull();
     expect(gateway.selectAgent).toHaveBeenCalledWith("example");
     expect(gateway.setSessionKey).toHaveBeenCalledWith("agent:example:main");
     release();
     flush();
     expect(slot.querySelector("button")).toBeNull();
+  });
+
+  it.each([false, true])("opens the saved chat (late reply %s)", async (pending) => {
+    gateway.plan.mockResolvedValue(plan);
+    gateway.apply.mockResolvedValue({
+      status: "complete",
+      greetingPending: pending || undefined,
+      agentId: "example-2",
+      sessionKey: "agent:example-2:welcome",
+    });
+    if (!pending) {
+      gateway.refreshList.mockResolvedValueOnce(null);
+    }
+    gateway.refreshList.mockResolvedValueOnce(
+      makeBootRoster({ agents: [{ id: "example-2", name: "Example briefing 2" }] }),
+    );
+    const view = await submitReviewedUpload();
+    await waitFor(() =>
+      expect(view.getByRole(pending ? "status" : "alert").textContent).toBe(
+        pending
+          ? "Your agent was added. Its first reply is taking longer than usual."
+          : "The agent was added, but its chat didn’t open. Select Retry opening chat.",
+      ),
+    );
+    expect(gateway.navigate).not.toHaveBeenCalled();
+    view.button(pending ? "Open chat" : "Retry opening chat").click();
+    await waitFor(() =>
+      expect(gateway.navigate).toHaveBeenCalledWith("chat", {
+        pathname: "/chat/example-2/welcome",
+      }),
+    );
+    expect(gateway.setSessionKey).toHaveBeenCalledWith("agent:example-2:welcome");
+    expect(gateway.apply).toHaveBeenCalledOnce();
   });
 
   it("cancels a pending review and ignores its late result", async () => {
@@ -233,12 +273,7 @@ describe("TemplateUpload", () => {
   it("does not offer Change file or another apply after an uncertain installation failure", async () => {
     gateway.plan.mockResolvedValue(plan);
     gateway.apply.mockRejectedValue(new Error("Connection lost after submission"));
-    const view = mountUpload();
-    view.choose();
-    await waitFor(() =>
-      expect(view.getByRole("heading", { name: "Example briefing" })).toBeTruthy(),
-    );
-    view.button("Import").click();
+    const view = await submitReviewedUpload();
     await waitFor(() => expect(view.getByRole("alert").textContent).toContain("Connection lost"));
     expect(view.queryByRole("button", { name: "Change file" })).toBeNull();
     expect(
@@ -255,12 +290,7 @@ describe("TemplateUpload", () => {
       riskAcknowledgementRequired: true,
       trustWarning: "Package warning",
     });
-    const view = mountUpload();
-    view.choose();
-    await waitFor(() =>
-      expect(view.getByRole("heading", { name: "Example briefing" })).toBeTruthy(),
-    );
-    view.button("Import").click();
+    await submitReviewedUpload();
     const consent = await consentDialog();
     if (outcome === "stale") {
       consent.getByRole("checkbox").click();

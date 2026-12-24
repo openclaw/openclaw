@@ -25,7 +25,6 @@ const NewSessionSubmission = lazy(() => import("./draft-submission-view.tsx"), {
 export const CreationComposer = lazy(() => import("./creation-composer-render.tsx"), {
   export: "CreationComposer",
 });
-// Solid drops a rejected load, so the submit render retries a failed speculative fetch.
 export const preloadNewSessionSubmission = () =>
   void NewSessionSubmission.preload().catch(() => undefined);
 
@@ -100,7 +99,6 @@ export function NewSessionBody(props: NewSessionBodyProps) {
         : null,
     ),
   );
-  // Late cleanup can fail while a replacement submission is still pending.
   return (
     <>
       <div class="sr-only" role="status" aria-live="polite">

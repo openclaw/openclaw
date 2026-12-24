@@ -3,11 +3,17 @@
   "categories": ["models"],
   "name": "bf16.ai",
   "description": "OpenClaw bf16.ai provider plugin.",
+  "homepage": "https://bf16.ai/",
+  "privacyPolicyUrl": "https://bf16.ai/privacy",
+  "termsOfServiceUrl": "https://bf16.ai/terms",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["bf16"],
+  "providerNames": {
+    "bf16": "bf16.ai"
+  },
   "setup": {
     "providers": [
       {
@@ -42,14 +48,14 @@
         "models": [
           {
             "id": "deepseek/deepseek-v4.1-flash-uncensored",
-            "name": "DeepSeek V4.1 Flash (Uncensored)",
+            "name": "DeepSeek V4.1 Flash 1214 (Uncensored)",
             "reasoning": true,
             "input": ["text", "image"],
             "contextWindow": 1048576,
-            "maxTokens": 130000,
+            "maxTokens": 131072,
             "cost": {
-              "input": 0.26,
-              "output": 1,
+              "input": 0.14,
+              "output": 0.55,
               "cacheRead": 0.045,
               "cacheWrite": 0
             },
@@ -61,11 +67,11 @@
           },
           {
             "id": "deepseek/deepseek-v4.1-flash-uncensored-fast",
-            "name": "DeepSeek V4.1 Flash (Uncensored Fast)",
+            "name": "DeepSeek V4.1 Flash 1214 Fast (Uncensored)",
             "reasoning": true,
             "input": ["text", "image"],
             "contextWindow": 1048576,
-            "maxTokens": 130000,
+            "maxTokens": 131072,
             "cost": {
               "input": 0.28,
               "output": 1.12,
@@ -79,16 +85,16 @@
             }
           },
           {
-            "id": "bf16/deepseek-v4.1-flash-1017-exl3-2.5bpw",
-            "name": "DeepSeek V4.1 Flash 1017 EXL3 2.5bpw (bf16)",
+            "id": "qwen/qwen4-35b-a3b-uncensored",
+            "name": "Qwen4 35B-A3B (Uncensored)",
             "reasoning": true,
             "input": ["text", "image"],
-            "contextWindow": 524288,
-            "maxTokens": 65536,
+            "contextWindow": 1048576,
+            "maxTokens": 131072,
             "cost": {
-              "input": 0.2548,
-              "output": 0.98,
-              "cacheRead": 0.0441,
+              "input": 0.058,
+              "output": 0.34,
+              "cacheRead": 0.02,
               "cacheWrite": 0
             },
             "compat": {
@@ -136,6 +142,25 @@
             }
           },
           {
+            "id": "zai-org/glm-5.4-uncensored",
+            "name": "GLM-5.4 (Uncensored)",
+            "reasoning": true,
+            "input": ["text", "image"],
+            "contextWindow": 1048576,
+            "maxTokens": 131072,
+            "cost": {
+              "input": 2,
+              "output": 4.4,
+              "cacheRead": 0.28,
+              "cacheWrite": 0
+            },
+            "compat": {
+              "supportsStore": false,
+              "supportsUsageInStreaming": true,
+              "maxTokensField": "max_tokens"
+            }
+          },
+          {
             "id": "moonshotai/kimi-k3.1-pro-uncensored",
             "name": "Kimi K3.1 Pro (Uncensored)",
             "reasoning": true,
@@ -160,10 +185,10 @@
             "reasoning": true,
             "input": ["text", "image"],
             "contextWindow": 1048576,
-            "maxTokens": 130000,
+            "maxTokens": 131072,
             "cost": {
-              "input": 0.26,
-              "output": 1,
+              "input": 0.14,
+              "output": 0.55,
               "cacheRead": 0.045,
               "cacheWrite": 0
             },
@@ -179,7 +204,7 @@
             "reasoning": true,
             "input": ["text", "image"],
             "contextWindow": 1048576,
-            "maxTokens": 130000,
+            "maxTokens": 131072,
             "cost": {
               "input": 0.28,
               "output": 1.12,
@@ -198,10 +223,10 @@
             "reasoning": true,
             "input": ["text", "image"],
             "contextWindow": 1048576,
-            "maxTokens": 130000,
+            "maxTokens": 131072,
             "cost": {
-              "input": 0.26,
-              "output": 1,
+              "input": 0.14,
+              "output": 0.55,
               "cacheRead": 0.045,
               "cacheWrite": 0
             },
@@ -217,10 +242,10 @@
             "reasoning": true,
             "input": ["text", "image"],
             "contextWindow": 1048576,
-            "maxTokens": 130000,
+            "maxTokens": 131072,
             "cost": {
-              "input": 0.26,
-              "output": 1,
+              "input": 0.14,
+              "output": 0.55,
               "cacheRead": 0.045,
               "cacheWrite": 0
             },

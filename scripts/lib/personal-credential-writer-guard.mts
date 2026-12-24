@@ -10,6 +10,7 @@ const accounts = "src/state/user-model-accounts.ts";
 const profileMerge = "src/state/user-profiles-merge.ts";
 const profileWrites = "src/state/user-profile-writes.worker.ts";
 const profileWorker = "src/state/user-profiles.worker.ts";
+const openClawIdProfiles = "src/state/user-profile-openclaw-id.worker.ts";
 const authWorker = "src/agents/auth-profiles/store.worker.ts";
 const selectionSdk = "src/gateway/model-account-connect.ts";
 const githubSecrets = "src/secrets/store/secret-store-hidden-github.kernel.ts";
@@ -57,8 +58,6 @@ const guardedTables = new Set([
   "session_members",
 ]);
 
-// Offline benchmark roots are synthetic and owned before any Gateway runs.
-// Historical startup receipts lack requester authority and can only reconcile reads.
 const publicationWriters = new Map<string, readonly string[]>([
   [
     key(publicationLifecycle, "insertGitHubPublicationSessionLifecycle"),
@@ -142,7 +141,6 @@ const recommendationCallbacks = new Map(
   ]),
 );
 
-// Native SDK compatibility has exact exported roots; workers must enter a host publication route.
 const authCredentialCallers = new Map<string, readonly string[]>([
   [
     key(authStorageCore, "AuthStorage"),
@@ -191,9 +189,6 @@ const authCredentialCallers = new Map<string, readonly string[]>([
       key("src/agents/auth-profiles/usage-kernel.ts", "recordAuthProfileUsageInDatabase"),
     ],
   ],
-  // Enrollment preserves credential bytes with a CAS in the existing admitted transaction.
-  // Doctor uses the native agent transaction only with exclusive maintenance, live admission
-  // and the same credential CAS/commit fence. Keep its exact host edge, not a file exemption.
   [
     key(authEnrollment, "enrollAuthProfileAuthorizationInDatabase"),
     [
@@ -328,13 +323,9 @@ const genericCredentialCallers = new Map<string, readonly string[]>([
     key(machineState, "writeConfigMachineStateInDatabase"),
     [
       key("src/state/config-machine-state.worker.ts", "machineState.write"),
-      // localOnboardingStateKey always uses the onboarding.local. namespace.
       key("src/state/local-onboarding-state.worker.ts", "localOnboarding.complete"),
-      // installationCountStateKey is fixed to telemetry.installationCount.<endpoint hash>.
       key("src/infra/telemetry-store.worker.ts", "telemetry.claimInstallationCount"),
-      // Pairing receipts are fixed to devicePairing.openclawIdNode.<peer>, never credential keys.
       key("src/infra/device-pairing-openclaw-id.worker.ts", "consumeOpenClawIdNodePairingInWorker"),
-      // Fixed update recovery/cohort prefixes cannot address authProfiles.store.
       ...[
         "beginPluginCohortRecovery",
         "writePluginCohortRecovery",
@@ -347,22 +338,17 @@ const genericCredentialCallers = new Map<string, readonly string[]>([
     key(machineState, "updateConfigMachineStateInDatabase"),
     [
       key(machineState, "updateConfigMachineState"),
-      // Deletes only the exact run/transaction-bound update recovery pair.
       key("src/infra/update-run-recovery-store.ts", "deletePluginCohortRecovery"),
-      // Both receipt writers construct only automation-default: keys in their kernel.
       ...["recordDefaultProactiveJobInDatabase", "recordConvertedProactiveJobInDatabase"].map(
         (name) => key("src/cron/proactive-job-receipt.kernel.ts", name),
       ),
     ],
   ],
-  // These keys are built by bounded prefixes in the reviewed owners, never copied from a command.
   [
     key(machineState, "writeConfigMachineState"),
     [
       key("src/tui/tui-last-session.kernel.ts", "tui.lastSession.write"),
       key("src/commands/doctor/shared/legacy-webhook-pins.ts", "recordUnwrittenWebhookCompletion"),
-      // Exclusive Doctor repair records only sessions.relative-store.v1.<path hash> fingerprints.
-      // This receipt prevents retained originals from resurrecting later-deleted conversations.
       key("src/commands/doctor-relative-session-store.ts", "repairRelativeSessionStores"),
     ],
   ],
@@ -386,7 +372,6 @@ const genericCredentialCallers = new Map<string, readonly string[]>([
     key(machineState, "deleteConfigMachineState"),
     [
       key("src/state/onboarding-recommendations.kernel.ts", "onboardingRecommendations.clear"),
-      // Exclusive migration selects only daemon-runtime-pin rows before retiring their copied source.
       key("src/infra/state-migrations.daemon-runtime-pins.ts", "migrateDaemonRuntimePins"),
     ],
   ],
@@ -396,7 +381,6 @@ const genericCredentialCallers = new Map<string, readonly string[]>([
   ],
 ]);
 
-// Native readers can synchronize external CLI credentials; their reviewed entries stay explicit.
 const nativeReadCallers = new Map<string, readonly string[]>([
   [
     key(authRuntime, "ensureAuthProfileStore"),
@@ -483,7 +467,6 @@ const nativeReadCallers = new Map<string, readonly string[]>([
   ],
 ]);
 
-// These deferred module projections are already audited; their selected writer calls stay guarded.
 const reviewedLazyImports = new Map<string, readonly [string, string, string?]>([
   [
     "src/agents/model-fallback-runner.ts:modelFallbackAuthRuntimeLoader",
@@ -547,13 +530,19 @@ const nativeSdkExports = new Map<string, readonly string[]>([
   ],
 ]);
 
-// Exact edges, not worker-file exemptions: every new entry needs an owner audit.
 const callers = new Map<string, readonly string[]>([
   ...publicationWriters,
-  ...["addSessionMember", "removeSessionMember"].map((name): [string, string[]] => [
-    key(sessionMembers, name),
-    [key("src/config/sessions/session-sharing-store.worker.ts", "bindSqliteWorkerBackend/execute")],
-  ]),
+  ...["addSessionMember", "setSessionMemberAccess", "removeSessionMember"].map(
+    (name): [string, string[]] => [
+      key(sessionMembers, name),
+      [
+        key(
+          "src/config/sessions/session-sharing-store.worker.ts",
+          "bindSqliteWorkerBackend/execute",
+        ),
+      ],
+    ],
+  ),
   [
     key(sessionMembers, "addSessionMemberInTransaction"),
     [
@@ -577,13 +566,10 @@ const callers = new Map<string, readonly string[]>([
     key(sessionArtifacts, "deleteSessionNodeArtifacts"),
     [key(sessionEntries, "deleteSessionEntryRows")],
   ],
-  // Alias moves publish both canonical entry postimages; the other callers hold offline repair ownership.
   [
     key(sessionArtifacts, "copySessionNodeArtifactsForRepair"),
     [
       key(sessionEntries, "deleteLegacySessionEntryRows"),
-      // Moved from copyClaimCrossStore: the same offline claim-copy transaction now also
-      // preserves relocation membership after source/destination claim and sharing checks.
       key("src/config/sessions/session-claim-repair-copy.ts", "copySessionClaimForRepair"),
       key(
         "src/config/sessions/session-accessor.sqlite-canonical-repair.ts",
@@ -676,7 +662,6 @@ const callers = new Map<string, readonly string[]>([
     key(accounts, "connectUserModelAccount"),
     [key(profileWorker, "userProfiles.modelAccount.connect")],
   ],
-  // Enrollment preserves credential bytes and requires the same admitted personal writer.
   [
     key(accounts, "enrollPersonalAuthProfileAuthorizationInDatabase"),
     [key(profileWorker, "userProfiles.modelAccount.enrollAuthorization")],
@@ -684,12 +669,16 @@ const callers = new Map<string, readonly string[]>([
   [key(accounts, "mergeUserModelAccounts"), [key(profileMerge, "mergeUserProfiles")]],
   [
     key(profileMerge, "mergeUserProfiles"),
-    ["mergeProfiles", "linkEmail", "syncGitHubIdentity"].map((name) => key(profileWrites, name)),
+    [
+      ...["mergeProfiles", "linkEmail", "syncGitHubIdentity"].map((name) =>
+        key(profileWrites, name),
+      ),
+      key(openClawIdProfiles, "linkOpenClawIdUserProfile"),
+    ],
   ],
   [key(profileWrites, "mergeProfiles"), [key(profileWorker, "userProfiles.merge")]],
   [key(profileWrites, "linkEmail"), [key(profileWorker, "userProfiles.linkEmail")]],
   [key(profileWrites, "syncGitHubIdentity"), [key(profileWorker, "userProfiles.syncGitHub")]],
-  // This private raw upsert relies on its two callers to exclude model-account keys.
   [
     key(githubSecrets, "upsertHiddenGitHubSecret"),
     [
@@ -697,7 +686,6 @@ const callers = new Map<string, readonly string[]>([
       key(githubSecrets, "writeHiddenGitHubSecretInDatabase"),
     ],
   ],
-  // Released SDK selection writes preserve credentials and session pins.
   [
     key(accounts, "setUserProfileAuthLink"),
     [
@@ -714,7 +702,6 @@ const callers = new Map<string, readonly string[]>([
   ],
 ]);
 
-// Doctor's caller owns exclusive offline maintenance; no blanket commands/ exemption.
 const exclusiveMaintenanceCallers = new Map([
   [
     key(accounts, "renameUserProfileAuthLinks"),
@@ -727,9 +714,7 @@ const exclusiveMaintenanceCallers = new Map([
   ],
 ]);
 
-// Counts shrink freely. An additional sink, even in an existing function, needs review.
 const sinks = new Map<string, number>([
-  // Private restore output copies the validated named pair verbatim under parent exclusion.
   [
     key(
       "src/infra/update-database-restore-source.ts",
@@ -737,30 +722,25 @@ const sinks = new Map<string, number>([
     ),
     2,
   ],
-  ...["addSessionMemberInTransaction", "removeSessionMember"].map((name): [string, number] => [
-    key(sessionMembers, name),
-    1,
-  ]),
+  ...["addSessionMemberInTransaction", "setSessionMemberAccess", "removeSessionMember"].map(
+    (name): [string, number] => [key(sessionMembers, name), 1],
+  ),
   ...[
     "clearSessionCollaborationForKey",
     "copySessionNodeArtifactsForRepair",
     "deleteSessionMembersForRepair",
     "deleteSessionNodeArtifacts",
   ].map((name): [string, number] => [key(sessionArtifacts, name), 1]),
-  // Canonical auth sinks publish before releasing authority; state-only writes do not revoke.
   [key(authCells, "writeAuthProfileJsonCell"), 2],
   [key(authCells, "deleteAuthProfileJsonCell"), 2],
-  // Exclusive stopped-owner relocation copies the shared row and then removes its source.
   [key(authRelocation, "copyRowsToState"), 1],
   [key(authRelocation, "cleanupSourceRows"), 1],
-  // Generic entry points publish the protected key through the credential owner.
   ...[
     "upsertConfigMachineState",
     "updateConfigMachineStateInDatabase",
     "deleteConfigMachineState",
     "importConfigMachineState",
   ].map((name): [string, number] => [key(machineState, name), 1]),
-  // These dynamic keys are bounded by their owning reader/producer, not by TypeScript literals.
   [
     key(
       "src/commands/doctor-session-incognito-key-repair-state.ts",
@@ -777,7 +757,6 @@ const sinks = new Map<string, number>([
   [key(accounts, "writeRecord"), 1],
   [key(accounts, "renameUserProfileAuthLinks"), 1],
   [key(accounts, "mergeUserModelAccounts"), 2],
-  // These writers cannot select personal-account rows: team scope or GitHub-only names.
   ...[
     "writeSecretStoreEntriesInDatabase",
     "rollbackSecretStoreEntryWriteInDatabase",
@@ -801,7 +780,7 @@ const sinks = new Map<string, number>([
     1,
   ],
   [key("src/secrets/store/secret-store-github-handoff.worker.ts", "githubSetup.consume"), 1],
-  // Purge removes already-deleted rows and expiring GitHub handoffs, never live credentials.
+  [key("src/secrets/store/secret-store-clawhub-template.worker.ts", "templateClawHub.write"), 1],
   [
     key(
       "src/secrets/store/secret-store-expiry.kernel.ts",
@@ -811,7 +790,6 @@ const sinks = new Map<string, number>([
   ],
 ]);
 
-// Generated v25 migration metadata is published only by the existing schema transaction.
 const subagentRecoveryMetadataSinks = new Set([
   key("scripts/generate-postgres-schema.mts", "generatePostgresSchemas"),
   key("src/state/postgres-schema.generated/runtime.ts", "<module>"),
@@ -923,6 +901,10 @@ function conflictUpdateMayIncludeAuthKey(
 
 const credentialCommandOwners = new Map([
   [
+    "templateClawHub.write",
+    key("src/secrets/store/secret-store-clawhub-template.ts", "savePersonalTemplateClawHubToken"),
+  ],
+  [
     "machineState.write",
     key("src/state/config-machine-state-async.ts", "writeConfigMachineStateAsync"),
   ],
@@ -1026,7 +1008,6 @@ function operation(node: ts.Node): string {
   return [property, ...scope.toReversed()].filter(Boolean).join("/") || "<module>";
 }
 
-/** Extend the existing worker-ratchet semantic snapshot; no second compiler or runtime guard. */
 export function inspectPersonalCredentialWriters(
   sources: readonly { file: string; source: ts.SourceFile; text: string }[],
   checker: NativeTypeScriptProject["project"]["checker"],
@@ -1042,7 +1023,6 @@ export function inspectPersonalCredentialWriters(
   );
   const aliases: [string, string][] = [];
   const bindingNames: (ts.Identifier | ts.StringLiteral)[] = [];
-  // Elsewhere only import/export declarations, found through their keywords, add facts.
   const approvedFiles = new Set(
     [...approvedCallers.keys()].map((entry) => entry.slice(0, entry.indexOf(":"))),
   );
@@ -1050,7 +1030,6 @@ export function inspectPersonalCredentialWriters(
   for (const { file, source, text } of sources) {
     const descend = approvedFiles.has(file) ? () => true : containsTrigger(text, moduleKeywords);
     const visit = (node: ts.Node, declaration = false) => {
-      // Type subtrees hold no value declarations or specifiers; skip them before they materialize.
       if (ts.isTypeNode(node)) {
         return;
       }
@@ -1095,7 +1074,6 @@ export function inspectPersonalCredentialWriters(
     source.forEachChild((child) => visit(child));
   }
   const importedBindings = new Map<Symbol, Symbol>();
-  // Compiler aliases are immutable; prepared binding overrides are applied separately.
   const aliasTargets = new Map<Symbol, Symbol>();
   const resolveSymbol = (raw: Symbol | undefined): Symbol | undefined => {
     let symbol = raw;
@@ -1122,8 +1100,6 @@ export function inspectPersonalCredentialWriters(
     resolved.set(symbol, found);
     const declaration = symbol.valueDeclaration?.resolve();
     const direct = declaration && protectedDeclarations.get(declaration);
-    // Object.assign exposes intersection properties without a single value declaration.
-    // The public override owns its method; the core method remains guarded on direct imports.
     const declarations = direct
       ? [direct]
       : symbol.declarations.flatMap((entry) => {
@@ -1251,7 +1227,6 @@ export function inspectPersonalCredentialWriters(
       }
     }
   };
-  // Every bound import spells `import` inside its declaration or `.then` call.
   const importKeyword = /\bimport\b/g;
   for (const { source, text } of sources) {
     const descend = containsTrigger(text, importKeyword);
@@ -1282,7 +1257,6 @@ export function inspectPersonalCredentialWriters(
     };
     source.forEachChild(visit);
   }
-  // Resolve namespace candidates after every dynamic binding has its prepared target.
   const bindingSymbols = symbolsAt(bindingNames);
   for (const [index, binding] of bindingNames.entries()) {
     if (targets(bindingSymbols[index]).length) {
@@ -1320,8 +1294,6 @@ export function inspectPersonalCredentialWriters(
   const rawSinkCounts = new Map<string, number>();
   const edgeCounts = new Map<string, number>();
   const queryWriters = new Set(["insertInto", "replaceInto", "updateTable", "deleteFrom"]);
-  // Every inspected node spells a candidate name, one of these tokens, or the SQL verb that
-  // starts a raw authority-table write.
   const isSinkToken = (token: string) =>
     names.has(token) ||
     queryWriters.has(token) ||
@@ -1332,7 +1304,6 @@ export function inspectPersonalCredentialWriters(
   let tokens = identifierTokens(names);
   let tokenNames = names.size;
   for (const { file, source, text } of sources) {
-    // Reference resolution below can add names; later files must spell those too.
     if (names.size !== tokenNames) {
       tokens = identifierTokens(names);
       tokenNames = names.size;
@@ -1391,7 +1362,6 @@ export function inspectPersonalCredentialWriters(
             ts.isPropertyAccessExpression(table.expression) &&
             table.expression.name.text === "filter"
           ) {
-            // noLib snapshots cannot infer Array.filter; its source still bounds the table set.
             table = table.expression.expression;
             continue;
           }
@@ -1489,8 +1459,6 @@ export function inspectPersonalCredentialWriters(
       }
     };
     source.forEachChild(visit);
-    // Literal commands need no compiler query; resolve every expression in the
-    // same immutable file together instead of one native round trip per field.
     const commandTypes = commandExpressions.length
       ? checker.getTypeAtLocation(commandExpressions)
       : [];
@@ -1511,7 +1479,6 @@ export function inspectPersonalCredentialWriters(
         }
       }
     }
-    // Access and shorthand references have their own resolution paths below.
     const directReferences = references.filter(
       (node) =>
         !ts.isShorthandPropertyAssignment(node.parent) &&
@@ -1568,7 +1535,6 @@ export function inspectPersonalCredentialWriters(
       if (!guarded.length) {
         continue;
       }
-      // A namespace's static member is checked at that member; escaping the namespace is denied.
       if (
         (ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node) ||
         (ts.isElementAccessExpression(node.parent) &&
@@ -1604,7 +1570,6 @@ export function inspectPersonalCredentialWriters(
             ts.isExportDeclaration(node.parent) &&
             node.parent.moduleSpecifier === node &&
             !node.parent.exportClause);
-        // Static members retain their own checks; escaping the class bypasses that selection.
         const selectedAuthStorageMember =
           [key(authStorage, "AuthStorage"), key(authStorageCore, "AuthStorage")].includes(target) &&
           ((ts.isPropertyAccessExpression(expression.parent) &&

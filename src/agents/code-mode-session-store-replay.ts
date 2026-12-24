@@ -1,7 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
 export const CODE_MODE_STORE_CUSTOM_TYPE = "openclaw.code-mode-store";
-export type CodeModeStoreWrites = Map<string, { value: unknown; networkContent: boolean } | null>;
+type CodeModeStoreWrite = { value: unknown; networkContent: boolean } | null;
+export type CodeModeStoreWrites = Map<string | null, Map<string, CodeModeStoreWrite>>;
 
 export function readCodeModeStoreKey(key: unknown): string {
   if (typeof key !== "string" || key.length === 0 || key.length > 256) {
@@ -12,12 +13,11 @@ export function readCodeModeStoreKey(key: unknown): string {
   return key;
 }
 
-/** Validate history once at its reader, retaining only each key's final write. */
 export function collectCodeModeStoreWrites(
   entries: Iterable<unknown>,
   incremental = false,
 ): CodeModeStoreWrites {
-  const writes = new Map<string, { value: unknown; networkContent: boolean } | null>();
+  const writes: CodeModeStoreWrites = new Map();
   for (const entry of entries) {
     if (
       !isRecord(entry) ||
@@ -31,11 +31,20 @@ export function collectCodeModeStoreWrites(
       !isRecord(data) ||
       !isRecord(data.set) ||
       !Array.isArray(data.delete) ||
-      !isRecord(data.networkContent)
+      !isRecord(data.networkContent) ||
+      (data.participantProfileId !== undefined &&
+        (typeof data.participantProfileId !== "string" || data.participantProfileId.length === 0))
     ) {
       throw new Error(
         "Code Mode session store contains an invalid transcript entry; repair the session before using store/load.",
       );
+    }
+    const namespace =
+      typeof data.participantProfileId === "string" ? data.participantProfileId : null;
+    let scoped = writes.get(namespace);
+    if (!scoped) {
+      scoped = new Map();
+      writes.set(namespace, scoped);
     }
     for (const [key, value] of Object.entries(data.set)) {
       const networkContent = data.networkContent[key];
@@ -44,14 +53,14 @@ export function collectCodeModeStoreWrites(
           "Code Mode session store contains invalid content provenance; repair the session before using store/load.",
         );
       }
-      writes.set(readCodeModeStoreKey(key), { value, networkContent });
+      scoped.set(readCodeModeStoreKey(key), { value, networkContent });
     }
     for (const key of data.delete) {
       const name = readCodeModeStoreKey(key);
       if (incremental) {
-        writes.set(name, null);
+        scoped.set(name, null);
       } else {
-        writes.delete(name);
+        scoped.delete(name);
       }
     }
   }

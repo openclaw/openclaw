@@ -1,4 +1,3 @@
-// Test routing roots for miscellaneous provider/tool extension suites.
 export const miscExtensionTestRoots = [
   "extensions/abliteration",
   "extensions/arcee",
@@ -21,6 +20,7 @@ export const miscExtensionTestRoots = [
   "extensions/perplexity",
   "extensions/requesty",
   "extensions/searxng",
+  "extensions/stencil",
   "extensions/synthetic",
   "extensions/tavily",
   "extensions/vercel-ai-gateway",

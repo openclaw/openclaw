@@ -3,7 +3,6 @@ import { listDatabaseEngineStores, selectDatabaseEngine } from "./registry.js";
 
 type Config = Parameters<typeof selectDatabaseEngine>[1];
 
-/** Configured choices only: this report does not claim a store has been opened. */
 export function describeDatabaseEngineSelection(
   config: Config,
   stores?: readonly Pick<DatabaseStoreDiagnostic, "family" | "configured">[],

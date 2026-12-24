@@ -10,8 +10,6 @@ import { resolveRuntimeWorkerUrl } from "../src/infra/runtime-worker-url.js";
 import { toolingMtsEntrypoints } from "./scripts/tooling-mts-runtime.test-support.mts";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-// Share the invocation's compiled modules while retaining a real isolated process
-// per update. The artifact probe must borrow the adapter's same lock owner.
 const updateGatewayBuildUrl = resolveRuntimeWorkerUrl(toolingMtsEntrypoints.updateGatewayBuild);
 const artifactPreflightUrl = resolveRuntimeWorkerUrl(
   toolingMtsEntrypoints.sourceUpdateArtifactPreflight,
@@ -89,8 +87,6 @@ describe("source updater lifecycle preflight", () => {
       path.join(repoRoot, "scripts/update-gateway.sh"),
       path.join(seed, "scripts/update-gateway.sh"),
     );
-    // Use the real lifecycle adapter; only the fixture transport and terminal
-    // Git/package-manager commands are controlled by this shell scenario.
     fs.writeFileSync(
       path.join(seed, "scripts/tsx.mjs"),
       `import ${JSON.stringify(pathToFileURL(path.join(repoRoot, "scripts/tsx.mjs")).href)};
@@ -234,7 +230,6 @@ fs.writeFileSync('dist/marker', process.argv[2] || 'new');
         path.join(scratch, "not-this-worktree", ".git") + "\n",
       );
     } else if (kind === "unregistered") {
-      // An independent nested Git repository is not this checkout's linked worktree.
       fs.unlinkSync(gitFile);
       git(nested, "init", "-q");
     }
@@ -346,7 +341,6 @@ await withDistArtifactOwnership(process.cwd(), async () => {
     commitFixture(seed, "published source driver");
     git(seed, "push", "-q", path.join(scratch, "origin.git"), "main");
     git(workdir, "pull", "--ff-only", "-q");
-    // The old shell is already running when its target replaces this file.
     fs.copyFileSync(
       path.join(repoRoot, "scripts/update-gateway.sh"),
       path.join(seed, "scripts/update-gateway.sh"),

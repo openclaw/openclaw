@@ -78,8 +78,6 @@ it("keeps a finished child's result owed when its followup access policy is temp
   stageActivePluginRegistry(registry, null, "default");
   let followup: SessionFollowupCompletion | undefined;
   using driver = requesterWakeDriver([input]);
-  // Unlike the existing dispatch-only outage proof, the real lifecycle owner persists
-  // the real wake owner's rejection; neither failure classification nor storage is mocked.
   driver.wake.mockImplementation(maybeWakeRequesterAfterAllChildrenSettled);
   try {
     const authority = resolvePreparedGatewayOperatorAccessAuthority(
@@ -99,12 +97,12 @@ it("keeps a finished child's result owed when its followup access policy is temp
         assertCurrent: () => authority!.assertCurrent(),
         release() {},
         run: (run) => run(),
+        runWithRequester: (run) => run(),
       },
     });
     followup.promoteYield("followup-before-policy-outage", [child], 1);
     followup.finishExecution("followup-before-policy-outage");
 
-    // Quiescing the real policy plugin is an outage, not grant revocation.
     instance.quiesce();
     expect(() => authority!.assertCurrent()).toThrow(
       "Gateway access policy is unavailable; retry the operation.",
@@ -118,8 +116,6 @@ it("keeps a finished child's result owed when its followup access policy is temp
     await driver.sweep();
     const afterRecovery = loadSubagentRegistryFromSqlite().get(child.runId)!;
 
-    // A retained answer without an owed delivery is not recovery: the normal sweep
-    // must still own a continuation unless the requester actually received it.
     expect(duringOutage.completion?.resultText).toBe("canonical result");
     expect(duringOutage.requesterSettleWake, JSON.stringify(duringOutage.delivery)).toBeDefined();
     expect(duringOutage.delivery?.status).toBe("pending");
@@ -127,8 +123,7 @@ it("keeps a finished child's result owed when its followup access policy is temp
     expect(
       afterRecovery.delivery?.status === "delivered" ||
         (afterRecovery.requesterSettleWake !== undefined &&
-          (afterRecovery.delivery?.status === "pending" ||
-            afterRecovery.delivery?.disposition === "retryable")),
+          afterRecovery.delivery?.status === "pending"),
       JSON.stringify(afterRecovery.delivery),
     ).toBe(true);
   } finally {

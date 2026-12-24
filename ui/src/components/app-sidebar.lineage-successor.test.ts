@@ -2,7 +2,10 @@
 
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { createDeferred as deferred } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred as deferred,
+} from "../../../test/helpers/promise.js";
 import type { GatewaySessionRow, SessionsListResult, SessionsPatchResult } from "../api/types.ts";
 import type { SessionPatchOutcome } from "../lib/sessions/patch.ts";
 import {
@@ -31,7 +34,6 @@ it.each([
   "introduced-terminal",
   "introduced-overlap",
   "introduced-event",
-  "introduced-swarm",
   "metadata",
   "replacement",
   "deletion",
@@ -89,6 +91,7 @@ it.each([
   ]);
   const children = deferred<SessionsListResult>();
   let query = deferred<SessionsListResult>();
+  const patchStarted = deferred();
   const markRead = deferred<SessionsPatchResult>();
   let childReads = 0,
     heldReads = 0,
@@ -100,6 +103,7 @@ it.each([
     const params = asOptionalRecord(raw);
     if (method === "sessions.patch") {
       patchReads += 1;
+      patchStarted.resolve();
       return markRead.promise;
     }
     if (method === "sessions.list") {
@@ -129,7 +133,6 @@ it.each([
       expect(sidebar.sessionData.sessionsLoading).toBe(false);
       expect(keys()).toEqual(initialRows.map((row) => row.key));
     });
-    // Finish the initial filter request before opening the held successor read.
     await sidebar.sessionData.refreshSidebarSessions();
 
     hold = true;
@@ -157,7 +160,6 @@ it.each([
             activeRunIds: overlap ? ["finishing-run", "remaining-run"] : ["finishing-run"],
           }
         : {}),
-      ...(mode === "introduced-swarm" ? { swarmGroupId: "synthetic-group" } : {}),
     };
     filtered = result(introduced ? [parent] : [parent, refreshed]);
     if (introduced) {
@@ -187,13 +189,6 @@ it.each([
           archived: false,
         });
         expect(canonical()?.status).toBe("running");
-      } else if (mode === "introduced-swarm") {
-        harness.publishEvent("sessions.changed", {
-          swarmGroupId: "synthetic-group",
-          kind: "log",
-          text: "Synthetic progress",
-        });
-        expect(canonical()?.swarmLog).toBe("Synthetic progress");
       }
       if (newer) {
         hold = false;
@@ -210,7 +205,12 @@ it.each([
           { unread: false },
           { agentId: "main", expectedMarkedUnreadAt: null },
         );
-        await waitForFast(() => expect(patchReads).toBe(1));
+        await awaitGateBeforeSettlement(
+          patchStarted.promise,
+          readOperation,
+          "Read operation settled before sessions.patch was dispatched",
+        );
+        expect(patchReads).toBe(1);
         expect(canonical()?.unread).toBe(false);
       } else if (mode === "introduced-local" || newer) {
         sessions.patchRowLocal(key, { thinkingLevel: "high" });

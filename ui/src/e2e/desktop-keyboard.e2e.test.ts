@@ -157,7 +157,6 @@ suite.define(() => {
               );
             dispatch("keydown", paste.modifier.key, paste.modifier.code);
             const allowed = dispatch("keydown", "v", "KeyV");
-            // Supply synthetic browser paste input without reading or changing the OS clipboard.
             if (allowed) {
               element.setRangeText(paste.text, element.selectionStart, element.selectionEnd, "end");
               element.dispatchEvent(

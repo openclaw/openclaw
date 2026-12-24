@@ -1,35 +1,37 @@
-/**
- * Provider-owned system prompt contribution types.
- * Separates cache-stable prefixes, dynamic suffixes, and section overrides for
- * runtime prompt assembly.
- */
-/** Core system-prompt sections that providers may replace. */
+import { normalizeProviderPromptBlock } from "./system-prompt-policy-sections.js";
+
 export type ProviderSystemPromptSectionId =
   | "interaction_style"
   | "tool_call_style"
   | "execution_bias";
 
-/** Provider guidance merged into the assembled agent system prompt. */
 export type ProviderSystemPromptContribution = {
-  /**
-   * Cache-stable provider guidance inserted above the system-prompt cache boundary.
-   *
-   * Use this for static provider/model-family instructions that should preserve
-   * KV cache reuse across turns.
-   */
   stablePrefix?: string;
-  /**
-   * Provider guidance inserted below the cache boundary.
-   *
-   * Use this only for genuinely dynamic text that is expected to vary across
-   * runs or sessions.
-   */
   dynamicSuffix?: string;
-  /**
-   * Whole-section replacements for selected core prompt sections.
-   *
-   * Values should contain the complete rendered section, including any desired
-   * heading such as `## Tool Call Style`.
-   */
   sectionOverrides?: Partial<Record<ProviderSystemPromptSectionId, string>>;
 };
+
+/** Keep section identity in resume fingerprints even when two blocks contain identical prose. */
+export function nativeModelProfilePromptBlocks(
+  contribution: Readonly<ProviderSystemPromptContribution>,
+) {
+  return [
+    normalizeProviderPromptBlock(contribution.sectionOverrides?.interaction_style),
+    normalizeProviderPromptBlock(contribution.sectionOverrides?.execution_bias),
+    normalizeProviderPromptBlock(contribution.stablePrefix),
+    normalizeProviderPromptBlock(contribution.sectionOverrides?.tool_call_style),
+    normalizeProviderPromptBlock(contribution.dynamicSuffix),
+  ] as const;
+}
+
+/** Native envelopes carry additive guidance and retain their own system sections. */
+export function formatNativeModelProfilePrompt(
+  contribution: Readonly<ProviderSystemPromptContribution> | undefined,
+  instructions = "",
+): string {
+  if (!contribution) {
+    return instructions;
+  }
+  const [style, execution, prefix, tools, suffix] = nativeModelProfilePromptBlocks(contribution);
+  return [style, execution, prefix, tools, instructions, suffix].filter(Boolean).join("\n\n");
+}

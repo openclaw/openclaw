@@ -11,12 +11,27 @@ describe("buildCredentialSafetyPrompt", () => {
   ])("scopes guidance to known availability for $name", ({ input, lines }) => {
     const prompt = buildCredentialSafetyPrompt(input);
 
-    // Legacy and unknown callers keep handoff-only credential guidance.
     expect(prompt.split("\n")).toHaveLength(lines);
     expect(prompt.includes("openclaw channels add <channel>")).toBe(lines === 4);
     expect(prompt.includes("User-supplied credentials:")).toBe(lines > 2);
     expect(prompt.includes("without repeating values")).toBe(lines > 2);
-    expect(prompt.includes("factually acknowledge")).toBe(lines > 2);
+    expect(prompt.includes("say how they were used or stored")).toBe(lines > 2);
     expect(prompt).not.toContain("legacy-secrets-tool");
   });
+
+  it.each([false, true])(
+    "omits group-login and channel-setup bullets when messaging is unavailable (controls=%s)",
+    (controlToolsAvailable) => {
+      const prompt = buildCredentialSafetyPrompt({
+        controlToolsAvailable,
+        messagingAvailable: false,
+      });
+
+      expect(prompt.split("\n")).toHaveLength(2);
+      expect(prompt).toContain("Permission blocks:");
+      expect(prompt).toContain("User-supplied credentials:");
+      expect(prompt).not.toContain("Group login or pairing:");
+      expect(prompt).not.toContain("openclaw channels add <channel>");
+    },
+  );
 });

@@ -69,7 +69,6 @@ export function createDeviceInventoryRead(options: {
         receipt.state === current.state &&
         receipt.epoch === current.epoch,
     );
-    // The route has already awaited its snapshot; only admitted reads suspend.
     return receipts.length
       ? Promise.all(receipts.map((receipt) => receipt.result)).then(() => undefined)
       : undefined;

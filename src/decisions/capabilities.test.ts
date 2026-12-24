@@ -1,6 +1,6 @@
 import type { ModelDecisionCapabilities } from "@openclaw/model-catalog-core/model-catalog-types";
-import { expect, it } from "vitest";
-import { supportsDecisionInput } from "./capabilities.js";
+import { expect, it, vi } from "vitest";
+import { supportsDecisionInput, supportsDecisionRequirements } from "./capabilities.js";
 import type { DecisionBatchV2 } from "./types-v2.js";
 
 const capability: ModelDecisionCapabilities = { protocol: "fixture", input: ["text", "image"] };
@@ -22,6 +22,49 @@ const list: DecisionBatchV2 = {
   },
   questions: { order: { type: "sort" } },
 };
+
+it.each(["audio", "video", "document"] as const)("requires a declared %s input", (type) => {
+  const batch: DecisionBatchV2 = { ...text, state: { type, dataUri: "unused" } };
+  expect(supportsDecisionInput(capability, batch, undefined)).toBe(false);
+  for (const supported of [false, true]) {
+    const declared = { ...capability, mediaInput: { [type]: supported } };
+    expect(supportsDecisionInput(declared, batch, undefined)).toBe(supported);
+  }
+});
+
+it("classifies only an admitted decision route that requires endpoint evidence", () => {
+  const resolveEndpointClass = vi.fn(() => "custom");
+  const facts = { protocol: "fixture", resolveEndpointClass };
+  expect(supportsDecisionRequirements({ capabilities: ["decision"] })).toBe(true);
+  expect(supportsDecisionRequirements({ route: {} })).toBe(false);
+  expect(supportsDecisionRequirements({ route: { protocols: ["fixture"] } }, facts)).toBe(true);
+  for (const route of [{ protocols: [] }, { protocols: ["other"] }, { credentialKinds: [] }]) {
+    expect(
+      supportsDecisionRequirements({ route: { ...route, endpointClasses: ["custom"] } }, facts),
+    ).toBe(false);
+  }
+  expect(resolveEndpointClass).not.toHaveBeenCalled();
+  expect(supportsDecisionRequirements({ route: { endpointClasses: ["custom"] } }, facts)).toBe(
+    true,
+  );
+  expect(resolveEndpointClass).toHaveBeenCalledOnce();
+  expect(supportsDecisionRequirements({ route: { endpointClasses: [] } }, facts)).toBe(false);
+});
+
+it.each(["invalid", "default"])(
+  "does not accept the %s endpoint sentinel as route evidence",
+  (value) => {
+    expect(
+      supportsDecisionRequirements(
+        { route: { endpointClasses: [value] } },
+        {
+          protocol: "fixture",
+          resolveEndpointClass: () => value,
+        },
+      ),
+    ).toBe(false);
+  },
+);
 
 it("distinguishes missing capabilities, undeclared question kinds, and explicit exclusions", () => {
   expect(supportsDecisionInput(undefined, text, undefined)).toBe(false);

@@ -7,9 +7,9 @@ import type { GatewaySessionRow, SessionRunStatus } from "../../api/types.ts";
 import { isSessionRunStateActive } from "../session-run-state.ts";
 import { sessionMatchesArchivedFilter, type SessionArchivedFilter } from "./navigation.ts";
 import {
-  areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
   normalizeAgentId,
+  normalizeDefaultMainSessionAliasForUi,
   parseAgentSessionKey,
 } from "./session-key.ts";
 import { isShallowEqualSessionRow } from "./session-row-equality.ts";
@@ -38,10 +38,8 @@ export type SessionChangedRowResult = {
   applied: boolean;
   key?: string;
   row?: GatewaySessionRow;
-  /** Accepted event facts remain available when a list filter removes the row. */
   admittedRow?: GatewaySessionRow;
   deletedKey?: string;
-  /** A held row reached snapshot reduction; list adapters still own publication. */
   reconciled?: true;
   eventTs?: number;
   ownershipChanged?: boolean;
@@ -67,16 +65,38 @@ export type SessionChangedEventInfo = {
   isAncestorReference: boolean;
 };
 
+export function hasUnconfirmedChildLinks(
+  previous: GatewaySessionRow,
+  children: readonly string[] | undefined,
+  filter: SessionArchivedFilter = "active",
+  change?: SessionChangedEventInfo | null,
+) {
+  if (filter === "all" || !children?.length || children === previous.childSessions) {
+    return false;
+  }
+  const known = new Set(previous.childSessions);
+  return children.some(
+    (key) =>
+      !known.has(key) &&
+      !(
+        change?.key === key &&
+        change.archived !== null &&
+        change.archived === (filter === "archived")
+      ),
+  );
+}
+
 export function sanitizeSessionRow(row: GatewaySessionRow): GatewaySessionRow {
-  let next = row;
-  for (const [key, value] of Object.entries(row)) {
-    if (value === undefined) {
-      if (next === row) {
-        next = { ...row };
-      }
+  const values: unknown[] = Object.values(row);
+  if (!values.includes(undefined)) {
+    return row;
+  }
+  const next = { ...row };
+  Object.keys(row).forEach((key, index) => {
+    if (values[index] === undefined) {
       Reflect.deleteProperty(next, key);
     }
-  }
+  });
   return next;
 }
 
@@ -98,19 +118,22 @@ export function preserveRosterPresentationMetadata(
   ) {
     return incoming;
   }
-  const incomingAgentId = sessionAgentId(incoming, null);
-  const existingAgentId = sessionAgentId(existing, null);
-  if (incomingAgentId && existingAgentId && incomingAgentId !== existingAgentId) {
-    return incoming;
-  }
   let row = incoming;
   for (const field of ["derivedTitle", "lastMessagePreview", "lastAssistantMessage"] as const) {
-    if (incoming[field] === undefined && existing[field] !== undefined) {
-      if (row === incoming) {
-        row = { ...incoming };
-      }
-      Object.assign(row, { [field]: existing[field] });
+    const value = incoming[field] === undefined ? existing[field] : undefined;
+    if (value === undefined) {
+      continue;
     }
+    if (row === incoming) {
+      const incomingAgentId = sessionAgentId(incoming, null);
+      const existingAgentId = sessionAgentId(existing, null);
+      if (incomingAgentId && existingAgentId && incomingAgentId !== existingAgentId) {
+        return incoming;
+      }
+      row = { ...incoming };
+    }
+    const values: Record<string, unknown> = row;
+    values[field] = value;
   }
   return row;
 }
@@ -127,8 +150,6 @@ function isStaleForActiveSession(
     existing.snapshotAt !== undefined &&
     incoming.snapshotAt > existing.snapshotAt
   ) {
-    // Runtime settlement need not write persisted metadata; its newer Gateway
-    // sample still owns liveness. Field receipts fence late cached snapshots.
     return false;
   }
   const incomingUpdatedAt = incoming.updatedAt ?? 0;
@@ -138,31 +159,52 @@ function isStaleForActiveSession(
   );
 }
 
+const rowComparisonKeys = new WeakMap<GatewaySessionRow, { key: string; comparison: string }>();
+
+function rowComparisonKey(row: GatewaySessionRow): string {
+  const previous = rowComparisonKeys.get(row);
+  if (previous && previous.key === row.key) {
+    return previous.comparison;
+  }
+  const comparison = normalizeDefaultMainSessionAliasForUi(row.key);
+  rowComparisonKeys.set(row, { key: row.key, comparison });
+  return comparison;
+}
+
+export function createExistingSessionMatcher(
+  incomingKey: string,
+  selectedGlobalAgentId: string | null,
+): (existing: GatewaySessionRow) => boolean {
+  const comparisonKey = normalizeDefaultMainSessionAliasForUi(incomingKey);
+  const global = isUiGlobalSessionKey(incomingKey);
+  const incomingAgentId = parseAgentSessionKey(incomingKey)?.agentId ?? selectedGlobalAgentId;
+  const incomingAgent = incomingAgentId?.trim() ? normalizeAgentId(incomingAgentId) : null;
+  return (existing) => {
+    const equivalent = Boolean(comparisonKey) && rowComparisonKey(existing) === comparisonKey;
+    if (!equivalent && (!global || existing.kind !== "global")) {
+      return false;
+    }
+    const existingAgentId = sessionAgentId(existing, null);
+    if (existingAgentId && incomingAgent && existingAgentId !== incomingAgent) {
+      return false;
+    }
+    if (equivalent) {
+      return true;
+    }
+    const parsed = parseAgentSessionKey(existing.key);
+    return (
+      parsed?.agentId !== undefined &&
+      normalizeAgentId(parsed.agentId) === normalizeAgentId(selectedGlobalAgentId ?? "")
+    );
+  };
+}
+
 export function matchesExistingSession(
   existing: GatewaySessionRow,
   incomingKey: string,
   selectedGlobalAgentId: string | null,
 ): boolean {
-  const existingAgentId = sessionAgentId(existing, null);
-  const incomingAgentId = parseAgentSessionKey(incomingKey)?.agentId ?? selectedGlobalAgentId;
-  if (
-    existingAgentId &&
-    incomingAgentId?.trim() &&
-    existingAgentId !== normalizeAgentId(incomingAgentId)
-  ) {
-    return false;
-  }
-  if (areUiSessionKeysEquivalent(existing.key, incomingKey)) {
-    return true;
-  }
-  if (!isUiGlobalSessionKey(incomingKey) || existing.kind !== "global") {
-    return false;
-  }
-  const parsed = parseAgentSessionKey(existing.key);
-  return (
-    parsed?.agentId !== undefined &&
-    normalizeAgentId(parsed.agentId) === normalizeAgentId(selectedGlobalAgentId ?? "")
-  );
+  return createExistingSessionMatcher(incomingKey, selectedGlobalAgentId)(existing);
 }
 
 function sessionAgentId(
@@ -208,8 +250,6 @@ export type ParsedSessionChangedEvent = readonly [
   source: Record<string, unknown>,
 ];
 
-// Receipt admission is synchronous: the next event may already reference this row.
-// Copies and local edits cannot certify references by copying a wire revision.
 const ancestorRevisions = new WeakMap<GatewaySessionRow, string>();
 
 function rememberAncestor(row: GatewaySessionRow, offered: GatewaySessionRow, revision: string) {
@@ -224,7 +264,6 @@ export function parseSessionChangedEvent(payload: unknown): ParsedSessionChanged
     return null;
   }
   const session = recordOrNull(event.session);
-  // Full viewer snapshots inherit only explicit clearing receipts from the envelope.
   const source = session
     ? {
         ...(Array.isArray(event.ancestorSessions)
@@ -283,56 +322,55 @@ export function parseSessionChangedEvent(payload: unknown): ParsedSessionChanged
   ];
 }
 
-/** Each authorized ancestor owns its row identity and clock, never the child's event facts. */
-export function sessionChangedSnapshots(payload: unknown): unknown[] {
+export function sessionChangedSnapshots(
+  payload: unknown,
+  mode: "all" | "skip-refs" = "all",
+): unknown[] {
+  const snapshots = [payload];
   const event = recordOrNull(payload);
   if (!event || !Array.isArray(event.ancestorSessions)) {
-    return [payload];
+    return snapshots;
   }
-  return [
-    payload,
-    ...[
-      ...event.ancestorSessions.map((value) => [value, false] as const),
-      ...(Array.isArray(event.ancestorSessionRefs)
-        ? event.ancestorSessionRefs.map((value) => [value, true] as const)
-        : []),
-    ].flatMap(([value, reference]) => {
+
+  const append = (rows: unknown[], reference: boolean) => {
+    for (const value of rows) {
       const row = recordOrNull(value);
       const key = stringValue(row?.key);
-      if (!row || !key) {
-        return [];
-      }
-      return [
-        {
+      if (row && key) {
+        snapshots.push({
           session: row,
           agentId: stringValue(row.agentId) ?? parseAgentSessionKey(key)?.agentId,
           ts: event.ts,
           ancestorSessions: [],
           ...(reference ? { ancestorSessionRef: true } : {}),
-        },
-      ];
-    }),
-  ];
+        });
+      }
+    }
+  };
+  append(event.ancestorSessions, false);
+  if (mode === "all" && Array.isArray(event.ancestorSessionRefs)) {
+    append(event.ancestorSessionRefs, true);
+  }
+  return snapshots;
 }
 
-/** Only held ancestors require coverage; complete Gateway ancestry is access-scoped. */
 export function hasSessionChangedAncestorCoverage(
   rows: readonly GatewaySessionRow[],
   key: string,
   parentKeys: readonly (string | null | undefined)[],
-  snapshots?: readonly unknown[],
+  coversParent?: (parent: GatewaySessionRow) => boolean,
 ): boolean {
+  const comparisonKey = normalizeDefaultMainSessionAliasForUi(key);
+  const matchesChild = (childKey: string) =>
+    normalizeDefaultMainSessionAliasForUi(childKey) === comparisonKey;
+  const parents = new Set(parentKeys.map(normalizeDefaultMainSessionAliasForUi).filter(Boolean));
   return !rows.some(
     (parent) =>
-      (parentKeys.some(
-        (parentKey) =>
-          typeof parentKey === "string" && areUiSessionKeysEquivalent(parentKey, parent.key),
-      ) ||
-        parent.childSessions?.some((childKey) => areUiSessionKeysEquivalent(childKey, key))) &&
-      !snapshots?.some((snapshot) => {
-        const info = parseSessionChangedEvent(snapshot)?.[0];
-        return info && matchesExistingSession(parent, info.key, info.agentId);
-      }),
+      ((parents.size > 0 && parents.has(rowComparisonKey(parent))) ||
+        (comparisonKey &&
+          (parent.childSessions?.some(matchesChild) ||
+            parent.sidebarMoves?.added.some(matchesChild)))) &&
+      !coversParent?.(parent),
   );
 }
 
@@ -340,7 +378,6 @@ export function readSessionChangedEvent(payload: unknown): SessionChangedEventIn
   return parseSessionChangedEvent(payload)?.[0] ?? null;
 }
 
-// Null is a fact here: inherited pin source, allowed workspace read; omission preserves selection.
 const NULLABLE_SESSION_ROW_FIELDS = new Set<string>([
   "updatedAt",
   "activeLeafEntryId",
@@ -390,7 +427,6 @@ export function isSessionRowOutsideResultScope(
   return resultAgentId !== null && incomingAgentId !== null && incomingAgentId !== resultAgentId;
 }
 
-/** Reduces one matched row; its caller owns the roster and request/deletion fences. */
 export function reconcileSessionRow(
   incoming: GatewaySessionRow | undefined,
   previous: GatewaySessionRow | undefined,
@@ -408,7 +444,6 @@ export function reconcileSessionRow(
   if (isSessionRowOutsideResultScope(session, options)) {
     return reject("outside-scope");
   }
-  // Provisional presentation cannot donate metadata, but still fences old/run snapshots.
   const existing = previous && observation?.isProvisional?.(previous) ? undefined : previous;
   if (options.preserveExisting && previous) {
     return reject("preserved");
@@ -440,8 +475,8 @@ export function reconcileSessionRow(
   admittedRow = observation?.project?.(admittedRow, existing) ?? admittedRow;
   const retained = sessionMatchesArchivedFilter(admittedRow, options.archivedFilter ?? "active");
   if (existing && isShallowEqualSessionRow(admittedRow, existing) && retained) {
-    // Confirm only an identical full input; copied omitted fields remain donor facts.
-    const confirmRead = isShallowEqualSessionRow(session, existing);
+    // A projected copy can match using borrowed fields that the read did not confirm.
+    const confirmRead = admittedRow === session || isShallowEqualSessionRow(session, existing);
     if (confirmRead) {
       observation?.observe?.(existing);
     }
@@ -456,20 +491,6 @@ export function reconcileSessionRow(
     observation?.observe?.(row);
   }
   return { disposition: "accepted", row, admittedRow };
-}
-
-/** List owners may admit a certified snapshot after proving its query membership. */
-export function reconcileSessionChangedRow(
-  existing: GatewaySessionRow | undefined,
-  payload: unknown,
-  options: SessionReconcileOptions & { admitSnapshot?: boolean } = {},
-  project?: SessionChangedRowProjection,
-): SessionChangedRowResult {
-  const parsed = parseSessionChangedEvent(payload);
-  if (!parsed) {
-    return { applied: false, row: existing };
-  }
-  return reconcileParsedSessionChangedRow(existing, parsed, options, project);
 }
 
 export function reconcileParsedSessionChangedRow(
@@ -531,7 +552,6 @@ export function reconcileParsedSessionChangedRow(
     }
     return { applied: true, key, deletedKey: existing?.key ?? key };
   }
-  // The Gateway folds cron/spawn-child into direct before projection.
   const kind =
     rowFields.kind === "direct" ||
     rowFields.kind === "group" ||
@@ -567,6 +587,11 @@ export function reconcileParsedSessionChangedRow(
   const offered = {
     ...(fullSnapshot ? {} : existingFields),
     ...rowFields,
+    ...(existing &&
+    existing.sessionId === sessionId &&
+    (existing.sidebarMoves || rowFields.sidebarMoves)
+      ? { sidebarMoves: existing.sidebarMoves }
+      : {}),
     key: existing?.key ?? key,
     kind,
     updatedAt: updatedAt ?? null,
@@ -574,17 +599,21 @@ export function reconcileParsedSessionChangedRow(
     ...(fullSnapshot && snapshotAgentId ? { agentId: snapshotAgentId } : {}),
   };
   const clearedFields: string[] = [];
-  // Optional wire fields use null as a tombstone; the explicit nullable fields keep null.
-  for (const [field, value] of Object.entries(rowFields)) {
+  const fields: string[] = [];
+  for (const field of Object.keys(rowFields)) {
+    const value = rowFields[field];
+    if (value === undefined) {
+      continue;
+    }
+    fields.push(field);
     if (value === null && !NULLABLE_SESSION_ROW_FIELDS.has(field)) {
       Reflect.deleteProperty(offered, field);
       clearedFields.push(field);
     }
   }
-  const fields = [
-    ...Object.keys(rowFields).filter((field) => rowFields[field] !== undefined),
-    ...(existingFields !== existing ? thinkingMetadataFields : []),
-  ];
+  if (existingFields !== existing) {
+    fields.push(...thinkingMetadataFields);
+  }
   const reduced = reconcileSessionRow(
     offered,
     existing,
@@ -595,18 +624,17 @@ export function reconcileParsedSessionChangedRow(
     },
     project && existing
       ? {
-          project: (row) =>
-            project(
-              row,
-              existing,
-              fullSnapshot
-                ? [
-                    ...fields,
-                    ...Object.keys(existing).filter((field) => !Object.hasOwn(row, field)),
-                  ]
-                : fields,
-              info,
-            ),
+          project: (row) => {
+            if (fullSnapshot) {
+              fields.push("childSessions");
+              for (const field of Object.keys(existing)) {
+                if (!Object.hasOwn(row, field)) {
+                  fields.push(field);
+                }
+              }
+            }
+            return project(row, existing, fields, info);
+          },
         }
       : undefined,
   );

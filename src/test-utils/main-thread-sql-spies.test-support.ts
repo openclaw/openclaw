@@ -4,7 +4,6 @@ import { requireNodeSqlite } from "../infra/node-sqlite.js";
 
 type SqlObservationOptions = {
   includeClose?: boolean;
-  /** Observe bound SQL before the caller can dispose its statement. */
   onStatement?: (sql: string) => void;
 };
 
@@ -32,7 +31,6 @@ function mainThreadSqlSpies({ includeClose, onStatement }: SqlObservationOptions
   ];
 }
 
-// Callers retain ownership of assertion timing and restoration.
 export function observeMainThreadSql(options: SqlObservationOptions = {}) {
   return observeSqlCalls(mainThreadSqlSpies(options));
 }
@@ -63,7 +61,6 @@ export function observeMainThreadReads(
         spy.mockImplementation(
           new Proxy(original, {
             apply(target, receiver: StatementSync, args) {
-              // Capture before control returns to the statement's disposal owner.
               onRead(receiver.sourceSQL, args);
               return Reflect.apply(target, receiver, args);
             },

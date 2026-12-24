@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
@@ -6,6 +7,7 @@ import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.j
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
 import * as controllerState from "../../sessions/session-controller.state.js";
+import { readSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
 import { testing } from "../../sessions/session-controller.test-support.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -40,7 +42,6 @@ function steeringRequester() {
     profileId: "steering-requester",
     scopes: ["operator.read", "operator.write"],
     source: {},
-    assertCurrent() {},
   });
 }
 
@@ -75,7 +76,6 @@ it("consumes human steering once after the same logical owner recovers its detac
     const oldBackend = getSessionControllerEntryForOperation(operation).attachment?.backend?.handle;
     expect(oldBackend).toBeDefined();
     operation.detachBackend(oldBackend!);
-    // Observe the real readiness call without replacing its result or authority.
     const readiness = vi.spyOn(controllerState, "waitForReplyOperationBackend");
     const followup = vi.fn(async () => {});
     const resultState: ReplyOperationRunState = {};
@@ -110,10 +110,64 @@ it("consumes human steering once after the same logical owner recovers its detac
       expect(recoveredQueue).toHaveBeenCalledOnce();
       expect(resultState.admission).toEqual({ status: "accepted", mode: "steer" });
       expect(run.controllerInput?.phase).toBe("consumed");
+      expect(run.controllerInput?.consumingTurnSettlement).toBe(operation.ownerSettlement);
       expect(followup).not.toHaveBeenCalled();
     } finally {
       readiness.mockRestore();
-      clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
+      clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
+      operation.complete();
+      await steering;
+    }
+  });
+});
+
+it("reports the wait of a steer the reply runner delivers", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const key = "agent:main:reply-runner-steer-wait";
+    const run = createQueueTestRun({
+      prompt: "use the new requirements",
+      messageId: "reply-runner-steer",
+      originatingChannel: "webchat",
+    });
+    Object.assign(run.run, { agentId: "main", sessionKey: key, senderIsOwner: true });
+    const { operation, fingerprint } = await prepareOperation(run);
+    const committed = createDeferred();
+    let queueIdentity: string | undefined;
+    attachSteerBackend(operation, fingerprint, {
+      async queueMessage() {
+        throw new Error("Expected awaited steering");
+      },
+      async queueMessageAsync(_text, options, preparation) {
+        await preparation.prepareCurrent();
+        preparation.assertCurrent();
+        queueIdentity = options?.queueIdentity;
+        options?.onQueueAccepted?.(true);
+        await committed.promise;
+      },
+      steerNow: {
+        read: (identity) => ({ status: "blocked", tools: [identity] }),
+        send: () => ({ status: "settled", tools: [] }),
+      },
+    });
+    const steering = runActiveReplySteer(
+      createSteerParams(key, run, operation, {
+        opts: { runId: run.messageId },
+        runFollowup: vi.fn(async () => {}),
+      }),
+    );
+    try {
+      await vi.waitFor(() => expect(queueIdentity).toBeDefined());
+      const input = expectDefined(run.controllerInput, "steer source");
+      expect(readSessionControllerSteerNow(input)).toEqual({
+        status: "blocked",
+        tools: [queueIdentity],
+      });
+      committed.resolve();
+      await expect(steering).resolves.toBe("handled");
+      expect(readSessionControllerSteerNow(input)).toBeUndefined();
+    } finally {
+      committed.resolve();
+      clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
       operation.complete();
       await steering;
     }
@@ -171,7 +225,7 @@ it("adopts active steering through prepared policy without caller-thread SQL", a
       calls.expectIdle();
     } finally {
       calls.restore();
-      clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
+      clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
       operation.complete();
     }
   });
@@ -244,7 +298,7 @@ it.for([
           expect(followup).toHaveBeenCalledOnce();
         }
       } finally {
-        clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
+        clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
         operation.complete();
       }
     });
@@ -311,9 +365,12 @@ it.for([undefined, true])(
           await steer(run);
         }
         await steer(runs[0]!);
-        clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target, [
-          runs[2]!.controllerInput!,
-        ]);
+        clearSessionQueues(
+          [key],
+          "reset",
+          getSessionControllerEntryForOperation(operation).target,
+          [runs[2]!.controllerInput!],
+        );
         expect(injected).toEqual([]);
         expect(executed).toEqual([]);
         expect(operation.result).toBeNull();
@@ -322,7 +379,7 @@ it.for([undefined, true])(
         await Promise.all(runs.map((run) => run.controllerInput!.settlement.promise));
         expect(executed).toEqual(["second", "third"]);
       } finally {
-        clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
+        clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
         operation.complete();
       }
     });
@@ -385,7 +442,6 @@ it.for([
             },
           }),
         );
-        // Explicit cross-requester steering retains its existing authorization checks.
         expect(injected).toEqual(sender === "alice" ? [run.prompt] : []);
         operation.complete();
         if (sender !== "alice") {
@@ -393,7 +449,7 @@ it.for([
         }
         await run.controllerInput?.settlement.promise;
       } finally {
-        clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
+        clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
         operation.complete();
       }
     });

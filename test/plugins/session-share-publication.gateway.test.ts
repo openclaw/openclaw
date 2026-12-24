@@ -1,4 +1,3 @@
-// Real TLS, signed pairing and plugin registration; minimal startup skips discovery.
 import { X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import https from "node:https";
@@ -199,7 +198,6 @@ it.each([false, true])(
     );
     cleanup.defer(() => gateway.close({ reason: "session-share proof complete" }));
     await gateway.startupSettled;
-    // Local Access-shaped edge proves header delivery, not live Cloudflare policy.
     const edgeClaim = await acquireTestPortBlock({ offsets: [0] });
     const edge = https.createServer(tlsConfig);
     let edgeHeadersSeen = false;
@@ -214,7 +212,6 @@ it.each([false, true])(
       const upstream = tls.connect(
         { host: "127.0.0.1", port: claim.port, rejectUnauthorized: false },
         () => {
-          // The deliberately expired test certificate is authenticated by its exact pin.
           if (
             new X509Certificate(upstream.getPeerCertificate(true).raw).fingerprint256 !==
             new X509Certificate(TEST_TLS_CERT_PEM).fingerprint256
@@ -424,7 +421,7 @@ it.each([false, true])(
         });
       },
       false,
-      "gateway closed (4001): publication transport authority changed",
+      "gateway closed (4001): Publication transport credentials changed. Reconnect and try again.",
     );
     await expect(list()).rejects.toThrow("gateway not connected");
     if (!rotated.ok) {
@@ -443,7 +440,6 @@ it.each([false, true])(
     expect(
       (await fresh.request<{ sessions: unknown[] }>("session-share.list", {})).sessions,
     ).toHaveLength(1);
-    // Model another process removing the canonical person from the isolated store.
     openOpenClawStateDatabase().db.prepare("DELETE FROM user_profiles WHERE id = ?").run(person.id);
     await expect(
       fresh.request("session-share.read", { threadId: "agent:main:shared" }),

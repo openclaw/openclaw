@@ -1,4 +1,3 @@
-// Manifest transaction tests for the remote workspace sync scripts.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -39,7 +38,6 @@ async function expectNoTransactions(root: string) {
 }
 
 function transactionRunner(workspace: string, env = process.env) {
-  // Unlike manifests, transactions take the action before the workspace.
   const runTransaction = (action: string, nonce: string, input?: string) =>
     runCommandWithTimeout(
       [process.execPath, "-e", REMOTE_WORKSPACE_ACCEPTED_TRANSACTION_JS, action, workspace, nonce],
@@ -105,7 +103,6 @@ function spawnTransaction(argv: string[], env: NodeJS.ProcessEnv) {
   child.stderr.on("data", (chunk: string) => {
     stderr += chunk;
   });
-  // close follows stdout drainage, so a readiness line cannot lose to successful settlement.
   const exited = new Promise<{
     code: number | null;
     signal: NodeJS.Signals | null;
@@ -272,7 +269,6 @@ describe("remote workspace manifest script", () => {
     await fs.chmod(path.join(workspace, "parent"), 0o700);
   });
 
-  // The in-flight applied outcome is covered by workspace-accepted-sync.test.ts.
   it.each(["begun", "committed"] as const)(
     "reports strict settlement for %s transactions",
     async (outcome) => {
@@ -431,6 +427,25 @@ process.kill = function(pid, signal) {
     });
     await expectFiles(workspace, { "result.txt": "old\n" });
     await expectNoTransactions(root);
+  });
+
+  it("rejects a nested Git checkout before publishing a workspace manifest", async () => {
+    const { workspace, runManifest, manifestRoot, capture } = await fixture("openclaw-nested-git-");
+    await writeFiles(workspace, { "notes.txt": "base" });
+    const baseCommit = await initializeScriptGitWorkspace(workspace, "notes.txt");
+    await writeFiles(workspace, { "tools/repo/file.txt": "nested" });
+    const nested = path.join(workspace, "tools", "repo");
+    await initializeScriptGitWorkspace(nested, "file.txt");
+
+    const result = await runManifest([baseCommit]);
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("tools/repo");
+    expect(result.stderr).toContain("outside the synchronized workspace");
+    expect(await fs.readdir(manifestRoot)).toEqual([]);
+
+    await fs.rename(nested, path.join(workspace, "..", "moved-repo"));
+    const { manifest } = await capture(baseCommit);
+    expect(manifest.entries.map((entry) => entry.path)).toEqual(["notes.txt"]);
   });
 
   it("keeps the gateway's canonical manifest available across a second turn", async () => {

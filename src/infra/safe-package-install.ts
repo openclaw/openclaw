@@ -1,4 +1,4 @@
-import type { NpmProjectInstallEnvOptions } from "./npm-install-env.js";
+import type { NpmConfigScope, NpmProjectInstallEnvOptions } from "./npm-install-env.js";
 import { createNpmProjectInstallEnv, findExplicitNpmConfigKeys } from "./npm-install-env.js";
 
 type SafeNpmInstallEnvOptions = NpmProjectInstallEnvOptions & {
@@ -16,11 +16,6 @@ type SafeNpmInstallArgsOptions = {
   omitPeer?: boolean;
 };
 
-/**
- * Creates a project-local npm install environment for untrusted package dirs.
- * It disables lifecycle scripts, global/workspace leakage, prompts, and noisy
- * npm features while preserving caller-supplied process env values.
- */
 export function createSafeNpmInstallEnv(
   env: NodeJS.ProcessEnv,
   options: SafeNpmInstallEnvOptions = {},
@@ -45,16 +40,21 @@ export function createSafeNpmInstallEnv(
       npm_config_yes: "true",
     });
   }
-  // npm 12 changed these defaults from all to none. Preserve npm 11 behavior
-  // only when the operator has not set a policy through env or npmrc.
-  const sourcePolicies = findExplicitNpmConfigKeys(nextEnv, ["allow-git", "allow-remote"], options);
+  applyNpmDependencySourceDefaults(nextEnv, options);
+  return nextEnv;
+}
+
+export function applyNpmDependencySourceDefaults(
+  env: NodeJS.ProcessEnv,
+  scope: NpmConfigScope = {},
+): void {
+  const sourcePolicies = findExplicitNpmConfigKeys(env, ["allow-git", "allow-remote"], scope);
   if (!sourcePolicies.has("allow-git")) {
-    nextEnv.npm_config_allow_git = "all";
+    env.npm_config_allow_git = "all";
   }
   if (!sourcePolicies.has("allow-remote")) {
-    nextEnv.npm_config_allow_remote = "all";
+    env.npm_config_allow_remote = "all";
   }
-  return nextEnv;
 }
 
 export function createSafeNpmInstallArgs(options: SafeNpmInstallArgsOptions = {}): string[] {

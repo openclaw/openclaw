@@ -1,14 +1,21 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createNoisyPngBuffer } from "../../test/helpers/image-fixtures.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate, waitForGate } from "../agents/entered-gate.test-support.js";
 import { createCanvasDocument } from "../canvas/documents.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
 import {
+  applySessionEntryLifecycleMutation,
+  commitReplySessionInitialization,
+  loadReplySessionInitializationSnapshot,
   loadSessionEntry,
   patchSessionEntryCore,
+  resetSessionEntryLifecycle,
   upsertSessionEntryCore,
+  waitForSessionTranscriptProjection,
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionPublicShare } from "../config/sessions/session-public-share.js";
@@ -16,6 +23,7 @@ import * as transcriptMatch from "../config/sessions/session-transcript-match.js
 import * as historyReaders from "../config/sessions/session-transcript-worker-readers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
+import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -99,11 +107,86 @@ async function seed(messages: unknown[], target = locator) {
       message: typeof content === "string" ? { role: "user", content } : content,
     })),
   ]);
+  await waitForSessionTranscriptProjection(target);
   projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
   await projection.ensureMaterialized();
 }
 
 describe("anonymous published session reader", () => {
+  it.each([
+    ["single", "clear", false],
+    ["batched", "clear", false],
+    ["reply", "clear", false],
+    ["single", "preserve-tail", true],
+    ["batched", "preserve-tail", true],
+    ["reply", "preserve-tail", true],
+    ["unchanged", "clear", true],
+  ] as const)("%s %s reset retains publication: %s", async (writer, context, active) => {
+    await withPublicTestState(async () => {
+      await seed(["Published before reset"]);
+      expect(await readPublicSessionShare(cfg, locator)).not.toBeNull();
+      const storePath = resolveDefaultSessionStorePath(locator.agentId);
+      const previous = expectDefined(loadSessionEntry(locator), "published session");
+      const sharingChanges: string[] = [];
+      const stop = onSessionLifecycleEvent((event) => {
+        if (event.reason === "sharing") {
+          sharingChanges.push(event.sessionKey);
+        }
+      });
+      const entry = {
+        ...(writer === "batched" || writer === "reply"
+          ? previous
+          : { sessionId: locator.sessionId }),
+        lifecycleRevision: "after-reset",
+        updatedAt: 2,
+      };
+      const resetBoundary = { context, reason: "reset" as const, cwd: "/synthetic/workspace" };
+      try {
+        if (writer === "reply") {
+          const scope = { ...locator, storePath };
+          const snapshot = await loadReplySessionInitializationSnapshot(scope);
+          const result = await commitReplySessionInitialization({
+            ...scope,
+            activeSessionKey: locator.sessionKey,
+            expectedRevision: snapshot.revision,
+            snapshotEntry: snapshot.currentEntry,
+            previousEntry: previous,
+            sessionEntry: entry,
+            resetBoundary,
+          });
+          if (!result.ok) {
+            throw new Error("Reply reset did not commit");
+          }
+          await upsertSessionEntryCore(locator, result.sessionEntry);
+        } else if (writer === "batched") {
+          await applySessionEntryLifecycleMutation({
+            agentId: locator.agentId,
+            storePath,
+            skipMaintenance: true,
+            upserts: [{ sessionKey: locator.sessionKey, entry, resetBoundary }],
+          });
+        } else {
+          const result = await resetSessionEntryLifecycle({
+            agentId: locator.agentId,
+            storePath,
+            target: { canonicalKey: locator.sessionKey, storeKeys: [locator.sessionKey] },
+            resetBoundary,
+            buildNextEntry: ({ currentEntry }) =>
+              writer === "unchanged" ? expectDefined(currentEntry, "unchanged session") : entry,
+          });
+          await upsertSessionEntryCore(locator, { ...previous, ...result.nextEntry });
+        }
+        await currentProjection().ensureMaterialized();
+        expect(loadSessionEntry(locator)?.sessionId).toBe(locator.sessionId);
+        expect(isPublicSessionShareActive(cfg, locator)).toBe(active);
+        expect((await readPublicSessionShare(cfg, locator)) !== null).toBe(active);
+        expect(sharingChanges).toEqual(active ? [] : [locator.sessionKey]);
+      } finally {
+        stop();
+      }
+    });
+  });
+
   it("checks twenty warm publication readers without Gateway-thread SQLite", async () => {
     await withPublicTestState(async () => {
       await seed(["Public text"]);
@@ -345,7 +428,11 @@ describe("anonymous published session reader", () => {
     await withPublicTestState(async () => {
       await seed([
         { role: "system", content: "Private system prelude" },
-        { role: "user", content: "Private runtime input", provenance: { kind: "internal" } },
+        {
+          role: "user",
+          content: "Private runtime input".repeat(512 * 1024),
+          provenance: { kind: "internal" },
+        },
         { role: "assistant", content: "Ready to help" },
         "Opening public request",
         ...Array.from({ length: 205 }, (_, index) => `Later request ${index}`),
@@ -453,8 +540,7 @@ describe("anonymous published session reader", () => {
     async (action, { signal }) => {
       await withPublicTestState(async () => {
         await seed(["Must not escape after closure"]);
-        const membershipRead = Promise.withResolvers<void>();
-        const releaseMembership = Promise.withResolvers<void>();
+        const membershipGate = createEnteredGate();
         const revalidation = Promise.withResolvers<void>();
         let holdMembership = false;
         let historyReturned = false;
@@ -467,8 +553,7 @@ describe("anonymous published session reader", () => {
               readers.readMembershipFacts = async (...input) => {
                 const result = await readMembership.call(readers, ...input);
                 if (holdMembership) {
-                  membershipRead.resolve();
-                  await withinTest(releaseMembership.promise, signal);
+                  await withinTest(membershipGate.hold(), signal);
                 }
                 return result;
               };
@@ -502,14 +587,12 @@ describe("anonymous published session reader", () => {
               { workerGuard: {} },
             );
             if (holdMembership) {
-              // Complete metadata receipts stay ready; explicit invalidation requires reconciliation.
               sessionChanges.emit({
                 agentId: locator.agentId,
                 sessionKey: locator.sessionKey,
                 factsInvalidated: "category",
               });
-              // Hold the real worker result before the projection accepts it.
-              await withinTest(membershipRead.promise, signal);
+              await withinTest(membershipGate.entered, signal);
               expect(currentProjection().sharingTargetState(rowQuery).status).toBe("pending");
             }
             historyReturned = true;
@@ -519,15 +602,13 @@ describe("anonymous published session reader", () => {
         const reading = readPublicSessionShare(cfg, locator);
         try {
           if (action === "metadata") {
-            await withinTest(
-              awaitGateBeforeSettlement(
-                revalidation.promise,
-                reading,
-                "Public session read settled before rejoining invalidated membership",
-              ),
+            await waitForGate(
+              revalidation.promise,
+              reading,
+              "Public session read settled before rejoining invalidated membership",
               signal,
             );
-            releaseMembership.resolve();
+            membershipGate.release();
           }
           const result = await reading;
           if (action === "metadata") {
@@ -541,7 +622,7 @@ describe("anonymous published session reader", () => {
             expect(loadSessionEntry(locator)?.publicShare).toBeUndefined();
           }
         } finally {
-          releaseMembership.resolve();
+          membershipGate.release();
           await Promise.allSettled([reading]);
         }
       });

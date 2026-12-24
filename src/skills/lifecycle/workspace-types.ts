@@ -1,4 +1,3 @@
-/** File-host lifecycle contracts shared by local operations and remote workspace adapters. */
 import type { ArchiveLogger } from "../../infra/archive.js";
 import type { ClawHubDownloadResult } from "../../infra/clawhub-artifacts.js";
 import type {
@@ -14,7 +13,6 @@ import type { SkillInstallSpec, SkillsInstallPreferences } from "../types.js";
 import type { SkillInstallResult } from "./install-types.js";
 import type { ClawHubSkillFileState } from "./skill-tree-digest.js";
 
-/** Result shape for installing a skill archive into a workspace skills dir. */
 export type SkillArchiveInstallResult =
   | { ok: true; targetDir: string; transaction?: PackageDirInstallTransaction }
   | {
@@ -35,13 +33,9 @@ export type SkillRootInstallFiles = {
   timeoutMs?: number;
   logger?: ArchiveLogger;
   rootMarkers?: readonly string[];
-  /** Revalidate the caller at the workspace host's final filesystem publication. */
   beforePersistentApply?: () => void;
-  /** Keep a deferred replacement bound to its current package lifecycle owner. */
   assertOwned?: () => void;
-  /** Undefined skips the native update guard; null means the install was absent. */
   expectedClawHubState?: ClawHubSkillFileState | null;
-  /** Retain the previous directory until the package install settles. */
   deferCommit?: boolean;
 };
 
@@ -143,7 +137,6 @@ export type TrackedUpdateTarget =
 
 export type ClawHubSkillUninstallPlan = ClawHubSkillFileState & {
   workspaceDir: string;
-  // Replan from the registry identity so publisher/source changes cannot retarget deletion.
   requestedRef: string;
   version: string;
   installedAt: number;
@@ -163,6 +156,7 @@ export type SkillSourceOrigin = {
   source: "path" | "git";
   spec: string;
   slug: string;
+  name?: string;
   installedAt: number;
   git?: {
     url: string;

@@ -3,7 +3,7 @@ import {
   GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
 } from "../../packages/gateway-protocol/src/client-info.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
@@ -104,20 +104,19 @@ it("binds the plugin ID and delivers only to the requesting browser", async () =
 });
 
 it.for<[string, (h: ReturnType<typeof createHarness>) => void, RegExp]>([
-  ["caller revoked", (h) => h.revoke(), /authority/],
+  ["caller revoked", (h) => h.revoke(), /authority closed|could not start/],
   ["plugin retired", (h) => markPluginRegistryRetired(h.registry), /current plugin runtime/],
   ["plugin disabled", (h) => Object.assign(h.plugin, { enabled: false }), /current plugin runtime/],
   [
     "requester disconnected",
     (h) => Object.assign(h.requester, { invalidated: true }),
-    /authority|no longer connected|lost access/,
+    /authority closed|could not start|no longer connected|lost access/,
   ],
 ])(
   "rejects %s during handler preparation without redirecting delivery",
   async ([, revoke, error], { signal }) => {
     using harness = createHarness();
     const gate = heldWork();
-    // Hold only loading: revocation must cross the real router's authorization boundary.
     const handlers = createLazyCoreHandlers({
       methods: ["ui.command"],
       loadHandlers: async () => {
@@ -130,14 +129,7 @@ it.for<[string, (h: ReturnType<typeof createHarness>) => void, RegExp]>([
     const pending = harness.open();
     const rejected = expect(pending).rejects.toThrow(error);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          gate.entered,
-          pending,
-          "panel request settled before preparation",
-        ),
-        signal,
-      );
+      await waitForGate(gate.entered, pending, "panel request settled before preparation", signal);
       revoke(harness);
     } finally {
       gate.release();

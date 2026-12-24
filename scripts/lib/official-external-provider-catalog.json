@@ -2189,6 +2189,60 @@
       }
     },
     {
+      "name": "@openclaw/stencil-provider",
+      "description": "OpenClaw omp pass (Stencil Cloud) provider plugin.",
+      "source": "official",
+      "kind": "provider",
+      "openclaw": {
+        "plugin": {
+          "id": "stencil",
+          "label": "omp pass"
+        },
+        "providers": [
+          {
+            "id": "stencil",
+            "name": "omp pass",
+            "docs": "/providers/stencil",
+            "categories": ["cloud", "llm"],
+            "envVars": ["STENCIL_API_KEY"],
+            "authChoices": [
+              {
+                "method": "device-code",
+                "choiceId": "stencil",
+                "choiceLabel": "omp pass (browser sign-in)",
+                "choiceHint": "Approve OpenClaw in your browser",
+                "groupId": "stencil",
+                "groupLabel": "omp pass",
+                "groupHint": "Browser sign-in or API key",
+                "onboardingScopes": ["text-inference"]
+              },
+              {
+                "method": "api-key",
+                "choiceId": "stencil-api-key",
+                "appGuidedSecret": true,
+                "choiceLabel": "omp pass API key",
+                "choiceHint": "Claude, GPT, Gemini and DeepSeek on one omp pass",
+                "groupId": "stencil",
+                "groupLabel": "omp pass",
+                "groupHint": "Browser sign-in or API key",
+                "optionKey": "stencilApiKey",
+                "cliFlag": "--stencil-api-key",
+                "cliOption": "--stencil-api-key <key>",
+                "cliDescription": "omp pass (Stencil Cloud) API key",
+                "onboardingScopes": ["text-inference"]
+              }
+            ]
+          }
+        ],
+        "install": {
+          "clawhubSpec": "clawhub:@openclaw/stencil-provider",
+          "npmSpec": "@openclaw/stencil-provider",
+          "defaultChoice": "npm",
+          "minHostVersion": ">=2026.12.16"
+        }
+      }
+    },
+    {
       "name": "@openclaw/tencent-provider",
       "description": "OpenClaw Tencent Cloud provider plugin (TokenHub + Token Plan)",
       "source": "official",

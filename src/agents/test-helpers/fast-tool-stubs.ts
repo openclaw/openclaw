@@ -1,15 +1,9 @@
-/**
- * Fast generic tool stubs.
- *
- * Provides lightweight tool records and shared mocks for media/web/plugin tool imports.
- */
 import { vi } from "vitest";
 
 type StubTool = {
   name: string;
   description: string;
   parameters: { type: "object"; properties: Record<string, unknown> };
-  // Keep the exported type portable: don't leak Vitest's mock types into .d.ts.
   execute: (...args: unknown[]) => unknown;
 };
 

@@ -1,24 +1,18 @@
-/** Normalizes accepted child-session spawn results from loose tool payloads. */
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { OperationalRunInstanceRef } from "./admitted-run-context.js";
 
-// Helpers for recognizing accepted session-spawn tool results.
 export type AcceptedSessionSpawn = {
   runId: string;
   childSessionKey: string;
   sessionUrl?: string;
   publicRead?: boolean;
   label?: string;
-  /** True only when this child owns a terminal completion for its requester. */
   expectsCompletionMessage?: boolean;
-  /** Host-recorded: the requester still collects this child itself (sessions_spawn collect=true). */
   collector?: true;
 };
 
-// Accounting follows the exact admission through provider fallback and plugin
-// refresh. A reused run ID must never inherit another operational instance's children.
 const acceptedSpawnsByRun = resolveGlobalSingleton(
   Symbol.for("openclaw.acceptedSessionSpawnsByRun"),
   () => new WeakMap<OperationalRunInstanceRef, Map<string, AcceptedSessionSpawn>>(),
@@ -34,14 +28,11 @@ export function mergeAcceptedSessionSpawnsForRun(
     acceptedSpawnsByRun.set(instance, receipts);
   }
   for (const spawn of accepted) {
-    // The producer owns acceptance and completion retirement; a later harness
-    // projection cannot erase acceptance or revive a cancelled obligation.
     receipts?.set(spawn.runId, receipts.get(spawn.runId) ?? spawn);
   }
   return receipts ? [...receipts.values()] : [];
 }
 
-/** A confirmed cancellation preserves acceptance but ends its owed completion. */
 export function retireAcceptedSessionSpawnCompletionForRun(
   instance: OperationalRunInstanceRef,
   spawn: Pick<AcceptedSessionSpawn, "runId" | "childSessionKey">,
@@ -57,7 +48,6 @@ export function retireAcceptedSessionSpawnCompletionForRun(
   }
 }
 
-/** A collected result preserves acceptance but ends its owed collection. */
 export function retireAcceptedSessionSpawnCollectionForRun(
   instance: OperationalRunInstanceRef,
   runIds: readonly string[],
@@ -72,7 +62,6 @@ export function retireAcceptedSessionSpawnCollectionForRun(
   }
 }
 
-/** Normalize a tool result that accepted a child session spawn. */
 export function normalizeAcceptedSessionSpawnResult(result: unknown): AcceptedSessionSpawn | null {
   const details = asOptionalRecord(asOptionalRecord(result)?.details);
   if (!details || details.status !== "accepted") {
@@ -96,21 +85,18 @@ export function normalizeAcceptedSessionSpawnResult(result: unknown): AcceptedSe
   };
 }
 
-/** Return true when a collection contains at least one accepted child spawn. */
 export function hasAcceptedSessionSpawn(
   acceptedSessionSpawns?: readonly AcceptedSessionSpawn[],
 ): boolean {
   return Boolean(acceptedSessionSpawns?.length);
 }
 
-/** Return true when an accepted child owns the requester's terminal completion. */
 export function hasCompletionMessageSessionSpawn(
   acceptedSessionSpawns?: readonly AcceptedSessionSpawn[],
 ): boolean {
   return acceptedSessionSpawns?.some((spawn) => spawn.expectsCompletionMessage === true) === true;
 }
 
-/** Return true when an accepted child owes the requester a completion or awaits its collection. */
 export function hasOwedSessionSpawn(acceptedSessionSpawns?: readonly AcceptedSessionSpawn[]) {
   return (
     acceptedSessionSpawns?.some(

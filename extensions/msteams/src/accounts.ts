@@ -189,9 +189,10 @@ function resolveMSTeamsAccountWithMode(params: {
   const channelEnabled = params.cfg.channels?.msteams?.enabled !== false;
   const config = resolveMSTeamsAccountConfig(params.cfg, accountId);
   const accountEnabled = config.enabled !== false;
+  const enabled = channelEnabled && accountEnabled;
   const pathPrefix = resolveMSTeamsAccountConfigPath(params.cfg, accountId);
   const credentialResolution =
-    params.mode === "inspect"
+    params.mode === "inspect" || !enabled
       ? inspectMSTeamsCredentials(config, {
           allowEnvFallback: accountId === DEFAULT_ACCOUNT_ID,
         })
@@ -230,7 +231,7 @@ function resolveMSTeamsAccountWithMode(params: {
     certificate?.status === "configured_unavailable" ? [certificate.diagnostic] : undefined;
   return {
     accountId,
-    enabled: channelEnabled && accountEnabled,
+    enabled,
     configured: credentialResolution.status !== "missing",
     tokenStatus:
       credentialResolution.status === "missing"

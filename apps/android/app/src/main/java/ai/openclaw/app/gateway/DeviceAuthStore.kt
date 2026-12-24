@@ -58,6 +58,25 @@ interface DeviceAuthTokenStore {
   )
 }
 
+private const val DEVICE_TOKEN_KEY_PREFIX = "gateway.deviceToken."
+private const val DEVICE_TOKEN_META_KEY_PREFIX = "gateway.deviceTokenMeta."
+
+private fun SecurePrefs.isGatewayRoleKey(
+  key: String,
+  prefix: String,
+  gatewayId: String,
+): Boolean {
+  val start = "$prefix${gatewayId.trim()}."
+  if (!key.startsWith(start)) return false
+  val suffix = key.removePrefix(start)
+  if (suffix.count { it == '.' } == 1) return true
+  return suffix.startsWith("browser.openclaw-proxy-") &&
+    gatewayRegistry.entries.value.none { it.stableId.startsWith(gatewayId.trim() + ".") && key.startsWith(prefix + it.stableId + ".") }
+}
+
+/** Whether any role token for [gatewayId] is stored, under any device identity. */
+internal fun SecurePrefs.hasGatewayDeviceTokens(gatewayId: String): Boolean = secureKeys().any { isGatewayRoleKey(it, DEVICE_TOKEN_KEY_PREFIX, gatewayId) }
+
 /** SecurePrefs-backed implementation of Android gateway device-token storage. */
 class DeviceAuthStore(
   private val prefs: SecurePrefs,
@@ -135,17 +154,31 @@ class DeviceAuthStore(
     prefs.remove(metadataKey(gatewayId, deviceId, role))
   }
 
+  fun clearGateway(
+    gatewayId: String,
+    keepScope: String? = null,
+  ) {
+    synchronized(lock) {
+      val keys =
+        prefs.secureKeys().filter { key ->
+          val prefix = if (key.startsWith(DEVICE_TOKEN_META_KEY_PREFIX)) DEVICE_TOKEN_META_KEY_PREFIX else DEVICE_TOKEN_KEY_PREFIX
+          prefs.isGatewayRoleKey(key, prefix, gatewayId) && (keepScope == null || !prefs.isGatewayRoleKey(key, prefix, keepScope))
+        }
+      prefs.removeSecureKeys(keys)
+    }
+  }
+
   private fun tokenKey(
     gatewayId: String,
     deviceId: String,
     role: String,
-  ): String = "gateway.deviceToken.${keySuffix(gatewayId, deviceId, role)}"
+  ): String = "$DEVICE_TOKEN_KEY_PREFIX${keySuffix(gatewayId, deviceId, role)}"
 
   private fun metadataKey(
     gatewayId: String,
     deviceId: String,
     role: String,
-  ): String = "gateway.deviceTokenMeta.${keySuffix(gatewayId, deviceId, role)}"
+  ): String = "$DEVICE_TOKEN_META_KEY_PREFIX${keySuffix(gatewayId, deviceId, role)}"
 
   private fun keySuffix(
     gatewayId: String,

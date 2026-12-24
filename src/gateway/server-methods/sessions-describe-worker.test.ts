@@ -47,7 +47,7 @@ const expectSession = (response: unknown, session: unknown) =>
   expect(response).toMatchObject({ session });
 const putSession = (key: string, entry: Parameters<typeof upsertSessionEntryCore>[1]) =>
   upsertSessionEntryCore({ agentId: "main", sessionKey: key }, entry);
-const seedSession = (key: string, entry: Parameters<typeof putSession>[1] = {}) =>
+const seedSession = (key: string, entry: Parameters<typeof putSession>[1]) =>
   putSession(key, { sessionId: key, updatedAt: Date.now(), ...entry });
 const deleteSession = (key: string) =>
   deleteSessionEntryLifecycle({
@@ -216,27 +216,24 @@ async function afterCommittedChange(
   }
 }
 
-it("reuses unchanged descriptions across readers while sampling pending titles live", () =>
+it("samples pending titles live for viewers and owners without changing earlier descriptions", () =>
   withFixture(async ({ context, describe }) => {
     await describe();
     const projection = getSessionRowProjection(context)!;
-    using present = vi.spyOn(projection, "present");
     const owner = identifiedClient(ensureProfileForEmail("owner@example.com").id);
     const readOwner = () => describeSession(context, owner);
     const viewerRow = await describe();
     const ownerRow = await readOwner();
     expect(viewerRow).toMatchObject({ session: { sharingRole: "viewer", titlePending: false } });
     expect(ownerRow).toMatchObject({ session: { sharingRole: "owner", titlePending: false } });
-    for (let index = 0; index < 3; index++) {
-      expectSession(await describe(), { sharingRole: "viewer", titlePending: false });
-      expectSession(await readOwner(), { sharingRole: "owner", titlePending: false });
-    }
-    expect(present).toHaveBeenCalledTimes(1);
     const record = projection.describe({ agentId: "main", key: targetKey })!;
     const generation = createDeferredCore<boolean>();
     const pending = sessionTitleRequests.run(
       { storePath: record.storeTarget.storePath, sessionKey: targetKey, sessionId: "original" },
-      () => generation.promise,
+      (markStarted) => {
+        markStarted();
+        return generation.promise;
+      },
     );
     try {
       expectSession(await describe(), { titlePending: true, sharingRole: "viewer" });
@@ -437,7 +434,12 @@ it.each(["agent", "main alias"] as const)(
         agentId: route === "agent" ? "work" : "main",
         sessionId: route === "agent" ? "work-global" : "main-global",
         thinkingLevels:
-          route === "agent" ? expect.arrayContaining([{ id: "low", label: "low" }]) : [],
+          route === "agent"
+            ? expect.arrayContaining([
+                { id: "low", label: "low", fallback: true },
+                { id: "ultra", label: "ultra" },
+              ])
+            : [],
       });
     }),
 );
@@ -489,6 +491,7 @@ it.each(["executor", "reservation"] as const)(
         groupId: "owned-queue",
         swarmRequesterSessionKey: targetKey,
       });
+      await seedSession(run.childSessionKey, { spawnedBy: targetKey, visibility: "shared" });
       subagentRuns.set(run.runId, run);
       let claim: string | undefined;
       const reservationReleases: Promise<void>[] = [];

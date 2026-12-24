@@ -37,7 +37,6 @@ export async function getXGitHubStatus(
   return status;
 }
 
-// One completed snapshot replaces the derived set atomically under the allowlist's fence.
 export async function syncXGitHub(params: {
   runtime: Runtime;
   account: ResolvedXAccount;
@@ -77,7 +76,6 @@ export async function syncXGitHub(params: {
           resolved.set(handle, user.id);
         }
       }
-      // Preserve paid results even if a later batch fails, without admitting a partial set.
       await allowlist.replaceGitHub(
         account.accountId,
         {
