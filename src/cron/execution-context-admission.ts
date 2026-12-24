@@ -266,6 +266,7 @@ export async function admitScheduledOccurrence(
       let result: ScheduledExecutionContextResult;
       let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
       let requesterCeiling: ScheduledExecutionContext["requesterCeiling"];
+      let jobOwnerSource: ScheduledExecutionContext["jobOwnerSource"];
       try {
         const requesterAdmission = await admitRequester(run);
         if (
@@ -293,6 +294,13 @@ export async function admitScheduledOccurrence(
             : requesterAdmission?.grant.owner,
         );
         requesterCeiling = requesterAdmission?.ceiling;
+        if (job.operatorSource) {
+          jobOwnerSource = resolveJobOwnerSource(
+            job.operatorSource.source.snapshot,
+            job.ownerProfileId,
+            await captureRuntimeConfigAsyncReader()(),
+          );
+        }
         result = buildScheduledExecutionContext(
           job,
           run.operatorAuthority ? { ...facts, operatorGrant: run.operatorAuthority.grant } : facts,
@@ -311,11 +319,6 @@ export async function admitScheduledOccurrence(
       } catch (error) {
         return failedScheduledExecution(error instanceof Error ? error.message : String(error));
       }
-      const jobOwnerSource = resolveJobOwnerSource(
-        job.operatorSource?.source.snapshot,
-        job.ownerProfileId,
-        run.cfg,
-      );
       const lease = generation;
       const assertParentCurrent =
         result.status === "ready" && result.facts.principal.kind === "parent" && lease
